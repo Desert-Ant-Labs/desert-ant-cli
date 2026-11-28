@@ -103,12 +103,20 @@ function Install-Desertant {
     }
 
     Write-Host "Installed desertant $installed into $dest."
-    $entries = @(([Environment]::GetEnvironmentVariable('Path', 'User') -split ';') | Where-Object { $_ })
-    if ($entries -notcontains $dest) {
-        [Environment]::SetEnvironmentVariable('Path', (($entries + $dest) -join ';'), 'User')
+    # Read and written unexpanded, so an entry such as %USERPROFILE%\bin stays one.
+    $key = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
+    $raw = [string]$key.GetValue('Path', '', [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $entries = @($raw -split ';' | Where-Object { $_ })
+    $expanded = @($entries | ForEach-Object { [Environment]::ExpandEnvironmentVariables($_).TrimEnd('\') })
+    if ($expanded -notcontains $dest.TrimEnd('\')) {
+        $key.SetValue('Path', (($entries + $dest) -join ';'), [Microsoft.Win32.RegistryValueKind]::ExpandString)
+        # A registry write alone doesn't tell Explorer; setting any user variable does.
+        [Environment]::SetEnvironmentVariable('DESERTANT_INSTALL', '1', 'User')
+        [Environment]::SetEnvironmentVariable('DESERTANT_INSTALL', $null, 'User')
         $env:Path = "$env:Path;$dest"
         Write-Host 'Added it to your PATH. Open a new terminal to run desertant or da.'
     }
+    $key.Close()
     if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
         Write-Host 'Install ffmpeg to read audio other than WAV, video, and images: winget install Gyan.FFmpeg'
     }
