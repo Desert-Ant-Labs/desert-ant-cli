@@ -98,6 +98,9 @@ jobs:
         with:
           swift-version: swift-6.4.1-release
           swift-build: 6.4.1-RELEASE
+      # The tests that read and write media need ffmpeg, as Linux's build image has.
+      - name: ffmpeg
+        run: choco install ffmpeg --no-progress -y
       - name: Check
         working-directory: desert-ant-cli
         run: Tools/check
