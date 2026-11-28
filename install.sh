@@ -112,7 +112,14 @@ fi
 
 mkdir -p "$home" "$bin"
 rm -rf "$home"/*.bundle "$home"/*.resources
-cp -R "$tmp/new/." "$home/"
+# Renamed over the old files: Linux won't write into the running binary `desertant update` runs from.
+for item in "$tmp/new"/*; do
+  name="$(basename "$item")"
+  rm -rf "$home/.$name.new"
+  cp -R "$item" "$home/.$name.new"
+  rm -rf "$home/$name"
+  mv "$home/.$name.new" "$home/$name"
+done
 ln -sf "$home/desertant" "$bin/desertant"
 ln -sf "$home/desertant" "$bin/da"
 
