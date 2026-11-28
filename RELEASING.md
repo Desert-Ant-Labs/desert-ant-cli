@@ -56,7 +56,7 @@ Tools/smoke path/to/desertant              # one binary, end to end
 
 ## Windows
 
-The Windows release is a zip, `desertant-windows-x86_64.zip`, with `desertant.exe` and every DLL it loads that Windows doesn't ship: the Swift runtime and Foundation, LiteRT, ONNX Runtime with DirectML for Voz, and the Microsoft C++ runtime. `Tools/package` finds them by reading the import table of each file it ships, so a new dependency needs no list to update. A machine needs no Swift toolchain and no Visual C++ install.
+The Windows release is a zip, `desertant-windows-x86_64.zip`, with `desertant.exe` and every DLL it loads that Windows doesn't ship: the Swift runtime and Foundation, LiteRT, and ONNX Runtime with DirectML for Voz. `Tools/package` finds them by reading the import table of each file it ships, so a new dependency needs no list to update. A machine needs no Swift toolchain. It needs the Microsoft Visual C++ Redistributable, which Windows Update keeps patched. `install.ps1` checks for it and prints the `winget` command when it's missing.
 
 Windows searches the folder of the program before System32, so Voz loads the `onnxruntime.dll` beside `desertant.exe` and not the older one Windows ML puts in System32.
 

@@ -74,10 +74,6 @@ SOFTWARE.
 
 Microsoft's machine learning library for DirectX 12, version 1.15.4, shipped as `DirectML.dll` in the Windows release, where ONNX Runtime loads it. Redistributed under the Microsoft DirectML license: https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License
 
-## Microsoft C++ runtime
-
-`VCRUNTIME140.dll`, `VCRUNTIME140_1.dll`, `VCRUNTIME140_THREADS.dll`, `MSVCP140.dll`, and `MSVCP140_1.dll`, version 14.42, shipped in the Windows release so it runs without the Visual C++ Redistributable installed. These are redistributable files of Microsoft Visual Studio, distributed under its license terms: https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution
-
 ## ICU
 
 Unicode support for Foundation, through swift-foundation-icu, linked into the binary in the Linux release and shipped as `_FoundationICU.dll` in the Windows release. Licensed under the Unicode License v3, printed in full below. Source: https://github.com/swiftlang/swift-foundation-icu

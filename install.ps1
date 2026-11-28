@@ -22,6 +22,13 @@ function Install-Desertant {
         return $false
     }
 
+    $runtime = 'vcruntime140.dll', 'vcruntime140_1.dll', 'vcruntime140_threads.dll', 'msvcp140.dll', 'msvcp140_1.dll'
+    $redist = 'winget install Microsoft.VCRedist.2015+.x64'
+    if ($runtime | Where-Object { -not (Test-Path (Join-Path "$env:SystemRoot\System32" $_)) }) {
+        Write-Host "desertant needs the Microsoft Visual C++ Redistributable. Install it with ``$redist``, then run this script again."
+        return $false
+    }
+
     $asset = 'desertant-windows-x86_64.zip'
     if ($env:DESERTANT_BASE_URL) {
         $base = $env:DESERTANT_BASE_URL
@@ -62,6 +69,10 @@ function Install-Desertant {
         if (-not $started) {
             Write-Host 'The downloaded desertant did not start:'
             Write-Host "  $installed"
+            # STATUS_DLL_NOT_FOUND, STATUS_ENTRYPOINT_NOT_FOUND: an older C++ runtime.
+            if ($LASTEXITCODE -eq -1073741515 -or $LASTEXITCODE -eq -1073741511) {
+                Write-Host "Update the Microsoft Visual C++ Redistributable with ``$redist``, then run this script again."
+            }
             return $false
         }
 
@@ -75,6 +86,9 @@ function Install-Desertant {
         New-Item -ItemType Directory -Force $dest | Out-Null
         Get-ChildItem $dest -Filter '*.old' | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
         Get-ChildItem $dest -Directory -Filter '*.bundle' | ForEach-Object { Clear-Target $_.FullName }
+        # A DLL an older release shipped would load before the system's copy.
+        Get-ChildItem $dest -Filter '*.dll' | Where-Object { -not (Test-Path (Join-Path "$tmp\new" $_.Name)) } |
+            ForEach-Object { Clear-Target $_.FullName }
         foreach ($item in Get-ChildItem "$tmp\new") {
             $target = Join-Path $dest $item.Name
             Clear-Target $target

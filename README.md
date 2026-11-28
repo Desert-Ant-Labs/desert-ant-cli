@@ -66,7 +66,7 @@ brew install desert-ant-labs/tap/desertant
 mise use -g "ubi:Desert-Ant-Labs/desert-ant-cli[extract_all=true]"
 ```
 
-On Windows, install it from PowerShell:
+On Windows, install it from PowerShell. desertant needs the Microsoft Visual C++ Redistributable, which the script checks for:
 
 ```powershell
 irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex

@@ -64,8 +64,8 @@ if [[ "$(uname -s)" == "Darwin" ]]; then
   install -m 644 "$(dirname "$binary")/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" "$stage/mlx.metallib"
 fi
 if [[ -n "$vendor" ]]; then
-  # Every DLL the binary loads that Windows does not ship: the Swift runtime, LiteRT,
-  # ONNX Runtime with DirectML, and the MSVC runtime, which a fresh Windows can lack.
+  # Every DLL the binary loads that Windows does not ship: the Swift runtime, LiteRT, and
+  # ONNX Runtime with DirectML. The C++ runtime comes from the Visual C++ Redistributable.
   swift_runtime="$(IFS=:; for dir in $PATH; do [[ -f "$dir/swiftCore.dll" ]] && echo "$dir" && break; done)"
   if [[ -z "$swift_runtime" ]]; then
     echo "No swiftCore.dll on PATH. Put the Swift runtime's usr/bin on PATH." >&2
@@ -77,14 +77,10 @@ if [[ -n "$vendor" ]]; then
     file="${queue[0]}"; queue=("${queue[@]:1}")
     for dll in $(llvm-readobj --coff-imports "$file" | tr -d '\r' | sed -n 's/^ *Name: //p'); do
       [[ -e "$stage/$dll" ]] && continue
+      case "$(tr 'A-Z' 'a-z' <<<"$dll")" in vcruntime140* | msvcp140*) continue ;; esac
       found=""
       for dir in "${search[@]}"; do [[ -f "$dir/$dll" ]] && found="$dir/$dll" && break; done
-      if [[ -z "$found" ]]; then
-        case "$(tr 'A-Z' 'a-z' <<<"$dll")" in
-          vcruntime140* | msvcp140*) echo "No $dll beside the Swift runtime to ship." >&2; exit 1 ;;
-        esac
-        continue
-      fi
+      [[ -z "$found" ]] && continue
       install -m 755 "$found" "$stage/$dll"
       queue+=("$stage/$dll")
     done
