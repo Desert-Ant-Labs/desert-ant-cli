@@ -68,8 +68,9 @@ jobs:
         with:
           name: windows-x86_64
           path: dist
+      # Windows PowerShell 5.1, which every Windows has; PowerShell 7 does not download file:// URLs.
       - name: Install
-        shell: pwsh
+        shell: powershell
         run: |
           $hash = (Get-FileHash -Algorithm SHA256 dist\desertant-windows-x86_64.zip).Hash.ToLower()
           "$hash  desertant-windows-x86_64.zip" | Set-Content dist\checksums.txt
