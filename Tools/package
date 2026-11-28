@@ -66,7 +66,7 @@ fi
 if [[ -n "$vendor" ]]; then
   # Every DLL the binary loads that Windows does not ship: the Swift runtime, LiteRT, and
   # ONNX Runtime with DirectML. The C++ runtime comes from the Visual C++ Redistributable.
-  swift_runtime="$(IFS=:; for dir in $PATH; do [[ -f "$dir/swiftCore.dll" ]] && echo "$dir" && break; done)"
+  swift_runtime="$(IFS=:; for dir in $PATH; do [[ -f "$dir/swiftCore.dll" ]] && echo "$dir" && break; done; true)"
   if [[ -z "$swift_runtime" ]]; then
     echo "No swiftCore.dll on PATH. Put the Swift runtime's usr/bin on PATH." >&2
     exit 1
