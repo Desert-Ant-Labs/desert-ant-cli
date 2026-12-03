@@ -47,7 +47,8 @@ final class OutputTests: XCTestCase {
         XCTAssertEqual(try Destination.resolve(requested: nil, default: taken, input: input, force: true), taken)
     }
 
-    func testOutputKeepsTheInputContainerWhenWritable() {
+    func testOutputKeepsTheInputContainerWhenWritable() throws {
+        guard MediaFormat.writable != ["wav"] else { throw XCTSkip("ffmpeg is not on PATH") }
         XCTAssertEqual(MediaFormat.outputExtension(for: "/a/talk.mov", hasVideo: true), "mov")
         XCTAssertEqual(MediaFormat.outputExtension(for: "/a/talk.wav", hasVideo: false), "wav")
         XCTAssertEqual(MediaFormat.outputExtension(for: "/a/talk.mp3", hasVideo: false), "m4a")
