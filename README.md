@@ -52,7 +52,7 @@ Ran 5 steps in 2.6s.
 
 ## Install
 
-desertant runs on Apple silicon Macs with macOS 14 or later, on Linux on x86_64 and arm64, and on Windows 11 on x64. Install it with the script, Homebrew, or mise:
+desertant runs on Apple silicon Macs with macOS 14 or later, on Linux on x86_64 and arm64, and on Windows 10 and 11 on x64. Install it with the script, Homebrew, or mise:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
