@@ -6,6 +6,10 @@ The Linux release of desertant ships `libLiteRt.so` beside the binary, and the W
 
 Google's on-device inference runtime, version 2.3.0, shipped as `libLiteRt.so` in the Linux release and `libLiteRt.dll` in the Windows release. Licensed under the Apache License 2.0, printed in full below. Source: https://github.com/google-ai-edge/LiteRT
 
+## LiteRT-LM
+
+Google's LiteRT-LM C API runtime, version 0.19.1, shipped as `litert-lm.dll` in the Windows release for Title. Licensed under the Apache License 2.0, printed in full below. Source: https://github.com/google-ai-edge/LiteRT-LM
+
 ## Swift packages linked into the binary
 
 These are licensed under the Apache License 2.0 with the Runtime Library Exception, which waives the attribution requirement for compiled code. They are listed here for completeness.
