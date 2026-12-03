@@ -30,7 +30,7 @@ enum Runners {
         #if canImport(Voz)
         runners.append(VozRunner())
         #endif
-        #if TITLE
+        #if TITLE || os(Linux) || os(Windows)
         runners.append(TitleRunner())
         #endif
         return runners

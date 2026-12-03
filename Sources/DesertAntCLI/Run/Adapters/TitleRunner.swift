@@ -1,8 +1,9 @@
-#if TITLE
+#if TITLE || os(Linux) || os(Windows)
 import Foundation
 import Title
 
-// Runs on MLX, so Apple silicon only, in a build made with DESERTANT_MLX=1 (the Tools scripts set it on macOS).
+// Apple runs MLX in a build made with DESERTANT_MLX=1. Linux and Windows use the
+// LiteRT-LM bundle through the same core `Titles` API.
 
 struct TitleRunner: ModelRunner {
     let id = "title"

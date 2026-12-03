@@ -31,16 +31,19 @@ fi
 # Package.swift links the import libraries in core's Vendor. The tests load LiteRT from
 # PATH, and ONNX Runtime from beside them, since System32's older copy outranks PATH.
 windows=0
+title_flags=()
 if [[ "$(uname -s)" == MINGW* ]]; then
   windows=1
-  vendor="$(cd "$core" && source Tools/dal.sh && dal_vendor_litert >&2 && dal_vendor_onnxruntime >&2 && echo "$core/Vendor")"
-  export PATH="$vendor/litert/lib/windows-x64:$PATH"
+  vendor="$(cd "$core" && source Tools/dal.sh && dal_vendor_litert >&2 && dal_vendor_litert_lm >&2 && dal_vendor_onnxruntime >&2 && echo "$core/Vendor")"
+  litert_lm_include="$(cd "$core" && source Tools/dal.sh && echo "$core/Vendor/litert-lm/$DAL_LITERT_LM_VERSION/include")"
+  title_flags=(-Xcc "-I$litert_lm_include")
+  export PATH="$vendor/litert/lib/windows-x64:$vendor/litert-lm/bin/windows-x64:$PATH"
 fi
 # Title (MLX) is part of the macOS build; see Package.swift.
 [[ "$(uname -s)" == "Darwin" ]] && export DESERTANT_MLX=1
 
 echo "Building."
-swift build ${linker[@]+"${linker[@]}"} 2>&1 | grep -E "error:|Build complete" || true
+swift build ${linker[@]+"${linker[@]}"} ${title_flags[@]+"${title_flags[@]}"} 2>&1 | grep -E "error:|Build complete" || true
 if [[ $windows == 1 ]]; then
   products="$(cygpath -u "$(swift build --show-bin-path)")"
   (cd "$core" && source Tools/dal.sh && dal_stage_onnxruntime "$products")
@@ -48,7 +51,7 @@ fi
 
 # Only this package's tests: core's need core's own setup.
 echo "Testing."
-swift test --filter DesertAntCLITests ${linker[@]+"${linker[@]}"} 2>&1 | grep -E "error:|Executed .* tests" | tail -1
+swift test --filter DesertAntCLITests ${linker[@]+"${linker[@]}"} ${title_flags[@]+"${title_flags[@]}"} 2>&1 | grep -E "error:|Executed .* tests" | tail -1
 
 if [[ -f "$core/manifest.json" ]]; then
   if ! cmp -s <(DESERT_ANT_CORE="$core" Tools/core-manifest 2>/dev/null) manifest.json; then

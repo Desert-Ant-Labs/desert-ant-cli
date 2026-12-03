@@ -31,16 +31,19 @@ if [[ "$(uname -s)" == "Linux" ]]; then
 fi
 exe=""
 vendor=""
+title_flags=()
 if [[ "$(uname -s)" == MINGW* ]]; then
   # Package.swift links the import libraries in core's Vendor; their DLLs ship beside the binary.
-  vendor="$(cd "$core" && source Tools/dal.sh && dal_vendor_litert >&2 && dal_vendor_onnxruntime >&2 && echo "$core/Vendor")"
+  vendor="$(cd "$core" && source Tools/dal.sh && dal_vendor_litert >&2 && dal_vendor_litert_lm >&2 && dal_vendor_onnxruntime >&2 && echo "$core/Vendor")"
+  litert_lm_include="$(cd "$core" && source Tools/dal.sh && echo "$core/Vendor/litert-lm/$DAL_LITERT_LM_VERSION/include")"
+  title_flags=(-Xcc "-I$litert_lm_include")
   exe=".exe"
 fi
 # Title (MLX) is part of the macOS build; see Package.swift.
 [[ "$(uname -s)" == "Darwin" ]] && export DESERTANT_MLX=1
 
 [[ "$(uname -s)" == "Darwin" ]] && linker+=(--build-system swiftbuild --arch arm64)
-swift build -c release ${linker[@]+"${linker[@]}"}
+swift build -c release ${linker[@]+"${linker[@]}"} ${title_flags[@]+"${title_flags[@]}"}
 binary="$(swift build -c release --show-bin-path ${linker[@]+"${linker[@]}"})/desertant$exe"
 
 stage="dist/stage-$target"
@@ -71,7 +74,7 @@ if [[ -n "$vendor" ]]; then
     echo "No swiftCore.dll on PATH. Put the Swift runtime's usr/bin on PATH." >&2
     exit 1
   fi
-  search=("$vendor/litert/lib/windows-x64" "$vendor/onnxruntime/lib/windows-x64" "$swift_runtime")
+  search=("$vendor/litert/lib/windows-x64" "$vendor/litert-lm/bin/windows-x64" "$vendor/onnxruntime/lib/windows-x64" "$swift_runtime")
   queue=("$stage/desertant.exe")
   while [[ ${#queue[@]} -gt 0 ]]; do
     file="${queue[0]}"; queue=("${queue[@]:1}")
