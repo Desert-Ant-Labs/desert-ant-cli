@@ -553,7 +553,7 @@ enum Embedded {
       "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
-        "swift": { "status": "live", "package": "Title", "platforms": ["apple"] },
+        "swift": { "status": "live", "package": "Title", "platforms": ["apple", "linux", "windows"] },
         "kotlin": { "status": "live", "package": "ai.desertant:title", "platforms": ["android"] },
         "js": { "status": "none" }
       },

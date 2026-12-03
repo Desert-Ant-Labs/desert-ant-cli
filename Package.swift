@@ -32,7 +32,8 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
         .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0"),
-        .package(url: "https://github.com/desert-ant-labs/desert-ant-core.git", exact: "6.0.1", traits: mlx ? ["MLX"] : []),
+        // Draft: depend on the Title Linux and Windows branch until core #264 lands and releases.
+        .package(url: "https://github.com/balupton/desert-ant-core.git", revision: "078dad5f4d582e501577163a0f39fc03aec5d8ea", traits: mlx ? ["MLX"] : []),
     ],
     targets: [
         .executableTarget(
@@ -58,10 +59,11 @@ let package = Package(
                 .product(name: "Who", package: core),
                 .product(name: "ModelStore", package: core),
                 .product(name: "Usage", package: core),
+                .product(name: "Title", package: core, condition: .when(platforms: [.macOS, .linux, .windows])),
                 .target(name: "CQuietLiteRt", condition: .when(platforms: [.linux])),
-            ] + (mlx ? [.product(name: "Title", package: core, condition: .when(platforms: [.macOS]))] : []),
+            ],
             swiftSettings: mlx ? [.define("TITLE")] : [],
-            linkerSettings: vendoredLibPath("litert") + vendoredLibPath("onnxruntime")
+            linkerSettings: vendoredLibPath("litert") + vendoredLibPath("onnxruntime") + vendoredLibPath("litert-lm")
         ),
         .target(name: "CQuietLiteRt"),
         .testTarget(
