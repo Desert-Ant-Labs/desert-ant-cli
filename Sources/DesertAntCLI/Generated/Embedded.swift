@@ -7,7 +7,7 @@ enum Embedded {
     static let manifest = ###"""
 {
   "schemaVersion": 1,
-  "sdkVersion": "6.0.0",
+  "sdkVersion": "6.0.1",
   "org": {
     "name": "Desert Ant Labs",
     "site": "https://desertant.com",
@@ -117,8 +117,8 @@ enum Embedded {
         { "kind": "model", "name": "DeepFilterNet 3", "by": "Hendrik Schröter", "license": "MIT", "source": "https://github.com/Rikorose/DeepFilterNet", "copyright": "Copyright (c) 2022 Hendrik Schröter", "note": "Both variants are fine-tuned from it." }
       ],
       "demo": {
-        "space": "desert-ant-labs/clear-demo",
-        "embed": "https://desert-ant-labs-clear-demo.static.hf.space",
+        "space": null,
+        "embed": null,
         "page": "https://desertant.com/models/clear/"
       }
     },
@@ -499,8 +499,8 @@ enum Embedded {
         "source": "https://huggingface.co/desert-ant-labs/schemer"
       },
       "demo": {
-        "space": "desert-ant-labs/schemer-demo",
-        "embed": "https://desert-ant-labs-schemer-demo.static.hf.space",
+        "space": null,
+        "embed": null,
         "page": "https://desertant.com/models/schemer/"
       }
     },
@@ -627,7 +627,7 @@ enum Embedded {
         { "kind": "data", "name": "Universal Dependencies treebanks", "by": "the Universal Dependencies contributors", "license": "CC-BY-4.0", "source": "https://universaldependencies.org", "note": "UD_Spanish-AnCora, UD_Catalan-AnCora, UD_Finnish-FTB, UD_Italian-MarkIT and UD_Portuguese-Porttinari." }
       ],
       "demo": {
-        "space": "desert-ant-labs/tongue-demo",
+        "space": null,
         "embed": null,
         "page": "https://desertant.com/models/tongue/"
       }
@@ -752,8 +752,8 @@ enum Embedded {
         { "kind": "data", "name": "AMI Meeting Corpus", "by": "University of Edinburgh CSTR and the AMI consortium", "license": "CC-BY-4.0", "source": "https://groups.inf.ed.ac.uk/ami/corpus/" }
       ],
       "demo": {
-        "space": "desert-ant-labs/uhm-demo",
-        "embed": "https://desert-ant-labs-uhm-demo.static.hf.space",
+        "space": null,
+        "embed": null,
         "page": "https://desertant.com/models/uhm/"
       }
     },
