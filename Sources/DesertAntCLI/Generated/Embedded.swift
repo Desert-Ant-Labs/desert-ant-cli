@@ -6841,9 +6841,11 @@ body.app.chat-shell::before {
 
 /* --- Prefill status ------------------------------------------------------ */
 
+/* Baseline, not center: the smaller mono time has other font metrics, and centering
+   lifts it above the label. Only the loader centers. */
 .turn-status {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
   padding: 4px 0;
   color: var(--chat-ink-muted);
@@ -6857,6 +6859,7 @@ body.app.chat-shell::before {
   height: 8px;
   color: var(--chat-ink-muted);
   flex: none;
+  align-self: center;
 }
 
 .turn-status .loader--chase .loader-cell,
@@ -6885,7 +6888,7 @@ body.app.chat-shell::before {
 
 .think-toggle {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 6px;
   max-width: 100%;
   padding: 4px 0;
@@ -6913,6 +6916,7 @@ body.app.chat-shell::before {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  align-self: center;
   width: 10px;
   height: 11px;
   flex-shrink: 0;
