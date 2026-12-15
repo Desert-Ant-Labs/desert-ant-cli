@@ -1,4 +1,6 @@
 import ArgumentParser
+import Foundation
+import LLM
 
 struct Models: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -7,11 +9,17 @@ struct Models: ParsableCommand {
         aliases: ["ls"]
     )
 
-    @Option(name: .long, help: "Only one hub: audio, text, or vision.")
+    @Option(name: .long, help: "Only one hub: audio, text, vision, or llm.")
     var group: Group?
 
     @Flag(name: .long, help: "Every model in the catalog, with why each isn't runnable on this machine.")
     var all = false
+
+    @Flag(name: .long, help: "Show local file paths for downloaded language models.")
+    var paths = false
+
+    @Option(name: .customLong("model-dir"), help: "Directory to search for local .antk language model files.")
+    var modelDir: String?
 
     @OptionGroup var options: GlobalOptions
 
@@ -27,6 +35,14 @@ struct Models: ParsableCommand {
         let platforms: [String]
         let ships: Bool
         let runnableHere: Bool
+        let edition: String?
+        let editions: [String]?
+        let sizeBytes: UInt64?
+        let localPath: String?
+        let silverPath: String?
+        let standardPath: String?
+        let ramFit: String?
+        let compatibility: String?
     }
 
     private func tag(_ m: Model) -> String? {
@@ -36,47 +52,216 @@ struct Models: ParsableCommand {
         return m.swiftPlatforms == [.apple] && !Doctor.hasCoreML ? "Apple platforms only" : "not in the CLI yet"
     }
 
-    private func selected() -> [Model] {
-        Manifest.shared.byID.filter { m in
+    private func selectedSpecialists() -> [Model] {
+        if group == .llm { return [] }
+        return Manifest.shared.byID.filter { m in
             if let group, Group.of(m) != group { return false }
             return all || tag(m) == nil
         }
     }
 
+    private func includeLLMs() -> Bool {
+        group == nil || group == .llm
+    }
+
     func run() throws {
         let out = Output(options: options)
-        let models = selected()
+        let specialists = selectedSpecialists()
+        let showLLMs = includeLLMs()
+        let totalRAM = LLMMemory.physicalMemoryBytes
+        let caps = showLLMs ? LLMDeviceCapabilities.current() : nil
+        let specs = caps.map { LLMSystemSpecs.current(capabilities: $0) }
+        let hostMem = (specs?.totalMemoryBytes ?? 0) > 0 ? (specs?.totalMemoryBytes ?? totalRAM) : totalRAM
+
+        let llmItems: [(entry: CuratedLLM, avail: LocalModelAvailability, fit: LLMRamFit, compat: LLMCompatibility?)] = showLLMs
+            ? LLMCatalog.all.map { entry in
+                let avail = LLMCatalog.findLocalEditions(for: entry, extraDir: modelDir)
+                let fit = LLMCatalog.ramFit(
+                    for: entry,
+                    local: avail.preferred,
+                    totalMemoryBytes: hostMem,
+                    gpuMemoryBytes: specs?.gpuMemoryBytes,
+                    unifiedMemory: specs?.unifiedMemory ?? false
+                )
+                let compat = caps.flatMap { c in
+                    entry.descriptor?.checkCompatibility(on: c, alreadyDownloaded: true)
+                }
+                return (entry, avail, fit, compat)
+            }
+            : []
 
         if out.isJSON {
-            out.emit(models.map { m in
+            var rows = specialists.map { m in
                 Row(id: m.id, name: m.name, tagline: m.tagline, summary: m.summary,
                     category: m.category, group: Group.of(m).rawValue,
                     lifecycle: m.lifecycle.rawValue, runtime: m.runtime.map(\.rawValue),
                     platforms: m.swiftPlatforms.map(\.rawValue), ships: m.ships,
-                    runnableHere: Runners.runner(for: m.id) != nil)
-            })
+                    runnableHere: Runners.runner(for: m.id) != nil,
+                    edition: nil, editions: nil, sizeBytes: nil,
+                    localPath: nil, silverPath: nil, standardPath: nil, ramFit: nil, compatibility: nil)
+            }
+            for item in llmItems {
+                let preferred = item.avail.preferred
+                let compatSupported = item.compat?.isSupported ?? true
+                let compatLabel: String? = item.compat.map { c in
+                    switch c {
+                    case .supported(let b): "supported (\(b.displayName))"
+                    case .unsupported(let r): r
+                    }
+                }
+                rows.append(Row(
+                    id: item.entry.id,
+                    name: item.entry.displayName,
+                    tagline: item.entry.summary,
+                    summary: item.entry.summary,
+                    category: "language-model",
+                    group: Group.llm.rawValue,
+                    lifecycle: "local-preview",
+                    runtime: ["antkernels"],
+                    platforms: ["apple", "linux", "windows"],
+                    ships: true,
+                    runnableHere: preferred != nil && item.fit != .tooLarge && compatSupported,
+                    edition: preferred?.edition.rawValue,
+                    editions: item.avail.availableEditions.map(\.rawValue),
+                    sizeBytes: preferred?.fileSizeBytes,
+                    localPath: preferred?.weightPath,
+                    silverPath: item.avail.silver?.weightPath,
+                    standardPath: item.avail.standard?.weightPath,
+                    ramFit: item.fit.rawValue,
+                    compatibility: compatLabel
+                ))
+            }
+            out.emit(rows)
             return
         }
 
         Brand.header(out)
         let p = out.palette
-        let idWidth = models.map(\.id.count).max() ?? 0
-        let width = min(Terminal.columns, 100)
+        let termWidth = min(Terminal.columns, 112)
 
-        for m in models {
-            let tag = tag(m)
-            let lines = column(m.id, keyWidth: idWidth, text: m.summary, width: width, tag: tag,
-                               palette: p, keyStyle: { tag == nil ? p.model($0) : p.dim($0) })
-            for line in lines { out.line(tag == nil ? line : p.dim(line)) }
+        if !specialists.isEmpty {
+            let idWidth = specialists.map(\.id.count).max() ?? 0
+            if showLLMs { out.line(p.faint("Specialist models")) }
+            for m in specialists {
+                let tag = tag(m)
+                let lines = column(m.id, keyWidth: idWidth, text: m.summary, width: termWidth, tag: tag,
+                                   palette: p, keyStyle: { tag == nil ? p.model($0) : p.dim($0) })
+                for line in lines { out.line(tag == nil ? line : p.dim(line)) }
+            }
+        }
+
+        if !llmItems.isEmpty {
+            if !specialists.isEmpty { out.line() }
+            let hw = LLMMemory.hardwareSummary()
+            out.line("\(p.heading("Language models"))  \(p.dim(hw))")
+            out.line(p.rule(min(termWidth, 96)))
+
+            let idCol = max(14, (llmItems.map(\.entry.id.count).max() ?? 14))
+            // Visual width of " Silver  Standard" (with 1-space-padded pill in ANSI mode) is 18; plain is 16.
+            let editionCol = p.enabled ? 18 : 16
+            let sizeCol = 7
+            let fitCol = 9
+            let fixedWidth = idCol + 2 + editionCol + 2 + sizeCol + 2 + fitCol + 2
+            let descBudget = max(20, termWidth - fixedWidth)
+
+            let header = [
+                padRight("MODEL", to: idCol),
+                padRight("EDITIONS", to: editionCol),
+                padLeft("SIZE", to: sizeCol),
+                padRight("MEMORY", to: fitCol),
+                "DESCRIPTION",
+            ].joined(separator: "  ")
+            out.line(p.faint(header))
+
+            for item in llmItems {
+                let compatSupported = item.compat?.isSupported ?? true
+                let available = item.avail.isAnyLocal && item.fit != .tooLarge && compatSupported
+                let idPlain = padRight(item.entry.id, to: idCol)
+                let idCell = available ? p.model(idPlain) : p.dim(idPlain)
+
+                let (edStyled, edVisible) = renderEditions(item.avail, palette: p)
+                let edCell = edStyled + String(repeating: " ", count: max(0, editionCol - edVisible))
+
+                let sizePlain: String
+                if let bytes = item.avail.preferred?.fileSizeBytes, bytes > 0 {
+                    sizePlain = LLMMemory.formatBytes(bytes)
+                } else {
+                    sizePlain = "-"
+                }
+                let sizeCell = p.dim(padLeft(sizePlain, to: sizeCol))
+
+                let fitCell: String
+                if !compatSupported {
+                    let isMemory = item.compat?.reason?.lowercased().contains("memory") ?? true
+                    let label = isMemory ? "too large" : "unavail"
+                    fitCell = p.err(padRight(label, to: fitCol))
+                } else {
+                    let fitPlain = padRight(item.fit.rawValue, to: fitCol)
+                    switch item.fit {
+                    case .fits: fitCell = p.ok(fitPlain)
+                    case .tight: fitCell = p.warn(fitPlain)
+                    case .tooLarge: fitCell = p.err(fitPlain)
+                    }
+                }
+
+                let descPlain = truncate(item.entry.summary, to: descBudget)
+                let descCell = available ? p.dim(descPlain) : p.faint(descPlain)
+
+                out.line([idCell, edCell, sizeCell, fitCell, descCell].joined(separator: "  "))
+
+                if let reason = item.compat?.reason {
+                    let indent = String(repeating: " ", count: idCol + 2)
+                    out.line("\(indent)\(p.faint(reason))")
+                }
+
+                if paths {
+                    let indent = String(repeating: " ", count: idCol + 2)
+                    if let s = item.avail.silver {
+                        out.line("\(indent)\(p.faint("Silver   \(s.weightPath)"))")
+                    }
+                    if let std = item.avail.standard {
+                        out.line("\(indent)\(p.faint("Standard \(std.weightPath)"))")
+                    }
+                }
+            }
+            out.line(p.rule(min(termWidth, 96)))
         }
 
         let me = Invocation.name
-        let hints = [("\(me) info <model>", "the model's card"), ("\(me) <model>", "run it")]
-            + (all ? [] : [("\(me) models --all", "the whole catalog")])
+        let hints = [
+            ("\(me) run <model> \"<prompt>\"", "chat or run a prompt locally"),
+            ("\(me) run <model>:standard", "run the standard Desert Ant edition"),
+            ("\(me) serve <model>", "start a local server for apps and coding agents"),
+            ("\(me) bench <model> --compare", "measure speed and memory on this machine"),
+            ("\(me) info <model>", "show editions, paths, and memory fit"),
+        ] + (all ? [] : [("\(me) models --all", "the whole catalog")])
         let hintWidth = (hints.map(\.0.count).max() ?? 0) + 4
         out.line()
         for (key, what) in hints {
             out.line(p.dim(key.padding(toLength: hintWidth, withPad: " ", startingAt: 0) + what))
         }
+    }
+
+    private func renderEditions(_ avail: LocalModelAvailability, palette p: Palette) -> (styled: String, visibleWidth: Int) {
+        switch (avail.silver != nil, avail.standard != nil) {
+        case (true, true):
+            let silverWidth = p.enabled ? 8 : 6 // " Silver " vs "Silver"
+            return ("\(p.silverBadge()) \(p.dim("Standard"))", silverWidth + 1 + 8)
+        case (true, false):
+            let silverWidth = p.enabled ? 8 : 6
+            return (p.silverBadge(), silverWidth)
+        case (false, true):
+            return (p.dim("Standard"), 8)
+        case (false, false):
+            return (p.faint("not downloaded"), 14)
+        }
+    }
+
+    private func padRight(_ s: String, to width: Int) -> String {
+        s.count >= width ? s : s + String(repeating: " ", count: width - s.count)
+    }
+
+    private func padLeft(_ s: String, to width: Int) -> String {
+        s.count >= width ? s : String(repeating: " ", count: width - s.count) + s
     }
 }

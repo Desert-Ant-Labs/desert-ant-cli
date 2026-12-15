@@ -120,6 +120,14 @@ function Install-Desertant {
     if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
         Write-Host 'Install ffmpeg to read audio other than WAV, video, and images: winget install Gyan.FFmpeg'
     }
+
+    if (-not $env:DESERTANT_NO_INIT -and -not $env:CI -and [Environment]::UserInteractive -and -not [Console]::IsOutputRedirected) {
+        Write-Host ''
+        Write-Host 'Starting first-time setup (set DESERTANT_NO_INIT=1 to skip)...'
+        & $da init
+    } else {
+        Write-Host "Next: run 'da init' to pick a model for this machine."
+    }
     return $true
 }
 

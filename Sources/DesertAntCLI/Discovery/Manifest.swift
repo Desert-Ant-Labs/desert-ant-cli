@@ -120,7 +120,7 @@ enum Runtime: String, Codable, Sendable {
     var label: String {
         switch self {
         case .coreml: "Core ML"
-        case .litert: "LiteRT"
+        case .litert: "Ant Kernels"
         case .mlx: "MLX"
         case .pure: "pure Swift"
         case .other: "other"

@@ -34,7 +34,7 @@ enum APIKey {
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("AppData/Roaming")
         #else
         let base = env["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config")
+            ?? URL(fileURLWithPath: userHomeDirectory()).appendingPathComponent(".config")
         #endif
         return base.appendingPathComponent("desertant/api-key")
     }
@@ -59,6 +59,44 @@ enum APIKey {
 
     static func masked(_ key: String) -> String {
         String(key.prefix(8)) + "..."
+    }
+}
+
+enum HFToken {
+    /// Mirrors huggingface_hub's token lookup so users who already ran `hf auth login`
+    /// don't need to re-export `HF_TOKEN` manually.
+    static func hydrateEnvironmentFromCache() {
+        let env = ProcessInfo.processInfo.environment
+        if let existing = env["HF_TOKEN"]?.trimmingCharacters(in: .whitespacesAndNewlines), !existing.isEmpty {
+            return
+        }
+        var candidates: [String] = []
+        if let explicit = env["HF_TOKEN_PATH"], !explicit.isEmpty {
+            candidates.append(NSString(string: explicit).expandingTildeInPath)
+        }
+        if let hfHome = env["HF_HOME"], !hfHome.isEmpty {
+            candidates.append(URL(fileURLWithPath: NSString(string: hfHome).expandingTildeInPath)
+                .appendingPathComponent("token").path)
+        }
+        if let xdgCache = env["XDG_CACHE_HOME"], !xdgCache.isEmpty {
+            candidates.append(URL(fileURLWithPath: xdgCache)
+                .appendingPathComponent("huggingface/token").path)
+        }
+        candidates.append(URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".cache/huggingface/token").path)
+
+        for path in candidates {
+            guard let raw = try? String(contentsOfFile: path, encoding: .utf8) else { continue }
+            let token = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !token.isEmpty {
+                #if os(Windows)
+                _ = _putenv_s("HF_TOKEN", token)
+                #else
+                _ = setenv("HF_TOKEN", token, 0)
+                #endif
+                return
+            }
+        }
     }
 }
 

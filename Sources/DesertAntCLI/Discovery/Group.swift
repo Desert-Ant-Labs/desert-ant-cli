@@ -3,7 +3,7 @@ import ArgumentParser
 // A model with no pipeline tag (the closed betas) falls back to its Hub tags.
 
 enum Group: String, CaseIterable, Sendable, ExpressibleByArgument {
-    case audio, text, vision
+    case audio, text, vision, llm
 
     private static let audioPipelines: Set<String> = [
         "audio-classification", "audio-to-audio", "automatic-speech-recognition",

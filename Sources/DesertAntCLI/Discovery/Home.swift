@@ -1,4 +1,5 @@
 import ArgumentParser
+import Foundation
 
 struct Home: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
@@ -23,6 +24,36 @@ struct Home: AsyncParsableCommand {
         }
     }
 
+    private struct SpecialistSpec {
+        let id: String
+        let arg: String
+        let oneLiner: String
+    }
+
+    private static let audioSpecs: [SpecialistSpec] = [
+        SpecialistSpec(id: "voz", arg: "<file>", oneLiner: "Transcribe speech with word times, in 25 languages"),
+        SpecialistSpec(id: "clear", arg: "<file>", oneLiner: "Remove noise and echo for studio sound"),
+        SpecialistSpec(id: "clips", arg: "<file>", oneLiner: "Cut captioned clips from a recording or video"),
+        SpecialistSpec(id: "who", arg: "<file>", oneLiner: "Label who spoke and for how long"),
+        SpecialistSpec(id: "uhm", arg: "<file>", oneLiner: "Find every uh, um, and hmm with exact cuts"),
+        SpecialistSpec(id: "ear", arg: "<file>", oneLiner: "Name the language spoken, from 102"),
+    ]
+
+    private static let textSpecs: [SpecialistSpec] = [
+        SpecialistSpec(id: "redact", arg: "\"<text>\"", oneLiner: "Replace names, emails, and phone numbers with labels"),
+        SpecialistSpec(id: "title", arg: "\"<text>\"", oneLiner: "Write a short factual title and description"),
+        SpecialistSpec(id: "gist", arg: "\"<text>\"", oneLiner: "Tag a post or article across 36 topics"),
+        SpecialistSpec(id: "tongue", arg: "\"<text>\"", oneLiner: "Name the language written, from 84"),
+        SpecialistSpec(id: "emo", arg: "\"<text>\"", oneLiner: "Suggest emoji for a word or sentence"),
+        SpecialistSpec(id: "toxic", arg: "\"<text>\"", oneLiner: "Flag hate, abuse, and threats, in 35 languages"),
+    ]
+
+    private static let visionSpecs: [SpecialistSpec] = [
+        SpecialistSpec(id: "eye", arg: "<media>", oneLiner: "Score photos for sharpness, duplicates, and crops"),
+        SpecialistSpec(id: "face", arg: "<media>", oneLiner: "Group photos by person or find one person"),
+        SpecialistSpec(id: "moderator", arg: "<img>", oneLiner: "Flag nudity or sexual content in a photo"),
+    ]
+
     func run() async throws {
         let out = Output(options: options)
         let verbs = Self.verbs()
@@ -31,58 +62,122 @@ struct Home: AsyncParsableCommand {
             return
         }
 
-        Brand.header(out)
+        // First-time interactive run (e.g. right after `brew install`): launch guided setup seamlessly.
+        let cachedLLMs = LLMCatalog.cachedModels()
+        if !out.options.quiet && OnboardingState.shouldAutoLaunch(
+            isInteractive: TerminalPrompt.isInteractive,
+            cachedLLMsEmpty: cachedLLMs.isEmpty
+        ) {
+            try await InitCommand.runInteractive(out: out, global: options)
+            return
+        }
+
         let p = out.palette
         let me = Invocation.name
-        let others: [(String, String)] = [
-            ("models", "the models on this machine, --all for the catalog"),
-            ("info <model>", "a model's card"),
-            ("docs", "the docs, offline; docs pipelines for how commands fit"),
-            ("--help", "every command and flag"),
-        ]
-        let keys = verbs.map { "\(me) \($0.command) \($0.input)" } + others.map { "\(me) \($0.0)" } + ["\(me) flow run <template> <files>"]
-        let keyWidth = (keys.map(\.count).max() ?? 0) + 2
-        let width = min(Terminal.columns, 110) - 2
+        let width = min(max(76, Terminal.columns), 92)
         let indent = "  "
 
-        let groups: [(String, [RunInputKind])] = [("Text", [.text]), ("Recordings", [.file]), ("Photos and video", [.image, .visual])]
-        for (label, kinds) in groups {
-            let members = verbs.filter { entry in kinds.contains { $0.placeholder == entry.input } }
-            guard !members.isEmpty else { continue }
-            out.line(p.faint(label))
-            for entry in members {
-                let key = "\(me) \(entry.command) \(entry.input)"
-                let painted = "\(me) \(p.model(entry.command)) \(p.faint(entry.input))"
-                let lines = column(key, keyWidth: keyWidth, text: entry.does, width: width, palette: p,
-                                   keyStyle: { _ in painted + String(repeating: " ", count: keyWidth - key.count) })
-                for line in lines { out.line(indent + line) }
+        // Signature header: monochrome mark + wordmark on left, machine spec right-aligned
+        let hwSpec = LLMMemory.hardwareSummary()
+        let markVisibleWidth = 1
+        let leftVisible = markVisibleWidth + 1 + Brand.name.count
+        let headerGap = max(2, width - leftVisible - hwSpec.count)
+        let leftRendered = "\(p.mark(Brand.mark)) \(p.wordmark(Brand.name))"
+        out.line()
+        out.line("\(leftRendered)\(String(repeating: " ", count: headerGap))\(p.dim(hwSpec))")
+        out.line(p.rule(width))
+        out.line()
+
+        // First-run steering callout when no LLMs are cached yet
+        if cachedLLMs.isEmpty {
+            out.line("  \(p.ok("→")) \(p.ink("New here? Run")) \(p.model("\(me) init")) \(p.ink("to pick a model for this machine, or try:"))")
+            out.line("    \(p.dim(me)) \(p.model("serve --open"))  \(p.faint("·"))  \(p.dim(me)) \(p.model("chat"))  \(p.faint("·"))  \(p.dim(me)) \(p.model("bench --ui"))")
+            out.line()
+        }
+
+        // Section 1: Language models
+        out.line(p.heading("Language models"))
+        let llmCmdCol = 26
+        let llmRows: [(cmd: String, arg: String, desc: String)] = [
+            ("serve", "[model] --open", "Open local web chat, Benchmark, and OpenAI/Anthropic API"),
+            ("chat", "[model]", "Interactive terminal chat with history, files, and tools"),
+            ("bench", "[model | --ui]", "Measure tok/s, memory, or run a 1.0x side-by-side race"),
+            ("run", "<model> [prompt]", "Run a prompt or pipe text through a local model"),
+            ("pull", "[model]", "Download weights to the local cache"),
+        ]
+        for row in llmRows {
+            let plain = "\(me) \(row.cmd) \(row.arg)"
+            let styled = "\(p.dim(me)) \(p.model(row.cmd)) \(p.faint(row.arg))"
+            let pad = String(repeating: " ", count: max(2, llmCmdCol - plain.count))
+            let descBudget = max(20, width - indent.count - max(llmCmdCol, plain.count + 2))
+            out.line("\(indent)\(styled)\(pad)\(p.ink(truncate(row.desc, to: descBudget)))")
+        }
+
+        // Compact 2-row catalog strip of the curated local LLMs
+        let allLLMs = LLMCatalog.all
+        let mid = (allLLMs.count + 1) / 2
+        for slice in [Array(allLLMs.prefix(mid)), Array(allLLMs.dropFirst(mid))] {
+            let rendered = slice.map { entry -> String in
+                let avail = LLMCatalog.findLocalEditions(for: entry)
+                return avail.isAnyLocal ? p.model(entry.id) : p.faint(entry.id)
+            }.joined(separator: p.faint(" · "))
+            out.line("\(indent)\(rendered)")
+        }
+        out.line()
+
+        // Section 2: Specialist models (strict 1-line descriptions, zero wrapping)
+        let availableIDs = Set(verbs.map(\.command))
+        let specGroups: [(String, [SpecialistSpec])] = [
+            ("Audio", Self.audioSpecs),
+            ("Text", Self.textSpecs),
+            ("Vision", Self.visionSpecs),
+        ]
+        let specCmdCol = max(20, me.count + 18)
+
+        for (title, specs) in specGroups {
+            let active = specs.filter { availableIDs.contains($0.id) }
+            guard !active.isEmpty else { continue }
+            out.line(p.heading(title))
+            for item in active {
+                let plain = "\(me) \(item.id) \(item.arg)"
+                let styled = "\(p.dim(me)) \(p.model(item.id)) \(p.faint(item.arg))"
+                let pad = String(repeating: " ", count: max(2, specCmdCol - plain.count))
+                let descBudget = max(20, width - indent.count - max(specCmdCol, plain.count + 2))
+                out.line("\(indent)\(styled)\(pad)\(p.dim(truncate(item.oneLiner, to: descBudget)))")
             }
             out.line()
         }
 
-        out.line(p.faint("Flows"))
-        for (command, does) in [("flow templates", "ready-made flows to run or copy"),
-                                ("flow run <template> <files>", "several models on your files in one command")] {
-            let key = "\(me) \(command)"
-            for line in column(key, keyWidth: keyWidth, text: does, width: width, palette: p) { out.line(indent + p.dim(line)) }
-        }
+        // Section 3: Compose
+        out.line(p.heading("Compose"))
+        let pipeLine = "\(p.dim(me)) \(p.model("voz")) call.mp4 \(p.faint("|")) \(p.dim(me)) \(p.model("redact")) \(p.faint("|")) \(p.dim(me)) \(p.model("run")) \(p.ink("qwen4")) \(p.dim("\"Action items\""))"
+        let flowLine = "\(p.dim(me)) \(p.model("flow")) run podcast-clips episode.mp4"
+        out.line("\(indent)\(pipeLine)")
+        out.line("\(indent)\(flowLine)")
         out.line()
 
-        out.line(p.faint("Chain"))
-        out.line(indent + "\(me) \(p.model("voz")) talk.mp4 --json | \(me) \(p.model("clips")) talk.mp4 --transcript -")
-        out.line(indent + p.dim("transcribe once, then cut"))
-        out.line()
-
-        out.line(p.faint("Help"))
-        for (i, other) in others.enumerated() {
-            let key = keys[verbs.count + i]
-            for line in column(key, keyWidth: keyWidth, text: other.1, width: width, palette: p) {
-                out.line(indent + p.dim(line))
+        // Footer
+        out.line(p.rule(width))
+        let navItems = ["\(me) init", "\(me) models", "\(me) skills", "\(me) --help"]
+        let navPlain = navItems.joined(separator: "   ")
+        let navStyled = navItems.map { item -> String in
+            let parts = item.split(separator: " ", maxSplits: 1)
+            if parts.count == 2 {
+                return "\(p.dim(String(parts[0]))) \(p.ink(String(parts[1])))"
             }
+            return p.ink(item)
+        }.joined(separator: "   ")
+        let versionTag = "\(me) \(Version.cli)"
+        let footerGap = width - navPlain.count - versionTag.count
+        if footerGap >= 2 {
+            out.line("\(navStyled)\(String(repeating: " ", count: footerGap))\(p.faint(versionTag))")
+        } else {
+            out.line(navStyled)
+            out.line(p.faint(versionTag))
         }
-        out.line()
-        out.line(p.faint("\(me) \(Version.cli), desert-ant-core \(Version.core)"))
-        if let notice = await UpdateCheck.notice(interactive: p.enabled) { out.line(p.faint(notice)) }
+        if let notice = await UpdateCheck.notice(interactive: p.enabled) {
+            out.line(p.faint(notice))
+        }
         out.line()
     }
 }

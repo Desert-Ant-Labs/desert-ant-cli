@@ -94,8 +94,21 @@ struct AnyEncodable: Encodable {
     func encode(to encoder: Encoder) throws { try encodeInto(encoder) }
 }
 
-func readStdin() -> String? {
+/// Reads stdin to the end. With `optionalAfter`, stdin is only extra context: an agent or
+/// a shell can hand over a pipe that stays open and never sends anything, so stdin is read
+/// only when data or an end of file arrives within that many seconds.
+func readStdin(optionalAfter seconds: Double? = nil) -> String? {
     guard !Terminal.isTTY(STDIN_FILENO) else { return nil }
+    #if !os(Windows)
+    if let seconds {
+        var fds = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+        var ready: Int32
+        repeat {
+            ready = poll(&fds, 1, Int32(seconds * 1000))
+        } while ready < 0 && errno == EINTR
+        if ready <= 0 { return nil }
+    }
+    #endif
     let data = FileHandle.standardInput.readDataToEndOfFile()
     let text = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
     return (text?.isEmpty ?? true) ? nil : text

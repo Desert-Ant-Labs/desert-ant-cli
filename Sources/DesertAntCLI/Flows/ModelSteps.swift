@@ -96,7 +96,7 @@ enum ModelSteps {
         case "off": mastering = .bypass
         default: throw StepError("loudness is podcast, spotify, youtube, broadcast, or off, not \(loudness).")
         }
-        let model = await run.context.run.models.model("clear") { Clear() }
+        let model = await run.context.run.models.model("clear") { ClearRunner.makeModel() }
         let video = RunInputKind.isVideo(media)
         let stem = URL(fileURLWithPath: media).deletingPathExtension().lastPathComponent + "_clear"
         #if canImport(AVFoundation)

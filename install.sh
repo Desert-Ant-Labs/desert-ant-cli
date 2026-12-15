@@ -123,11 +123,14 @@ done
 ln -sf "$home/desertant" "$bin/desertant"
 ln -sf "$home/desertant" "$bin/da"
 
+echo ""
 echo "Installed desertant $installed into $bin."
+on_path=1
 case ":$PATH:" in
   *":$bin:"*) ;;
   *)
-    echo "Add $bin to your PATH to run it as desertant or da:"
+    on_path=0
+    echo "Add $bin to your PATH to run desertant or da in new shells:"
     case "${SHELL:-}" in
       */fish) echo "  fish_add_path $bin" ;;
       */zsh) echo "  echo 'export PATH=\"$bin:\$PATH\"' >> ~/.zshrc && exec zsh" ;;
@@ -138,4 +141,18 @@ case ":$PATH:" in
 esac
 if [ "$os" = "linux" ] && ! command -v ffmpeg >/dev/null 2>&1; then
   echo "Install ffmpeg to read audio other than WAV, video, and images."
+fi
+
+# Launch guided first-time setup when running in an interactive terminal.
+# Skip in CI, during `desertant update`, or when DESERTANT_NO_INIT=1 is set.
+if [ -z "${DESERTANT_NO_INIT:-}" ] && [ -z "${CI:-}" ] && [ -t 1 ] && [ -r /dev/tty ]; then
+  echo ""
+  echo "Starting first-time setup (set DESERTANT_NO_INIT=1 to skip)..."
+  "$bin/da" init </dev/tty || true
+else
+  if [ "$on_path" = "1" ]; then
+    echo "Next: run 'da init' to pick a model for this machine."
+  else
+    echo "Next: run '$bin/da init' to pick a model for this machine."
+  fi
 fi

@@ -6,7 +6,7 @@ enum UpdateCheck {
         let checkedAt: Date
     }
 
-    private static var file: URL {
+    static var file: URL {
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSTemporaryDirectory())
         return caches.appendingPathComponent("desertant/latest-release.json")

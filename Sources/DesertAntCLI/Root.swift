@@ -8,22 +8,26 @@ struct DesertAnt: AsyncParsableCommand {
         commandName: "desertant",
         abstract: "Run Desert Ant Labs on-device models from the terminal.",
         discussion: """
-        desertant runs small, focused models on your own machine. They suggest emoji, \
-        redact personal details, transcribe speech, cut clips, and sort photos. Each \
-        model downloads once, and nothing leaves the device when it runs.
+        desertant runs Desert Ant Labs open-weight language models and specialist models on device. \
+        Each model downloads once to a local cache, and nothing leaves your machine when it runs.
 
-        Run a model by its verb, such as `desertant emo "pay my bills"`, or by its id \
-        with `run`. `flow run` chains several models in one command, and \
-        `flow templates` lists the ready-made flows. Browse the catalog with `models`, \
-        `search`, and `info`. Add `--json` to any command for a machine-readable \
-        result. `docs` prints the docs offline, and `docs agents` is the guide for \
-        coding agents.
+        Language models: run `init` for guided setup, run a prompt with `run`, start an \
+        interactive session with `chat`, start an OpenAI and Anthropic compatible local server \
+        with `serve`, measure speed and memory with `bench`, or download weights ahead of time \
+        with `pull`.
+
+        Specialist models: call a model by its verb, such as `desertant emo "pay my bills"`, \
+        `desertant redact "Call Anna"`, or `desertant voz talk.mp4`. Chain models with `flow run`, \
+        browse the catalog with `models`, `search`, and `info`, check hardware readiness with \
+        `doctor`, install coding-agent skills with `skills`, and read offline documentation with \
+        `docs`. Add `--json` to any command for machine-readable output.
         """,
         // The CLI and the core SDK move separately; a bug report needs both.
         version: Version.full,
         subcommands: {
             var commands: [ParsableCommand.Type] = [
             Home.self,
+            InitCommand.self,
             Models.self,
             Search.self,
             Info.self,
@@ -31,6 +35,12 @@ struct DesertAnt: AsyncParsableCommand {
             Pull.self,
             Cache.self,
             Run.self,
+            Chat.self,
+            Serve.self,
+            Bench.self,
+            MCPCommand.self,
+            CodeCommand.self,
+            DemoCommand.self,
             EmoVerb.self,
             RedactVerb.self,
             GistVerb.self,
@@ -48,9 +58,12 @@ struct DesertAnt: AsyncParsableCommand {
             FlowCommand.self,
             Schema.self,
             Docs.self,
+            Skills.self,
             Setup.self,
+            Reset.self,
             Auth.self,
             Update.self,
+            Uninstall.self,
             ]
             // Title runs on MLX and is compiled in only when the build asks for it.
             #if TITLE
@@ -64,12 +77,20 @@ struct DesertAnt: AsyncParsableCommand {
     /// A process that exits under a license request in flight can crash.
     static func main() async {
         Terminal.prepareConsole()
+        HFToken.hydrateEnvironmentFromCache()
         // A runtime's notes on the accelerators it looked for are noise in a terminal.
         if ProcessInfo.processInfo.environment["DAL_LOG_LEVEL"] == nil {
             Usage.DesertAnt.logLevel = .error
         }
         if let key = APIKey.current?.key {
             Usage.DesertAnt.configure(apiKey: key)
+        }
+        if let message = CommandSuggestion.message(
+            for: Array(CommandLine.arguments.dropFirst()),
+            commands: configuration.subcommands
+        ) {
+            Terminal.writeError(message)
+            Foundation.exit(64)
         }
         do {
             var command = try parseAsRoot()

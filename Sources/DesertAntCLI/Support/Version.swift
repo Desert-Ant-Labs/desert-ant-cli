@@ -29,7 +29,31 @@ enum Release {
     static let installScript = "https://raw.githubusercontent.com/\(repo)/main/install.sh"
     static let windowsInstallScript = "https://raw.githubusercontent.com/\(repo)/main/install.ps1"
 
+    /// The latest release's version. The web page's redirect to the tag comes first: the
+    /// API allows 60 requests an hour per address, which one office spends quickly.
     static func latest() async -> String? {
+        if let tag = await latestFromRedirect() { return tag }
+        return await latestFromAPI()
+    }
+
+    /// `/releases/latest` redirects to `/releases/tag/v1.2.3`.
+    static func tag(fromReleaseURL url: URL?) -> String? {
+        guard let url, url.pathComponents.count >= 2,
+              url.pathComponents[url.pathComponents.count - 2] == "tag" else { return nil }
+        let tag = url.lastPathComponent.trimmingCharacters(in: CharacterSet(charactersIn: "v"))
+        return tag.first?.isNumber == true ? tag : nil
+    }
+
+    private static func latestFromRedirect() async -> String? {
+        guard let url = URL(string: "https://github.com/\(repo)/releases/latest") else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: 3)
+        request.httpMethod = "HEAD"
+        request.setValue("desert-ant-cli/\(Version.cli)", forHTTPHeaderField: "User-Agent")
+        guard let (_, response) = try? await URLSession.shared.data(for: request) else { return nil }
+        return tag(fromReleaseURL: response.url)
+    }
+
+    private static func latestFromAPI() async -> String? {
         guard let url = URL(string: "https://api.github.com/repos/\(repo)/releases/latest") else { return nil }
         var request = URLRequest(url: url, timeoutInterval: 3)
         request.setValue("desert-ant-cli/\(Version.cli)", forHTTPHeaderField: "User-Agent")

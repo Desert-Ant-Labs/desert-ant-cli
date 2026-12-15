@@ -79,6 +79,7 @@ struct Update: AsyncParsableCommand {
     private func runInstaller(binDir: String) async throws {
         let process = Process()
         var env = ProcessInfo.processInfo.environment
+        env["DESERTANT_NO_INIT"] = "1"
         #if os(Windows)
         guard let url = URL(string: Release.windowsInstallScript),
               let (data, response) = try? await URLSession.shared.data(from: url),
