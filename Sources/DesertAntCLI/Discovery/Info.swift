@@ -384,7 +384,9 @@ struct Info: ParsableCommand {
             lines.append(field("Upstream", pinned))
         }
 
-        let editionsLabel = entry.silverDescriptor != nil || avail.silver != nil
+        let editionsLabel = entry.descriptor == nil && avail.standard == nil
+            ? "Desert Ant Silver"
+            : entry.silverDescriptor != nil || avail.silver != nil
             ? "Desert Ant Silver, Standard"
             : "Standard (Desert Ant Silver when installed)"
         lines.append(field("Editions", editionsLabel))
