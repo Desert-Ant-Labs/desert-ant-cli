@@ -446,7 +446,7 @@ struct Info: ParsableCommand {
         } else {
             lines.append(field("Run", "\(me) run \(entry.id) \"Summarize these notes in 3 bullets\""))
         }
-        lines.append(field("Bench", "\(me) bench \(entry.id) --compare --share"))
+        lines.append(field("Bench", "\(me) bench \(entry.id) --share"))
         lines.append(field("Serve", "\(me) serve \(entry.id)"))
 
         lines.append("")

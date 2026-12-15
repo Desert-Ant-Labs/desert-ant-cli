@@ -232,7 +232,7 @@ struct Models: ParsableCommand {
             ("\(me) run <model> \"<prompt>\"", "chat or run a prompt locally"),
             ("\(me) run <model>:standard", "run the standard Desert Ant edition"),
             ("\(me) serve <model>", "start a local server for apps and coding agents"),
-            ("\(me) bench <model> --compare", "measure speed and memory on this machine"),
+            ("\(me) bench <model>", "measure speed and memory on this machine"),
             ("\(me) info <model>", "show editions, paths, and memory fit"),
         ] + (all ? [] : [("\(me) models --all", "the whole catalog")])
         let hintWidth = (hints.map(\.0.count).max() ?? 0) + 4

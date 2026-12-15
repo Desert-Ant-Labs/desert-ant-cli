@@ -751,7 +751,6 @@ struct InitCommand: AsyncParsableCommand {
                 out.line()
                 try await Bench.runDirect(
                     model: entry.id,
-                    compare: false,
                     share: shareCard,
                     global: global
                 )
@@ -926,7 +925,6 @@ struct InitCommand: AsyncParsableCommand {
         out.line()
         try await Bench.runDirect(
             model: targetID,
-            compare: false,
             share: shareCard,
             global: global
         )

@@ -34,7 +34,6 @@ enum LLMBenchShare {
     private static let hexInk = "#0e1113"
     private static let hexTeal = "#1c525d"
     private static let hexMist = "#57606a"
-    private static let hexRival = "#b8bcba"
     private static let hexTrack = "#e9e8e0"
 
     static func chipSlug(from chipName: String = LLMMemory.chipName()) -> String {
@@ -172,7 +171,6 @@ enum LLMBenchShare {
         promptTokens: Int,
         genTokens: Int,
         runs: Int,
-        compare: Bool,
         backend: String
     ) -> String {
         var parts = ["da", "bench", modelID]
@@ -187,9 +185,6 @@ enum LLMBenchShare {
         }
         if runs > 1 {
             parts += ["--runs", "\(runs)"]
-        }
-        if compare {
-            parts.append("--compare")
         }
         if backend == "CPU" {
             parts += ["--backend", "cpu"]
@@ -407,22 +402,6 @@ enum LLMBenchShare {
         return value < 0 ? "-\(out)" : out
     }
 
-    private static func measuredComparisons(in report: Bench.Report) -> [Bench.ComparisonRow] {
-        guard let comparisons = report.comparisons else { return [] }
-        let measured = comparisons.filter { $0.tgTokPerSec != nil }
-        return measured.count >= 2 ? measured : []
-    }
-
-    private static func speedupLabel(for report: Bench.Report, measured: [Bench.ComparisonRow]) -> String? {
-        guard measured.count >= 2 else { return nil }
-        guard let bestOther = measured.dropFirst().compactMap(\.tgTokPerSec).max(), bestOther > 0 else {
-            return nil
-        }
-        let mult = report.tgTokPerSec / bestOther
-        guard mult >= 1.05 else { return nil }
-        return String(format: "%.2fx", mult)
-    }
-
     private static func decodeModeShort(for report: Bench.Report) -> String {
         if report.tokensPerForward != nil {
             return "Block diffusion"
@@ -522,27 +501,6 @@ enum LLMBenchShare {
         lines.append("- OS / Arch: \(report.system.osAndArch)")
         lines.append("- Runtime: \(report.backend) · \(decodeModeLong(for: report)) · \(report.promptTokens) prompt / \(report.genTokens) decode · \(runsNote)")
         lines.append("- Software: \(report.system.software)")
-
-        let measured = measuredComparisons(in: report)
-        if !measured.isEmpty {
-            lines.append("")
-            lines.append("| Runtime | Write speed | Relative |")
-            lines.append("| --- | --- | --- |")
-            let bestOther = measured.dropFirst().compactMap(\.tgTokPerSec).max() ?? 0
-            for (idx, row) in measured.enumerated() {
-                guard let tg = row.tgTokPerSec else { continue }
-                let rel: String
-                if idx == 0, bestOther > 0 {
-                    let mult = tg / bestOther
-                    rel = mult >= 1.05 ? String(format: "**%.2fx faster**", mult) : "baseline"
-                } else {
-                    rel = "baseline"
-                }
-                let name = idx == 0 ? "**\(row.runtime)**" : row.runtime
-                let speed = idx == 0 ? "**\(formatRate(tg)) tok/s**" : "\(formatRate(tg)) tok/s"
-                lines.append("| \(name) | \(speed) | \(rel) |")
-            }
-        }
 
         lines.append("")
         lines.append("Reproduce: `\(reproduceCmd)`")
@@ -650,81 +608,40 @@ enum LLMBenchShare {
           <text x="914" y="326" class="sans" font-size="13" fill="\(hexMist)">\(escapeXML(dirtyMemorySubline(for: report)))</text>
         """)
 
-        let measured = measuredComparisons(in: report)
-        if !measured.isEmpty {
-            let maxTG = max(1.0, measured.compactMap(\.tgTokPerSec).max() ?? report.tgTokPerSec)
-            let speedup = speedupLabel(for: report, measured: measured)
-            svg.append("""
-              <text x="48" y="384" class="mono" font-size="12" font-weight="600" letter-spacing="1.2" fill="\(hexMist)">RUNTIME COMPARISON</text>
-              <text x="1152" y="384" text-anchor="end" class="sans" font-size="12" fill="\(hexMist)">Write speed (tok/s)</text>
-            """)
-            let barX = 258
-            let barMaxW = 656
-            for (idx, row) in measured.prefix(4).enumerated() {
-                guard let tg = row.tgTokPerSec else { continue }
-                let rowY = 402 + idx * 29
-                let isOurs = idx == 0
-                let ratio = max(0.04, min(1.0, tg / maxTG))
-                let barW = Int((Double(barMaxW) * ratio).rounded())
-                let barColor = isOurs ? hexTeal : hexRival
-                let nameWeight = isOurs ? "600" : "400"
-                let nameColor = isOurs ? hexInk : hexMist
-                let valWeight = isOurs ? "700" : "500"
-                let valColor = isOurs ? hexTeal : hexMist
+        let modelSizeVal = report.weightFileBytes > 0
+            ? "\(LLMMemory.formatBytes(report.weightFileBytes)) on disk"
+            : "Local .antk"
+        let runtimeModeVal = "\(report.backend) · \(decodeModeShort(for: report))"
+        let runsLabel = report.runs == 1 ? "1 timed run" : "\(report.runs) timed runs (avg)"
+        let benchConfig = "\(report.promptTokens) prompt / \(report.genTokens) decode tok · temp 0"
+        let sysChipLine = compactSystemChipAndGPU(for: report.system, maxChars: 28)
 
-                svg.append("""
-                  <text x="48" y="\(rowY + 12)" class="sans" font-size="14.5" font-weight="\(nameWeight)" fill="\(nameColor)">\(escapeXML(row.runtime))</text>
-                  <rect x="\(barX)" y="\(rowY)" width="\(barMaxW)" height="15" rx="5" fill="\(hexTrack)"/>
-                  <rect x="\(barX)" y="\(rowY)" width="\(barW)" height="15" rx="5" fill="\(barColor)"/>
-                  <text x="\(speedup != nil ? 1068 : 1152)" y="\(rowY + 12)" text-anchor="end" class="mono" font-size="13.5" font-weight="\(valWeight)" fill="\(valColor)">\(escapeXML(formatRate(tg))) tok/s</text>
-                """)
-                if isOurs, let badge = speedup {
-                    svg.append("""
-                      <rect x="1080" y="\(rowY - 4)" width="72" height="23" rx="6" fill="\(hexTealTint)"/>
-                      <text x="1116" y="\(rowY + 12)" text-anchor="middle" class="mono" font-size="12.5" font-weight="700" fill="\(hexTeal)">\(escapeXML(badge))</text>
-                    """)
-                }
-            }
-            let specLine = compactSpecFooter(for: report, maxChars: 132)
-            svg.append("""
-              <text x="48" y="534" class="mono" font-size="12" font-weight="500" fill="\(hexMist)">\(escapeXML(specLine))</text>
-            """)
-        } else {
-            let modelSizeVal = report.weightFileBytes > 0
-                ? "\(LLMMemory.formatBytes(report.weightFileBytes)) on disk"
-                : "Local .antk"
-            let runtimeModeVal = "\(report.backend) · \(decodeModeShort(for: report))"
-            let runsLabel = report.runs == 1 ? "1 timed run" : "\(report.runs) timed runs (avg)"
-            let benchConfig = "\(report.promptTokens) prompt / \(report.genTokens) decode tok · temp 0"
-            let sysChipLine = compactSystemChipAndGPU(for: report.system, maxChars: 28)
+        svg.append("""
+          <rect x="48" y="376" width="1104" height="146" rx="12" fill="\(hexCreamDark)" stroke="\(hexHairline)" stroke-width="1"/>
+          <line x1="354" y1="394" x2="354" y2="462" stroke="\(hexHairline)" stroke-width="1"/>
+          <line x1="620" y1="394" x2="620" y2="462" stroke="\(hexHairline)" stroke-width="1"/>
+          <line x1="886" y1="394" x2="886" y2="462" stroke="\(hexHairline)" stroke-width="1"/>
 
-            svg.append("""
-              <rect x="48" y="376" width="1104" height="146" rx="12" fill="\(hexCreamDark)" stroke="\(hexHairline)" stroke-width="1"/>
-              <line x1="354" y1="394" x2="354" y2="462" stroke="\(hexHairline)" stroke-width="1"/>
-              <line x1="620" y1="394" x2="620" y2="462" stroke="\(hexHairline)" stroke-width="1"/>
-              <line x1="886" y1="394" x2="886" y2="462" stroke="\(hexHairline)" stroke-width="1"/>
+          <text x="76" y="406" class="mono" font-size="11" font-weight="600" letter-spacing="1.1" fill="\(hexMist)">SYSTEM</text>
+          <text x="76" y="432" class="sans" font-size="16" font-weight="600" fill="\(hexInk)">\(escapeXML(fit(sysChipLine, maxChars: 28)))</text>
+          <text x="76" y="454" class="sans" font-size="12.5" fill="\(hexMist)">\(escapeXML(fit(report.system.systemDetail, maxChars: 34)))</text>
 
-              <text x="76" y="406" class="mono" font-size="11" font-weight="600" letter-spacing="1.1" fill="\(hexMist)">SYSTEM</text>
-              <text x="76" y="432" class="sans" font-size="16" font-weight="600" fill="\(hexInk)">\(escapeXML(fit(sysChipLine, maxChars: 28)))</text>
-              <text x="76" y="454" class="sans" font-size="12.5" fill="\(hexMist)">\(escapeXML(fit(report.system.systemDetail, maxChars: 34)))</text>
+          <text x="382" y="406" class="mono" font-size="11" font-weight="600" letter-spacing="1.1" fill="\(hexMist)">OS / ARCH</text>
+          <text x="382" y="432" class="sans" font-size="16" font-weight="600" fill="\(hexInk)">\(escapeXML(fit(report.system.os, maxChars: 24)))</text>
+          <text x="382" y="454" class="sans" font-size="12.5" fill="\(hexMist)">\(escapeXML(report.system.arch))</text>
 
-              <text x="382" y="406" class="mono" font-size="11" font-weight="600" letter-spacing="1.1" fill="\(hexMist)">OS / ARCH</text>
-              <text x="382" y="432" class="sans" font-size="16" font-weight="600" fill="\(hexInk)">\(escapeXML(fit(report.system.os, maxChars: 24)))</text>
-              <text x="382" y="454" class="sans" font-size="12.5" fill="\(hexMist)">\(escapeXML(report.system.arch))</text>
+          <text x="648" y="406" class="mono" font-size="11" font-weight="600" letter-spacing="1.1" fill="\(hexMist)">MODEL SIZE</text>
+          <text x="648" y="432" class="sans" font-size="16" font-weight="600" fill="\(hexInk)">\(escapeXML(modelSizeVal))</text>
+          <text x="648" y="454" class="sans" font-size="12.5" fill="\(hexMist)">Memory-mapped .antk</text>
 
-              <text x="648" y="406" class="mono" font-size="11" font-weight="600" letter-spacing="1.1" fill="\(hexMist)">MODEL SIZE</text>
-              <text x="648" y="432" class="sans" font-size="16" font-weight="600" fill="\(hexInk)">\(escapeXML(modelSizeVal))</text>
-              <text x="648" y="454" class="sans" font-size="12.5" fill="\(hexMist)">Memory-mapped .antk</text>
+          <text x="914" y="406" class="mono" font-size="11" font-weight="600" letter-spacing="1.1" fill="\(hexMist)">RUNTIME / MODE</text>
+          <text x="914" y="432" class="sans" font-size="16" font-weight="600" fill="\(hexInk)">\(escapeXML(fit(runtimeModeVal, maxChars: 24)))</text>
+          <text x="914" y="454" class="sans" font-size="12.5" fill="\(hexMist)">\(escapeXML(runsLabel))</text>
 
-              <text x="914" y="406" class="mono" font-size="11" font-weight="600" letter-spacing="1.1" fill="\(hexMist)">RUNTIME / MODE</text>
-              <text x="914" y="432" class="sans" font-size="16" font-weight="600" fill="\(hexInk)">\(escapeXML(fit(runtimeModeVal, maxChars: 24)))</text>
-              <text x="914" y="454" class="sans" font-size="12.5" fill="\(hexMist)">\(escapeXML(runsLabel))</text>
-
-              <line x1="76" y1="476" x2="1124" y2="476" stroke="\(hexHairline)" stroke-width="1"/>
-              <text x="76" y="503" class="mono" font-size="12.5" font-weight="500" fill="\(hexMist)">\(escapeXML(fit(report.system.software, maxChars: 64)))</text>
-              <text x="1124" y="503" text-anchor="end" class="mono" font-size="12.5" font-weight="500" fill="\(hexMist)">\(escapeXML(benchConfig))</text>
-            """)
-        }
+          <line x1="76" y1="476" x2="1124" y2="476" stroke="\(hexHairline)" stroke-width="1"/>
+          <text x="76" y="503" class="mono" font-size="12.5" font-weight="500" fill="\(hexMist)">\(escapeXML(fit(report.system.software, maxChars: 64)))</text>
+          <text x="1124" y="503" text-anchor="end" class="mono" font-size="12.5" font-weight="500" fill="\(hexMist)">\(escapeXML(benchConfig))</text>
+        """)
 
         svg.append("""
           <!-- Footer -->
@@ -800,8 +717,6 @@ enum LLMBenchShare {
         let cInk = color(hexInk)
         let cTeal = color(hexTeal)
         let cMist = color(hexMist)
-        let cRival = color(hexRival)
-        let cTrack = color(hexTrack)
 
         func fillRect(_ rect: CGRect, color: NSColor, radius: CGFloat = 0) {
             color.setFill()
@@ -1081,98 +996,43 @@ enum LLMBenchShare {
         )
         drawText(dirtyMemorySubline(for: report), x: c4X, y: 314, font: subFont, color: cMist)
 
-        // 5. Lower section: Runtime comparison bars (+ compact specs) OR structured System Specs panel
-        let measured = measuredComparisons(in: report)
-        if !measured.isEmpty {
-            let maxTG = max(1.0, measured.compactMap(\.tgTokPerSec).max() ?? report.tgTokPerSec)
-            let speedup = speedupLabel(for: report, measured: measured)
-            drawText("RUNTIME COMPARISON", x: 48, y: 371, font: labelFont, color: cMist, kern: 1.1)
-            drawText("Write speed (tok/s)", x: 1152, y: 372, font: sansFont(size: 12, weight: .regular), color: cMist, alignRight: true)
+        // 5. Lower section: structured System Specs panel
+        let metaRect = CGRect(x: 48, y: 376, width: 1104, height: 146)
+        fillRect(metaRect, color: cCreamDark, radius: 12)
+        strokeRect(metaRect, color: cHairline, lineWidth: 1, radius: 12)
 
-            let barX: CGFloat = 258
-            let barMaxW: CGFloat = 656
-            let valueRightX: CGFloat = speedup != nil ? 1068 : 1152
-
-            for (idx, row) in measured.prefix(4).enumerated() {
-                guard let tg = row.tgTokPerSec else { continue }
-                let rowY = CGFloat(400 + idx * 29)
-                let isOurs = idx == 0
-                let ratio = max(0.04, min(1.0, tg / maxTG))
-                let barW = barMaxW * CGFloat(ratio)
-
-                drawText(
-                    row.runtime,
-                    x: 48,
-                    y: rowY - 2,
-                    font: sansFont(size: 14.5, weight: isOurs ? .semibold : .regular),
-                    color: isOurs ? cInk : cMist
-                )
-                fillRect(CGRect(x: barX, y: rowY, width: barMaxW, height: 15), color: cTrack, radius: 5)
-                fillRect(CGRect(x: barX, y: rowY, width: barW, height: 15), color: isOurs ? cTeal : cRival, radius: 5)
-                drawText(
-                    "\(formatRate(tg)) tok/s",
-                    x: valueRightX,
-                    y: rowY - 1,
-                    font: monoFont(size: 13.5, weight: isOurs ? .bold : .medium),
-                    color: isOurs ? cTeal : cMist,
-                    alignRight: true
-                )
-                if isOurs, let badge = speedup {
-                    let pillRect = CGRect(x: 1080, y: rowY - 4, width: 72, height: 23)
-                    fillRect(pillRect, color: cTealTint, radius: 6)
-                    let bFont = monoFont(size: 12.5, weight: .bold)
-                    let bSize = NSAttributedString(string: badge, attributes: [.font: bFont]).size()
-                    drawText(badge, x: pillRect.midX, y: pillRect.midY - bSize.height / 2, font: bFont, color: cTeal, centerX: true)
-                }
-            }
-
-            let specLine = compactSpecFooter(for: report, maxChars: 136)
-            drawText(
-                specLine,
-                x: 48,
-                y: 521,
-                font: monoFont(size: 12, weight: .medium),
-                color: cMist,
-                maxWidth: 1104
-            )
-        } else {
-            let metaRect = CGRect(x: 48, y: 376, width: 1104, height: 146)
-            fillRect(metaRect, color: cCreamDark, radius: 12)
-            strokeRect(metaRect, color: cHairline, lineWidth: 1, radius: 12)
-
-            for divX in colStarts.dropFirst() {
-                drawLine(from: CGPoint(x: divX, y: 394), to: CGPoint(x: divX, y: 462), color: cHairline, width: 1)
-            }
-
-            let metaLabelFont = monoFont(size: 11, weight: .semibold)
-            let metaValFont = sansFont(size: 16, weight: .semibold)
-            let metaSubFont = sansFont(size: 12.5, weight: .regular)
-
-            let modelSizeVal = report.weightFileBytes > 0
-                ? "\(LLMMemory.formatBytes(report.weightFileBytes)) on disk"
-                : "Local .antk"
-            let runtimeModeVal = "\(report.backend) · \(decodeModeShort(for: report))"
-            let runsLabel = report.runs == 1 ? "1 timed run" : "\(report.runs) timed runs (avg)"
-            let benchConfig = "\(report.promptTokens) prompt / \(report.genTokens) decode tok · temp 0"
-            let sysChipLine = compactSystemChipAndGPU(for: report.system, maxChars: 28)
-
-            let cols: [(x: CGFloat, maxW: CGFloat, key: String, val: String, sub: String)] = [
-                (76, 266, "SYSTEM", sysChipLine, report.system.systemDetail),
-                (382, 226, "OS / ARCH", report.system.os, report.system.arch),
-                (648, 226, "MODEL SIZE", modelSizeVal, "Memory-mapped .antk"),
-                (914, 218, "RUNTIME / MODE", runtimeModeVal, runsLabel),
-            ]
-            for col in cols {
-                drawText(col.key, x: col.x, y: 394, font: metaLabelFont, color: cMist, kern: 1.0)
-                drawText(col.val, x: col.x, y: 414, font: metaValFont, color: cInk, maxWidth: col.maxW)
-                drawText(col.sub, x: col.x, y: 440, font: metaSubFont, color: cMist, maxWidth: col.maxW)
-            }
-
-            drawLine(from: CGPoint(x: 76, y: 476), to: CGPoint(x: 1124, y: 476), color: cHairline, width: 1)
-            let footMetaFont = monoFont(size: 12.5, weight: .medium)
-            drawText(report.system.software, x: 76, y: 491, font: footMetaFont, color: cMist, maxWidth: 520)
-            drawText(benchConfig, x: 1124, y: 491, font: footMetaFont, color: cMist, alignRight: true)
+        for divX in colStarts.dropFirst() {
+            drawLine(from: CGPoint(x: divX, y: 394), to: CGPoint(x: divX, y: 462), color: cHairline, width: 1)
         }
+
+        let metaLabelFont = monoFont(size: 11, weight: .semibold)
+        let metaValFont = sansFont(size: 16, weight: .semibold)
+        let metaSubFont = sansFont(size: 12.5, weight: .regular)
+
+        let modelSizeVal = report.weightFileBytes > 0
+            ? "\(LLMMemory.formatBytes(report.weightFileBytes)) on disk"
+            : "Local .antk"
+        let runtimeModeVal = "\(report.backend) · \(decodeModeShort(for: report))"
+        let runsLabel = report.runs == 1 ? "1 timed run" : "\(report.runs) timed runs (avg)"
+        let benchConfig = "\(report.promptTokens) prompt / \(report.genTokens) decode tok · temp 0"
+        let sysChipLine = compactSystemChipAndGPU(for: report.system, maxChars: 28)
+
+        let cols: [(x: CGFloat, maxW: CGFloat, key: String, val: String, sub: String)] = [
+            (76, 266, "SYSTEM", sysChipLine, report.system.systemDetail),
+            (382, 226, "OS / ARCH", report.system.os, report.system.arch),
+            (648, 226, "MODEL SIZE", modelSizeVal, "Memory-mapped .antk"),
+            (914, 218, "RUNTIME / MODE", runtimeModeVal, runsLabel),
+        ]
+        for col in cols {
+            drawText(col.key, x: col.x, y: 394, font: metaLabelFont, color: cMist, kern: 1.0)
+            drawText(col.val, x: col.x, y: 414, font: metaValFont, color: cInk, maxWidth: col.maxW)
+            drawText(col.sub, x: col.x, y: 440, font: metaSubFont, color: cMist, maxWidth: col.maxW)
+        }
+
+        drawLine(from: CGPoint(x: 76, y: 476), to: CGPoint(x: 1124, y: 476), color: cHairline, width: 1)
+        let footMetaFont = monoFont(size: 12.5, weight: .medium)
+        drawText(report.system.software, x: 76, y: 491, font: footMetaFont, color: cMist, maxWidth: 520)
+        drawText(benchConfig, x: 1124, y: 491, font: footMetaFont, color: cMist, alignRight: true)
 
         // 6. Clean footer (URL only; reproducible CLI command lives in copied Markdown)
         drawText(
