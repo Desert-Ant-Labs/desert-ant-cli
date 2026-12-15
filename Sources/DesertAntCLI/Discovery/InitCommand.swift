@@ -605,7 +605,7 @@ struct InitCommand: AsyncParsableCommand {
             PromptChoice(
                 value: .benchmark,
                 title: "Benchmark this machine",
-                subtitle: "Measure tok/s, memory, or run a 1.0x side-by-side race"
+                subtitle: "Measure tok/s, first token, and memory on this machine"
             ),
             PromptChoice(
                 value: .specialist,
@@ -703,7 +703,7 @@ struct InitCommand: AsyncParsableCommand {
                 PromptChoice(
                     value: .ui,
                     title: "Open interactive Benchmark UI",
-                    subtitle: "Live scorecard, PNG export, and 1.0x side-by-side race",
+                    subtitle: "Live scorecard and PNG export",
                     badge: "browser",
                     badgeStyle: .accent
                 ),

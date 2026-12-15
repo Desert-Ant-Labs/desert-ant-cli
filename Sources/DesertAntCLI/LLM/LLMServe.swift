@@ -2414,22 +2414,14 @@ struct Serve: AsyncParsableCommand {
 
         if req.method == "GET", path == "/v1/benchmark/targets", uiEnabled {
             let snap = engine.currentSnapshot()
-            let probeParam = queryParam(named: "probe", in: req.path)
             let resp = BenchmarkServerSupport.discoverTargets(
                 activeModelID: snap.loaded.modelID,
                 activeDisplayName: snap.loaded.displayName,
                 activeEdition: snap.loaded.edition,
                 activeIsDiffusion: snap.loaded.llm.info.isDiffusion,
-                extraDir: engine.modelDir,
-                customProbeURL: probeParam,
-                skipPort: boundPort
+                extraDir: engine.modelDir
             )
             sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
-            return
-        }
-
-        if req.method == "POST", path == "/v1/benchmark/proxy", uiEnabled {
-            handleBenchmarkProxy(fd: fd, req: req, log: log)
             return
         }
 
@@ -2636,71 +2628,6 @@ struct Serve: AsyncParsableCommand {
         let body = OpenAIFormat.encodeError(message: "Route not found: \(req.method) \(path)", type: "not_found_error")
         sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
         log.logEvent(route: "\(req.method) \(path)", status: 404, detail: "not found")
-    }
-
-    private static func queryParam(named name: String, in rawPath: String) -> String? {
-        guard let comps = URLComponents(string: "http://127.0.0.1" + rawPath),
-              let item = comps.queryItems?.first(where: { $0.name == name }) else {
-            return nil
-        }
-        return item.value
-    }
-
-    private static func handleBenchmarkProxy(
-        fd: ServeSocket.Handle,
-        req: HTTPRequest,
-        log: ServeLog
-    ) {
-        guard let proxyReq = try? JSONDecoder().decode(BenchmarkServerSupport.ProxyRequest.self, from: req.body),
-              let targetBase = BenchmarkServerSupport.validateLoopbackURL(proxyReq.target_url) else {
-            let body = OpenAIFormat.encodeError(
-                message: "Benchmark proxy only accepts local loopback http://127.0.0.1:<port> URLs.",
-                type: "invalid_request_error"
-            )
-            sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
-            log.logEvent(route: "POST /v1/benchmark/proxy", status: 400, detail: "rejected non-loopback target")
-            return
-        }
-
-        let payload = Data(proxyReq.body.toCompactJSONString().utf8)
-        let started = Date().timeIntervalSinceReferenceDate
-        final class HeaderSentBox: @unchecked Sendable {
-            private let lock = NSLock()
-            private var sent = false
-            func markSent() { lock.lock(); sent = true; lock.unlock() }
-            var isSent: Bool { lock.lock(); defer { lock.unlock() }; return sent }
-        }
-        let headerBox = HeaderSentBox()
-
-        let result = BenchmarkServerSupport.streamProxyChat(
-            baseURL: targetBase,
-            payload: payload,
-            onHeaders: { code, contentType in
-                headerBox.markSent()
-                let statusText = (200..<300).contains(code) ? "\(code) OK" : "\(code) Error"
-                let hdr = "HTTP/1.1 \(statusText)\r\n"
-                    + "Content-Type: \(contentType)\r\n"
-                    + "Cache-Control: no-cache\r\n"
-                    + "Access-Control-Allow-Origin: *\r\n"
-                    + "Connection: close\r\n\r\n"
-                return writeAll(fd: fd, data: Data(hdr.utf8))
-            },
-            onChunk: { chunk in
-                writeAll(fd: fd, data: chunk)
-            }
-        )
-
-        let elapsedMs = (Date().timeIntervalSinceReferenceDate - started) * 1000.0
-        switch result {
-        case .success(let code):
-            log.logEvent(route: "POST /v1/benchmark/proxy", status: code, detail: targetBase.absoluteString, elapsedMs: elapsedMs)
-        case .failure(let err):
-            if !headerBox.isSent {
-                let body = OpenAIFormat.encodeError(message: "Could not reach \(targetBase.absoluteString): \(err.localizedDescription)", type: "server_error")
-                sendResponse(fd: fd, status: "502 Bad Gateway", contentType: "application/json", body: body)
-            }
-            log.logEvent(route: "POST /v1/benchmark/proxy", status: 502, detail: "\(targetBase.absoluteString) unreachable", elapsedMs: elapsedMs)
-        }
     }
 
     private static func handleSpecialistRequest(

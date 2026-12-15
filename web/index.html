@@ -107,10 +107,6 @@
           <span class="bench-hw-pill" id="bench-hw">__HARDWARE__</span>
         </div>
         <div class="bench-top-right">
-          <div class="studio-tabs" role="tablist" aria-label="Benchmark mode">
-            <button class="studio-tab is-active" type="button" role="tab" aria-selected="true" data-bench-mode="scorecard">Scorecard</button>
-            <button class="studio-tab" type="button" role="tab" aria-selected="false" data-bench-mode="race">1.0x Race</button>
-          </div>
           <button class="bench-ghost-btn" id="bench-back-btn" type="button">Back to Chat</button>
         </div>
       </div>
@@ -131,27 +127,6 @@
             <span class="bench-label">Local models</span>
             <div class="bench-models" id="bench-models"></div>
             <button class="turn-action" id="bench-select-all" type="button">All local</button>
-          </div>
-        </div>
-
-        <div id="bench-pane-race" hidden>
-          <div class="bench-race-pickers">
-            <label class="bench-select-field">
-              <span class="bench-label">Lane 1 (Desert Ant)</span>
-              <select class="bench-select" id="bench-race-left"></select>
-            </label>
-            <span class="bench-vs">vs</span>
-            <label class="bench-select-field">
-              <span class="bench-label">Lane 2 (Model or Local Server)</span>
-              <select class="bench-select" id="bench-race-right"></select>
-            </label>
-          </div>
-          <div class="bench-probe-row">
-            <span class="bench-rivals-note" id="bench-rivals-note">Scanning localhost for Ollama, llama.cpp, LM Studio...</span>
-            <div class="bench-probe-form">
-              <input class="bench-probe-input" id="bench-probe-input" type="text" placeholder="http://127.0.0.1:11434" aria-label="Custom localhost server URL">
-              <button class="bench-ghost-btn" id="bench-probe-btn" type="button">Connect</button>
-            </div>
           </div>
         </div>
 
@@ -213,29 +188,6 @@
         </div>
       </div>
 
-      <div class="bench-card bench-export" id="bench-race-stage" hidden>
-        <div class="bench-export-head">
-          <span class="bench-export-title">1.0x Side-by-Side Race</span>
-          <div class="bench-export-controls">
-            <div class="studio-pills" role="group" aria-label="Race aspect ratio">
-              <button class="composer-pill" type="button" data-bench-race-format="landscape" aria-pressed="true">16:9</button>
-              <button class="composer-pill" type="button" data-bench-race-format="vertical" aria-pressed="false">9:16</button>
-            </div>
-            <div class="studio-pills" role="group" aria-label="Race theme">
-              <button class="composer-pill" type="button" data-bench-theme="light" aria-pressed="true">Light</button>
-              <button class="composer-pill" type="button" data-bench-theme="dark" aria-pressed="false">Dark</button>
-            </div>
-          </div>
-        </div>
-        <div class="studio-preview-wrap">
-          <canvas class="studio-canvas" id="bench-race-canvas"></canvas>
-        </div>
-        <div class="bench-export-foot">
-          <button class="app-btn app-btn--outline" id="bench-race-preview" type="button">Preview 1.0x</button>
-          <button class="app-btn app-btn--outline" id="bench-race-download-png" type="button">Download PNG</button>
-          <button class="app-btn" id="bench-race-record" type="button">Record 1.0x Video</button>
-        </div>
-      </div>
     </div>
   </section>
 

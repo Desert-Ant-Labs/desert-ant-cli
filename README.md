@@ -35,22 +35,18 @@ $ da bench qwen3.5-4b --ui
   </tr>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/benchmark-scorecard.png" alt="Interactive Benchmark Scorecard comparing local models with exportable PNG card">
-      <br><sub><b>Benchmark Scorecard</b> · sweep local models and export high-DPI Hardware Scorecard PNGs</sub>
-    </td>
-    <td width="50%">
-      <img src="docs/screenshots/benchmark-race.png" alt="1.0x Side-by-Side real-time speed race comparing Desert Ant against a local server">
-      <br><sub><b>1.0x Side-by-Side Race</b> · uncontended local speed races with native MP4 video export</sub>
-    </td>
-  </tr>
-  <tr>
-    <td width="50%">
       <img src="docs/screenshots/terminal-chat.png" alt="Interactive terminal chat with tool calls, aligned tables, and border-free Swift code blocks">
       <br><sub><b>Terminal Chat</b> · streaming Markdown, aligned tables, border-free code blocks, and <code>/copy code</code></sub>
     </td>
     <td width="50%">
       <img src="docs/screenshots/terminal-serve.png" alt="da serve startup panel and live SSE request log">
       <br><sub><b>Local API Server</b> · OpenAI, Anthropic, specialist routes, Tailscale, and live request log</sub>
+    </td>
+  </tr>
+  <tr>
+    <td colspan="2">
+      <img src="docs/screenshots/benchmark-scorecard.png" alt="Interactive Benchmark Scorecard comparing local models with exportable PNG card">
+      <br><sub><b>Benchmark Scorecard</b> · sweep local models and export high-DPI Hardware Scorecard PNGs</sub>
     </td>
   </tr>
 </table>
@@ -239,7 +235,7 @@ da serve qwen3.5-4b --tailscale-https  # trusted Tailscale HTTPS via `tailscale 
 
 ### Benchmark, SDK code, and demos
 
-Measure prompt prefill, token generation speed, time to first token, and dirty memory on your hardware. Pass `--ui` to open the interactive Benchmark view in your browser (local multi-model scorecards, Hardware Scorecard PNG export, and 1.0x side-by-side speed races against another Desert Ant model or a local Ollama, llama.cpp, or LM Studio server), or use `--share` in the terminal to save a benchmark card and copy a Markdown summary:
+Measure prompt prefill, token generation speed, time to first token, and dirty memory on your hardware. Pass `--ui` to open the interactive Benchmark view in your browser (local multi-model scorecards and Hardware Scorecard PNG export), or use `--share` in the terminal to save a benchmark card and copy a Markdown summary:
 
 ```sh
 da bench qwen3.5-4b --ui

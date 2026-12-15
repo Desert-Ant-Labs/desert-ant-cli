@@ -2658,76 +2658,6 @@ dialog.studio-modal {
   color: var(--chat-info);
 }
 
-.bench-race-pickers {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
-  align-items: end;
-  gap: 12px;
-}
-
-.bench-select-field {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-
-.bench-select {
-  height: 36px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 12px;
-  corner-shape: round;
-  background: var(--chat-sunken);
-  box-shadow: 0 0 0 1px var(--chat-border);
-  color: var(--chat-ink);
-  font-family: var(--chat-font-ui);
-  font-size: 0.82rem;
-  outline: none;
-}
-
-.bench-vs {
-  font-family: var(--chat-font-mono);
-  font-size: 0.74rem;
-  color: var(--chat-ink-faint);
-  padding-bottom: 9px;
-}
-
-.bench-probe-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-  margin-top: 10px;
-}
-
-.bench-rivals-note {
-  font-size: 0.74rem;
-  color: var(--chat-ink-muted);
-}
-
-.bench-probe-form {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.bench-probe-input {
-  height: 32px;
-  width: 13.5rem;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-sunken);
-  box-shadow: 0 0 0 1px var(--chat-border);
-  color: var(--chat-ink);
-  font-family: var(--chat-font-mono);
-  font-size: 0.74rem;
-  outline: none;
-}
-
 .bench-status-bar {
   padding-top: 10px;
   border-top: 1px solid var(--chat-border);
@@ -2942,10 +2872,6 @@ dialog.studio-modal {
   transition: width 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.bench-bar-fill.is-rival {
-  background: var(--chat-ink-faint);
-}
-
 .bench-export {
   display: flex;
   flex-direction: column;
@@ -3064,13 +2990,6 @@ dialog.studio-modal {
   }
   .bench-hero {
     grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .bench-race-pickers {
-    grid-template-columns: 1fr;
-  }
-  .bench-vs {
-    padding: 0;
-    text-align: center;
   }
   .chat-starters {
     grid-template-columns: 1fr;

@@ -1,9 +1,8 @@
-/* Desert Ant Labs Benchmark workspace:
- * Standardized local scorecards, loopback rival discovery, Hardware Scorecard PNG
- * export, and authentic 1.0x side-by-side race video recording (HTML5 Canvas + MediaRecorder). */
+/* Desert Ant Labs Benchmark workspace: standardized local scorecards for the models on this
+ * machine, and Benchmark Card PNG export (HTML5 Canvas). */
 
 import { ICONS } from "./icons.js";
-import { canvasToPNGBlob, pickRecorderMime, slugify } from "./studio.js";
+import { canvasToPNGBlob, slugify } from "./studio.js";
 import { splitReasoning } from "./markdown.js";
 
 export const BENCH_PRESETS = [
@@ -72,7 +71,6 @@ const PALETTES = {
     faint: "#7d868f",
     accent: "#1c525d",
     accentTint: "rgba(28, 82, 93, 0.12)",
-    rivalBar: "#b7b6b4",
     ok: "#2d8a5b",
     okTint: "rgba(45, 138, 91, 0.12)",
     markPlate: "rgba(14, 17, 19, 0.08)",
@@ -90,7 +88,6 @@ const PALETTES = {
     faint: "#6e747c",
     accent: "#adb49c",
     accentTint: "rgba(173, 180, 156, 0.16)",
-    rivalBar: "#525866",
     ok: "#7ec89b",
     okTint: "rgba(126, 200, 155, 0.14)",
     markPlate: "rgba(255, 255, 255, 0.10)",
@@ -191,7 +188,7 @@ function drawPill(ctx, x, y, text, opts) {
   return w;
 }
 
-function formatRaceLines(ctx, text, maxW, bodySize, pal) {
+function formatSampleLines(ctx, text, maxW, bodySize, pal) {
   const rawLines = String(text || "").replace(/\r\n?/g, "\n").split("\n");
   const out = [];
   let inCode = false;
@@ -279,27 +276,25 @@ function formatRaceLines(ctx, text, maxW, bodySize, pal) {
   return out;
 }
 
-/** Streams one benchmark run against either Desert Ant or a loopback OpenAI rival. */
+/** Streams one benchmark run against a Desert Ant model on this server. */
 async function streamBenchmarkLane({ target, preset, signal, onUpdate }) {
   // Warm up first: picking a model that is not loaded makes the server hot-swap it, and the
   // first request after a swap pays one-time load and kernel setup cost. Without this the
   // card reports a cold first token as if it were the steady state.
-  if (target.kind === "desert-ant") {
-    await fetch("/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        model: target.modelID,
-        messages: [{ role: "user", content: "Hi" }],
-        max_tokens: 1,
-        temperature: 0,
-        stream: false,
-      }),
-      signal,
-    }).then((r) => r.text()).catch((err) => {
-      if (err?.name === "AbortError") throw err;
-    });
-  }
+  await fetch("/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: target.modelID,
+      messages: [{ role: "user", content: "Hi" }],
+      max_tokens: 1,
+      temperature: 0,
+      stream: false,
+    }),
+    signal,
+  }).then((r) => r.text()).catch((err) => {
+    if (err?.name === "AbortError") throw err;
+  });
   const started = performance.now();
   const payload = {
     model: target.modelID,
@@ -311,22 +306,12 @@ async function streamBenchmarkLane({ target, preset, signal, onUpdate }) {
     stream_options: { include_usage: true },
   };
 
-  let res;
-  if (target.kind === "desert-ant") {
-    res = await fetch("/v1/chat/completions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-      signal,
-    });
-  } else {
-    res = await fetch("/v1/benchmark/proxy", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ target_url: target.baseURL, body: payload }),
-      signal,
-    });
-  }
+  const res = await fetch("/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+    signal,
+  });
 
   if (!res.ok) {
     let msg = `HTTP ${res.status}`;
@@ -754,7 +739,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
       const cleanSample = splitReasoning(String(r.text)).answer.trim();
       const bodySize = isVertical ? 15 : 13.5;
       const lineH = Math.round(bodySize * 1.55);
-      const lines = formatRaceLines(ctx, cleanSample, innerW - 52, bodySize, pal);
+      const lines = formatSampleLines(ctx, cleanSample, innerW - 52, bodySize, pal);
       const maxLines = Math.max(2, Math.floor((sampleH - 60) / lineH));
       let ly = y + 58;
       for (const ln of lines.slice(0, maxLines)) {
@@ -787,373 +772,39 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
   ctx.restore();
 }
 
-/** Renders a 1.0x Side-by-Side Race frame at `elapsedMs`. */
-export function renderRaceFrame(canvas, race, options = {}) {
-  const fmt = options.format === "vertical" ? CARD_FORMATS.vertical : CARD_FORMATS.landscape;
-  const theme = options.theme === "dark" ? "dark" : "light";
-  const pal = PALETTES[theme];
-  const dpr = options.dpr || 1.5;
-  const W = fmt.width;
-  const H = fmt.height;
-  const vertical = fmt.id === "vertical";
-
-  canvas.width = Math.round(W * dpr);
-  canvas.height = Math.round(H * dpr);
-
-  const ctx = canvas.getContext("2d");
-  ctx.save();
-  ctx.scale(dpr, dpr);
-  ctx.fillStyle = pal.canvas;
-  ctx.fillRect(0, 0, W, H);
-
-  const pad = vertical ? 44 : 36;
-  const introMs = 350;
-  const left = race.left;
-  const right = race.right;
-  const maxSpan = Math.max(left?.totalMs || 1000, right?.totalMs || 1000);
-  const simMs = options.elapsedMs == null ? maxSpan : Math.max(0, options.elapsedMs - introMs);
-
-  // Header
-  let y = pad;
-  const markSize = vertical ? 34 : 28;
-  drawMark(ctx, pad, y, markSize, pal);
-  ctx.fillStyle = pal.ink;
-  ctx.font = `600 ${vertical ? 22 : 18}px ${SANS}`;
-  ctx.textBaseline = "middle";
-  ctx.fillText("1.0x Real-Time Race", pad + markSize + 12, y + markSize * 0.48);
-
-  const pillFont = `500 ${vertical ? 13 : 12}px ${MONO}`;
-  const pillH = vertical ? 30 : 25;
-  const clockStr = `${(Math.min(simMs, maxSpan) / 1000).toFixed(2)}s`;
-  ctx.font = pillFont;
-  const clockW = Math.ceil(ctx.measureText(clockStr).width + 22 + 12);
-  const hwStr = race.hardware || "On-device";
-  const hwW = Math.ceil(ctx.measureText(hwStr).width + 22);
-
-  let rx = W - pad - clockW;
-  drawPill(ctx, rx, y + 2, clockStr, { font: pillFont, fg: pal.ok, bg: pal.okTint, height: pillH, dot: pal.ok });
-  rx -= hwW + 10;
-  drawPill(ctx, rx, y + 2, hwStr, { font: pillFont, fg: pal.mist, bg: pal.sunken, stroke: pal.hairline, height: pillH });
-
-  y += markSize + (vertical ? 26 : 20);
-
-  // Prompt pill
-  const promptText = `Prompt: ${race.prompt || ""}`;
-  ctx.fillStyle = pal.mist;
-  ctx.font = `400 ${vertical ? 16 : 13.5}px ${SANS}`;
-  ctx.textBaseline = "alphabetic";
-  const clippedPrompt = promptText.length > (vertical ? 64 : 108) ? promptText.slice(0, vertical ? 61 : 105) + "..." : promptText;
-  ctx.fillText(clippedPrompt, pad, y + 14);
-  y += vertical ? 34 : 28;
-
-  // Two lane panels (side-by-side on 16:9, stacked on 9:16)
-  const footReserve = vertical ? 72 : 52;
-  const availH = H - y - footReserve;
-  const gap = vertical ? 18 : 16;
-  const lanes = [
-    { data: left, accent: true },
-    { data: right, accent: right?.target?.kind === "desert-ant" && left?.target?.kind !== "desert-ant" },
-  ];
-
-  const drawLane = (lane, lx, ly, lw, lh) => {
-    roundRect(ctx, lx, ly, lw, lh, 18);
-    ctx.fillStyle = pal.stage;
-    ctx.fill();
-    ctx.strokeStyle = lane.accent ? pal.accent : pal.hairline;
-    ctx.lineWidth = lane.accent ? 1.5 : 1;
-    ctx.stroke();
-
-    const r = lane.data;
-    const ip = vertical ? 24 : 20;
-    if (!r) {
-      ctx.fillStyle = pal.faint;
-      ctx.font = `400 15px ${SANS}`;
-      ctx.textBaseline = "middle";
-      ctx.fillText("Waiting for run...", lx + ip, ly + lh / 2);
-      return;
-    }
-
-    // Visible text at simMs
-    let visText = "";
-    let latestChunk = null;
-    const done = simMs >= r.totalMs;
-    if (done) {
-      visText = r.text || "";
-      latestChunk = r.chunks && r.chunks.length > 0 ? r.chunks[r.chunks.length - 1] : null;
-    } else if (r.chunks && r.chunks.length > 0) {
-      for (const ch of r.chunks) {
-        if (ch.t <= simMs) {
-          visText = ch.text;
-          latestChunk = ch;
-        } else {
-          break;
-        }
-      }
-    }
-    const frac = done
-      ? 1
-      : (latestChunk?.estTok && r.totalEstTok
-          ? Math.min(1, latestChunk.estTok / Math.max(1, r.totalEstTok))
-          : (r.text ? Math.min(1, visText.length / Math.max(1, r.text.length)) : 0));
-    const curTok = done ? r.tokens : Math.round((r.tokens || 0) * frac);
-    const curRate = done ? r.tokPerSec : (simMs > r.ttftMs ? curTok / Math.max(0.05, (simMs - r.ttftMs) / 1000) : 0);
-
-    // Header row inside lane
-    let cy = ly + ip;
-    ctx.fillStyle = pal.ink;
-    ctx.font = `600 ${vertical ? 20 : 16.5}px ${SANS}`;
-    ctx.textBaseline = "alphabetic";
-    const title = r.target.displayName || r.target.modelID;
-    ctx.fillText(title, lx + ip, cy + 16);
-    const tw = ctx.measureText(title).width;
-    if (r.target.edition) {
-      drawPill(ctx, lx + ip + tw + 8, cy, r.target.edition, {
-        font: `500 11.5px ${MONO}`,
-        fg: lane.accent ? pal.accent : pal.mist,
-        bg: lane.accent ? pal.accentTint : pal.sunken,
-        height: 22,
-        padX: 8,
-      });
-    }
-
-    // Live rate + finish badge on right
-    const badgeStr = done ? `Done ${(r.totalMs / 1000).toFixed(2)}s` : `${fmtRate(curRate)} tok/s`;
-    ctx.font = `600 12px ${MONO}`;
-    const bw = Math.ceil(ctx.measureText(badgeStr).width + 20);
-    drawPill(ctx, lx + lw - ip - bw, cy, badgeStr, {
-      font: `600 12px ${MONO}`,
-      fg: done ? pal.ok : (lane.accent ? pal.accent : pal.mist),
-      bg: done ? pal.okTint : pal.sunken,
-      height: 24,
-      padX: 10,
-    });
-
-    cy += 34;
-    // Speed + TTFT telemetry line
-    ctx.fillStyle = lane.accent ? pal.accent : pal.ink;
-    ctx.font = `700 ${vertical ? 28 : 24}px ${MONO}`;
-    const rateText = fmtRate(done ? r.tokPerSec : curRate);
-    ctx.fillText(rateText, lx + ip, cy + 22);
-    const rw = ctx.measureText(rateText).width;
-    ctx.fillStyle = pal.mist;
-    ctx.font = `500 13px ${MONO}`;
-    ctx.fillText(` tok/s   ${fmtMs(r.ttftMs)} ttft   ${curTok} tok`, lx + ip + rw, cy + 22);
-
-    cy += 34;
-    // Progress track
-    const barW = lw - ip * 2;
-    roundRect(ctx, lx + ip, cy, barW, 5, 3);
-    ctx.fillStyle = pal.track;
-    ctx.fill();
-    roundRect(ctx, lx + ip, cy, Math.max(5, barW * frac), 5, 3);
-    ctx.fillStyle = lane.accent ? pal.accent : pal.rivalBar;
-    ctx.fill();
-
-    cy += 18;
-    // Clipped formatted streaming prose & indented code box
-    const boxH = Math.max(40, ly + lh - cy - ip);
-    ctx.save();
-    ctx.beginPath();
-    ctx.rect(lx + ip, cy, barW, boxH);
-    ctx.clip();
-    const bodySize = vertical ? 14.5 : 12.5;
-    const bodyLH = Math.round(bodySize * 1.56);
-    // Show the answer only: raw reasoning tags (<think>, Gemma and Inkling channels) never reach the frame.
-    const raceParts = splitReasoning(visText);
-    const isThinkingPhase = Boolean(raceParts.thinking || latestChunk?.thinking);
-    const shownText = raceParts.answer || (isThinkingPhase && !done ? "Thinking..." : "");
-    const formatted = formatRaceLines(ctx, shownText, barW - 8, bodySize, pal);
-    const maxVisLines = Math.max(1, Math.floor(boxH / bodyLH));
-    const startIdx = Math.max(0, formatted.length - maxVisLines);
-    const visible = formatted.slice(startIdx);
-
-    // Draw subtle tinted code backdrop spans for contiguous inCode lines
-    let i = 0;
-    while (i < visible.length) {
-      if (visible[i].inCode) {
-        const runStart = i;
-        while (i < visible.length && visible[i].inCode) i++;
-        const bgY = cy + runStart * bodyLH - 2;
-        const bgH = (i - runStart) * bodyLH + 6;
-        roundRect(ctx, lx + ip, bgY, barW, bgH, 10);
-        ctx.fillStyle = pal.sunken;
-        ctx.fill();
-      } else {
-        i++;
-      }
-    }
-
-    let lastEndX = lx + ip;
-    let lastLineY = cy + bodyLH;
-    ctx.textBaseline = "alphabetic";
-    for (let j = 0; j < visible.length; j++) {
-      const item = visible[j];
-      const drawY = cy + (j + 1) * bodyLH - 4;
-      const drawX = lx + ip + (item.inCode ? 10 : 0);
-      ctx.font = item.font;
-      ctx.fillStyle = item.color;
-      if (item.text) {
-        ctx.fillText(item.text, drawX, drawY);
-        lastEndX = drawX + ctx.measureText(item.text).width + 3;
-        lastLineY = drawY;
-      }
-    }
-    if (!done && visible.length > 0) {
-      ctx.fillStyle = lane.accent ? pal.accent : pal.mist;
-      ctx.fillRect(Math.min(lx + ip + barW - 8, lastEndX), lastLineY - bodySize * 0.85, 5, bodySize);
-    }
-    ctx.restore();
-  };
-
-  if (vertical) {
-    const lh = Math.floor((availH - gap) / 2);
-    drawLane(lanes[0], pad, y, W - pad * 2, lh);
-    drawLane(lanes[1], pad, y + lh + gap, W - pad * 2, lh);
-  } else {
-    const lw = Math.floor((W - pad * 2 - gap) / 2);
-    drawLane(lanes[0], pad, y, lw, availH);
-    drawLane(lanes[1], pad + lw + gap, y, lw, availH);
-  }
-
-  // Footer
-  const footY = H - (vertical ? 28 : 20);
-  ctx.fillStyle = pal.mist;
-  ctx.font = `500 ${vertical ? 16 : 12.5}px ${MONO}`;
-  ctx.textBaseline = "alphabetic";
-  ctx.fillText("desertant.com · authentic 1.0x wall-clock speed (uncontended runs)", pad, footY);
-
-  const cmd = "da bench --ui";
-  const cw = ctx.measureText(cmd).width;
-  ctx.fillStyle = pal.faint;
-  ctx.fillText(cmd, W - pad - cw, footY);
-
-  ctx.restore();
-}
-
-export async function recordRaceVideo(canvas, race, options = {}) {
-  const chosen = pickRecorderMime();
-  if (!chosen || typeof canvas.captureStream !== "function") {
-    throw new Error("Video recording is not supported in this browser.");
-  }
-  const maxSpan = Math.max(race.left?.totalMs || 1500, race.right?.totalMs || 1500);
-  const totalMs = 350 + maxSpan + 1100;
-  renderRaceFrame(canvas, race, { ...options, elapsedMs: 0 });
-
-  const stream = canvas.captureStream(60);
-  const recOpts = { videoBitsPerSecond: 8_000_000 };
-  if (chosen.mime) recOpts.mimeType = chosen.mime;
-  const recorder = new MediaRecorder(stream, recOpts);
-  const chunks = [];
-  recorder.ondataavailable = (ev) => {
-    if (ev.data && ev.data.size > 0) chunks.push(ev.data);
-  };
-  const done = new Promise((resolve, reject) => {
-    recorder.onstop = () => {
-      const mime = recorder.mimeType || chosen.mime || "video/webm";
-      resolve({ blob: new Blob(chunks, { type: mime }), ext: mime.includes("mp4") ? "mp4" : "webm", mime });
-    };
-    recorder.onerror = (ev) => reject(ev.error || new Error("Recording failed"));
-  });
-
-  recorder.start(100);
-  const startWall = performance.now();
-  await new Promise((resolve) => {
-    const step = () => {
-      if (options.signal?.aborted) { resolve(); return; }
-      const elapsed = performance.now() - startWall;
-      renderRaceFrame(canvas, race, { ...options, elapsedMs: elapsed });
-      options.onProgress?.(Math.min(elapsed, totalMs), totalMs);
-      if (elapsed >= totalMs) resolve();
-      else requestAnimationFrame(step);
-    };
-    requestAnimationFrame(step);
-  });
-
-  if (recorder.state !== "inactive") recorder.stop();
-  stream.getTracks().forEach((t) => t.stop());
-  return done;
-}
-
 /** Interactive Benchmark workspace controller mounted inside web/index.html. */
 export function createBenchmarkController({ boot, showToast, getTheme }) {
   const state = {
     open: false,
-    mode: "scorecard",      // "scorecard" | "race"
     presetID: BENCH_PRESETS[0].id,
     hardware: boot.hardware || "On-device",
     models: [],
-    rivals: [],
     selectedModelIDs: new Set([boot.model]),
     results: [],            // Scorecard run results
     activeCardIndex: 0,     // Active single-model card index in the carousel
-    raceLeftKey: `da:${boot.model}`,
-    raceRightKey: "",
-    race: null,             // { left, right, prompt, hardware }
     exportFormat: "card",
-    raceFormat: "landscape",
     exportTheme: getTheme(),
     running: false,
     abortController: null,
-    previewRAF: null,
-    recording: false,
   };
 
   const $ = (id) => document.getElementById(id);
-
-  function allRaceTargets() {
-    const list = state.models.map((m) => ({
-      key: `da:${m.id}`,
-      kind: "desert-ant",
-      modelID: m.id,
-      displayName: m.displayName || m.id,
-      edition: m.edition || "",
-      baseURL: "",
-    }));
-    for (const r of state.rivals) {
-      for (const mid of r.models || []) {
-        list.push({
-          key: `rival:${r.baseURL}|${mid}`,
-          kind: "rival",
-          modelID: mid,
-          displayName: mid,
-          edition: r.label,
-          baseURL: r.baseURL,
-        });
-      }
-    }
-    return list;
-  }
 
   function currentPreset() {
     return BENCH_PRESETS.find((p) => p.id === state.presetID) || BENCH_PRESETS[0];
   }
 
-  async function loadTargets(customProbe = "") {
+  async function loadTargets() {
     try {
-      const q = customProbe ? `?probe=${encodeURIComponent(customProbe)}` : "";
-      const res = await fetch(`/v1/benchmark/targets${q}`);
+      const res = await fetch("/v1/benchmark/targets");
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       const data = await res.json();
       state.hardware = data.hardware || state.hardware;
       state.models = Array.isArray(data.models) && data.models.length
         ? data.models
         : [{ id: boot.model, displayName: boot.displayName, edition: boot.edition, isActive: true }];
-      state.rivals = Array.isArray(data.rivals) ? data.rivals : [];
       if (state.selectedModelIDs.size === 0 && state.models.length) {
         state.selectedModelIDs.add(state.models[0].id);
-      }
-      const targets = allRaceTargets();
-      if (!targets.some((t) => t.key === state.raceLeftKey) && targets.length) {
-        state.raceLeftKey = targets[0].key;
-      }
-      if (!targets.some((t) => t.key === state.raceRightKey)) {
-        const rivalFirst = targets.find((t) => t.kind === "rival");
-        const secondDA = targets.find((t) => t.key !== state.raceLeftKey);
-        state.raceRightKey = (rivalFirst || secondDA || targets[0])?.key || "";
-      }
-      if (customProbe) {
-        const matched = state.rivals.find((r) => r.baseURL.includes(customProbe.replace(/^http:\/\//, "").replace(/\/$/, "")));
-        showToast(matched ? `Connected ${matched.label} (${matched.models.length} models)` : "No OpenAI-compatible server found at that localhost URL");
       }
     } catch {
       if (!state.models.length) {
@@ -1183,32 +834,6 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
         renderModelPicker();
       });
       wrap.appendChild(btn);
-    }
-  }
-
-  function renderRaceSelectors() {
-    const leftSel = $("bench-race-left");
-    const rightSel = $("bench-race-right");
-    if (!leftSel || !rightSel) return;
-    const targets = allRaceTargets();
-    const fill = (sel, currentKey) => {
-      sel.innerHTML = "";
-      for (const t of targets) {
-        const opt = document.createElement("option");
-        opt.value = t.key;
-        opt.textContent = t.edition ? `${t.displayName} (${t.edition})` : t.displayName;
-        if (t.key === currentKey) opt.selected = true;
-        sel.appendChild(opt);
-      }
-    };
-    fill(leftSel, state.raceLeftKey);
-    fill(rightSel, state.raceRightKey);
-
-    const rivalsBadge = $("bench-rivals-note");
-    if (rivalsBadge) {
-      rivalsBadge.textContent = state.rivals.length
-        ? `Detected locally: ${state.rivals.map((r) => `${r.label} (${r.models.length})`).join(" · ")}`
-        : "No other local servers detected on localhost (Ollama, llama.cpp, LM Studio). Compare two Desert Ant models or connect a local port.";
     }
   }
 
@@ -1257,7 +882,7 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
             ${r.dirtyMemoryBytes ? `<span>${fmtBytes(r.dirtyMemoryBytes)}</span>` : ""}
           </div>
         </div>
-        <div class="bench-bar-track"><div class="bench-bar-fill${r.target.kind === "rival" ? " is-rival" : ""}" style="width:${pct.toFixed(1)}%"></div></div>
+        <div class="bench-bar-track"><div class="bench-bar-fill" style="width:${pct.toFixed(1)}%"></div></div>
       `;
       row.addEventListener("click", () => selectCardIndex(idx));
       body.appendChild(row);
@@ -1336,57 +961,15 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
     }, { format: state.exportFormat, theme: state.exportTheme, dpr: 2 });
   }
 
-  function renderRacePreview(elapsedMs = null) {
-    const wrap = $("bench-race-stage");
-    const canvas = $("bench-race-canvas");
-    if (!wrap || !canvas) return;
-    if (!state.race) {
-      wrap.hidden = true;
-      return;
-    }
-    wrap.hidden = false;
-    renderRaceFrame(canvas, state.race, { format: state.raceFormat, theme: state.exportTheme, elapsedMs, dpr: 1.5 });
-  }
-
-  function stopPreviewRAF() {
-    if (state.previewRAF) {
-      cancelAnimationFrame(state.previewRAF);
-      state.previewRAF = null;
-    }
-  }
-
   function render() {
     const hwEl = $("bench-hw");
     if (hwEl) hwEl.textContent = state.hardware;
-
-    document.querySelectorAll("[data-bench-mode]").forEach((b) => {
-      const active = b.dataset.benchMode === state.mode;
-      b.classList.toggle("is-active", active);
-      b.setAttribute("aria-selected", String(active));
-    });
-    const scPane = $("bench-pane-scorecard");
-    const racePane = $("bench-pane-race");
-    const isScorecard = state.mode === "scorecard";
-    if (scPane) scPane.hidden = !isScorecard;
-    if (racePane) racePane.hidden = isScorecard;
-
-    const resultsCard = $("bench-results-body");
-    const heroCard = $("bench-hero");
-    const exportCard = $("bench-scorecard-export");
-    const raceStage = $("bench-race-stage");
-    if (resultsCard) resultsCard.hidden = !isScorecard;
-    if (heroCard && !isScorecard) heroCard.hidden = true;
-    if (exportCard && !isScorecard) exportCard.hidden = true;
-    if (raceStage && isScorecard) raceStage.hidden = true;
 
     document.querySelectorAll("[data-bench-preset]").forEach((b) => {
       b.setAttribute("aria-pressed", String(b.dataset.benchPreset === state.presetID));
     });
     document.querySelectorAll("[data-bench-format]").forEach((b) => {
       b.setAttribute("aria-pressed", String(b.dataset.benchFormat === state.exportFormat));
-    });
-    document.querySelectorAll("[data-bench-race-format]").forEach((b) => {
-      b.setAttribute("aria-pressed", String(b.dataset.benchRaceFormat === state.raceFormat));
     });
     document.querySelectorAll("[data-bench-theme]").forEach((b) => {
       b.setAttribute("aria-pressed", String(b.dataset.benchTheme === state.exportTheme));
@@ -1396,16 +979,11 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
     if (runBtn) {
       runBtn.innerHTML = state.running
         ? `${ICONS.stop}<span>Stop</span>`
-        : `${ICONS.play}<span>${state.mode === "race" ? "Run 1.0x Race" : "Run Benchmark"}</span>`;
+        : `${ICONS.play}<span>Run Benchmark</span>`;
     }
 
     renderModelPicker();
-    renderRaceSelectors();
-    if (isScorecard) {
-      renderResultsTable();
-    } else {
-      renderRacePreview();
-    }
+    renderResultsTable();
   }
 
   async function runScorecard() {
@@ -1461,77 +1039,7 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
     }
   }
 
-  async function runRace() {
-    const preset = currentPreset();
-    const targets = allRaceTargets();
-    const leftTarget = targets.find((t) => t.key === state.raceLeftKey) || targets[0];
-    const rightTarget = targets.find((t) => t.key === state.raceRightKey) || targets[1] || targets[0];
-    if (!leftTarget || !rightTarget) return;
-
-    stopPreviewRAF();
-    state.running = true;
-    state.abortController = new AbortController();
-    state.race = { left: null, right: null, prompt: preset.prompt, hardware: state.hardware };
-    const status = $("bench-live-status");
-    render();
-
-    try {
-      if (status) status.textContent = `Lane 1/2: ${leftTarget.displayName} (uncontended)...`;
-      state.race.left = await streamBenchmarkLane({
-        target: leftTarget,
-        preset,
-        signal: state.abortController.signal,
-        onUpdate: (u) => {
-          if (status) status.textContent = `Lane 1/2 · ${leftTarget.displayName} · ${fmtRate(u.liveTokPerSec)} tok/s`;
-        },
-      });
-      renderRacePreview();
-
-      if (status) status.textContent = `Lane 2/2: ${rightTarget.displayName} (uncontended)...`;
-      state.race.right = await streamBenchmarkLane({
-        target: rightTarget,
-        preset,
-        signal: state.abortController.signal,
-        onUpdate: (u) => {
-          if (status) status.textContent = `Lane 2/2 · ${rightTarget.displayName} · ${fmtRate(u.liveTokPerSec)} tok/s`;
-        },
-      });
-      renderRacePreview();
-      if (status) {
-        status.textContent = `Race ready · ${leftTarget.displayName} (${fmtRate(state.race.left.tokPerSec)} tok/s) vs ${rightTarget.displayName} (${fmtRate(state.race.right.tokPerSec)} tok/s)`;
-      }
-      playRacePreview();
-    } catch (err) {
-      if (err.name !== "AbortError") {
-        if (status) status.textContent = `Error: ${err.message}`;
-        showToast(`Race failed: ${err.message}`);
-      } else if (status) {
-        status.textContent = "Race stopped.";
-      }
-    } finally {
-      state.running = false;
-      state.abortController = null;
-      render();
-    }
-  }
-
-  function playRacePreview() {
-    if (!state.race || !state.race.left || !state.race.right) return;
-    stopPreviewRAF();
-    const maxSpan = Math.max(state.race.left.totalMs, state.race.right.totalMs);
-    const total = 350 + maxSpan + 1100;
-    const t0 = performance.now();
-    const tick = () => {
-      const elapsed = performance.now() - t0;
-      renderRacePreview(elapsed);
-      if (elapsed < total) state.previewRAF = requestAnimationFrame(tick);
-      else state.previewRAF = null;
-    };
-    state.previewRAF = requestAnimationFrame(tick);
-  }
-
-  function open(mode = null) {
-    if (mode) state.mode = mode;
+  function open() {
     state.exportTheme = getTheme();
     state.open = true;
     const view = $("benchmark-view");
@@ -1546,7 +1054,6 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
   }
 
   function close() {
-    stopPreviewRAF();
     state.open = false;
     const view = $("benchmark-view");
     const chatStage = document.querySelector(".chat-stage");
@@ -1565,14 +1072,6 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
   function bindEvents() {
     $("bench-back-btn")?.addEventListener("click", close);
 
-    document.querySelectorAll("[data-bench-mode]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        if (state.running) return;
-        state.mode = btn.dataset.benchMode;
-        render();
-      });
-    });
-
     document.querySelectorAll("[data-bench-preset]").forEach((btn) => {
       btn.addEventListener("click", () => {
         if (state.running) return;
@@ -1586,38 +1085,17 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
       renderModelPicker();
     });
 
-    $("bench-race-left")?.addEventListener("change", (e) => {
-      state.raceLeftKey = e.target.value;
-    });
-    $("bench-race-right")?.addEventListener("change", (e) => {
-      state.raceRightKey = e.target.value;
-    });
-
-    $("bench-probe-btn")?.addEventListener("click", () => {
-      const val = ($("bench-probe-input")?.value || "").trim();
-      if (!val) return;
-      loadTargets(val);
-    });
-
     $("bench-run-btn")?.addEventListener("click", () => {
       if (state.running) {
         state.abortController?.abort();
         return;
       }
-      if (state.mode === "race") runRace();
-      else runScorecard();
+      runScorecard();
     });
 
     document.querySelectorAll("[data-bench-format]").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.exportFormat = btn.dataset.benchFormat;
-        render();
-      });
-    });
-
-    document.querySelectorAll("[data-bench-race-format]").forEach((btn) => {
-      btn.addEventListener("click", () => {
-        state.raceFormat = btn.dataset.benchRaceFormat;
         render();
       });
     });
@@ -1696,66 +1174,11 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
       showToast(`Saved ${state.results.length} Benchmark Card PNGs`);
     });
 
-    $("bench-race-preview")?.addEventListener("click", playRacePreview);
-
-    $("bench-race-download-png")?.addEventListener("click", async () => {
-      const canvas = $("bench-race-canvas");
-      if (!canvas || !state.race) return;
-      renderRacePreview(null);
-      const blob = await canvasToPNGBlob(canvas);
-      const leftSlug = targetSlugWithEdition(state.race.left?.target);
-      const rightSlug = targetSlugWithEdition(state.race.right?.target);
-      const fmtSlug = CARD_FORMATS[state.raceFormat]?.slug || state.raceFormat;
-      const themeSlug = state.exportTheme === "dark" ? "dark" : "light";
-      const a = document.createElement("a");
-      a.href = URL.createObjectURL(blob);
-      a.download = `desert-ant-race-${leftSlug}-vs-${rightSlug}-${fmtSlug}-${themeSlug}.png`;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(a.href), 2000);
-      showToast("Saved 1.0x Race PNG");
-    });
-
-    $("bench-race-record")?.addEventListener("click", async () => {
-      if (!state.race || !state.race.left || !state.race.right || state.recording) return;
-      stopPreviewRAF();
-      state.recording = true;
-      const btn = $("bench-race-record");
-      const status = $("bench-live-status");
-      if (btn) btn.disabled = true;
-      try {
-        const canvas = $("bench-race-canvas");
-        const { blob, ext } = await recordRaceVideo(canvas, state.race, {
-          format: state.raceFormat,
-          theme: state.exportTheme,
-          dpr: 1.5,
-          onProgress: (el, tot) => {
-            if (status) status.textContent = `Recording 1.0x video... ${(el / 1000).toFixed(1)}s / ${(tot / 1000).toFixed(1)}s`;
-          },
-        });
-        const leftSlug = targetSlugWithEdition(state.race.left.target);
-        const rightSlug = targetSlugWithEdition(state.race.right.target);
-        const fmtSlug = CARD_FORMATS[state.raceFormat]?.slug || state.raceFormat;
-        const themeSlug = state.exportTheme === "dark" ? "dark" : "light";
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = `desert-ant-1x-race-${leftSlug}-vs-${rightSlug}-${fmtSlug}-${themeSlug}.${ext}`;
-        a.click();
-        setTimeout(() => URL.revokeObjectURL(a.href), 3000);
-        if (status) status.textContent = `Saved ${ext.toUpperCase()} (${Math.round(blob.size / 1024)} KB) · authentic 1.0x real-time`;
-        showToast(`Saved 1.0x Race ${ext.toUpperCase()}`);
-      } catch (err) {
-        showToast(`Recording failed: ${err.message}`);
-      } finally {
-        state.recording = false;
-        if (btn) btn.disabled = false;
-      }
-    });
-
     document.addEventListener("keydown", (e) => {
       if (!state.open) return;
       if (e.key === "Escape" && !state.running) {
         close();
-      } else if (state.mode === "scorecard" && state.results.length > 1 && document.activeElement?.tagName !== "INPUT") {
+      } else if (state.results.length > 1 && document.activeElement?.tagName !== "INPUT") {
         if (e.key === "ArrowLeft") {
           e.preventDefault();
           selectCardIndex(state.activeCardIndex - 1);
