@@ -184,7 +184,7 @@ enum ServeUI {
         // /tmp is shared by every user on Linux, where another account could create
         // da-serve-uploads first, so uploads live in this user's cache instead.
         let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".cache")
+            ?? URL(fileURLWithPath: userHomeDirectory()).appendingPathComponent(".cache")
         return caches.appendingPathComponent("desertant/serve-uploads", isDirectory: true)
         #endif
     }

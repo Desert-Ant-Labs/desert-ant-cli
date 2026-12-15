@@ -517,7 +517,7 @@ enum LLMCatalog {
         add(env["DAL_LLM_DIR"])
         add(env["DAL_LLM_MODELS_DIR"])
         add(CacheLocation.root)
-        add(NSHomeDirectory() + "/.cache/desert-ant-models")
+        add(userHomeDirectory() + "/.cache/desert-ant-models")
         return dirs
     }
 
@@ -706,7 +706,7 @@ enum LLMCatalog {
         return nil
     }
 
-    private static func fileSize(_ path: String) -> UInt64 {
+    static func fileSize(_ path: String) -> UInt64 {
         // attributesOfItem describes a symbolic link itself, so measure what it points to.
         let target = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: target),

@@ -31,7 +31,7 @@ enum APIKey {
         let env = ProcessInfo.processInfo.environment
         #if os(Windows)
         let base = env["APPDATA"].map { URL(fileURLWithPath: $0) }
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("AppData/Roaming")
+            ?? URL(fileURLWithPath: userHomeDirectory()).appendingPathComponent("AppData/Roaming")
         #else
         let base = env["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
             ?? URL(fileURLWithPath: userHomeDirectory()).appendingPathComponent(".config")
@@ -82,7 +82,7 @@ enum HFToken {
             candidates.append(URL(fileURLWithPath: xdgCache)
                 .appendingPathComponent("huggingface/token").path)
         }
-        candidates.append(URL(fileURLWithPath: NSHomeDirectory())
+        candidates.append(URL(fileURLWithPath: userHomeDirectory())
             .appendingPathComponent(".cache/huggingface/token").path)
 
         for path in candidates {
