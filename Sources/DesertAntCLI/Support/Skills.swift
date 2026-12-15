@@ -141,11 +141,7 @@ struct Skills: ParsableCommand {
         let url = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-        var root: [String: Any] = [:]
-        if let data = FileManager.default.contents(atPath: path),
-           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            root = obj
-        }
+        var root = try JSONConfigFile.loadObject(at: path)
         var servers = (root["mcpServers"] as? [String: Any]) ?? [:]
         servers["desert-ant"] = [
             "command": Invocation.name,

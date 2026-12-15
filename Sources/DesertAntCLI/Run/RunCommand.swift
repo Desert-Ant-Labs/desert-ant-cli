@@ -123,6 +123,44 @@ struct Run: AsyncParsableCommand {
         }
     }
 
+    private func llmRequest(
+        modelQuery: String?,
+        modelPath: String?,
+        promptParts: [String],
+        explicitInput: String?,
+        workspace: WorkspaceScope?
+    ) -> LLMRun.Request {
+        LLMRun.Request(
+            modelQuery: modelQuery,
+            modelPath: modelPath,
+            modelDir: modelDir,
+            editionPreference: edition ?? (standard ? .standard : nil),
+            promptParts: promptParts,
+            explicitInput: explicitInput,
+            attachedFiles: file,
+            systemPrompt: system,
+            maxTokens: maxTokens,
+            temperature: temp ?? (jsonSchema != nil ? 0 : 0.6),
+            seed: seed,
+            context: context,
+            noSpec: noSpec,
+            backend: backend,
+            checkHardware: !noHardwareCheck,
+            hideThink: hideThink,
+            noThink: noThink,
+            think: think,
+            showStats: stats,
+            hideStats: noStats,
+            canvasLength: canvasLength,
+            entropyBound: entropyBound,
+            maxSteps: maxSteps,
+            liveCanvas: !noLiveCanvas,
+            enableTools: tools || workspace != nil,
+            jsonSchema: jsonSchema,
+            workspace: workspace
+        )
+    }
+
     func run() async throws {
         let out = Output(options: global)
         if LLMRun.shouldHandle(model: model, modelPath: modelPath) {
@@ -131,36 +169,13 @@ struct Run: AsyncParsableCommand {
                 prompt: prompt,
                 modelPath: modelPath
             )
-            let effectiveEdition: LLMEditionPreference? = edition ?? (standard ? .standard : nil)
             let workspace = try dir.map { try WorkspaceScope(directory: $0, writable: !readOnly, createIfMissing: false) }
             try await LLMRun.execute(
-                LLMRun.Request(
+                llmRequest(
                     modelQuery: resolvedQuery,
                     modelPath: modelPath,
-                    modelDir: modelDir,
-                    editionPreference: effectiveEdition,
                     promptParts: resolvedPrompt,
                     explicitInput: input,
-                    attachedFiles: file,
-                    systemPrompt: system,
-                    maxTokens: maxTokens,
-                    temperature: temp ?? (jsonSchema != nil ? 0 : 0.6),
-                    seed: seed,
-                    context: context,
-                    noSpec: noSpec,
-                    backend: backend,
-                    checkHardware: !noHardwareCheck,
-                    hideThink: hideThink,
-                    noThink: noThink,
-                    think: think,
-                    showStats: stats,
-                    hideStats: noStats,
-                    canvasLength: canvasLength,
-                    entropyBound: entropyBound,
-                    maxSteps: maxSteps,
-                    liveCanvas: !noLiveCanvas,
-                    enableTools: tools || workspace != nil,
-                    jsonSchema: jsonSchema,
                     workspace: workspace
                 ),
                 out: out
@@ -171,6 +186,7 @@ struct Run: AsyncParsableCommand {
         guard let model else {
             if modelPath == nil, prompt.isEmpty, input == nil,
                TerminalPrompt.isInteractive, !out.isJSON, !out.options.quiet {
+                let workspace = try dir.map { try WorkspaceScope(directory: $0, writable: !readOnly, createIfMissing: false) }
                 guard let picked = ModelPicker.pickLLM(
                     title: "Choose a language model to run",
                     extraDir: modelDir,
@@ -179,33 +195,13 @@ struct Run: AsyncParsableCommand {
                     return
                 }
                 out.line()
-                let effectiveEdition: LLMEditionPreference? = edition ?? (standard ? .standard : nil)
                 try await LLMRun.execute(
-                    LLMRun.Request(
+                    llmRequest(
                         modelQuery: picked.id,
                         modelPath: nil,
-                        modelDir: modelDir,
-                        editionPreference: effectiveEdition,
                         promptParts: [],
                         explicitInput: nil,
-                        attachedFiles: file,
-                        systemPrompt: system,
-                        maxTokens: maxTokens,
-                        temperature: temp ?? (jsonSchema != nil ? 0 : 0.6),
-                        seed: seed,
-                        context: context,
-                        noSpec: noSpec,
-                        backend: backend,
-                        checkHardware: !noHardwareCheck,
-                        hideThink: hideThink,
-                        noThink: noThink,
-                        think: think,
-                        showStats: stats,
-                        hideStats: noStats,
-                        canvasLength: canvasLength,
-                        entropyBound: entropyBound,
-                        maxSteps: maxSteps,
-                        liveCanvas: !noLiveCanvas
+                        workspace: workspace
                     ),
                     out: out
                 )

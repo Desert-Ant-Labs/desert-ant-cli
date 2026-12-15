@@ -161,11 +161,13 @@ struct Uninstall: ParsableCommand {
             }
         }
 
-        // Also block any path inside `~/DesertAnt` or inside the user's saved working folder.
+        // Block a working folder, anything inside one, and any folder that holds one, since
+        // removing that folder would take the user's files with it.
         let workspaceRoots = [defaultWorkspace] + (savedWorkspacePath.map { [normalize($0)] } ?? [])
         for root in workspaceRoots where !root.isEmpty {
             let lowerRoot = root.lowercased()
-            if lowerCandidate == lowerRoot || lowerCandidate.hasPrefix(lowerRoot + "/") {
+            if lowerCandidate == lowerRoot || lowerCandidate.hasPrefix(lowerRoot + "/")
+                || lowerRoot.hasPrefix(lowerCandidate + "/") {
                 return true
             }
         }
