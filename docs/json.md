@@ -401,4 +401,4 @@ Clips come back best first. `file` is left out under `--select-only`. `transcrip
 
 ## Errors
 
-A command that fails before it has a result writes nothing to stdout. Three commands report a result and still exit `1`: `flow check` when the flow can't run here, `flow run` when a step failed, and a run on several files when one of them failed. Under `--json`, that result is on stdout, as described above. The message is on stderr, prefixed `Error:`, and the exit code is `1` for a runtime error or `64` for a usage error.
+A command that fails before it has a result writes nothing to stdout. Four commands report a result and still exit `1`: `flow check` when the flow can't run here, `flow run` when a step failed, a run on several files when one of them failed, and a language model `run` whose answer is empty because the model spent every token thinking (raise `--max-tokens` or pass `--no-think`). Under `--json`, that result is on stdout, as described above. The message is on stderr, prefixed `Error:`, and the exit code is `1` for a runtime error or `64` for a usage error.
