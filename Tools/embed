@@ -77,7 +77,7 @@ enum Embedded {{
 {flows}{"," if templates else ""}
     ]
 
-    /// Embedded web chat text assets (HTML, CSS, JS) keyed by path under web/.
+    /// Embedded web chat text assets (HTML, CSS, JS, SVG, JSON) keyed by path under web/.
     static let webTextAssets: [String: String] = [
 {web_text_body}{"," if web_text_entries else ":"}
     ]

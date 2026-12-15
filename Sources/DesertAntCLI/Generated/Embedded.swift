@@ -3966,20 +3966,30 @@ What every command writes to stdout under `--json`. Keys are stable within a maj
 
 ```json
 {
-  "os": "macOS", "arch": "arm64",
-  "coreml": true, "mlx": true, "litert": false, "ffmpeg": true,
-  "cachePath": "/Users/you/Library/Caches/desert-ant-models",
-  "cacheBytes": 1175608980,
+  "system": {
+    "chip": "Apple M4 Max", "cpuCores": 16, "gpu": "Apple M4 Max", "gpuCores": 40,
+    "totalMemoryBytes": 68719476736, "unifiedMemory": true,
+    "os": "macOS 15.4", "arch": "arm64"
+  },
+  "backends": { "metal": true, "cuda": false, "vulkan": false, "cpu": true, "coreml": true, "ffmpeg": true },
+  "disk": {
+    "cachePath": "/Users/you/Library/Caches/desert-ant-models",
+    "cacheUsedBytes": 1175608980, "freeDiskBytes": 412316860416
+  },
+  "llmReadiness": {
+    "total": 8, "fits": 7, "tight": 1, "tooLarge": 0,
+    "downloaded": ["qwen3.5-4b"], "recommended": ["qwen3.5-9b"]
+  },
   "downloaded": ["clear", "clips", "emo", "gist", "redact", "voz"],
   "runnable": ["clear", "clips", "emo", "gist", "redact"],
-  "version": "0.1.1", "coreVersion": "3.1.0",
-  "latest": "0.1.1", "updateAvailable": false, "updateCommand": "desertant update",
-  "models": 18, "shipping": 12,
+  "version": "1.0.0", "coreVersion": "7.0.0",
+  "latest": "1.0.0", "updateAvailable": false, "updateCommand": "desertant update",
+  "models": 19, "shipping": 18,
   "apiKey": true, "apiKeySource": "saved"
 }
 ```
 
-`apiKeySource` is `environment` when the key comes from `DAL_API_KEY`, `saved` when `desertant auth login` saved the key, and null when no key is set. `latest` is null when GitHub couldn't be reached. `ffmpeg` says whether ffmpeg is on PATH; on Linux and Windows, ffmpeg reads audio other than WAV, video, and images.
+`system.gpuMemoryBytes` is the dedicated video memory of a discrete GPU, and is left out when the GPU shares system memory. `backends` says which compute backends this build and machine can use; `cuda` is true when the CUDA library sits beside the binary and an NVIDIA driver is present, and `ffmpeg` says whether ffmpeg is on PATH. On Linux and Windows, ffmpeg reads audio other than WAV, video, and images. `disk.lowDiskWarning` appears when the cache disk is nearly full. `llmReadiness` counts the curated language models by how they fit this machine's memory, the way `ramFit` does below. `apiKeySource` is `environment` when the key comes from `DAL_API_KEY` and `saved` when `desertant auth login` saved the key. `apiKeySource` is left out when no key is set, and `latest` is left out when GitHub couldn't be reached.
 
 `desertant auth status --json` prints whether an API key is set, where from, and where `auth login` saves the key. `auth login --json` and `auth logout --json` print the same object after they run.
 
@@ -4242,6 +4252,66 @@ Speakers are numbered from 0 in the order they first speak, and `speakers` lists
 ```
 
 Clips come back best first. `file` is left out under `--select-only`. `transcript` is the transcript file that was used, and is left out when Voz transcribed. With `--captions srt`, `captions` on each clip is the .srt file beside it. `notes` lists what changed from what was asked, such as captions written as .srt for a recording with no picture, and is left out when nothing did.
+
+## Language models
+
+`desertant run <model> "prompt" --json` prints one object for the reply.
+
+```json
+{
+  "model": "qwen3.5-4b", "displayName": "Qwen3.5 4B", "edition": "Desert Ant Silver", "backend": "Metal",
+  "text": "Memory-mapped files let the kernel page weights in on demand.",
+  "promptTokens": 31, "generatedTokens": 128,
+  "ttftMs": 48.2, "promptTokPerSec": 1953.8, "decodeTokPerSec": 123.3,
+  "dirtyMemoryBytes": 441450496,
+  "speculative": true, "stopped": true
+}
+```
+
+`edition` is `Desert Ant Silver` or `Desert Ant`. `text` holds the JSON itself under `--json-schema`. The model's reasoning stays in `text`, inside `<think>` tags, when stdout is a terminal or you pass `--think`, and `--hide-think` and `--no-think` always leave it out. `stopped` is true when the model ended the reply, and false when `--max-tokens` cut it off. `dirtyMemoryBytes` is the process's memory footprint after the run: `phys_footprint` on macOS, resident memory on Linux. A diffusion model such as `diffusion-gemma-26b` adds `tokensPerForward`, `denoisingSteps`, and `canvasesCompleted`.
+
+`desertant bench <model> --json` prints the averages over `--runs`, and each run in `samples`.
+
+```json
+{
+  "model": "qwen3.5-4b", "displayName": "Qwen3.5 4B", "edition": "Desert Ant Silver", "backend": "Metal",
+  "hardware": "Apple M4 Max  ·  64GB  ·  Metal",
+  "system": { "chip": "Apple M4 Max", "cpuCores": 16, "gpu": "Apple M4 Max", "gpuCores": 40, "totalMemoryBytes": 68719476736, "unifiedMemory": true, "os": "macOS 15.4", "arch": "arm64", "software": "Desert Ant SDK 7.0.0" },
+  "weightPath": "/Users/you/Library/Caches/desert-ant-models/qwen3.5-4b-silver.antk",
+  "weightFileBytes": 2147483648,
+  "promptTokens": 512, "genTokens": 128, "runs": 1, "speculative": true,
+  "ppTokPerSec": 1953.8, "tgTokPerSec": 123.3, "ttftMs": 262.1,
+  "peakDirtyMemoryBytes": 441450496,
+  "samples": [
+    { "run": 1, "promptTokPerSec": 1953.8, "genTokPerSec": 123.3, "ttftMs": 262.1, "dirtyMemoryBytes": 441450496 }
+  ]
+}
+```
+
+`ppTokPerSec` is how fast the model reads the prompt, `tgTokPerSec` how fast it writes, and `ttftMs` the time to the first token after a `promptTokens` prompt. `speculative` says whether speculative decoding ran, and `--no-spec` turns it off.
+
+`desertant info <model> --json` describes a language model and whether it fits this machine.
+
+```json
+{
+  "id": "qwen3.5-4b", "name": "Qwen3.5 4B", "summary": "Fast 4B model for quick answers and code.",
+  "category": "language-model", "group": "llm",
+  "edition": "Desert Ant Silver",
+  "editions": [
+    { "edition": "Desert Ant Silver", "path": "/Users/you/Library/Caches/desert-ant-models/qwen3.5-4b-silver.antk", "sizeBytes": 2147483648, "ramFit": "fits" }
+  ],
+  "aliases": ["qwen35-4b", "qwen35"],
+  "approximateDownloadBytes": 2376581120, "estimatedMemoryBytes": 2900000000,
+  "downloadable": true, "ramFit": "fits", "backend": "Metal",
+  "machineMemoryBytes": 68719476736, "freeDiskBytes": 412316860416,
+  "diskFit": "downloaded", "runnableHere": true,
+  "swiftSnippet": "import LLM\n\nlet llm = try await LLM.load(.qwen35_4B)"
+}
+```
+
+`editions` lists the editions on disk, and `tokenizerPath` appears when the tokenizer sits beside the weights. `ramFit` is `fits`, `tight`, or `too large`. `diskFit` is `downloaded`, `ok` when the download fits on disk, `insufficient` when it doesn't, or `unknown`. `compatibilityReason` says why the model can't run on this machine, and is left out when it can.
+
+In `desertant models --json`, a language model's row has `group` set to `llm` and adds `edition`, `editions`, `sizeBytes`, `localPath`, `silverPath`, `standardPath`, `ramFit`, and `compatibility`. The paths are left out for editions that aren't on disk.
 
 ## Flows
 
@@ -5172,7 +5242,7 @@ steps:
 """###),
     ]
 
-    /// Embedded web chat text assets (HTML, CSS, JS) keyed by path under web/.
+    /// Embedded web chat text assets (HTML, CSS, JS, SVG, JSON) keyed by path under web/.
     static let webTextAssets: [String: String] = [
         "brand/app.css": ###"""
 /* Desert Ant Labs Brand v2 Application CSS (lightweight subset from brand/packages/web). */
@@ -9565,7 +9635,7 @@ const STORAGE = {
 const MAX_TOOL_ROUNDS = 6;
 
 const STARTERS = [
-  { title: "Summarize architecture trade-offs", sub: "Compare local vs cloud inference in a crisp table", prompt: "Compare running small local models on-device vs cloud APIs across latency, privacy, cost, and offline reliability. Present it as a concise Markdown table." },
+  { title: "Summarize architecture trade-offs", sub: "Compare local and cloud inference in a table", prompt: "Compare running small local models on-device vs cloud APIs across latency, privacy, cost, and offline reliability. Present it as a concise Markdown table." },
   { title: "Write a Swift snippet", sub: "Human-readable byte size formatter", prompt: "Write a Swift function formatBytes(_ bytes: Int64) -> String that formats values under 1024 as integer B and larger values in KB, MB, or GB to one decimal place (1024-byte units), with three print examples." },
   { title: "Use a local tool", sub: "Check current time and run a calculation", prompt: "What is the current local time, and what percentage speedup is 474 tok/s over 275 tok/s?" },
   { title: "Explain a concept clearly", sub: "Quantization and KV cache in plain words", prompt: "Explain how 4-bit weight quantization and KV cache memory interact during long-context decoding in three short paragraphs." },

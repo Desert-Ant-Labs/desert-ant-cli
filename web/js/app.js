@@ -31,7 +31,7 @@ const STORAGE = {
 const MAX_TOOL_ROUNDS = 6;
 
 const STARTERS = [
-  { title: "Summarize architecture trade-offs", sub: "Compare local vs cloud inference in a crisp table", prompt: "Compare running small local models on-device vs cloud APIs across latency, privacy, cost, and offline reliability. Present it as a concise Markdown table." },
+  { title: "Summarize architecture trade-offs", sub: "Compare local and cloud inference in a table", prompt: "Compare running small local models on-device vs cloud APIs across latency, privacy, cost, and offline reliability. Present it as a concise Markdown table." },
   { title: "Write a Swift snippet", sub: "Human-readable byte size formatter", prompt: "Write a Swift function formatBytes(_ bytes: Int64) -> String that formats values under 1024 as integer B and larger values in KB, MB, or GB to one decimal place (1024-byte units), with three print examples." },
   { title: "Use a local tool", sub: "Check current time and run a calculation", prompt: "What is the current local time, and what percentage speedup is 474 tok/s over 275 tok/s?" },
   { title: "Explain a concept clearly", sub: "Quantization and KV cache in plain words", prompt: "Explain how 4-bit weight quantization and KV cache memory interact during long-context decoding in three short paragraphs." },

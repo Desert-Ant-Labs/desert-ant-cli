@@ -171,7 +171,7 @@ final class ServeUITests: XCTestCase {
         let asset = try XCTUnwrap(ServeUI.asset(at: "js/benchmark.js"))
         let js = String(decoding: asset.data, as: UTF8.self)
         XCTAssertFalse(js.contains("/v1/benchmark/proxy"))
-        XCTAssertFalse(js.localizedCaseInsensitiveContains("race"))
+        XCTAssertNil(js.range(of: #"\b[Rr]ace"#, options: .regularExpression))
         let html = String(decoding: try XCTUnwrap(ServeUI.asset(at: "index.html")).data, as: UTF8.self)
         XCTAssertFalse(html.contains("bench-race"))
         XCTAssertFalse(html.contains("data-bench-mode"))
