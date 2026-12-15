@@ -143,10 +143,11 @@ final class ServeUITests: XCTestCase {
         log.logCompletion(route: "POST /v1/chat/completions", stream: true, status: 200, metrics: metrics, toolCalls: 2)
         log.logEvent(route: "POST /v1/specialists/redact", status: 200, detail: "redact", elapsedMs: 14)
         log.logEvent(route: "POST /v1/uploads", status: 400, detail: "empty upload")
-        log.logModelSwitch(displayName: "Gemma 4 E2B", edition: "Silver")
+        log.logModelLoading(displayName: "Gemma 4 E2B", edition: "Silver")
+        log.logModelSwitch(displayName: "Gemma 4 E2B", edition: "Silver", seconds: 4.24)
         log.printShutdownSummary()
 
-        XCTAssertEqual(lines.count, 5)
+        XCTAssertEqual(lines.count, 6)
         XCTAssertTrue(lines[0].contains("● 200"))
         XCTAssertTrue(lines[0].contains("POST /v1/chat/completions"))
         XCTAssertTrue(lines[0].contains("sse "))
@@ -160,11 +161,13 @@ final class ServeUITests: XCTestCase {
         XCTAssertTrue(lines[2].contains("empty upload"))
 
         XCTAssertTrue(lines[3].contains("⇄"))
-        XCTAssertTrue(lines[3].contains("Gemma 4 E2B (Silver)"))
+        XCTAssertTrue(lines[3].contains("Loading Gemma 4 E2B (Silver)"))
 
-        XCTAssertTrue(lines[4].contains("Stopped"))
-        XCTAssertTrue(lines[4].contains("3 requests"))
-        XCTAssertTrue(lines[4].contains("142 tok"))
+        XCTAssertTrue(lines[4].contains("Switched model to Gemma 4 E2B (Silver) in 4.2s"))
+
+        XCTAssertTrue(lines[5].contains("Stopped"))
+        XCTAssertTrue(lines[5].contains("3 requests"))
+        XCTAssertTrue(lines[5].contains("142 tok"))
     }
 
     func testBenchmarkOnlyMeasuresDesertAntModels() throws {

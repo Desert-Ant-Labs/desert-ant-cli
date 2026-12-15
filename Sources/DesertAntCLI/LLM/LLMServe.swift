@@ -1388,9 +1388,17 @@ final class ServeEngine: @unchecked Sendable {
     let editionPreference: LLMEditionPreference?
     let checkHardware: Bool
     private let lock = NSLock()
-    /// Guards `snapshot` only, so health checks and page loads never wait on a running generation.
+    /// Guards `snapshot` and `loading` only, so health checks and page loads never wait on a
+    /// running generation or a model load.
     private let snapshotLock = NSLock()
     private var snapshot: (loaded: LoadedLLM, backendName: String, contextLength: Int)
+    private var loading: ModelLoad?
+
+    struct ModelLoad {
+        let modelID: String
+        let displayName: String
+        let startedAt: Date
+    }
     private var cachedTokens: [Int] = []
     private var systemSnapshot: (tokens: [Int], snapshot: LLMSession.PrefixSnapshot)? = nil
     private(set) var lastReusedPrefixTokens: Int = 0
@@ -1406,6 +1414,7 @@ final class ServeEngine: @unchecked Sendable {
     ) throws {
         self.loaded = loaded
         let session = try LLMRuntime.openSession(loaded.llm, context: context, backend: backend)
+        Self.warmUp(loaded.llm, session: session)
         self.session = session
         self.snapshot = (loaded, session.backend.displayName, session.contextLength)
         self.noSpec = noSpec
@@ -1421,6 +1430,30 @@ final class ServeEngine: @unchecked Sendable {
         snapshotLock.lock()
         defer { snapshotLock.unlock() }
         return snapshot
+    }
+
+    /// Runs one token through a freshly loaded model. The weights are memory-mapped and the GPU
+    /// kernels are built on first use, so without this the first request after a load waits
+    /// several more seconds while the status already reads as thinking.
+    static func warmUp(_ llm: LLM, session: LLMSession) {
+        guard !llm.info.isDiffusion, let tokenizer = llm.tokenizer else { return }
+        let tokens = tokenizer.encode("Hi")
+        guard !tokens.isEmpty else { return }
+        _ = try? session.generate(prompt: tokens, options: LLMOptions(maxTokens: 1))
+        session.reset()
+    }
+
+    /// The model being loaded right now, if a request asked for one that is not loaded.
+    func currentLoad() -> ModelLoad? {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        return loading
+    }
+
+    private func setLoading(_ load: ModelLoad?) {
+        snapshotLock.lock()
+        loading = load
+        snapshotLock.unlock()
     }
 
     /// Hot-swaps to another locally cached curated model if `requestedID` resolves to one.
@@ -1440,6 +1473,16 @@ final class ServeEngine: @unchecked Sendable {
         guard let local = LLMCatalog.findLocal(for: target, edition: editionPreference, extraDir: modelDir) else {
             return
         }
+        let started = Date()
+        setLoading(ModelLoad(modelID: target.id, displayName: target.displayName, startedAt: started))
+        defer { setLoading(nil) }
+        if !quiet {
+            if let log {
+                log.logModelLoading(displayName: target.displayName, edition: local.edition.rawValue)
+            } else {
+                Terminal.writeError("  \(palette.accent("⇄")) Loading \(palette.model(target.displayName)) (\(local.edition.rawValue))\n")
+            }
+        }
         let llm = try LLM.load(
             path: local.weightPath,
             tokenizerPath: local.tokenizerPath,
@@ -1449,6 +1492,7 @@ final class ServeEngine: @unchecked Sendable {
             checkHardware: checkHardware
         )
         let newSession = try LLMRuntime.openSession(llm, context: context, backend: backend)
+        Self.warmUp(llm, session: newSession)
         let fit = LLMRamFit.classify(
             estimatedBytes: target.defaultEstimatedMemoryBytes,
             totalMemoryBytes: ProcessInfo.processInfo.physicalMemory
@@ -1470,10 +1514,11 @@ final class ServeEngine: @unchecked Sendable {
         self.systemSnapshot = nil
         self.lastReusedPrefixTokens = 0
         if !quiet {
+            let seconds = Date().timeIntervalSince(started)
             if let log {
-                log.logModelSwitch(displayName: target.displayName, edition: local.edition.rawValue)
+                log.logModelSwitch(displayName: target.displayName, edition: local.edition.rawValue, seconds: seconds)
             } else {
-                Terminal.writeError("  \(palette.accent("⇄")) Switched active model to \(palette.model(target.displayName)) (\(local.edition.rawValue))\n")
+                Terminal.writeError("  \(palette.accent("⇄")) Switched to \(palette.model(target.displayName)) in \(String(format: "%.1fs", seconds))\n")
             }
         }
     }
@@ -2282,11 +2327,18 @@ struct Serve: AsyncParsableCommand {
             emit("  \(ts)  \(dot) \(code)  \(routeCol)  \(detailCol)\(timeCol)\n")
         }
 
-        func logModelSwitch(displayName: String, edition: String) {
+        func logModelLoading(displayName: String, edition: String) {
             guard !quiet else { return }
             let p = palette
             let ts = p.faint(timestamp())
-            emit("  \(ts)  \(p.accent("⇄"))  \(p.dim("Switched model to")) \(p.model(displayName)) \(p.faint("(\(edition))"))\n")
+            emit("  \(ts)  \(p.accent("⇄"))  \(p.dim("Loading")) \(p.model(displayName)) \(p.faint("(\(edition))"))\n")
+        }
+
+        func logModelSwitch(displayName: String, edition: String, seconds: Double) {
+            guard !quiet else { return }
+            let p = palette
+            let ts = p.faint(timestamp())
+            emit("  \(ts)  \(p.accent("⇄"))  \(p.dim("Switched model to")) \(p.model(displayName)) \(p.faint("(\(edition)) in \(String(format: "%.1fs", seconds))"))\n")
         }
 
         func printShutdownSummary() {
@@ -2579,20 +2631,30 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "GET", path == "/health" {
+            struct Loading: Encodable {
+                let model: String
+                let display_name: String
+                let elapsed_ms: Int
+            }
             struct Health: Encodable {
                 let status: String
                 let model: String
                 let edition: String
                 let backend: String
                 let context_window: Int
+                let loading: Loading?
             }
             let snap = engine.currentSnapshot()
+            let load = engine.currentLoad()
             let body = OpenAIFormat.encodeJSON(Health(
                 status: "ok",
                 model: snap.loaded.modelID,
                 edition: snap.loaded.edition.rawValue,
                 backend: snap.backendName,
-                context_window: snap.contextLength
+                context_window: snap.contextLength,
+                loading: load.map {
+                    Loading(model: $0.modelID, display_name: $0.displayName, elapsed_ms: Int(Date().timeIntervalSince($0.startedAt) * 1000))
+                }
             ))
             sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
             return
