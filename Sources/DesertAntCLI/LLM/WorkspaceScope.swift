@@ -698,15 +698,12 @@ struct WorkspaceScope: Sendable, Equatable {
     private func collectFiles(in dir: URL, depth: Int, filter: String?, into out: inout [FileEntry]) {
         guard depth <= Self.maxDepth, out.count < Self.maxListEntries else { return }
         let fm = FileManager.default
-        guard let items = try? fm.contentsOfDirectory(
-            at: dir,
-            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey],
-            options: [.skipsPackageDescendants]
-        ) else { return }
+        // Names only: on Windows, reading properties up front fails the whole listing on one broken link.
+        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
 
-        for item in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+        for name in names.sorted() {
             if out.count >= Self.maxListEntries { break }
-            let name = item.lastPathComponent
+            let item = dir.appendingPathComponent(name)
             if name.hasPrefix(".") || Self.isDeniedPathComponent(name) { continue }
             guard let resolved = try? resolve(item.path), fm.fileExists(atPath: resolved.path) else { continue }
             let vals = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
