@@ -1,0 +1,319 @@
+import Foundation
+
+struct ToolExecutionResult: Sendable, Equatable {
+    let toolName: String
+    let specialistID: String
+    let summary: String
+    let jsonPayload: String
+    let elapsedMs: Double
+    let isError: Bool
+}
+
+enum SpecialistToolRegistry {
+    static let toolPrefix = "desertant_"
+
+    static func toolName(for specialistID: String) -> String {
+        "\(toolPrefix)\(specialistID.lowercased())"
+    }
+
+    static func resolveSpecialistID(from toolName: String) -> String? {
+        let lower = toolName.lowercased()
+        let stripped = lower.hasPrefix(toolPrefix)
+            ? String(lower.dropFirst(toolPrefix.count))
+            : lower
+        return Runners.runner(for: stripped)?.id
+    }
+
+    static func definitions(only ids: [String]? = nil) -> [ServeToolDefinition] {
+        let allowed = ids.map { Set($0.map { $0.lowercased() }) }
+        let sortedRunners = Runners.all.values.sorted { $0.id < $1.id }
+        return sortedRunners.compactMap { runner in
+            if let allowed, !allowed.contains(runner.id) { return nil }
+            let meta = Manifest.shared.model(runner.id)
+            let desc = meta?.summary ?? "Run Desert Ant \(runner.id) on device."
+            let inputKey = runner.inputKind == .text ? "text" : "path"
+            let inputDesc = runner.inputKind == .text
+                ? "Input text to process."
+                : "Absolute or relative path to a local \(runner.inputKind.noun) file."
+
+            var props: [String: ToolJSONValue] = [
+                inputKey: .object([
+                    "type": .string("string"),
+                    "description": .string(inputDesc),
+                ]),
+            ]
+            for opt in runner.options.prefix(4) {
+                props[opt.name] = .object([
+                    "type": .string("string"),
+                    "description": .string(opt.help),
+                ])
+            }
+            let schema: ToolJSONValue = .object([
+                "type": .string("object"),
+                "properties": .object(props),
+                "required": .array([.string(inputKey)]),
+            ])
+            return ServeToolDefinition(
+                name: toolName(for: runner.id),
+                description: "\(desc) Runs 100% locally on device.",
+                parameters: schema
+            )
+        }
+    }
+
+    static func execute(
+        call: ParsedToolCall,
+        maxPayloadChars: Int = 16_000,
+        quiet: Bool = true
+    ) async -> ToolExecutionResult {
+        let start = Date().timeIntervalSinceReferenceDate
+        guard let id = resolveSpecialistID(from: call.name),
+              let runner = Runners.runner(for: id) else {
+            return ToolExecutionResult(
+                toolName: call.name,
+                specialistID: call.name,
+                summary: "unknown tool",
+                jsonPayload: #"{"error":"Unknown specialist tool: \#(call.name)"}"#,
+                elapsedMs: 0,
+                isError: true
+            )
+        }
+
+        guard let input = extractPrimaryInput(from: call.arguments, kind: runner.inputKind), !input.isEmpty else {
+            let expected = runner.inputKind == .text ? "text" : "path"
+            return ToolExecutionResult(
+                toolName: call.name,
+                specialistID: id,
+                summary: "missing \(expected)",
+                jsonPayload: #"{"error":"Missing required argument '\#(expected)' for \#(id)."}"#,
+                elapsedMs: 0,
+                isError: true
+            )
+        }
+
+        let resolvedInput = runner.inputKind == .text
+            ? input
+            : NSString(string: input).expandingTildeInPath
+
+        var runArgs = RunArguments()
+        if case .object(let obj) = call.arguments {
+            for (k, v) in obj where readPathKeys.contains(k.lowercased()) {
+                if case .string(let s) = v, s.trimmingCharacters(in: .whitespaces) == "-" {
+                    // A tool call must never read the server's stdin (it hangs `da serve` and eats the MCP stream).
+                    return ToolExecutionResult(
+                        toolName: call.name,
+                        specialistID: id,
+                        summary: "stdin not allowed",
+                        jsonPayload: #"{"error":"Reading '\#(k)' from stdin is not available to tools. Pass a file path."}"#,
+                        elapsedMs: 0,
+                        isError: true
+                    )
+                }
+            }
+            for (k, v) in obj where !["text", "path", "input", "file"].contains(k.lowercased()) {
+                switch v {
+                case .string(let s): runArgs.set(k, s)
+                case .number(let n): runArgs.set(k, n.rounded() == n ? String(Int64(n)) : String(n))
+                case .bool(let b): runArgs.set(k, b ? "true" : "false")
+                default: break
+                }
+            }
+        }
+
+        do {
+            try runner.validate(runArgs)
+            if !runner.isDownloaded() {
+                try await DownloadLock.withLock(key: "specialist-\(runner.id)") {
+                    if !runner.isDownloaded() {
+                        try DiskSpaceCheck.validateSpecialistDownload(
+                            modelName: runner.id,
+                            approximateBytes: runner.approximateDownloadBytes,
+                            availableBytes: CacheLocation.freeDiskBytes,
+                            cachePath: CacheLocation.root
+                        )
+                        try await runner.download { _ in }
+                    }
+                }
+            }
+            var opts = GlobalOptions()
+            opts.json = true
+            opts.quiet = quiet
+            opts.noColor = true
+            let capture = Batch()
+            let capturedOut = Output(options: opts, batch: capture)
+            try await runner.run(resolvedInput, arguments: runArgs, out: capturedOut)
+
+            let elapsedMs = (Date().timeIntervalSinceReferenceDate - start) * 1000.0
+            let payload = encodeCaptured(capture.all, maxChars: maxPayloadChars)
+            let summary = summarize(specialistID: id, json: payload)
+            return ToolExecutionResult(
+                toolName: call.name,
+                specialistID: id,
+                summary: summary,
+                jsonPayload: payload,
+                elapsedMs: elapsedMs,
+                isError: false
+            )
+        } catch {
+            let elapsedMs = (Date().timeIntervalSinceReferenceDate - start) * 1000.0
+            let rawMsg = "\(error)"
+            let msg = rawMsg
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "'")
+                .replacingOccurrences(of: "\n", with: " ")
+            let summary = conciseErrorSummary(from: rawMsg)
+            let payload = #"{"error":"\#(msg)","retryable":false,"instruction":"This specialist tool failed and cannot succeed by retrying right now. Do not call it again; proceed with other steps or inform the user."}"#
+            return ToolExecutionResult(
+                toolName: call.name,
+                specialistID: id,
+                summary: summary,
+                jsonPayload: payload,
+                elapsedMs: elapsedMs,
+                isError: true
+            )
+        }
+    }
+
+    private static func conciseErrorSummary(from raw: String) -> String {
+        let single = raw.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
+        if single.contains("is not in the repo at that revision") {
+            if let revRange = single.range(of: "/tree/") {
+                let tail = single[revRange.upperBound...]
+                let rev = tail.split(whereSeparator: { $0 == "?" || $0 == " " }).first.map(String.init) ?? "revision"
+                return "weights for \(rev) not published yet"
+            }
+            return "model weights not published at this revision"
+        }
+        if single.count <= 72 {
+            return single.isEmpty ? "error" : single
+        }
+        return String(single.prefix(69)) + "..."
+    }
+
+    /// Option keys whose value is a file the specialist reads.
+    static let readPathKeys: Set<String> = ["similar-to", "find", "transcript", "caption-font"]
+    /// Option keys whose value is a file or folder the specialist writes.
+    static let writePathKeys: Set<String> = ["output", "output-dir"]
+
+    /// Returns why a call would read or write outside the uploads folder and the granted
+    /// working folder, or nil when every path it names stays inside them. The primary
+    /// input is found exactly as `execute` finds it, so no argument key can slip past.
+    static func scopeViolation(call: ParsedToolCall, workspace: WorkspaceScope?, uploadsDir: URL) -> String? {
+        guard let id = resolveSpecialistID(from: call.name), let runner = Runners.runner(for: id) else {
+            return nil
+        }
+        if runner.inputKind != .text,
+           let input = extractPrimaryInput(from: call.arguments, kind: runner.inputKind), !input.isEmpty,
+           !WorkspaceScope.isAllowedMediaPath(input, workspace: workspace, uploadsDir: uploadsDir) {
+            return "Path '\(input)' is outside allowed uploads and granted folder scope."
+        }
+        guard case .object(let obj) = call.arguments else { return nil }
+        for (key, value) in obj {
+            guard case .string(let raw) = value, !raw.isEmpty else { continue }
+            let lower = key.lowercased()
+            if readPathKeys.contains(lower) {
+                let looksLikePath = lower != "caption-font"
+                    || raw.contains("/") || raw.contains("\\")
+                    || [".ttf", ".otf", ".ttc"].contains(where: { raw.lowercased().hasSuffix($0) })
+                if looksLikePath && !WorkspaceScope.isAllowedMediaPath(raw, workspace: workspace, uploadsDir: uploadsDir) {
+                    return "Path '\(raw)' is outside allowed uploads and granted folder scope."
+                }
+            } else if writePathKeys.contains(lower) {
+                guard let ws = workspace, ws.writable,
+                      (try? ws.resolveForWrite(raw)) != nil || (try? ws.resolve(raw)) != nil else {
+                    return "Output path '\(raw)' is outside the writable working folder."
+                }
+            }
+        }
+        return nil
+    }
+
+    static func extractPrimaryInput(from args: ToolJSONValue, kind: RunInputKind) -> String? {
+        switch args {
+        case .string(let s):
+            return s
+        case .object(let obj):
+            let keys = kind == .text
+                ? ["text", "input", "content", "path"]
+                : ["path", "file", "input", "text"]
+            for key in keys {
+                if case .string(let s) = obj[key], !s.isEmpty {
+                    return s
+                }
+            }
+            for (_, v) in obj {
+                if case .string(let s) = v, !s.isEmpty {
+                    return s
+                }
+            }
+            return nil
+        default:
+            return nil
+        }
+    }
+
+    private static func encodeCaptured(_ items: [AnyEncodable], maxChars: Int) -> String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        let rawData: Data?
+        if items.count == 1 {
+            rawData = try? enc.encode(items[0])
+        } else {
+            rawData = try? enc.encode(items)
+        }
+        guard let data = rawData, let str = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        if str.count <= maxChars { return str }
+
+        // Keep top-level scalar fields (like transcript `text` and `durationSec`) if giant word arrays blow the budget.
+        if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
+            var slim = obj
+            for heavyKey in ["words", "captions", "sentences"] {
+                if let arr = slim[heavyKey] as? [Any], arr.count > 40 {
+                    slim[heavyKey] = Array(arr.prefix(20))
+                    slim["\(heavyKey)_truncated_total"] = arr.count
+                }
+            }
+            if let slimData = try? JSONSerialization.data(withJSONObject: slim, options: [.sortedKeys]),
+               let slimStr = String(data: slimData, encoding: .utf8),
+               slimStr.count <= maxChars {
+                return slimStr
+            }
+        }
+        return String(str.prefix(maxChars)) + "…"
+    }
+
+    private static func summarize(specialistID: String, json: String) -> String {
+        guard let data = json.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return "ok"
+        }
+        switch specialistID {
+        case "voz":
+            let words = (obj["text"] as? String)?.split(whereSeparator: \.isWhitespace).count ?? 0
+            if let dur = obj["durationSec"] as? Double {
+                return String(format: "%d words · %.1fs audio", words, dur)
+            }
+            return "\(words) words"
+        case "redact":
+            let count = (obj["items"] as? [Any])?.count ?? 0
+            return count == 0 ? "no PII found" : "\(count) \(count == 1 ? "span" : "spans") hidden"
+        case "tongue":
+            if let lang = obj["language"] as? String ?? obj["name"] as? String {
+                return lang
+            }
+        case "emo":
+            if let top = obj["label"] as? String ?? obj["emotion"] as? String {
+                return top
+            }
+        case "toxic", "moderator":
+            if let flagged = obj["flagged"] as? Bool {
+                return flagged ? "flagged" : "clean"
+            }
+        default:
+            break
+        }
+        return "done"
+    }
+}

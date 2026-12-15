@@ -1,0 +1,956 @@
+import Foundation
+import LLM
+
+// MARK: - Generic JSON Value for Tool Schemas & Arguments
+
+enum ToolJSONValue: Codable, Equatable, Sendable {
+    case string(String)
+    case number(Double)
+    case bool(Bool)
+    case object([String: ToolJSONValue])
+    case array([ToolJSONValue])
+    case null
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        if c.decodeNil() {
+            self = .null
+        } else if let b = try? c.decode(Bool.self) {
+            self = .bool(b)
+        } else if let n = try? c.decode(Double.self) {
+            self = .number(n)
+        } else if let s = try? c.decode(String.self) {
+            self = .string(s)
+        } else if let a = try? c.decode([ToolJSONValue].self) {
+            self = .array(a)
+        } else if let o = try? c.decode([String: ToolJSONValue].self) {
+            self = .object(o)
+        } else {
+            self = .null
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        switch self {
+        case .string(let s): try c.encode(s)
+        case .number(let n):
+            if n.rounded() == n && abs(n) < 9e15 {
+                try c.encode(Int64(n))
+            } else {
+                try c.encode(n)
+            }
+        case .bool(let b): try c.encode(b)
+        case .object(let o): try c.encode(o)
+        case .array(let a): try c.encode(a)
+        case .null: try c.encodeNil()
+        }
+    }
+
+    func toCompactJSONString() -> String {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? enc.encode(self),
+              let str = String(data: data, encoding: .utf8) else {
+            return "{}"
+        }
+        return str
+    }
+}
+
+// MARK: - Unified Tool Definition & Parsed Tool Call
+
+struct ServeToolDefinition: Equatable, Sendable {
+    let name: String
+    let description: String?
+    let parameters: ToolJSONValue?
+}
+
+struct ParsedToolCall: Equatable, Sendable {
+    let id: String
+    let name: String
+    let arguments: ToolJSONValue
+
+    var argumentsJSONString: String {
+        arguments.toCompactJSONString()
+    }
+}
+
+enum ServeToolCodec {
+    /// Prepends compact tool definitions and `<tool_call>` instructions into the system prompt
+    /// so `ServeEngine`'s prefix snapshot caches the tool schema across multi-turn agent loops.
+    static func injectTools(
+        into messages: [LLMMessage],
+        tools: [ServeToolDefinition],
+        toolChoice: String? = nil
+    ) -> [LLMMessage] {
+        guard !tools.isEmpty else { return messages }
+        if toolChoice == "none" { return messages }
+
+        var block = """
+        # Tools
+
+        You have access to the following tools. When you need to call a tool, respond with one or more tool calls wrapped in `<tool_call>` tags containing valid JSON:
+        <tool_call>
+        {"name": "<tool_name>", "arguments": {<json_arguments>}}
+        </tool_call>
+
+        For multi-step tasks (such as listing or reading files, running a specialist tool, and saving an output file), call the needed tools step by step, inspect each `<tool_response>`, and finish all requested file writes before your final reply. Only call a tool when the user's request genuinely needs external data, exact calculation, current time, workspace file operations, or running a specialist model on specific input; answer writing, editing, critique, coding, and general Q&A prompts directly without calling tools. Never retry a tool that returned `"retryable": false`.
+
+        Available tools:
+        """
+        for tool in tools {
+            var entry: [String: ToolJSONValue] = ["name": .string(tool.name)]
+            if let desc = tool.description, !desc.isEmpty {
+                entry["description"] = .string(desc)
+            }
+            if let params = tool.parameters {
+                entry["parameters"] = params
+            }
+            block += "\n" + ToolJSONValue.object(entry).toCompactJSONString()
+        }
+        if let choice = toolChoice, choice == "required" || choice == "any" {
+            block += "\n\nYou MUST call at least one tool in your next response."
+        } else if let choice = toolChoice, choice != "auto" && !choice.isEmpty {
+            block += "\n\nYou MUST call the tool named \"\(choice)\" in your next response."
+        }
+
+        var updated = messages
+        if let first = updated.first, first.role == .system {
+            updated[0] = .system(first.content + "\n\n" + block)
+        } else {
+            updated.insert(.system(block), at: 0)
+        }
+        return updated
+    }
+
+    /// Renders Thinking Machines' canonical Inkling-2 chat & tool template using native special tokens
+    /// (`tool_declare<|content_xml|>`, `<|content_thinking|>`, `<|content_invoke_tool_json|>`, `<|message_tool|>`)
+    /// without a trailing newline after `<|end_message|>`.
+    static func renderInklingPrompt(
+        messages: [LLMMessage],
+        tools: [ServeToolDefinition] = [],
+        toolChoice: String? = nil,
+        thinking: Bool? = nil,
+        systemPrefixOnly: Bool = false
+    ) -> String {
+        var out = ""
+        let includeTools = !tools.isEmpty && toolChoice != "none"
+        if includeTools {
+            let specs: [ToolJSONValue] = tools.map { tool in
+                .object([
+                    "description": .string(tool.description ?? ""),
+                    "name": .string(tool.name),
+                    "parameters": tool.parameters ?? .object([:]),
+                    "type": .string("function"),
+                ])
+            }
+            out += "<|message_system|>tool_declare<|content_xml|>"
+            out += ToolJSONValue.array(specs).toCompactJSONString()
+            out += "<|end_message|>"
+        }
+
+        var toolGuidance = ""
+        if includeTools {
+            if let choice = toolChoice, choice == "required" || choice == "any" {
+                toolGuidance = "You MUST call at least one tool in your next response."
+            } else if let choice = toolChoice, choice != "auto" && !choice.isEmpty {
+                toolGuidance = "You MUST call the tool named \"\(choice)\" in your next response."
+            } else {
+                toolGuidance = "Only invoke a tool when the user's request specifically needs external data, exact calculation, current time, workspace file operations, or running a specialist model on specific input. Answer writing, editing, critique, coding, and general Q&A requests directly without calling tools. Never retry a tool that returned \"retryable\": false."
+            }
+        }
+
+        var effectiveMessages = messages
+        if !toolGuidance.isEmpty {
+            if let first = effectiveMessages.first, first.role == .system {
+                let merged = first.content.isEmpty ? toolGuidance : "\(first.content)\n\n\(toolGuidance)"
+                effectiveMessages[0] = .system(merged)
+            } else {
+                effectiveMessages.insert(.system(toolGuidance), at: 0)
+            }
+        }
+
+        if systemPrefixOnly {
+            for m in effectiveMessages {
+                guard m.role == .system else { break }
+                out += "<|message_system|><|content_text|>\(m.content)<|end_message|>"
+            }
+            return out
+        }
+
+        let effortText = (thinking == false) ? "0" : "0.9"
+        let effortMsg = "<|message_system|><|content_text|>Thinking effort level: \(effortText)<|end_message|>"
+        var effortEmitted = false
+        var callIdToName: [String: String] = [:]
+        var lastInvokedNames: [String] = []
+
+        for m in effectiveMessages {
+            if !effortEmitted && m.role != .system {
+                out += effortMsg
+                effortEmitted = true
+            }
+            switch m.role {
+            case .system:
+                out += "<|message_system|><|content_text|>\(m.content)<|end_message|>"
+
+            case .user:
+                let toolResponses = parseToolResponses(from: m.content)
+                if !toolResponses.isEmpty {
+                    for (idx, tr) in toolResponses.enumerated() {
+                        let resolvedName: String = {
+                            if let n = tr.name, !n.isEmpty { return n }
+                            if let id = tr.id, let mapped = callIdToName[id], !mapped.isEmpty { return mapped }
+                            if idx < lastInvokedNames.count { return lastInvokedNames[idx] }
+                            return ""
+                        }()
+                        out += "<|message_tool|>\(resolvedName)<|content_text|>\(tr.body)<|end_message|>"
+                    }
+                } else {
+                    out += "<|message_user|><|content_text|>\(m.content)<|end_message|>"
+                }
+
+            case .assistant:
+                let thought = extractThinkingText(from: m.content)
+                let idPairs = extractToolCallIDMap(from: m.content)
+                for (cid, cname) in idPairs {
+                    callIdToName[cid] = cname
+                }
+                let parsed = parseToolCalls(from: m.content)
+                lastInvokedNames = parsed.toolCalls.map(\.name)
+
+                if !thought.isEmpty {
+                    out += "<|message_model|><|content_thinking|>\(thought)<|end_message|>"
+                }
+                if !parsed.content.isEmpty || (parsed.toolCalls.isEmpty && thought.isEmpty) {
+                    out += "<|message_model|><|content_text|>\(parsed.content)<|end_message|>"
+                }
+                for tc in parsed.toolCalls {
+                    let nameJSON = ToolJSONValue.string(tc.name).toCompactJSONString()
+                    let argsJSON = tc.arguments.toCompactJSONString()
+                    out += "<|message_model|>\(tc.name)<|content_invoke_tool_json|>{\"name\":\(nameJSON),\"args\":\(argsJSON)}<|end_message|>"
+                }
+                out += "<|content_model_end_sampling|>"
+            }
+        }
+
+        if !effortEmitted {
+            out += effortMsg
+        }
+        if thinking == false {
+            // Prefill an empty closed thinking block (or open content block when no tools are active)
+            // so Inkling skips reasoning deterministically when --no-think is requested.
+            out += includeTools
+                ? "<|message_model|><|content_thinking|><|end_message|>"
+                : "<|message_model|><|content_text|>"
+        }
+        return out
+    }
+
+    private struct ExtractedToolResponse {
+        let name: String?
+        let id: String?
+        let body: String
+    }
+
+    private static func parseToolResponses(from text: String) -> [ExtractedToolResponse] {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("<tool_response") else { return [] }
+        let pattern = #"<tool_response([^>]*)>\s*([\s\S]*?)\s*</tool_response>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return [] }
+        let ns = trimmed as NSString
+        let matches = regex.matches(in: trimmed, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return [] }
+
+        var results: [ExtractedToolResponse] = []
+        let nameRegex = try? NSRegularExpression(pattern: #"name="([^"]+)""#)
+        let idRegex = try? NSRegularExpression(pattern: #"id="([^"]+)""#)
+        for m in matches {
+            let attrPart = ns.substring(with: m.range(at: 1))
+            let bodyPart = ns.substring(with: m.range(at: 2))
+            let attrNS = attrPart as NSString
+            let name = nameRegex?.firstMatch(in: attrPart, range: NSRange(location: 0, length: attrNS.length)).map { attrNS.substring(with: $0.range(at: 1)) }
+            let id = idRegex?.firstMatch(in: attrPart, range: NSRange(location: 0, length: attrNS.length)).map { attrNS.substring(with: $0.range(at: 1)) }
+            results.append(ExtractedToolResponse(name: name, id: id, body: bodyPart))
+        }
+        return results
+    }
+
+    static func extractThinkingText(from text: String) -> String {
+        var chunks: [String] = []
+        let patterns = [
+            #"<think>\s*([\s\S]*?)\s*</think>"#,
+            #"<\|content_thinking\|>\s*([\s\S]*?)\s*<\|end_message\|>"#,
+            #"<\|channel>thought\s*([\s\S]*?)\s*<channel\|>"#,
+        ]
+        for pat in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pat, options: []) else { continue }
+            let ns = text as NSString
+            for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+                let inner = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !inner.isEmpty { chunks.append(inner) }
+            }
+        }
+        return chunks.joined(separator: "\n\n")
+    }
+
+    private static func extractToolCallIDMap(from text: String) -> [(String, String)] {
+        let pattern = #"<tool_call>\s*([\s\S]*?)\s*</tool_call>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return [] }
+        let ns = text as NSString
+        var out: [(String, String)] = []
+        for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let raw = ns.substring(with: m.range(at: 1))
+            guard let data = raw.data(using: .utf8),
+                  let val = try? JSONDecoder().decode(ToolJSONValue.self, from: data),
+                  case .object(let obj) = val,
+                  case .string(let id) = obj["id"],
+                  case .string(let name) = obj["name"],
+                  !id.isEmpty, !name.isEmpty else { continue }
+            out.append((id, name))
+        }
+        return out
+    }
+
+    /// Extracts `<tool_call>...</tool_call>` blocks (or `[TOOL_CALLS]` arrays) from assistant text.
+    /// Returns any remaining assistant text alongside structured tool calls.
+    static func parseToolCalls(
+        from rawText: String,
+        allowedToolNames: Set<String>? = nil,
+        idPrefix: String = "call_"
+    ) -> (content: String, toolCalls: [ParsedToolCall]) {
+        let stripped = ThinkStreamFilter.stripThinkBlocks(rawText)
+        var calls: [ParsedToolCall] = []
+        var remainder = stripped
+
+        // 1. Standard `<tool_call>...</tool_call>` tags (Qwen, Gemma, Inkling, generic)
+        let tagPattern = #"<tool_call>\s*([\s\S]*?)\s*</tool_call>"#
+        if let regex = try? NSRegularExpression(pattern: tagPattern, options: []) {
+            let ns = remainder as NSString
+            let matches = regex.matches(in: remainder, range: NSRange(location: 0, length: ns.length))
+            if !matches.isEmpty {
+                for m in matches {
+                    let body = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    var found = decodeCalls(fromJSON: body, allowed: allowedToolNames, idPrefix: idPrefix, baseIndex: calls.count)
+                    // Qwen4 can close a JSON call with tags from its own XML format, such as
+                    // `</parameter></function>`, which fails the decode: read the leading object.
+                    if found.isEmpty, body.first == "{",
+                       let end = findBalancedJSONObjectEnd(in: body, from: body.startIndex) {
+                        found = decodeCalls(fromJSON: String(body[...end]), allowed: allowedToolNames, idPrefix: idPrefix, baseIndex: calls.count)
+                    }
+                    calls.append(contentsOf: found)
+                }
+                remainder = regex.stringByReplacingMatches(
+                    in: remainder,
+                    range: NSRange(location: 0, length: ns.length),
+                    withTemplate: ""
+                ).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        // 2. Inkling native `<|message_model|><fn><|content_invoke_tool_json|>{...}<|end_message|>`
+        if calls.isEmpty, remainder.contains(inklingInvokeMarker) {
+            let extracted = extractInklingCalls(from: remainder, allowed: allowedToolNames, idPrefix: idPrefix)
+            if !extracted.calls.isEmpty {
+                calls.append(contentsOf: extracted.calls)
+                remainder = extracted.remainder
+            }
+        }
+
+        // 3. Gemma 4 native `<|tool_call>call:name{k:v}<tool_call|>`
+        if calls.isEmpty {
+            let gemmaPattern = #"<\|tool_call>call:([a-zA-Z0-9_.-]+)\{([\s\S]*?)\}<tool_call\|>"#
+            if let regex = try? NSRegularExpression(pattern: gemmaPattern, options: []) {
+                let ns = remainder as NSString
+                let matches = regex.matches(in: remainder, range: NSRange(location: 0, length: ns.length))
+                if !matches.isEmpty {
+                    for (offset, m) in matches.enumerated() {
+                        let fnName = ns.substring(with: m.range(at: 1))
+                        if let allowed = allowedToolNames, !allowed.isEmpty, !allowed.contains(fnName) { continue }
+                        let rawInside = "{" + ns.substring(with: m.range(at: 2)) + "}"
+                        let quotedJSON = rawInside.replacingOccurrences(
+                            of: #"([\{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:"#,
+                            with: "$1\"$2\":",
+                            options: .regularExpression
+                        )
+                        let argsVal = (quotedJSON.data(using: .utf8).flatMap { try? JSONDecoder().decode(ToolJSONValue.self, from: $0) }) ?? .object([:])
+                        let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+                        calls.append(ParsedToolCall(id: "\(idPrefix)\(uid)_\(offset)", name: fnName, arguments: argsVal))
+                    }
+                    if !calls.isEmpty {
+                        remainder = regex.stringByReplacingMatches(
+                            in: remainder,
+                            range: NSRange(location: 0, length: ns.length),
+                            withTemplate: ""
+                        ).trimmingCharacters(in: .whitespacesAndNewlines)
+                    }
+                }
+            }
+        }
+
+        // 4. Mistral `[TOOL_CALLS] [...]` native format
+        if calls.isEmpty, let range = remainder.range(of: "[TOOL_CALLS]") {
+            let after = String(remainder[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+            let parsed = decodeCalls(fromJSON: after, allowed: allowedToolNames, idPrefix: idPrefix, baseIndex: 0)
+            if !parsed.isEmpty {
+                calls.append(contentsOf: parsed)
+                remainder = String(remainder[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+        }
+
+        // 3. Fallback: fenced ```json {"name": ..., "arguments": ...} ``` when tools were explicitly requested
+        if calls.isEmpty, let allowed = allowedToolNames, !allowed.isEmpty {
+            let fencePattern = #"```(?:json)?\s*([\s\S]*?)\s*```"#
+            if let regex = try? NSRegularExpression(pattern: fencePattern, options: []) {
+                let ns = remainder as NSString
+                let matches = regex.matches(in: remainder, range: NSRange(location: 0, length: ns.length))
+                var matchedRanges: [NSRange] = []
+                for m in matches {
+                    let body = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let found = decodeCalls(fromJSON: body, allowed: allowed, idPrefix: idPrefix, baseIndex: calls.count)
+                    if !found.isEmpty {
+                        calls.append(contentsOf: found)
+                        matchedRanges.append(m.range)
+                    }
+                }
+                if !matchedRanges.isEmpty {
+                    let mutable = NSMutableString(string: remainder)
+                    for r in matchedRanges.reversed() {
+                        mutable.replaceCharacters(in: r, with: "")
+                    }
+                    remainder = String(mutable).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
+            }
+        }
+
+        // 4. Fallback: bare top-level JSON object {"name": "<allowed_tool>", "arguments": {...}}
+        if calls.isEmpty, let allowed = allowedToolNames, !allowed.isEmpty {
+            let extracted = extractBareJSONCalls(from: remainder, allowed: allowed, idPrefix: idPrefix)
+            if !extracted.calls.isEmpty {
+                calls.append(contentsOf: extracted.calls)
+                remainder = extracted.remainder
+            }
+        }
+
+        // A call the fallbacks found can leave its wrapper behind, such as an unclosed `<tool_call>`
+        // followed by `</invoke>`. Those tags are not part of the reply.
+        if !calls.isEmpty {
+            remainder = remainder.replacingOccurrences(
+                of: #"</?(?:tool_call|function|parameter|invoke)(?:=[^>]*)?>"#,
+                with: "",
+                options: .regularExpression
+            )
+        }
+        remainder = stripFramingTokens(from: remainder).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (remainder, calls)
+    }
+
+    static let framingTokens: [String] = [
+        "<|start|>assistant<|channel|>final<|message|>",
+        "<|channel|>final<|message|>",
+        "<|start|>assistant",
+        "<|message_model|><|content_text|>",
+        "<|message_model|>",
+        "<|content_text|>",
+        "<|end_message|>",
+        "<|content_model_end_sampling|>",
+        "<|im_end|>",
+        "<|endoftext|>",
+        "<turn|>",
+        "<eos>",
+        "</s>",
+        "<|end|>",
+        "<|return|>",
+        "<|call|>",
+    ]
+
+    static func stripFramingTokens(from text: String) -> String {
+        var out = text
+        for tok in framingTokens where out.contains(tok) {
+            out = out.replacingOccurrences(of: tok, with: "")
+        }
+        return out
+    }
+
+    private static let inklingInvokeMarker = "<|content_invoke_tool_json|>"
+
+    /// stripThinkBlocks has already dropped Inkling's `<|message_model|>` and `<|end_message|>`, so its
+    /// calls arrive back to back as `name<|content_invoke_tool_json|>{...}name<|content_invoke_tool_json|>{...}`.
+    /// Each call runs from the name in front of the marker to the end of its JSON object, and is removed
+    /// whole, so neither the name nor the marker is left in the reply.
+    private static func extractInklingCalls(
+        from text: String,
+        allowed: Set<String>?,
+        idPrefix: String
+    ) -> (remainder: String, calls: [ParsedToolCall]) {
+        var calls: [ParsedToolCall] = []
+        var removals: [Range<String.Index>] = []
+        var searchFrom = text.startIndex
+        while let marker = text.range(of: inklingInvokeMarker, range: searchFrom..<text.endIndex) {
+            var nameStart = marker.lowerBound
+            while nameStart > text.startIndex {
+                let prev = text[text.index(before: nameStart)]
+                guard prev.isLetter || prev.isNumber || prev == "_" || prev == "-" else { break }
+                nameStart = text.index(before: nameStart)
+            }
+            var jsonStart = marker.upperBound
+            while jsonStart < text.endIndex, text[jsonStart].isWhitespace {
+                jsonStart = text.index(after: jsonStart)
+            }
+            guard jsonStart < text.endIndex, text[jsonStart] == "{",
+                  let end = findBalancedJSONObjectEnd(in: text, from: jsonStart) else {
+                searchFrom = marker.upperBound
+                continue
+            }
+            let found = decodeCalls(fromJSON: String(text[jsonStart...end]), allowed: allowed, idPrefix: idPrefix, baseIndex: calls.count)
+            if !found.isEmpty {
+                calls.append(contentsOf: found)
+                removals.append(nameStart..<text.index(after: end))
+            }
+            searchFrom = text.index(after: end)
+        }
+        guard !calls.isEmpty else { return (text, []) }
+        var rebuilt = text
+        for r in removals.reversed() {
+            rebuilt.removeSubrange(r)
+        }
+        return (rebuilt.trimmingCharacters(in: .whitespacesAndNewlines), calls)
+    }
+
+    private static func extractBareJSONCalls(
+        from text: String,
+        allowed: Set<String>,
+        idPrefix: String
+    ) -> (remainder: String, calls: [ParsedToolCall]) {
+        var calls: [ParsedToolCall] = []
+        var rangesToRemove: [Range<String.Index>] = []
+        var idx = text.startIndex
+        while idx < text.endIndex {
+            guard text[idx] == "{" else {
+                idx = text.index(after: idx)
+                continue
+            }
+            if let endIdx = findBalancedJSONObjectEnd(in: text, from: idx) {
+                let candidate = String(text[idx...endIdx])
+                if candidate.contains("\"name\"") {
+                    let found = decodeCalls(fromJSON: candidate, allowed: allowed, idPrefix: idPrefix, baseIndex: calls.count)
+                    if !found.isEmpty {
+                        calls.append(contentsOf: found)
+                        rangesToRemove.append(idx..<text.index(after: endIdx))
+                        idx = text.index(after: endIdx)
+                        continue
+                    }
+                }
+            }
+            idx = text.index(after: idx)
+        }
+        guard !calls.isEmpty else { return (text, []) }
+        var rebuilt = text
+        for r in rangesToRemove.reversed() {
+            rebuilt.removeSubrange(r)
+        }
+        return (rebuilt.trimmingCharacters(in: .whitespacesAndNewlines), calls)
+    }
+
+    private static func findBalancedJSONObjectEnd(in text: String, from start: String.Index) -> String.Index? {
+        var depth = 0
+        var inString = false
+        var escaped = false
+        var i = start
+        while i < text.endIndex {
+            let ch = text[i]
+            if inString {
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inString = false
+                }
+            } else {
+                if ch == "\"" {
+                    inString = true
+                } else if ch == "{" {
+                    depth += 1
+                } else if ch == "}" {
+                    depth -= 1
+                    if depth == 0 { return i }
+                }
+            }
+            i = text.index(after: i)
+        }
+        return nil
+    }
+
+    private static func decodeCalls(
+        fromJSON raw: String,
+        allowed: Set<String>?,
+        idPrefix: String,
+        baseIndex: Int
+    ) -> [ParsedToolCall] {
+        guard let data = raw.data(using: .utf8),
+              let val = try? JSONDecoder().decode(ToolJSONValue.self, from: data) else {
+            return []
+        }
+        var items: [ToolJSONValue] = []
+        switch val {
+        case .array(let arr): items = arr
+        case .object: items = [val]
+        default: return []
+        }
+
+        var out: [ParsedToolCall] = []
+        for (offset, item) in items.enumerated() {
+            guard case .object(let obj) = item,
+                  case .string(let name) = obj["name"],
+                  !name.isEmpty else {
+                continue
+            }
+            if let allowed, !allowed.isEmpty, !allowed.contains(name) {
+                continue
+            }
+            let argsVal: ToolJSONValue
+            if let rawArgs = obj["arguments"] ?? obj["args"] ?? obj["input"] {
+                if case .string(let argStr) = rawArgs,
+                   let argData = argStr.data(using: .utf8),
+                   let parsedObj = try? JSONDecoder().decode(ToolJSONValue.self, from: argData) {
+                    argsVal = parsedObj
+                } else {
+                    argsVal = rawArgs
+                }
+            } else {
+                argsVal = .object([:])
+            }
+            let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+            out.append(ParsedToolCall(
+                id: "\(idPrefix)\(uid)_\(baseIndex + offset)",
+                name: name,
+                arguments: argsVal
+            ))
+        }
+        return out
+    }
+}
+
+// MARK: - Live Streaming Gate for Tool-Enabled Responses
+
+/// Streams normal prose and reasoning blocks live token-by-token while holding back
+/// `<tool_call>`, `[TOOL_CALLS]`, ```json tool fences, and bare `{"name": ...}` tool calls
+/// so tool JSON never flashes in chat prose. Also normalizes model-specific thinking tags
+/// (`<|content_thinking|>...<|end_message|>`, `<|channel>thought...<channel|>`) to `<think>...</think>`
+/// and strips raw framing control tokens.
+struct ToolCallStreamGate {
+    private static let thinkPairs: [(open: String, close: String)] = [
+        ("<think>", "</think>"),
+        ("<|channel>thought", "<channel|>"),
+        ("<|start|>assistant<|channel|>analysis<|message|>", "<|end|>"),
+        ("<|channel|>analysis<|message|>", "<|end|>"),
+        ("<|message_model|><|content_thinking|>", "<|end_message|>"),
+        ("<|content_thinking|>", "<|end_message|>"),
+    ]
+
+    private static let toolStartMarkers: [String] = [
+        "<tool_call>",
+        "<|tool_call>",
+        "<|content_invoke_tool_json|>",
+        "[TOOL_CALLS]",
+    ]
+
+    let normalizeThinkingTags: Bool
+    let enableToolHoldback: Bool
+    private var buffer: String = ""
+    private var activeThinkClose: String? = nil
+    private var suppressedForToolCall: Bool = false
+
+    init(normalizeThinkingTags: Bool = true, enableToolHoldback: Bool = true) {
+        self.normalizeThinkingTags = normalizeThinkingTags
+        self.enableToolHoldback = enableToolHoldback
+    }
+
+    var sawToolCallPrefix: Bool { suppressedForToolCall }
+
+    mutating func push(_ chunk: String) -> String {
+        guard !chunk.isEmpty, !suppressedForToolCall else { return "" }
+        buffer += chunk
+        return drain(isFinal: false)
+    }
+
+    mutating func finish(suppressFlush: Bool = false) -> String {
+        if suppressedForToolCall || suppressFlush {
+            buffer = ""
+            return ""
+        }
+        return drain(isFinal: true)
+    }
+
+    private mutating func drain(isFinal: Bool) -> String {
+        var out = ""
+        while !buffer.isEmpty && !suppressedForToolCall {
+            // 1. Inside an open thinking block: stream straight through until its close tag.
+            if let closeTag = activeThinkClose {
+                if let r = buffer.range(of: closeTag) {
+                    let body = String(buffer[..<r.lowerBound])
+                    buffer.removeSubrange(..<r.upperBound)
+                    out += body + (normalizeThinkingTags ? "</think>" : closeTag)
+                    activeThinkClose = nil
+                    continue
+                }
+                let keep = isFinal ? 0 : Self.partialSuffixLength(buffer, tag: closeTag)
+                let emitLen = buffer.count - keep
+                guard emitLen > 0 else { return out }
+                let idx = buffer.index(buffer.startIndex, offsetBy: emitLen)
+                out += String(buffer[..<idx])
+                buffer.removeSubrange(..<idx)
+                return out
+            }
+
+            // 2. Strip any complete framing tokens or emit ready text; break if waiting for more chunks.
+            guard let advanced = stripEarliestFramingOrAdvance(&out, isFinal: isFinal), advanced else {
+                return out
+            }
+        }
+        return out
+    }
+
+    private mutating func stripEarliestFramingOrAdvance(_ out: inout String, isFinal: Bool) -> Bool? {
+        // Find earliest occurrence among: think open tags, tool markers, framing tokens, ```json, or bare `{"name"`
+        enum Event {
+            case thinkOpen(Range<String.Index>, close: String, rawOpen: String)
+            case toolStart(Range<String.Index>)
+            case framing(Range<String.Index>)
+            case maybeFence(Range<String.Index>)
+            case maybeBareJSON(Range<String.Index>)
+        }
+
+        var best: (pos: String.Index, event: Event)? = nil
+        func consider(_ pos: String.Index, _ ev: Event) {
+            if best == nil || pos < best!.pos {
+                best = (pos, ev)
+            }
+        }
+
+        for pair in Self.thinkPairs {
+            if let r = buffer.range(of: pair.open) {
+                consider(r.lowerBound, .thinkOpen(r, close: pair.close, rawOpen: pair.open))
+            }
+        }
+        if enableToolHoldback {
+            for marker in Self.toolStartMarkers {
+                if let r = buffer.range(of: marker) {
+                    consider(r.lowerBound, .toolStart(r))
+                }
+            }
+            if let r = buffer.range(of: "```json") {
+                consider(r.lowerBound, .maybeFence(r))
+            }
+            if let r = Self.findLineLeadingBrace(in: buffer) {
+                consider(r.lowerBound, .maybeBareJSON(r))
+            }
+        }
+        for tok in ServeToolCodec.framingTokens {
+            if let r = buffer.range(of: tok) {
+                consider(r.lowerBound, .framing(r))
+            }
+        }
+
+        if let found = best {
+            let prefix = String(buffer[..<found.pos])
+            if !prefix.isEmpty {
+                out += prefix
+                buffer.removeSubrange(..<found.pos)
+                return true
+            }
+            switch found.event {
+            case .thinkOpen(let r, let close, let rawOpen):
+                buffer.removeSubrange(..<r.upperBound)
+                out += normalizeThinkingTags ? "<think>" : rawOpen
+                activeThinkClose = close
+                return true
+
+            case .toolStart:
+                suppressedForToolCall = true
+                buffer = ""
+                return false
+
+            case .framing(let r):
+                buffer.removeSubrange(..<r.upperBound)
+                return true
+
+            case .maybeFence:
+                // Inspect text after ```json: if it looks like `{"name"` or `[{"name"`, hold as tool call.
+                let after = buffer.dropFirst("```json".count).drop(while: \.isWhitespace)
+                if after.isEmpty && !isFinal {
+                    return nil // wait for more tokens
+                }
+                let sample = String(after.prefix(24))
+                if sample.hasPrefix("{\"name\"") || sample.hasPrefix("[{\"name\"") || sample.hasPrefix("{\n  \"name\"") {
+                    suppressedForToolCall = true
+                    buffer = ""
+                    return false
+                }
+                if !isFinal && ("{\"name\"".hasPrefix(sample) || "[{\"name\"".hasPrefix(sample)) {
+                    return nil
+                }
+                // Normal JSON code block, emit ```json and continue
+                let idx = buffer.index(buffer.startIndex, offsetBy: "```json".count)
+                out += String(buffer[..<idx])
+                buffer.removeSubrange(..<idx)
+                return true
+
+            case .maybeBareJSON:
+                let after = buffer.dropFirst().drop(while: \.isWhitespace)
+                if after.isEmpty && !isFinal {
+                    return nil
+                }
+                let sample = String(after.prefix(12))
+                if sample.hasPrefix("\"name\"") {
+                    suppressedForToolCall = true
+                    buffer = ""
+                    return false
+                }
+                if !isFinal && "\"name\"".hasPrefix(sample) {
+                    return nil
+                }
+                let idx = buffer.index(after: buffer.startIndex)
+                out += String(buffer[..<idx])
+                buffer.removeSubrange(..<idx)
+                return true
+            }
+        }
+
+        // No complete marker yet; hold back any partial suffix of think/tool/framing/```json or trailing `{`
+        var keep = 0
+        if !isFinal {
+            var allTags = Self.thinkPairs.map(\.open) + ServeToolCodec.framingTokens
+            if enableToolHoldback {
+                allTags += Self.toolStartMarkers + ["```json"]
+            }
+            keep = allTags.map { Self.partialSuffixLength(buffer, tag: $0) }.max() ?? 0
+            if enableToolHoldback && buffer.last == "{" {
+                keep = max(keep, 1)
+            }
+        }
+        let emitLen = buffer.count - keep
+        guard emitLen > 0 else { return nil }
+        let idx = buffer.index(buffer.startIndex, offsetBy: emitLen)
+        out += String(buffer[..<idx])
+        buffer.removeSubrange(..<idx)
+        return nil
+    }
+
+    private static func findLineLeadingBrace(in text: String) -> Range<String.Index>? {
+        var i = text.startIndex
+        var atLineStart = true
+        while i < text.endIndex {
+            let ch = text[i]
+            if ch == "\n" || ch == "\r" {
+                atLineStart = true
+            } else if ch == " " || ch == "\t" {
+                // keep atLineStart unchanged
+            } else if ch == "{" && atLineStart {
+                return i..<text.index(after: i)
+            } else {
+                atLineStart = false
+            }
+            i = text.index(after: i)
+        }
+        return nil
+    }
+
+    private static func partialSuffixLength(_ text: String, tag: String) -> Int {
+        let maxLen = min(text.count, tag.count - 1)
+        guard maxLen > 0 else { return 0 }
+        for len in stride(from: maxLen, through: 1, by: -1) {
+            if text.hasSuffix(String(tag.prefix(len))) {
+                return len
+            }
+        }
+        return 0
+    }
+}
+
+// MARK: - Coding-Agent Harness Configuration (Pi, Claude Code, Codex / K2)
+
+enum HarnessConfig {
+    static func defaultPiModelsPath() -> String {
+        // Pi resolves ~ from $HOME, as Node does; NSHomeDirectory ignores it on macOS.
+        let home = ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+        return ((home as NSString)
+            .appendingPathComponent(".pi/agent") as NSString)
+            .appendingPathComponent("models.json")
+    }
+
+    /// Writes or updates the `"desert-ant"` custom OpenAI-compatible provider in `~/.pi/agent/models.json`
+    /// while preserving all other providers already configured by the user.
+    @discardableResult
+    static func configurePi(
+        baseURL: String,
+        activeModelID: String,
+        contextWindow: Int,
+        extraDir: String? = nil,
+        modelsFilePath: String = defaultPiModelsPath()
+    ) throws -> String {
+        let fm = FileManager.default
+        let url = URL(fileURLWithPath: modelsFilePath)
+        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        var root: [String: Any] = [:]
+        if let existingData = fm.contents(atPath: modelsFilePath),
+           let existingObj = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
+            root = existingObj
+        }
+        var providers = (root["providers"] as? [String: Any]) ?? [:]
+
+        // List active model first plus all other cached curated models so Pi's model switcher sees them.
+        var modelEntries: [[String: Any]] = []
+        var seen: Set<String> = []
+        func appendModel(id: String, name: String, ctx: Int, reasoning: Bool) {
+            guard !seen.contains(id) else { return }
+            seen.insert(id)
+            modelEntries.append([
+                "id": id,
+                "name": "\(name) (local)",
+                "reasoning": reasoning,
+                "input": ["text"],
+                "cost": ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0],
+                "contextWindow": ctx,
+                "maxTokens": min(LLMRuntime.defaultMaxTokensCap, max(1024, ctx / 2)),
+            ])
+        }
+
+        let activeEntry = LLMCatalog.resolve(activeModelID)
+        appendModel(
+            id: activeModelID,
+            name: activeEntry?.displayName ?? activeModelID,
+            ctx: contextWindow,
+            reasoning: activeModelID.contains("qwen") || activeModelID.contains("gemma") || activeModelID.contains("inkling")
+        )
+        for (entry, _) in LLMCatalog.cachedModels(extraDir: extraDir) {
+            appendModel(
+                id: entry.id,
+                name: entry.displayName,
+                ctx: contextWindow,
+                reasoning: entry.id.contains("qwen") || entry.id.contains("gemma") || entry.id.contains("inkling")
+            )
+        }
+
+        let cleanBase = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        providers["desert-ant"] = [
+            "baseUrl": "\(cleanBase)/v1",
+            "apiKey": "local",
+            "api": "openai-completions",
+            "compat": [
+                "supportsStore": false,
+                "supportsDeveloperRole": false,
+                "supportsReasoningEffort": false,
+                "maxTokensField": "max_tokens",
+            ],
+            "models": modelEntries,
+        ]
+        root["providers"] = providers
+
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try data.write(to: url, options: .atomic)
+        return modelsFilePath
+    }
+}

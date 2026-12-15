@@ -1,0 +1,3438 @@
+import ArgumentParser
+import Foundation
+import LLM
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif os(Windows)
+import WinSDK
+#endif
+
+// MARK: - OpenAI Protocol Models & Formatters (testable without sockets)
+
+enum OpenAIFormat {
+    struct ToolFunction: Decodable, Equatable {
+        let name: String
+        let description: String?
+        let parameters: ToolJSONValue?
+    }
+
+    struct ToolParam: Decodable, Equatable {
+        let type: String?
+        let function: ToolFunction
+    }
+
+    struct ToolCallPayload: Codable, Equatable {
+        struct FunctionCall: Codable, Equatable {
+            let name: String
+            let arguments: String
+        }
+        let id: String
+        let type: String
+        let function: FunctionCall
+    }
+
+    struct ChatMessage: Decodable, Equatable {
+        let role: String
+        let content: String
+        let reasoningContent: String?
+        let toolCallId: String?
+        let name: String?
+        let toolCalls: [ToolCallPayload]?
+
+        private enum CodingKeys: String, CodingKey {
+            case role
+            case content
+            case reasoningContent = "reasoning_content"
+            case name
+            case toolCallId = "tool_call_id"
+            case toolCalls = "tool_calls"
+        }
+
+        private struct ContentPart: Decodable {
+            let type: String?
+            let text: String?
+        }
+
+        init(role: String, content: String, reasoningContent: String? = nil, toolCallId: String? = nil, name: String? = nil, toolCalls: [ToolCallPayload]? = nil) {
+            self.role = role
+            self.content = content
+            self.reasoningContent = reasoningContent
+            self.toolCallId = toolCallId
+            self.name = name
+            self.toolCalls = toolCalls
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            role = try c.decode(String.self, forKey: .role)
+            reasoningContent = try c.decodeIfPresent(String.self, forKey: .reasoningContent)
+            toolCallId = try c.decodeIfPresent(String.self, forKey: .toolCallId)
+            name = try c.decodeIfPresent(String.self, forKey: .name)
+            toolCalls = try c.decodeIfPresent([ToolCallPayload].self, forKey: .toolCalls)
+            if let str = try? c.decode(String.self, forKey: .content) {
+                content = str
+            } else if let parts = try? c.decode([ContentPart].self, forKey: .content) {
+                content = parts.compactMap(\.text).joined()
+            } else {
+                content = ""
+            }
+        }
+    }
+
+    struct DiffusionParams: Decodable, Equatable {
+        let canvasLength: Int?
+        let entropyBound: Float?
+        let maxSteps: Int?
+
+        private enum CodingKeys: String, CodingKey {
+            case canvasLength = "canvas_length"
+            case entropyBound = "entropy_bound"
+            case maxSteps = "max_steps"
+        }
+    }
+
+    struct ResponseFormat: Decodable, Equatable {
+        struct JSONSchemaSpec: Decodable, Equatable {
+            let name: String?
+            let schema: ToolJSONValue?
+        }
+        let type: String?
+        let jsonSchema: JSONSchemaSpec?
+
+        private enum CodingKeys: String, CodingKey {
+            case type
+            case jsonSchema = "json_schema"
+        }
+    }
+
+    struct ChatCompletionRequest: Decodable {
+        let model: String?
+        let messages: [ChatMessage]
+        let stream: Bool?
+        let maxTokens: Int?
+        let maxCompletionTokens: Int?
+        let temperature: Float?
+        let seed: UInt64?
+        let stop: [String]?
+        let tools: [ToolParam]?
+        let toolChoice: String?
+        let responseFormat: ResponseFormat?
+        let includeDiffusionSteps: Bool?
+        let diffusion: DiffusionParams?
+
+        private enum CodingKeys: String, CodingKey {
+            case model, messages, stream, temperature, seed, stop, tools, diffusion
+            case maxTokens = "max_tokens"
+            case maxCompletionTokens = "max_completion_tokens"
+            case toolChoice = "tool_choice"
+            case responseFormat = "response_format"
+            case includeDiffusionSteps = "include_diffusion_steps"
+        }
+
+        private struct ToolChoiceObject: Decodable {
+            struct Fn: Decodable { let name: String? }
+            let type: String?
+            let function: Fn?
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            model = try c.decodeIfPresent(String.self, forKey: .model)
+            messages = try c.decode([ChatMessage].self, forKey: .messages)
+            stream = try c.decodeIfPresent(Bool.self, forKey: .stream)
+            maxTokens = try c.decodeIfPresent(Int.self, forKey: .maxTokens)
+            maxCompletionTokens = try c.decodeIfPresent(Int.self, forKey: .maxCompletionTokens)
+            temperature = try c.decodeIfPresent(Float.self, forKey: .temperature)
+            seed = try c.decodeIfPresent(UInt64.self, forKey: .seed)
+            tools = try c.decodeIfPresent([ToolParam].self, forKey: .tools)
+            responseFormat = try c.decodeIfPresent(ResponseFormat.self, forKey: .responseFormat)
+            includeDiffusionSteps = try c.decodeIfPresent(Bool.self, forKey: .includeDiffusionSteps)
+            diffusion = try c.decodeIfPresent(DiffusionParams.self, forKey: .diffusion)
+            if let single = try? c.decodeIfPresent(String.self, forKey: .stop) {
+                stop = [single]
+            } else {
+                stop = try c.decodeIfPresent([String].self, forKey: .stop)
+            }
+            if let tcStr = try? c.decodeIfPresent(String.self, forKey: .toolChoice) {
+                toolChoice = tcStr
+            } else if let tcObj = try? c.decodeIfPresent(ToolChoiceObject.self, forKey: .toolChoice) {
+                toolChoice = tcObj.function?.name ?? tcObj.type
+            } else {
+                toolChoice = nil
+            }
+        }
+
+        var requestedMaxTokens: Int? {
+            maxCompletionTokens ?? maxTokens
+        }
+
+        var effectiveMaxTokens: Int {
+            requestedMaxTokens ?? LLMRuntime.defaultMaxTokensCap
+        }
+    }
+
+    struct Usage: Encodable, Equatable {
+        let prompt_tokens: Int
+        let completion_tokens: Int
+        let total_tokens: Int
+    }
+
+    struct Timings: Encodable, Equatable {
+        let tok_per_sec: Double
+        let prompt_tok_per_sec: Double
+        let ttft_ms: Double
+        let dirty_memory_bytes: UInt64
+    }
+
+    struct CompletionChoice: Encodable {
+        struct Message: Encodable {
+            let role: String
+            let content: String?
+            let reasoning_content: String?
+            let tool_calls: [ToolCallPayload]?
+        }
+        let index: Int
+        let message: Message
+        let finish_reason: String
+    }
+
+    struct ChatCompletionResponse: Encodable {
+        let id: String
+        let object: String
+        let created: Int
+        let model: String
+        let choices: [CompletionChoice]
+        let usage: Usage
+        let timings: Timings
+    }
+
+    struct StreamToolCallDelta: Encodable {
+        struct FunctionDelta: Encodable {
+            let name: String?
+            let arguments: String?
+        }
+        let index: Int
+        let id: String?
+        let type: String?
+        let function: FunctionDelta
+    }
+
+    struct StreamDiffusionDelta: Encodable {
+        let canvas_index: Int
+        let step: Int
+        let max_steps: Int
+        let committed_text: String
+        let draft_text: String
+        let locked_tokens: Int
+        let total_tokens: Int
+        let accepted_this_step: Int
+        let mean_entropy: Float
+        let is_final: Bool
+    }
+
+    struct StreamDelta: Encodable {
+        let role: String?
+        let content: String?
+        let reasoning_content: String?
+        let tool_calls: [StreamToolCallDelta]?
+        let diffusion: StreamDiffusionDelta?
+    }
+
+    struct StreamChoice: Encodable {
+        let index: Int
+        let delta: StreamDelta
+        let finish_reason: String?
+    }
+
+    struct ChatCompletionChunk: Encodable {
+        let id: String
+        let object: String
+        let created: Int
+        let model: String
+        let choices: [StreamChoice]
+        let usage: Usage?
+        let timings: Timings?
+    }
+
+    struct ModelEntry: Encodable {
+        let id: String
+        let object: String
+        let created: Int
+        let owned_by: String
+        let edition: String?
+        let context_window: Int?
+        let max_tokens: Int?
+        /// Human-readable name, such as "Gemma 4 E4B", for pickers.
+        let display_name: String?
+    }
+
+    struct ModelListResponse: Encodable {
+        let object: String
+        let data: [ModelEntry]
+    }
+
+    struct ErrorBody: Encodable {
+        struct Detail: Encodable {
+            let message: String
+            let type: String
+        }
+        let error: Detail
+    }
+
+    static func parseChatRequest(_ data: Data) throws -> ChatCompletionRequest {
+        try JSONDecoder().decode(ChatCompletionRequest.self, from: data)
+    }
+
+    static func toLLMMessages(
+        _ messages: [ChatMessage],
+        tools: [ToolParam]? = nil,
+        toolChoice: String? = nil,
+        responseFormat: ResponseFormat? = nil,
+        injectSystemTools: Bool = true
+    ) -> [LLMMessage] {
+        var converted: [LLMMessage] = messages.map { m in
+            switch m.role.lowercased() {
+            case "system", "developer":
+                return .system(m.content)
+            case "assistant":
+                var body = m.content
+                if let rc = m.reasoningContent?.trimmingCharacters(in: .whitespacesAndNewlines),
+                   !rc.isEmpty,
+                   !body.contains("<think>") {
+                    body = body.isEmpty ? "<think>\(rc)</think>" : "<think>\(rc)</think>\n\(body)"
+                }
+                if let calls = m.toolCalls, !calls.isEmpty {
+                    let callBlocks = calls.map { tc -> String in
+                        let argsRaw = tc.function.arguments.isEmpty ? "{}" : tc.function.arguments
+                        let idField = tc.id.isEmpty ? "" : "\"id\": \"\(tc.id)\", "
+                        return "<tool_call>\n{\(idField)\"name\": \"\(tc.function.name)\", \"arguments\": \(argsRaw)}\n</tool_call>"
+                    }.joined(separator: "\n")
+                    body = body.isEmpty ? callBlocks : "\(body)\n\(callBlocks)"
+                }
+                return .assistant(body)
+            case "tool":
+                var attrs: [String] = []
+                if let name = m.name, !name.isEmpty { attrs.append("name=\"\(name)\"") }
+                if let id = m.toolCallId, !id.isEmpty { attrs.append("id=\"\(id)\"") }
+                let attrStr = attrs.isEmpty ? "" : " " + attrs.joined(separator: " ")
+                return .user("<tool_response\(attrStr)>\n\(m.content)\n</tool_response>")
+            default:
+                return .user(m.content)
+            }
+        }
+        if let rf = responseFormat, let rfType = rf.type?.lowercased(), rfType == "json_object" || rfType == "json_schema" {
+            let instr: String
+            if let schema = rf.jsonSchema?.schema {
+                instr = "Respond ONLY with valid JSON matching this schema. No markdown fences:\n\(schema.toCompactJSONString())"
+            } else {
+                instr = "Respond ONLY with a valid JSON object. No markdown fences or extra text."
+            }
+            if let first = converted.first, first.role == .system {
+                converted[0] = .system(first.content + "\n\n" + instr)
+            } else {
+                converted.insert(.system(instr), at: 0)
+            }
+        }
+        if injectSystemTools, let tools, !tools.isEmpty {
+            let defs = tools.map {
+                ServeToolDefinition(
+                    name: $0.function.name,
+                    description: $0.function.description,
+                    parameters: $0.function.parameters
+                )
+            }
+            converted = ServeToolCodec.injectTools(into: converted, tools: defs, toolChoice: toolChoice)
+        }
+        return converted
+    }
+
+    static func encodeJSON<T: Encodable>(_ value: T) -> Data {
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+        return (try? enc.encode(value)) ?? Data("{}".utf8)
+    }
+
+    /// Splits normalized `<think>...</think>` blocks out of live chunks so OpenAI SSE routes emit
+    /// reasoning via `delta.reasoning_content` and keep `delta.content` free of `<think>` tags.
+    struct ReasoningStreamSplitter {
+        struct Segment: Equatable {
+            let reasoning: String?
+            let content: String?
+        }
+
+        private enum State {
+            case answer
+            case thinking
+            case afterThinkNewlines
+        }
+
+        private static let openTag = "<think>"
+        private static let closeTag = "</think>"
+        private var state: State = .answer
+        private var buffer: String = ""
+
+        mutating func push(_ chunk: String) -> [Segment] {
+            guard !chunk.isEmpty else { return [] }
+            buffer += chunk
+            return drain(isFinal: false)
+        }
+
+        mutating func finish() -> [Segment] {
+            drain(isFinal: true)
+        }
+
+        private mutating func drain(isFinal: Bool) -> [Segment] {
+            var out: [Segment] = []
+            while !buffer.isEmpty {
+                switch state {
+                case .answer:
+                    if let r = buffer.range(of: Self.openTag) {
+                        let before = String(buffer[..<r.lowerBound])
+                        if !before.isEmpty {
+                            out.append(Segment(reasoning: nil, content: before))
+                        }
+                        buffer.removeSubrange(..<r.upperBound)
+                        state = .thinking
+                        continue
+                    }
+                    let keep = isFinal ? 0 : partialSuffix(buffer, tag: Self.openTag)
+                    let emitLen = buffer.count - keep
+                    guard emitLen > 0 else { return out }
+                    let idx = buffer.index(buffer.startIndex, offsetBy: emitLen)
+                    out.append(Segment(reasoning: nil, content: String(buffer[..<idx])))
+                    buffer.removeSubrange(..<idx)
+                    return out
+
+                case .thinking:
+                    if let r = buffer.range(of: Self.closeTag) {
+                        let inside = String(buffer[..<r.lowerBound])
+                        if !inside.isEmpty {
+                            out.append(Segment(reasoning: inside, content: nil))
+                        }
+                        buffer.removeSubrange(..<r.upperBound)
+                        state = .afterThinkNewlines
+                        continue
+                    }
+                    let keep = isFinal ? 0 : partialSuffix(buffer, tag: Self.closeTag)
+                    let emitLen = buffer.count - keep
+                    guard emitLen > 0 else { return out }
+                    let idx = buffer.index(buffer.startIndex, offsetBy: emitLen)
+                    out.append(Segment(reasoning: String(buffer[..<idx]), content: nil))
+                    buffer.removeSubrange(..<idx)
+                    return out
+
+                case .afterThinkNewlines:
+                    while let first = buffer.first, first == "\n" || first == "\r" {
+                        buffer.removeFirst()
+                    }
+                    if buffer.isEmpty { return out }
+                    state = .answer
+                }
+            }
+            return out
+        }
+
+        private func partialSuffix(_ text: String, tag: String) -> Int {
+            let maxCheck = min(text.count, tag.count - 1)
+            guard maxCheck > 0 else { return 0 }
+            for len in stride(from: maxCheck, through: 1, by: -1) {
+                if text.suffix(len) == tag.prefix(len) { return len }
+            }
+            return 0
+        }
+    }
+
+    static func splitReasoningAndAnswer(_ raw: String) -> (reasoning: String?, answer: String) {
+        let thought = ServeToolCodec.extractThinkingText(from: raw)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let answer = ThinkStreamFilter.stripThinkBlocks(raw)
+            .replacingOccurrences(of: #"^\n+"#, with: "", options: .regularExpression)
+        return (thought.isEmpty ? nil : thought, answer)
+    }
+
+    static func encodeCompletion(
+        id: String,
+        created: Int,
+        model: String,
+        content: String,
+        reasoningContent: String? = nil,
+        metrics: LLMGenerationMetrics,
+        toolCalls: [ParsedToolCall] = []
+    ) -> Data {
+        let encodedCalls: [ToolCallPayload]? = toolCalls.isEmpty ? nil : toolCalls.map { tc in
+            ToolCallPayload(
+                id: tc.id,
+                type: "function",
+                function: .init(name: tc.name, arguments: tc.argumentsJSONString)
+            )
+        }
+        let finishReason = toolCalls.isEmpty ? (metrics.stopped ? "stop" : "length") : "tool_calls"
+        let messageContent: String? = (content.isEmpty && !toolCalls.isEmpty) ? nil : content
+        let resp = ChatCompletionResponse(
+            id: id,
+            object: "chat.completion",
+            created: created,
+            model: model,
+            choices: [
+                CompletionChoice(
+                    index: 0,
+                    message: .init(
+                        role: "assistant",
+                        content: messageContent,
+                        reasoning_content: reasoningContent,
+                        tool_calls: encodedCalls
+                    ),
+                    finish_reason: finishReason
+                )
+            ],
+            usage: Usage(
+                prompt_tokens: metrics.promptTokens,
+                completion_tokens: metrics.generatedTokens,
+                total_tokens: metrics.promptTokens + metrics.generatedTokens
+            ),
+            timings: Timings(
+                tok_per_sec: round2(metrics.decodeTokPerSec),
+                prompt_tok_per_sec: round2(metrics.promptTokPerSec),
+                ttft_ms: round2(metrics.ttftMs),
+                dirty_memory_bytes: metrics.dirtyMemoryBytes
+            )
+        )
+        return encodeJSON(resp)
+    }
+
+    static func encodeSSEChunk(
+        id: String,
+        created: Int,
+        model: String,
+        role: String? = nil,
+        content: String? = nil,
+        reasoningContent: String? = nil,
+        toolCalls: [StreamToolCallDelta]? = nil,
+        diffusion: StreamDiffusionDelta? = nil,
+        finishReason: String? = nil,
+        usage: Usage? = nil,
+        timings: Timings? = nil
+    ) -> String {
+        let chunk = ChatCompletionChunk(
+            id: id,
+            object: "chat.completion.chunk",
+            created: created,
+            model: model,
+            choices: [
+                StreamChoice(
+                    index: 0,
+                    delta: StreamDelta(
+                        role: role,
+                        content: content,
+                        reasoning_content: reasoningContent,
+                        tool_calls: toolCalls,
+                        diffusion: diffusion
+                    ),
+                    finish_reason: finishReason
+                )
+            ],
+            usage: usage,
+            timings: timings
+        )
+        let json = String(data: encodeJSON(chunk), encoding: .utf8) ?? "{}"
+        return "data: \(json)\n\n"
+    }
+
+    static let sseDone = "data: [DONE]\n\n"
+
+    static func encodeModelsList(
+        activeModelID: String,
+        activeEdition: LLMEdition,
+        created: Int,
+        contextWindow: Int? = nil,
+        extraDir: String? = nil
+    ) -> Data {
+        let defaultMaxOut = contextWindow.map { min(LLMRuntime.defaultMaxTokensCap, max(256, $0 / 2)) }
+        var entries: [ModelEntry] = [
+            ModelEntry(
+                id: activeModelID,
+                object: "model",
+                created: created,
+                owned_by: "desert-ant-labs",
+                edition: activeEdition.rawValue,
+                context_window: contextWindow,
+                max_tokens: defaultMaxOut,
+                display_name: LLMCatalog.resolve(activeModelID)?.displayName
+            )
+        ]
+        for item in LLMCatalog.all where item.id != activeModelID {
+            if let local = LLMCatalog.findLocal(for: item, extraDir: extraDir) {
+                entries.append(ModelEntry(
+                    id: item.id,
+                    object: "model",
+                    created: created,
+                    owned_by: "desert-ant-labs",
+                    edition: local.edition.rawValue,
+                    context_window: contextWindow,
+                    max_tokens: defaultMaxOut,
+                    display_name: item.displayName
+                ))
+            }
+        }
+        return encodeJSON(ModelListResponse(object: "list", data: entries))
+    }
+
+    static func encodeOllamaTags(
+        activeModelID: String,
+        activeEdition: LLMEdition,
+        extraDir: String? = nil
+    ) -> Data {
+        struct TagDetails: Encodable {
+            let format: String
+            let family: String
+            let quantization_level: String
+        }
+        struct TagEntry: Encodable {
+            let name: String
+            let model: String
+            let size: Int64
+            let details: TagDetails
+        }
+        struct TagsResponse: Encodable {
+            let models: [TagEntry]
+        }
+        var items: [TagEntry] = []
+        var seen: Set<String> = []
+        func addTag(id: String, edition: LLMEdition, size: Int64) {
+            guard !seen.contains(id) else { return }
+            seen.insert(id)
+            items.append(TagEntry(
+                name: id,
+                model: id,
+                size: size,
+                details: TagDetails(format: "antk", family: "desert-ant", quantization_level: edition.rawValue)
+            ))
+        }
+        let activeSize: UInt64 = LLMCatalog.resolve(activeModelID).flatMap {
+            LLMCatalog.findLocal(
+                for: $0,
+                edition: activeEdition == .desertAntSilver ? LLMEditionPreference.silver : LLMEditionPreference.standard,
+                extraDir: extraDir
+            )
+        }?.fileSizeBytes ?? 0
+        addTag(id: activeModelID, edition: activeEdition, size: Int64(activeSize))
+        for (entry, availability) in LLMCatalog.cachedModels(extraDir: extraDir) {
+            if let file = availability.preferred {
+                addTag(id: entry.id, edition: file.edition, size: Int64(file.fileSizeBytes))
+            }
+        }
+        return encodeJSON(TagsResponse(models: items))
+    }
+
+    static func encodeError(message: String, type: String = "invalid_request_error") -> Data {
+        encodeJSON(ErrorBody(error: .init(message: message, type: type)))
+    }
+
+    private static func round2(_ v: Double) -> Double {
+        (v * 100.0).rounded() / 100.0
+    }
+}
+
+// MARK: - Anthropic Messages API Protocol Models & Formatters
+
+enum AnthropicFormat {
+    struct ToolParam: Decodable, Equatable {
+        let name: String
+        let description: String?
+        let inputSchema: ToolJSONValue?
+
+        private enum CodingKeys: String, CodingKey {
+            case name, description
+            case inputSchema = "input_schema"
+        }
+    }
+
+    struct ContentBlock: Decodable, Encodable, Equatable {
+        let type: String
+        let text: String?
+        let id: String?
+        let name: String?
+        let input: ToolJSONValue?
+        let toolUseId: String?
+        let content: ToolJSONValue?
+
+        private enum CodingKeys: String, CodingKey {
+            case type, text, id, name, input, content
+            case toolUseId = "tool_use_id"
+        }
+
+        init(
+            type: String,
+            text: String? = nil,
+            id: String? = nil,
+            name: String? = nil,
+            input: ToolJSONValue? = nil,
+            toolUseId: String? = nil,
+            content: ToolJSONValue? = nil
+        ) {
+            self.type = type
+            self.text = text
+            self.id = id
+            self.name = name
+            self.input = input
+            self.toolUseId = toolUseId
+            self.content = content
+        }
+    }
+
+    struct MessageParam: Decodable, Equatable {
+        let role: String
+        let content: String
+
+        private enum CodingKeys: String, CodingKey { case role, content }
+
+        init(role: String, content: String) {
+            self.role = role
+            self.content = content
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            role = try c.decode(String.self, forKey: .role)
+            if let str = try? c.decode(String.self, forKey: .content) {
+                content = str
+            } else if let blocks = try? c.decode([ContentBlock].self, forKey: .content) {
+                var parts: [String] = []
+                for b in blocks {
+                    switch b.type {
+                    case "text":
+                        if let t = b.text, !t.isEmpty { parts.append(t) }
+                    case "tool_use":
+                        if let name = b.name {
+                            let inputStr = b.input?.toCompactJSONString() ?? "{}"
+                            let idField = b.id.map { "\"id\": \"\($0)\", " } ?? ""
+                            parts.append("<tool_call>\n{\(idField)\"name\": \"\(name)\", \"arguments\": \(inputStr)}\n</tool_call>")
+                        }
+                    case "tool_result":
+                        let idAttr = b.toolUseId.map { " id=\"\($0)\"" } ?? ""
+                        let bodyStr: String
+                        switch b.content {
+                        case .string(let s): bodyStr = s
+                        case .array(let arr):
+                            bodyStr = arr.compactMap { item -> String? in
+                                if case .object(let obj) = item, case .string(let t) = obj["text"] { return t }
+                                return nil
+                            }.joined(separator: "\n")
+                        case .some(let other): bodyStr = other.toCompactJSONString()
+                        case .none: bodyStr = b.text ?? ""
+                        }
+                        parts.append("<tool_response\(idAttr)>\n\(bodyStr)\n</tool_response>")
+                    default:
+                        if let t = b.text, !t.isEmpty { parts.append(t) }
+                    }
+                }
+                content = parts.joined(separator: "\n")
+            } else {
+                content = ""
+            }
+        }
+    }
+
+    struct MessagesRequest: Decodable {
+        let model: String?
+        let maxTokens: Int?
+        let system: String?
+        let messages: [MessageParam]
+        let stream: Bool?
+        let temperature: Float?
+        let stopSequences: [String]?
+        let tools: [ToolParam]?
+        let toolChoice: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case model, system, messages, stream, temperature, tools
+            case maxTokens = "max_tokens"
+            case stopSequences = "stop_sequences"
+            case toolChoice = "tool_choice"
+        }
+
+        private struct ToolChoiceObject: Decodable {
+            let type: String?
+            let name: String?
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            model = try c.decodeIfPresent(String.self, forKey: .model)
+            maxTokens = try c.decodeIfPresent(Int.self, forKey: .maxTokens)
+            messages = try c.decode([MessageParam].self, forKey: .messages)
+            stream = try c.decodeIfPresent(Bool.self, forKey: .stream)
+            temperature = try c.decodeIfPresent(Float.self, forKey: .temperature)
+            stopSequences = try c.decodeIfPresent([String].self, forKey: .stopSequences)
+            tools = try c.decodeIfPresent([ToolParam].self, forKey: .tools)
+            if let str = try? c.decodeIfPresent(String.self, forKey: .system) {
+                system = str
+            } else if let blocks = try? c.decodeIfPresent([ContentBlock].self, forKey: .system) {
+                system = blocks.compactMap(\.text).joined(separator: "\n")
+            } else {
+                system = nil
+            }
+            if let tcStr = try? c.decodeIfPresent(String.self, forKey: .toolChoice) {
+                toolChoice = tcStr
+            } else if let tcObj = try? c.decodeIfPresent(ToolChoiceObject.self, forKey: .toolChoice) {
+                toolChoice = tcObj.name ?? tcObj.type
+            } else {
+                toolChoice = nil
+            }
+        }
+
+        var requestedMaxTokens: Int? { maxTokens }
+        var effectiveMaxTokens: Int { maxTokens ?? LLMRuntime.defaultMaxTokensCap }
+    }
+
+    struct Usage: Encodable, Equatable {
+        let input_tokens: Int
+        let output_tokens: Int
+    }
+
+    struct MessageResponse: Encodable {
+        let id: String
+        let type: String
+        let role: String
+        let model: String
+        let content: [ContentBlock]
+        let stop_reason: String?
+        let stop_sequence: String?
+        let usage: Usage
+    }
+
+    struct ErrorResponse: Encodable {
+        struct Detail: Encodable {
+            let type: String
+            let message: String
+        }
+        let type: String
+        let error: Detail
+    }
+
+    static func parseMessagesRequest(_ data: Data) throws -> MessagesRequest {
+        try JSONDecoder().decode(MessagesRequest.self, from: data)
+    }
+
+    static func toLLMMessages(_ req: MessagesRequest, injectSystemTools: Bool = true) -> [LLMMessage] {
+        var out: [LLMMessage] = []
+        if let sys = req.system, !sys.isEmpty {
+            out.append(.system(sys))
+        }
+        for m in req.messages {
+            switch m.role.lowercased() {
+            case "assistant": out.append(.assistant(m.content))
+            default: out.append(.user(m.content))
+            }
+        }
+        if injectSystemTools, let tools = req.tools, !tools.isEmpty {
+            let defs = tools.map {
+                ServeToolDefinition(name: $0.name, description: $0.description, parameters: $0.inputSchema)
+            }
+            out = ServeToolCodec.injectTools(into: out, tools: defs, toolChoice: req.toolChoice)
+        }
+        return out
+    }
+
+    static func encodeMessage(
+        id: String,
+        model: String,
+        content: String,
+        metrics: LLMGenerationMetrics,
+        toolCalls: [ParsedToolCall] = []
+    ) -> Data {
+        var blocks: [ContentBlock] = []
+        if !content.isEmpty || toolCalls.isEmpty {
+            blocks.append(ContentBlock(type: "text", text: content))
+        }
+        for tc in toolCalls {
+            blocks.append(ContentBlock(type: "tool_use", id: tc.id, name: tc.name, input: tc.arguments))
+        }
+        let stopReason = toolCalls.isEmpty ? (metrics.stopped ? "end_turn" : "max_tokens") : "tool_use"
+        let resp = MessageResponse(
+            id: id,
+            type: "message",
+            role: "assistant",
+            model: model,
+            content: blocks,
+            stop_reason: stopReason,
+            stop_sequence: nil,
+            usage: Usage(input_tokens: metrics.promptTokens, output_tokens: metrics.generatedTokens)
+        )
+        return OpenAIFormat.encodeJSON(resp)
+    }
+
+    static func encodeSSE(event: String, payload: some Encodable) -> String {
+        let json = String(data: OpenAIFormat.encodeJSON(payload), encoding: .utf8) ?? "{}"
+        return "event: \(event)\ndata: \(json)\n\n"
+    }
+
+    static func encodeMessageStart(id: String, model: String) -> String {
+        struct Event: Encodable {
+            let type: String
+            let message: MessageResponse
+        }
+        let msg = MessageResponse(
+            id: id,
+            type: "message",
+            role: "assistant",
+            model: model,
+            content: [],
+            stop_reason: nil,
+            stop_sequence: nil,
+            usage: Usage(input_tokens: 0, output_tokens: 0)
+        )
+        return encodeSSE(event: "message_start", payload: Event(type: "message_start", message: msg))
+    }
+
+    static func encodeContentBlockStart(index: Int = 0) -> String {
+        struct Event: Encodable {
+            let type: String
+            let index: Int
+            let content_block: ContentBlock
+        }
+        return encodeSSE(
+            event: "content_block_start",
+            payload: Event(type: "content_block_start", index: index, content_block: ContentBlock(type: "text", text: ""))
+        )
+    }
+
+    static func encodeTextDelta(_ text: String, index: Int = 0) -> String {
+        struct Delta: Encodable {
+            let type: String
+            let text: String
+        }
+        struct Event: Encodable {
+            let type: String
+            let index: Int
+            let delta: Delta
+        }
+        return encodeSSE(
+            event: "content_block_delta",
+            payload: Event(type: "content_block_delta", index: index, delta: Delta(type: "text_delta", text: text))
+        )
+    }
+
+    static func encodeContentBlockStop(index: Int = 0) -> String {
+        struct Event: Encodable {
+            let type: String
+            let index: Int
+        }
+        return encodeSSE(event: "content_block_stop", payload: Event(type: "content_block_stop", index: index))
+    }
+
+    static func encodeToolUseBlockStart(index: Int, id: String, name: String) -> String {
+        struct Event: Encodable {
+            let type: String
+            let index: Int
+            let content_block: ContentBlock
+        }
+        return encodeSSE(
+            event: "content_block_start",
+            payload: Event(
+                type: "content_block_start",
+                index: index,
+                content_block: ContentBlock(type: "tool_use", id: id, name: name, input: .object([:]))
+            )
+        )
+    }
+
+    static func encodeInputJSONDelta(_ partialJSON: String, index: Int) -> String {
+        struct Delta: Encodable {
+            let type: String
+            let partial_json: String
+        }
+        struct Event: Encodable {
+            let type: String
+            let index: Int
+            let delta: Delta
+        }
+        return encodeSSE(
+            event: "content_block_delta",
+            payload: Event(
+                type: "content_block_delta",
+                index: index,
+                delta: Delta(type: "input_json_delta", partial_json: partialJSON)
+            )
+        )
+    }
+
+    static func encodeMessageDelta(
+        stopped: Bool,
+        inputTokens: Int,
+        outputTokens: Int,
+        stopReasonOverride: String? = nil
+    ) -> String {
+        struct Delta: Encodable {
+            let stop_reason: String
+            let stop_sequence: String?
+        }
+        struct Event: Encodable {
+            let type: String
+            let delta: Delta
+            let usage: Usage
+        }
+        let reason = stopReasonOverride ?? (stopped ? "end_turn" : "max_tokens")
+        return encodeSSE(
+            event: "message_delta",
+            payload: Event(
+                type: "message_delta",
+                delta: Delta(stop_reason: reason, stop_sequence: nil),
+                usage: Usage(input_tokens: inputTokens, output_tokens: outputTokens)
+            )
+        )
+    }
+
+    static func encodeMessageStop() -> String {
+        struct Event: Encodable { let type: String }
+        return encodeSSE(event: "message_stop", payload: Event(type: "message_stop"))
+    }
+
+    static func encodeError(message: String, type: String = "invalid_request_error") -> Data {
+        OpenAIFormat.encodeJSON(ErrorResponse(type: "error", error: .init(type: type, message: message)))
+    }
+}
+
+// MARK: - Cross-Platform TCP Socket Layer (POSIX + Winsock2)
+
+enum ServeSocket {
+    #if os(Windows)
+    typealias Handle = WinSDK.SOCKET
+    #else
+    typealias Handle = Int32
+    #endif
+
+    static func startup() throws {
+        #if os(Windows)
+        var wsaData = WSADATA()
+        let err = WSAStartup(WORD(0x0202), &wsaData)
+        guard err == 0 else {
+            throw RunError("Could not initialize Winsock2 (error \(err)).")
+        }
+        #else
+        signal(SIGPIPE, SIG_IGN)
+        #endif
+    }
+
+    static func cleanup() {
+        #if os(Windows)
+        _ = WSACleanup()
+        #endif
+    }
+
+    static func lastErrorDescription() -> String {
+        #if os(Windows)
+        return "Winsock error \(WSAGetLastError())"
+        #else
+        return String(cString: strerror(errno))
+        #endif
+    }
+
+    static func openListening(host: String, port: UInt16) throws -> Handle {
+        #if os(Windows)
+        let fd = WinSDK.socket(AF_INET, SOCK_STREAM, 0)
+        guard fd != INVALID_SOCKET else {
+            throw RunError("Could not open socket: \(lastErrorDescription()).")
+        }
+        var reuse: Int32 = 1
+        _ = withUnsafePointer(to: &reuse) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: MemoryLayout<Int32>.size) { cptr in
+                WinSDK.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, cptr, Int32(MemoryLayout<Int32>.size))
+            }
+        }
+
+        var addr = sockaddr_in()
+        addr.sin_family = ADDRESS_FAMILY(AF_INET)
+        addr.sin_port = port.bigEndian
+        let ip = host == "localhost" ? "127.0.0.1" : host
+        let converted = ip.withCString { InetPtonA(AF_INET, $0, &addr.sin_addr) }
+        guard converted == 1 else {
+            close(fd)
+            throw RunError("Invalid IPv4 host address: \(host).")
+        }
+
+        let bound = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: SOCKADDR.self, capacity: 1) { sa in
+                WinSDK.bind(fd, sa, Int32(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound != SOCKET_ERROR else {
+            let msg = lastErrorDescription()
+            close(fd)
+            throw RunError("Could not bind \(host):\(port): \(msg).")
+        }
+        guard WinSDK.listen(fd, 64) != SOCKET_ERROR else {
+            let msg = lastErrorDescription()
+            close(fd)
+            throw RunError("Could not listen on \(host):\(port): \(msg).")
+        }
+        return fd
+        #else
+        #if canImport(Glibc)
+        // Glibc imports SOCK_STREAM as an enum case, not an Int32.
+        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
+        let fd = socket(AF_INET, SOCK_STREAM, 0)
+        #endif
+        guard fd >= 0 else {
+            throw RunError("Could not open socket: \(lastErrorDescription()).")
+        }
+        var reuse: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &reuse, socklen_t(MemoryLayout<Int32>.size))
+
+        var addr = sockaddr_in()
+        #if canImport(Darwin)
+        addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+        #endif
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = port.bigEndian
+        let ip = host == "localhost" ? "127.0.0.1" : host
+        let converted = ip.withCString { inet_pton(AF_INET, $0, &addr.sin_addr) }
+        guard converted == 1 else {
+            close(fd)
+            throw RunError("Invalid IPv4 host address: \(host).")
+        }
+
+        let bound = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        guard bound == 0 else {
+            let msg = lastErrorDescription()
+            close(fd)
+            throw RunError("Could not bind \(host):\(port): \(msg).")
+        }
+        guard listen(fd, 64) == 0 else {
+            let msg = lastErrorDescription()
+            close(fd)
+            throw RunError("Could not listen on \(host):\(port): \(msg).")
+        }
+        return fd
+        #endif
+    }
+
+    static func acceptClient(_ serverFD: Handle) -> Handle? {
+        #if os(Windows)
+        var addr = SOCKADDR_STORAGE()
+        var len = Int32(MemoryLayout<SOCKADDR_STORAGE>.size)
+        let clientFD = withUnsafeMutablePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: SOCKADDR.self, capacity: 1) { sa in
+                WinSDK.accept(serverFD, sa, &len)
+            }
+        }
+        guard clientFD != INVALID_SOCKET else { return nil }
+        return clientFD
+        #else
+        var addr = sockaddr_storage()
+        var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
+        let clientFD = withUnsafeMutablePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                accept(serverFD, sa, &len)
+            }
+        }
+        guard clientFD >= 0 else { return nil }
+        #if canImport(Darwin)
+        var one: Int32 = 1
+        setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
+        #endif
+        // An idle or stalled client must not pin a worker thread (or the engine lock) forever.
+        var recvTimeout = timeval(tv_sec: 30, tv_usec: 0)
+        setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &recvTimeout, socklen_t(MemoryLayout<timeval>.size))
+        var sendTimeout = timeval(tv_sec: 60, tv_usec: 0)
+        setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
+        return clientFD
+        #endif
+    }
+
+    static func recvBytes(_ fd: Handle, into buffer: inout [UInt8]) -> Int {
+        #if os(Windows)
+        return buffer.withUnsafeMutableBytes { raw -> Int in
+            guard let base = raw.baseAddress?.assumingMemoryBound(to: CChar.self) else { return -1 }
+            return Int(WinSDK.recv(fd, base, Int32(min(raw.count, Int(Int32.max))), 0))
+        }
+        #else
+        return buffer.withUnsafeMutableBytes { raw -> Int in
+            guard let base = raw.baseAddress else { return -1 }
+            return recv(fd, base, raw.count, 0)
+        }
+        #endif
+    }
+
+    static func sendBytes(_ fd: Handle, base: UnsafeRawPointer, count: Int) -> Int {
+        #if os(Windows)
+        let len = Int32(min(count, Int(Int32.max)))
+        let cptr = base.assumingMemoryBound(to: CChar.self)
+        return Int(WinSDK.send(fd, cptr, len, 0))
+        #elseif os(Linux)
+        return send(fd, base, count, Int32(MSG_NOSIGNAL))
+        #else
+        return send(fd, base, count, 0)
+        #endif
+    }
+
+    /// True once the client has closed its end. Lets a generation whose output is held back
+    /// (thinking, tool-call JSON, or a non-streaming request) stop when the client goes away.
+    static func peerHasClosed(_ fd: Handle) -> Bool {
+        #if os(Windows)
+        return false
+        #else
+        var byte: UInt8 = 0
+        let n = recv(fd, &byte, 1, Int32(MSG_PEEK | MSG_DONTWAIT))
+        if n == 0 { return true }
+        if n < 0 {
+            let err = errno
+            return !(err == EAGAIN || err == EWOULDBLOCK || err == EINTR)
+        }
+        return false
+        #endif
+    }
+
+    /// Returns a token callback that keeps generating until the client disconnects,
+    /// checking the socket every `interval` calls.
+    static func keepAliveCheck(_ fd: Handle, interval: Int = 32) -> () -> Bool {
+        var calls = 0
+        return {
+            calls += 1
+            return calls % interval != 0 || !peerHasClosed(fd)
+        }
+    }
+
+    static func shutdownAndClose(_ fd: Handle) {
+        #if os(Windows)
+        _ = WinSDK.shutdown(fd, SD_BOTH)
+        _ = WinSDK.closesocket(fd)
+        #else
+        _ = shutdown(fd, Int32(SHUT_RDWR))
+        _ = DarwinOrGlibcClose(fd)
+        #endif
+    }
+
+    static func close(_ fd: Handle) {
+        #if os(Windows)
+        _ = WinSDK.closesocket(fd)
+        #else
+        _ = DarwinOrGlibcClose(fd)
+        #endif
+    }
+
+    #if !os(Windows)
+    private static func DarwinOrGlibcClose(_ fd: Int32) -> Int32 {
+        #if canImport(Darwin)
+        return Darwin.close(fd)
+        #elseif canImport(Glibc)
+        return Glibc.close(fd)
+        #endif
+    }
+    #endif
+}
+
+// MARK: - Lightweight Cross-Platform HTTP/1.1 Server
+
+struct HTTPRequest {
+    let method: String
+    let path: String
+    let headers: [String: String]
+    let body: Data
+}
+
+/// Blocks DNS rebinding and cross-site browser requests before any route runs.
+/// A web page the user visits can reach 127.0.0.1, so the Host header must name this
+/// machine, and a browser request from another origin may only reach the inference routes.
+enum ServeRequestGuard {
+    enum Verdict: Equatable {
+        case allow
+        case forbidden(String)
+    }
+
+    /// Routes any origin may call, as with other OpenAI-compatible servers.
+    static func isOpenInferenceRoute(method: String, path: String) -> Bool {
+        switch (method, path) {
+        case ("GET", "/health"), ("GET", "/v1/models"), ("GET", "/api/tags"),
+             ("POST", "/v1/chat/completions"), ("POST", "/v1/messages"):
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Host names this server answers to besides IP literals and `localhost`.
+    static func defaultExtraHosts(bindHost: String, tailscale: TailscaleNode?) -> Set<String> {
+        var names: Set<String> = [bindHost.lowercased()]
+        // gethostname is a local call; ProcessInfo.hostName can block on a reverse DNS lookup.
+        var buf = [CChar](repeating: 0, count: 256)
+        let machine = gethostname(&buf, buf.count) == 0
+            ? String(decoding: buf.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self).lowercased()
+            : ""
+        if !machine.isEmpty {
+            names.insert(machine)
+            if !machine.hasSuffix(".local") { names.insert(machine + ".local") }
+        }
+        if let node = tailscale {
+            names.insert(node.ipv4.lowercased())
+            if let dns = node.dnsName { names.insert(normalizeHost(dns)) }
+            if let host = node.hostName { names.insert(normalizeHost(host)) }
+        }
+        if let extra = ProcessInfo.processInfo.environment["DESERTANT_ALLOWED_HOSTS"] {
+            for item in extra.split(separator: ",") {
+                let name = normalizeHost(String(item))
+                if !name.isEmpty { names.insert(name) }
+            }
+        }
+        return names
+    }
+
+    static func check(
+        method: String,
+        path: String,
+        headers: [String: String],
+        extraAllowedHosts: Set<String>
+    ) -> Verdict {
+        guard let rawHost = headers["host"], let host = parseAuthority(rawHost) else {
+            return .forbidden("Missing or invalid Host header.")
+        }
+        guard isAllowedHost(host.name, extra: extraAllowedHosts) else {
+            return .forbidden("Host '\(host.name)' is not allowed. Set DESERTANT_ALLOWED_HOSTS to add a name.")
+        }
+        if method == "OPTIONS" || isOpenInferenceRoute(method: method, path: path) {
+            return .allow
+        }
+        guard let origin = headers["origin"] else {
+            // Non-browser clients and same-origin navigations send no Origin header.
+            return .allow
+        }
+        guard let comps = URLComponents(string: origin),
+              let scheme = comps.scheme?.lowercased(),
+              scheme == "http" || scheme == "https",
+              let originHost = comps.host.map(normalizeHost) else {
+            return .forbidden("Cross-origin request blocked.")
+        }
+        let defaultPort = scheme == "https" ? 443 : 80
+        let originPort = comps.port ?? defaultPort
+        let hostPort = host.port ?? defaultPort
+        guard originHost == host.name, originPort == hostPort else {
+            return .forbidden("Cross-origin request blocked.")
+        }
+        return .allow
+    }
+
+    static func normalizeHost(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespaces).lowercased()
+        if s.hasPrefix("[") && s.hasSuffix("]") {
+            s = String(s.dropFirst().dropLast())
+        }
+        while s.hasSuffix(".") { s.removeLast() }
+        return s
+    }
+
+    static func parseAuthority(_ raw: String) -> (name: String, port: Int?)? {
+        let value = raw.trimmingCharacters(in: .whitespaces)
+        guard !value.isEmpty, !value.contains("/"), !value.contains("@") else { return nil }
+        if value.hasPrefix("[") {
+            guard let close = value.firstIndex(of: "]") else { return nil }
+            let name = normalizeHost(String(value[...close]))
+            let rest = value[value.index(after: close)...]
+            if rest.isEmpty { return (name, nil) }
+            guard rest.hasPrefix(":"), let port = Int(rest.dropFirst()), (1...65535).contains(port) else { return nil }
+            return (name, port)
+        }
+        let parts = value.split(separator: ":", omittingEmptySubsequences: false)
+        switch parts.count {
+        case 1:
+            return (normalizeHost(value), nil)
+        case 2:
+            guard let port = Int(parts[1]), (1...65535).contains(port) else { return nil }
+            return (normalizeHost(String(parts[0])), port)
+        default:
+            return nil
+        }
+    }
+
+    static func isAllowedHost(_ name: String, extra: Set<String>) -> Bool {
+        if name.isEmpty { return false }
+        if name == "localhost" || extra.contains(name) { return true }
+        // DNS rebinding always arrives under a DNS name, so a literal address is safe.
+        if name.contains(":") { return true }
+        let octets = name.split(separator: ".", omittingEmptySubsequences: false)
+        return octets.count == 4 && octets.allSatisfy { o in
+            !o.isEmpty && o.count <= 3 && o.allSatisfy(\.isNumber) && (Int(o) ?? 256) <= 255
+        }
+    }
+}
+
+final class ServeEngine: @unchecked Sendable {
+    private(set) var loaded: LoadedLLM
+    private(set) var session: LLMSession
+    let noSpec: Bool
+    let startedAt: Int
+    let context: Int?
+    let backend: LLMBackendPreference
+    let modelDir: String?
+    let editionPreference: LLMEditionPreference?
+    let checkHardware: Bool
+    private let lock = NSLock()
+    /// Guards `snapshot` only, so health checks and page loads never wait on a running generation.
+    private let snapshotLock = NSLock()
+    private var snapshot: (loaded: LoadedLLM, backendName: String, contextLength: Int)
+    private var cachedTokens: [Int] = []
+    private var systemSnapshot: (tokens: [Int], snapshot: LLMSession.PrefixSnapshot)? = nil
+    private(set) var lastReusedPrefixTokens: Int = 0
+
+    init(
+        loaded: LoadedLLM,
+        context: Int?,
+        noSpec: Bool,
+        backend: LLMBackendPreference = .auto,
+        modelDir: String? = nil,
+        editionPreference: LLMEditionPreference? = nil,
+        checkHardware: Bool = true
+    ) throws {
+        self.loaded = loaded
+        let session = try LLMRuntime.openSession(loaded.llm, context: context, backend: backend)
+        self.session = session
+        self.snapshot = (loaded, session.backend.displayName, session.contextLength)
+        self.noSpec = noSpec
+        self.startedAt = Int(Date().timeIntervalSince1970)
+        self.context = context
+        self.backend = backend
+        self.modelDir = modelDir
+        self.editionPreference = editionPreference
+        self.checkHardware = checkHardware
+    }
+
+    func currentSnapshot() -> (loaded: LoadedLLM, backendName: String, contextLength: Int) {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        return snapshot
+    }
+
+    /// Hot-swaps to another locally cached curated model if `requestedID` resolves to one.
+    /// External aliases like `claude-sonnet-4-5` or `gpt-4o` silently reuse the active loaded model.
+    func ensureModel(requestedID: String?, quiet: Bool, palette: Palette, log: Serve.ServeLog? = nil) throws {
+        guard let raw = requestedID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return
+        }
+        guard let target = LLMCatalog.resolve(raw) else {
+            return
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        if target.id == loaded.modelID {
+            return
+        }
+        guard let local = LLMCatalog.findLocal(for: target, edition: editionPreference, extraDir: modelDir) else {
+            return
+        }
+        let llm = try LLM.load(
+            path: local.weightPath,
+            tokenizerPath: local.tokenizerPath,
+            chatFormat: target.chatFormat,
+            context: context,
+            backend: backend,
+            checkHardware: checkHardware
+        )
+        let newSession = try LLMRuntime.openSession(llm, context: context, backend: backend)
+        let fit = LLMRamFit.classify(
+            estimatedBytes: target.defaultEstimatedMemoryBytes,
+            totalMemoryBytes: ProcessInfo.processInfo.physicalMemory
+        )
+        self.loaded = LoadedLLM(
+            modelID: target.id,
+            displayName: target.displayName,
+            edition: local.edition,
+            weightPath: local.weightPath,
+            fileSizeBytes: local.fileSizeBytes,
+            ramFit: fit,
+            llm: llm
+        )
+        self.session = newSession
+        snapshotLock.lock()
+        snapshot = (self.loaded, newSession.backend.displayName, newSession.contextLength)
+        snapshotLock.unlock()
+        self.cachedTokens = []
+        self.systemSnapshot = nil
+        self.lastReusedPrefixTokens = 0
+        if !quiet {
+            if let log {
+                log.logModelSwitch(displayName: target.displayName, edition: local.edition.rawValue)
+            } else {
+                Terminal.writeError("  \(palette.accent("⇄")) Switched active model to \(palette.model(target.displayName)) (\(local.edition.rawValue))\n")
+            }
+        }
+    }
+
+    func generate(
+        messages: [LLMMessage],
+        maxTokens: Int?,
+        temperature: Float,
+        seed: UInt64,
+        extraStops: [String],
+        tools: [ServeToolDefinition] = [],
+        toolChoice: String? = nil,
+        diffusionOptions: LLMDiffusionOptions? = nil,
+        onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = nil,
+        onChunk: @escaping (String) -> Bool
+    ) throws -> LLMStreamResult {
+        lock.lock()
+        defer { lock.unlock() }
+        let stops = LLMRuntime.stopTokens(for: loaded.llm, extraStops: extraStops)
+        let speculative = !noSpec && temperature <= 0
+
+        if loaded.llm.info.isDiffusion {
+            let resolvedMax = LLMRuntime.effectiveMaxTokens(
+                requested: maxTokens,
+                sessionContextLength: session.contextLength,
+                promptTokens: 0
+            )
+            let opts = LLMRuntime.makeOptions(
+                maxTokens: resolvedMax,
+                temperature: temperature,
+                seed: seed,
+                noSpec: noSpec,
+                stopTokens: stops,
+                diffusion: diffusionOptions ?? .default
+            )
+            cachedTokens = []
+            systemSnapshot = nil
+            lastReusedPrefixTokens = 0
+            return try LLMRuntime.streamTurn(
+                session: session,
+                llm: loaded.llm,
+                messages: messages,
+                options: opts,
+                speculative: speculative,
+                onDiffusionStep: onDiffusionStep,
+                onChunk: onChunk
+            )
+        }
+
+        guard let tokenizer = loaded.llm.tokenizer else {
+            throw RunError("Model has no tokenizer loaded.")
+        }
+        let preOpts = LLMRuntime.makeOptions(
+            maxTokens: max(1, maxTokens ?? LLMRuntime.defaultMaxTokensCap),
+            temperature: temperature,
+            seed: seed,
+            noSpec: noSpec,
+            stopTokens: stops
+        )
+        let renderForMessages: ([LLMMessage]) throws -> String = { msgs in
+            var s: String
+            if self.loaded.llm.chatFormat == .inkling {
+                s = ServeToolCodec.renderInklingPrompt(
+                    messages: msgs,
+                    tools: tools,
+                    toolChoice: toolChoice,
+                    thinking: preOpts.thinking
+                )
+            } else {
+                do {
+                    s = try self.loaded.llm.formatPrompt(messages: msgs, addGenerationPrompt: true, thinking: preOpts.thinking)
+                } catch {
+                    throw LLMRuntime.formatError(error)
+                }
+            }
+            if self.loaded.llm.chatFormat == .inkling && s.hasSuffix("<|end_message|>\n") {
+                s.removeLast()
+            }
+            return s
+        }
+
+        var activeMessages = messages
+        var rendered = try renderForMessages(activeMessages)
+        var fullTokens = tokenizer.encode(rendered)
+        guard !fullTokens.isEmpty else {
+            throw RunError("Prompt encoded to zero tokens.")
+        }
+
+        let usableContext = LLMRuntime.usableContextBudget(session.contextLength)
+        let maxPromptBudget = max(32, usableContext - min(128, max(16, usableContext / 4)))
+        if session.contextLength > 0 && fullTokens.count > maxPromptBudget {
+            let fitted = LLMRuntime.fitMessagesToPromptBudget(
+                messages: activeMessages,
+                maxPromptTokens: maxPromptBudget
+            ) { candidate in
+                guard let str = try? renderForMessages(candidate) else { return [] }
+                return tokenizer.encode(str)
+            }
+            activeMessages = fitted.messages
+            fullTokens = fitted.tokens
+            if let rerendered = try? renderForMessages(activeMessages) {
+                rendered = rerendered
+            }
+        }
+
+        let resolvedMax = LLMRuntime.effectiveMaxTokens(
+            requested: maxTokens,
+            sessionContextLength: session.contextLength,
+            promptTokens: fullTokens.count
+        )
+        var opts = LLMRuntime.makeOptions(
+            maxTokens: resolvedMax,
+            temperature: temperature,
+            seed: seed,
+            noSpec: noSpec,
+            stopTokens: stops
+        )
+
+        let lcp = zip(cachedTokens, fullTokens).prefix(while: ==).count
+        var resetCache = true
+        var suffix = fullTokens
+        var reusedPrefix = 0
+
+        if lcp > 0 && lcp < fullTokens.count {
+            if lcp == cachedTokens.count {
+                // Strict append-only continuation (zero rewind / snapshot needed).
+                resetCache = false
+                suffix = Array(fullTokens.dropFirst(lcp))
+                reusedPrefix = lcp
+            } else if session.supportsRewind, (try? session.rewind(to: lcp)) != nil {
+                // Pure-KV exact rewind (Dense / Gemma 4 / GPT-OSS; falls back cleanly if sliding window wrapped).
+                resetCache = false
+                suffix = Array(fullTokens.dropFirst(lcp))
+                reusedPrefix = lcp
+            } else if let sys = systemSnapshot,
+                      fullTokens.count > sys.tokens.count,
+                      fullTokens.starts(with: sys.tokens),
+                      (try? session.restorePrefixSnapshot(sys.snapshot)) != nil {
+                // Hybrid DeltaNet/SSM snapshot reuse (e.g. system prompt + tool schemas).
+                resetCache = false
+                suffix = Array(fullTokens.dropFirst(sys.tokens.count))
+                reusedPrefix = sys.tokens.count
+            }
+        } else if lcp == fullTokens.count && lcp > 1 && session.supportsRewind,
+                  (try? session.rewind(to: lcp - 1)) != nil {
+            resetCache = false
+            suffix = [fullTokens[lcp - 1]]
+            reusedPrefix = lcp - 1
+        } else if let sys = systemSnapshot,
+                  fullTokens.count > sys.tokens.count,
+                  fullTokens.starts(with: sys.tokens),
+                  (try? session.restorePrefixSnapshot(sys.snapshot)) != nil {
+            resetCache = false
+            suffix = Array(fullTokens.dropFirst(sys.tokens.count))
+            reusedPrefix = sys.tokens.count
+        }
+
+        var systemPrefillSeconds: Double = 0
+        var systemPrefilledTokens: Int = 0
+        // On first turn (or after cache reset) with a system message on a hybrid engine,
+        // prefill the system prefix once and snapshot it for future branched turns.
+        if resetCache, !session.supportsRewind, (activeMessages.first?.role == .system || (loaded.llm.chatFormat == .inkling && !tools.isEmpty)) {
+            let sysRendered: String? = {
+                if loaded.llm.chatFormat == .inkling {
+                    let p = ServeToolCodec.renderInklingPrompt(
+                        messages: activeMessages,
+                        tools: tools,
+                        toolChoice: toolChoice,
+                        thinking: opts.thinking,
+                        systemPrefixOnly: true
+                    )
+                    return p.isEmpty ? nil : p
+                }
+                guard let first = activeMessages.first, first.role == .system else { return nil }
+                return try? loaded.llm.formatPrompt(
+                    messages: [first],
+                    addGenerationPrompt: false,
+                    thinking: opts.thinking
+                )
+            }()
+            if let sysRendered {
+                let sysTokens = tokenizer.encode(sysRendered)
+                if !sysTokens.isEmpty && sysTokens.count < fullTokens.count && fullTokens.starts(with: sysTokens) {
+                    let sysStart = Date().timeIntervalSinceReferenceDate
+                    if (try? session.prefill(tokens: sysTokens, resetCache: true)) != nil,
+                       let snap = session.savePrefixSnapshot() {
+                        systemPrefillSeconds = max(0, Date().timeIntervalSinceReferenceDate - sysStart)
+                        systemPrefilledTokens = sysTokens.count
+                        systemSnapshot = (sysTokens, snap)
+                        resetCache = false
+                        suffix = Array(fullTokens.dropFirst(sysTokens.count))
+                    }
+                }
+            }
+        }
+
+        if !resetCache && session.contextLength > 0 {
+            let projectedPrompt = session.position + suffix.count
+            if projectedPrompt >= usableContext {
+                resetCache = true
+                suffix = fullTokens
+                reusedPrefix = 0
+            }
+        }
+
+        if resetCache {
+            systemSnapshot = nil
+        }
+
+        if session.contextLength > 0 {
+            let basePos = resetCache ? 0 : session.position
+            let exactRemaining = max(1, usableContext - (basePos + suffix.count))
+            if opts.maxTokens > exactRemaining {
+                opts.maxTokens = exactRemaining
+            }
+        }
+
+        var decoder = tokenizer.makeStreamDecoder(skipSpecialTokens: false)
+        let prefillsThink = ThinkStreamFilter.promptPrefillsThink(rendered)
+        var emittedThinkPrefix = false
+        var fullText = ""
+        let start = Date().timeIntervalSinceReferenceDate
+        var firstTokenSeconds: Double? = nil
+
+        let callback: (Int) -> Bool = { tok in
+            if firstTokenSeconds == nil {
+                firstTokenSeconds = Date().timeIntervalSinceReferenceDate - start
+            }
+            let piece = decoder.push(tok)
+            if !piece.isEmpty {
+                let chunk: String
+                if prefillsThink && !emittedThinkPrefix {
+                    emittedThinkPrefix = true
+                    chunk = "<think>" + piece
+                } else {
+                    chunk = piece
+                }
+                fullText += chunk
+                return onChunk(chunk)
+            }
+            return true
+        }
+
+        let gen = try {
+            do {
+                return resetCache
+                    ? try session.generate(prompt: suffix, options: opts, onToken: callback)
+                    : try session.send(tokens: suffix, options: opts, onToken: callback)
+            } catch {
+                cachedTokens = []
+                systemSnapshot = nil
+                lastReusedPrefixTokens = 0
+                throw LLMRuntime.formatError(error)
+            }
+        }()
+
+        let tail = decoder.flush()
+        if !tail.isEmpty {
+            let chunk = (prefillsThink && !emittedThinkPrefix) ? ("<think>" + tail) : tail
+            emittedThinkPrefix = true
+            fullText += chunk
+            _ = onChunk(chunk)
+        }
+
+        cachedTokens = fullTokens + gen.tokens
+        lastReusedPrefixTokens = reusedPrefix
+
+        let totalPrefillSec = systemPrefillSeconds + gen.prefillSeconds
+        let ttftSec = totalPrefillSec > 0 ? totalPrefillSec : (firstTokenSeconds ?? 0)
+        let evaluatedPromptTokens = systemPrefilledTokens + max(gen.promptTokens, suffix.count)
+        let promptTps = (totalPrefillSec >= 0.001 && evaluatedPromptTokens >= 4)
+            ? Double(evaluatedPromptTokens) / totalPrefillSec
+            : 0
+        let decodeCount = max(0, gen.tokens.count)
+        let decodeTps = (gen.decodeSeconds > 0 && decodeCount >= 2) ? Double(decodeCount) / gen.decodeSeconds : 0
+        let dirty = LLMMemory.currentDirtyBytes()
+        let diff = session.lastDiffusionMetrics
+
+        let metrics = LLMGenerationMetrics(
+            promptTokens: fullTokens.count,
+            generatedTokens: decodeCount,
+            prefillSeconds: totalPrefillSec,
+            decodeSeconds: gen.decodeSeconds,
+            ttftMs: ttftSec * 1000.0,
+            promptTokPerSec: promptTps,
+            decodeTokPerSec: decodeTps,
+            dirtyMemoryBytes: dirty,
+            stopped: gen.stopped,
+            speculative: speculative,
+            backend: session.backend.displayName,
+            tokensPerForward: diff?.tokensPerForward,
+            denoisingSteps: diff?.denoisingSteps,
+            canvasesCompleted: diff?.canvasesCompleted
+        )
+        return LLMStreamResult(text: fullText, metrics: metrics)
+    }
+}
+
+struct Serve: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "serve",
+        abstract: "Start a local server for a language model."
+    )
+
+    @Argument(help: "The language model id or alias, such as qwen3.5-4b or gemma4-e2b.")
+    var model: String?
+
+    @Option(name: .long, help: "Bind address. Defaults to 127.0.0.1.")
+    var host: String = "127.0.0.1"
+
+    @Option(name: .long, help: "Port number. Defaults to 8080.")
+    var port: UInt16 = 8080
+
+    @Option(name: .long, help: "Context window in tokens. Defaults to the model and memory recommendation.")
+    var context: Int?
+
+    @Option(name: .long, help: "Edition to serve: silver (default) or standard.")
+    var edition: LLMEditionPreference?
+
+    @Flag(name: .long, help: "Serve the standard Desert Ant edition instead of Desert Ant Silver.")
+    var standard = false
+
+    @Flag(name: .customLong("no-spec"), help: "Disable speculative decoding.")
+    var noSpec = false
+
+    @Option(name: .long, help: "Compute backend: auto (default), gpu, metal, cuda, vulkan, or cpu.")
+    var backend: LLMBackendPreference = .auto
+
+    @Flag(name: .customLong("no-hardware-check"), help: "Skip memory and hardware preflight checks when loading weights.")
+    var noHardwareCheck = false
+
+    @Option(name: .customLong("model-path"), help: "Path to a local .antk model file.")
+    var modelPath: String?
+
+    @Option(name: .customLong("model-dir"), help: "Directory to search for local .antk files.")
+    var modelDir: String?
+
+    @Flag(name: .customLong("no-ui"), help: "Disable the local web chat and browser Benchmark UI (API-only mode).")
+    var noUI = false
+
+    @Flag(name: .long, help: "Open the web chat in your default browser once the server is ready.")
+    var open = false
+
+    @Flag(name: .customLong("configure-pi"), help: "Write or update the local desert-ant provider in ~/.pi/agent/models.json for Pi.")
+    var configurePi = false
+
+    @Flag(name: .long, help: "Serve directly on your private Tailscale tailnet IP (never exposed to local LAN).")
+    var tailscale = false
+
+    @Flag(name: .customLong("tailscale-https"), help: "Expose over trusted Tailscale HTTPS via `tailscale serve` (cleans up on exit).")
+    var tailscaleHTTPS = false
+
+    @Option(name: .long, help: "Working folder path for scoped file tools and specialists (overrides saved folder).")
+    var dir: String?
+
+    @Flag(name: .customLong("no-dir"), help: "Disable working folder access for this server session.")
+    var noDir = false
+
+    @Flag(name: .customLong("read-only"), help: "Mount the working folder read-only (disables workspace_write_file).")
+    var readOnly = false
+
+    @OptionGroup var global: GlobalOptions
+
+    static func runDirect(model: String?, open: Bool = false, global: GlobalOptions) async throws {
+        var cmd = Serve()
+        cmd.model = model
+        cmd.open = open
+        cmd.global = global
+        try await cmd.run()
+    }
+
+    static func runBenchmarkUI(
+        model: String?,
+        modelPath: String?,
+        modelDir: String?,
+        edition: LLMEditionPreference?,
+        standard: Bool,
+        noSpec: Bool,
+        backend: LLMBackendPreference,
+        context: Int?,
+        noHardwareCheck: Bool,
+        global: GlobalOptions
+    ) async throws {
+        var cmd = Serve()
+        cmd.model = model
+        cmd.modelPath = modelPath
+        cmd.modelDir = modelDir
+        cmd.edition = edition
+        cmd.standard = standard
+        cmd.noSpec = noSpec
+        cmd.backend = backend
+        cmd.context = context
+        cmd.noHardwareCheck = noHardwareCheck
+        cmd.open = true
+        cmd.global = global
+        try await cmd.run(initialView: "benchmark")
+    }
+
+    func run() async throws {
+        try await run(initialView: nil)
+    }
+
+    private func run(initialView: String?) async throws {
+        if let ctx = context, ctx < 64 {
+            throw RunError("--context must be at least 64.")
+        }
+        if open && noUI {
+            throw RunError("Cannot combine --open with --no-ui.")
+        }
+        let out = Output(options: global)
+        let stderrPalette = Palette(
+            enabled: !global.noColor && ProcessInfo.processInfo.environment["NO_COLOR"] == nil && Terminal.isTTY(STDERR_FILENO),
+            theme: Theme.detect()
+        )
+
+        var chosenModel = model
+        if chosenModel == nil && modelPath == nil {
+            if Terminal.isTTY(STDIN_FILENO) && Terminal.isTTY(STDERR_FILENO) && !global.json {
+                guard let picked = ModelPicker.pickLLM(
+                    title: "Choose a language model to serve",
+                    extraDir: modelDir,
+                    palette: stderrPalette
+                ) else {
+                    return
+                }
+                chosenModel = picked.id
+            } else {
+                throw RunError("Specify a language model to serve (for example: `da serve qwen3.5-4b`).")
+            }
+        }
+
+        let initialWorkspace = try WorkspaceConfig.resolveForSession(explicitDir: dir, noDir: noDir, readOnly: readOnly)
+        let workspaceBox = WorkspaceBox(initialWorkspace)
+        let isRemoteTailnet = tailscale || tailscaleHTTPS
+
+        let effectiveEdition: LLMEditionPreference? = edition ?? (standard ? .standard : nil)
+        let quietLoader = out.options.quiet || !Terminal.isTTY(STDERR_FILENO)
+        let progress = Progress(palette: out.palette, quiet: quietLoader)
+        progress.update(nil, label: "loading \(chosenModel ?? "model")")
+        let loaded: LoadedLLM
+        let engine: ServeEngine
+        do {
+            loaded = try await LLMRuntime.load(
+                modelQuery: chosenModel,
+                modelPath: modelPath,
+                modelDir: modelDir,
+                editionPreference: effectiveEdition,
+                context: context,
+                backend: backend,
+                checkHardware: !noHardwareCheck,
+                progress: progress,
+                quiet: out.options.quiet,
+                palette: out.palette
+            )
+            engine = try ServeEngine(
+                loaded: loaded,
+                context: context,
+                noSpec: noSpec,
+                backend: backend,
+                modelDir: modelDir,
+                editionPreference: effectiveEdition,
+                checkHardware: !noHardwareCheck
+            )
+            progress.finish()
+        } catch {
+            progress.finish()
+            throw error
+        }
+
+        var tsInfo: (binary: String, node: TailscaleNode)? = nil
+        if tailscale || tailscaleHTTPS {
+            tsInfo = try TailscaleSupport.detect()
+        }
+        let bindHost: String
+        if tailscale && !tailscaleHTTPS, let node = tsInfo?.node {
+            bindHost = node.ipv4
+        } else {
+            bindHost = host
+        }
+
+        try ServeSocket.startup()
+        defer { ServeSocket.cleanup() }
+
+        let (serverFD, boundPort) = try Self.bindWithFallback(host: bindHost, preferredPort: port, quiet: out.options.quiet, palette: stderrPalette)
+
+        var httpsProxy: TailscaleHTTPSProxy? = nil
+        if tailscaleHTTPS, let ts = tsInfo {
+            httpsProxy = try TailscaleSupport.startHTTPSProxy(
+                binary: ts.binary,
+                node: ts.node,
+                localPort: boundPort
+            )
+        }
+        defer { httpsProxy?.stop() }
+
+        let baseURL: String
+        let tailscaleNote: String?
+        if let proxy = httpsProxy, let node = tsInfo?.node {
+            baseURL = proxy.publicURL
+            tailscaleNote = "HTTPS · \(node.ipv4), tailnet-only"
+        } else if tailscale, let node = tsInfo?.node {
+            baseURL = "http://\(node.preferredHost):\(boundPort)"
+            tailscaleNote = "\(node.ipv4), tailnet-only"
+        } else {
+            baseURL = "http://\(bindHost):\(boundPort)"
+            tailscaleNote = nil
+        }
+
+        var piConfigPath: String? = nil
+        if configurePi {
+            piConfigPath = try HarnessConfig.configurePi(
+                baseURL: baseURL,
+                activeModelID: loaded.modelID,
+                contextWindow: engine.session.contextLength,
+                extraDir: modelDir
+            )
+        }
+
+        LLMRuntime.warnIfBackendFallback(engine.session, palette: stderrPalette, quiet: out.options.quiet)
+        let serveLog = ServeLog(palette: stderrPalette, quiet: out.options.quiet)
+        if !out.options.quiet {
+            Self.printStartupPanel(
+                loaded: loaded,
+                backend: engine.session.backend.displayName,
+                contextLength: engine.session.contextLength,
+                baseURL: baseURL,
+                tailscaleNote: tailscaleNote,
+                workspace: workspaceBox.current,
+                uiEnabled: !noUI,
+                piConfigPath: piConfigPath,
+                palette: stderrPalette
+            )
+        }
+        if open && !noUI {
+            let launchURL = initialView.map { "\(baseURL)/?view=\($0)" } ?? baseURL
+            Self.openInBrowser(launchURL)
+        }
+
+        let stopBox = StopFlag(serverFD: serverFD)
+        #if os(Windows)
+        Self.installWindowsStopHandler(stopBox)
+        defer { Self.removeWindowsStopHandler() }
+        #else
+        let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
+        let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
+        signal(SIGINT, SIG_IGN)
+        signal(SIGTERM, SIG_IGN)
+        sigInt.setEventHandler { stopBox.stop() }
+        sigTerm.setEventHandler { stopBox.stop() }
+        sigInt.resume()
+        sigTerm.resume()
+        #endif
+
+        let workerQueue = DispatchQueue(label: "desertant.serve.conn", attributes: .concurrent)
+        let serveUI = !noUI
+        let allowedHosts = ServeRequestGuard.defaultExtraHosts(bindHost: bindHost, tailscale: tsInfo?.node)
+
+        await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+            DispatchQueue.global(qos: .userInitiated).async {
+                while !stopBox.isStopped {
+                    guard let clientFD = ServeSocket.acceptClient(serverFD) else {
+                        if stopBox.isStopped { break }
+                        continue
+                    }
+                    workerQueue.async {
+                        Self.handleClient(
+                            fd: clientFD,
+                            engine: engine,
+                            boundPort: boundPort,
+                            allowedHosts: allowedHosts,
+                            workspaceBox: workspaceBox,
+                            allowWorkspaceSwitch: !isRemoteTailnet,
+                            isRemoteTailnet: isRemoteTailnet,
+                            uiEnabled: serveUI,
+                            quiet: out.options.quiet,
+                            palette: stderrPalette,
+                            log: serveLog
+                        )
+                    }
+                }
+                serveLog.printShutdownSummary()
+                done.resume()
+            }
+        }
+        // Cancelled here, not in the accept loop: Swift 6 on Linux refuses to send the
+        // non-Sendable signal sources into that closure.
+        #if !os(Windows)
+        sigInt.cancel()
+        sigTerm.cancel()
+        #endif
+    }
+
+    private static func bindWithFallback(
+        host: String,
+        preferredPort: UInt16,
+        quiet: Bool,
+        palette: Palette
+    ) throws -> (ServeSocket.Handle, UInt16) {
+        do {
+            let fd = try ServeSocket.openListening(host: host, port: preferredPort)
+            return (fd, preferredPort)
+        } catch let firstError {
+            guard preferredPort == 8080 else {
+                throw firstError
+            }
+            for candidate in (preferredPort + 1)...(preferredPort + 10) {
+                if let fd = try? ServeSocket.openListening(host: host, port: candidate) {
+                    if !quiet {
+                        Terminal.writeError("  \(palette.warn("Port \(preferredPort) is in use. Serving on \(candidate) instead."))\n")
+                    }
+                    return (fd, candidate)
+                }
+            }
+            throw firstError
+        }
+    }
+
+    #if os(Windows)
+    nonisolated(unsafe) private static var activeStopBox: StopFlag?
+
+    private static let windowsCtrlHandler: PHANDLER_ROUTINE = { ctrlType in
+        switch ctrlType {
+        case DWORD(CTRL_C_EVENT), DWORD(CTRL_BREAK_EVENT), DWORD(CTRL_CLOSE_EVENT):
+            Serve.activeStopBox?.stop()
+            return true
+        default:
+            return false
+        }
+    }
+
+    private static func installWindowsStopHandler(_ stopBox: StopFlag) {
+        activeStopBox = stopBox
+        _ = SetConsoleCtrlHandler(windowsCtrlHandler, true)
+    }
+
+    private static func removeWindowsStopHandler() {
+        _ = SetConsoleCtrlHandler(windowsCtrlHandler, false)
+        activeStopBox = nil
+    }
+    #endif
+
+    private static func openInBrowser(_ urlString: String) {
+        let proc = Process()
+        #if os(macOS)
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/open")
+        proc.arguments = [urlString]
+        #elseif os(Windows)
+        proc.executableURL = URL(fileURLWithPath: "C:\\Windows\\System32\\cmd.exe")
+        proc.arguments = ["/c", "start", "", urlString]
+        #else
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
+        proc.arguments = ["xdg-open", urlString]
+        #endif
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        try? proc.run()
+    }
+
+    private static func printStartupPanel(
+        loaded: LoadedLLM,
+        backend: String,
+        contextLength: Int,
+        baseURL: String,
+        tailscaleNote: String?,
+        workspace: WorkspaceScope?,
+        uiEnabled: Bool,
+        piConfigPath: String?,
+        palette p: Palette
+    ) {
+        let width = min(max(66, Terminal.columns - 4), 88)
+        let edBadge = loaded.edition == .desertAntSilver
+            ? p.silverBadge()
+            : p.badge(loaded.edition.shortLabel, fg: p.theme.muted, bg: p.theme.plate)
+        let cpuSuffix = backend == "CPU" ? " · CPU" : ""
+        let machine = LLMMemory.hardwareSummary() + cpuSuffix
+        let ctxK = contextLength >= 1024 ? "\(contextLength / 1024)K ctx" : "\(contextLength) ctx"
+        let mem = LLMMemory.formatBytes(LLMMemory.currentDirtyBytes())
+        let toolCount = SpecialistToolRegistry.definitions().count + (workspace.map { $0.writable ? 4 : 3 } ?? 0)
+        let clickableURL = p.enabled
+            ? "\u{1B}]8;;\(baseURL)\u{1B}\\\(p.ok(baseURL))\u{1B}]8;;\u{1B}\\"
+            : baseURL
+
+        Terminal.writeError("\n")
+        if p.enabled {
+            Terminal.writeError("  \(p.mark(Brand.mark)) \(p.wordmark(Brand.name))  \(p.faint(Brand.line))\n\n")
+        }
+        Terminal.writeError("  \(p.model(loaded.displayName))  \(edBadge)  \(p.ok("● ready"))\n")
+        Terminal.writeError("  \(p.dim("\(machine)  ·  \(ctxK)  ·  \(mem)  ·  \(toolCount) local tools"))\n")
+        Terminal.writeError("  \(p.rule(width - 2))\n")
+
+        let addrLabel = tailscaleNote != nil ? "Tailscale" : (uiEnabled ? "Web chat" : "Address")
+        let tsSuffix = tailscaleNote.map { "  \(p.faint("(\($0))"))" } ?? ""
+        Terminal.writeError("  \(p.dim(addrLabel.padding(toLength: 14, withPad: " ", startingAt: 0)))\(clickableURL)\(tsSuffix)\n")
+        if let ws = workspace {
+            let mode = ws.writable ? "read & write" : "read-only"
+            Terminal.writeError("  \(p.dim("Folder".padding(toLength: 14, withPad: " ", startingAt: 0)))\(p.ink(ws.shortPath))  \(p.faint("(\(mode))"))\n")
+        }
+        Terminal.writeError("  \(p.dim("OpenAI".padding(toLength: 14, withPad: " ", startingAt: 0)))POST /v1/chat/completions  \(p.faint("tools, streaming, diffusion"))\n")
+        Terminal.writeError("  \(p.dim("Anthropic".padding(toLength: 14, withPad: " ", startingAt: 0)))POST /v1/messages          \(p.faint("tools, streaming"))\n")
+        Terminal.writeError("  \(p.dim("Specialists".padding(toLength: 14, withPad: " ", startingAt: 0)))POST /v1/specialists/<id>  \(p.faint("audio: /v1/audio/transcriptions"))\n")
+        Terminal.writeError("  \(p.dim("Discovery".padding(toLength: 14, withPad: " ", startingAt: 0)))GET  /v1/models  ·  /v1/tools  ·  /health\n")
+        Terminal.writeError("  \(p.rule(width - 2))\n")
+
+        if let piPath = piConfigPath {
+            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Pi ready"))    pi --provider desert-ant --model \(loaded.modelID)  \(p.faint("(\(piPath))"))\n")
+        } else {
+            Terminal.writeError("  \(p.faint("Pi            da serve \(loaded.modelID) --configure-pi"))\n")
+        }
+        Terminal.writeError("  \(p.faint("Claude Code   ANTHROPIC_BASE_URL=\(baseURL) ANTHROPIC_API_KEY=local claude"))\n")
+        Terminal.writeError("  \(p.faint("Codex / K2    OPENAI_BASE_URL=\(baseURL)/v1 OPENAI_API_KEY=local"))\n")
+        Terminal.writeError("  \(p.faint("MCP Server    da mcp  (or: da skills --mcp)"))\n")
+        Terminal.writeError("  \(p.rule(width - 2))\n")
+        Terminal.writeError("  \(p.faint("Live requests (Ctrl+C to stop)"))\n\n")
+    }
+
+    private static func logRequest(
+        route: String,
+        stream: Bool,
+        status: Int,
+        metrics: LLMGenerationMetrics,
+        toolCalls: Int = 0,
+        log: ServeLog
+    ) {
+        log.logCompletion(route: route, stream: stream, status: status, metrics: metrics, toolCalls: toolCalls)
+    }
+
+    final class ServeLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private let palette: Palette
+        private let quiet: Bool
+        private let sink: (String) -> Void
+        private let startedAt = Date().timeIntervalSinceReferenceDate
+        private var requestCount = 0
+        private var totalTokens = 0
+
+        init(palette: Palette, quiet: Bool, sink: @escaping (String) -> Void = { Terminal.writeError($0) }) {
+            self.palette = palette
+            self.quiet = quiet
+            self.sink = sink
+        }
+
+        private func timestamp() -> String {
+            var t = time_t(Date().timeIntervalSince1970)
+            var tmVal = tm()
+            #if os(Windows)
+            localtime_s(&tmVal, &t)
+            #else
+            localtime_r(&t, &tmVal)
+            #endif
+            return String(format: "%02d:%02d:%02d", tmVal.tm_hour, tmVal.tm_min, tmVal.tm_sec)
+        }
+
+        private func emit(_ line: String) {
+            guard !quiet else { return }
+            lock.lock()
+            sink(line)
+            lock.unlock()
+        }
+
+        func logCompletion(route: String, stream: Bool, status: Int, metrics: LLMGenerationMetrics, toolCalls: Int = 0) {
+            lock.lock()
+            requestCount += 1
+            totalTokens += metrics.generatedTokens
+            lock.unlock()
+            guard !quiet else { return }
+
+            let p = palette
+            let ts = p.faint(timestamp())
+            let dot = status < 400 ? p.ok("●") : p.err("✗")
+            let code = status < 400 ? p.ok("\(status)") : p.err("\(status)")
+            let routeCol = p.dim(route.padding(toLength: 26, withPad: " ", startingAt: 0))
+            let modeTag = p.faint(stream ? "sse " : "json")
+            let toks = p.dim(String(format: "%4d tok", metrics.generatedTokens))
+            let speed = p.accent(String(format: "%6.1f tok/s", metrics.decodeTokPerSec))
+            let ttft = p.faint(String(format: "%4.0fms ttft", metrics.ttftMs))
+            let toolsSuffix = toolCalls > 0 ? "  " + p.model("+\(toolCalls) \(toolCalls == 1 ? "tool" : "tools")") : ""
+            emit("  \(ts)  \(dot) \(code)  \(routeCol)  \(modeTag)  \(toks)  \(speed)  \(ttft)\(toolsSuffix)\n")
+        }
+
+        func logEvent(route: String, status: Int, detail: String, elapsedMs: Double? = nil) {
+            lock.lock()
+            requestCount += 1
+            lock.unlock()
+            guard !quiet else { return }
+
+            let p = palette
+            let ts = p.faint(timestamp())
+            let dot = status < 400 ? p.ok("●") : p.err("✗")
+            let code = status < 400 ? p.ok("\(status)") : p.err("\(status)")
+            let routeCol = p.dim(route.padding(toLength: 26, withPad: " ", startingAt: 0))
+            let detailCol = status < 400 ? p.dim(detail) : p.err(detail)
+            let timeCol: String
+            if let ms = elapsedMs {
+                let s = ms >= 1000 ? String(format: "%.1fs", ms / 1000.0) : String(format: "%.0fms", ms)
+                timeCol = "  " + p.faint(s)
+            } else {
+                timeCol = ""
+            }
+            emit("  \(ts)  \(dot) \(code)  \(routeCol)  \(detailCol)\(timeCol)\n")
+        }
+
+        func logModelSwitch(displayName: String, edition: String) {
+            guard !quiet else { return }
+            let p = palette
+            let ts = p.faint(timestamp())
+            emit("  \(ts)  \(p.accent("⇄"))  \(p.dim("Switched model to")) \(p.model(displayName)) \(p.faint("(\(edition))"))\n")
+        }
+
+        func printShutdownSummary() {
+            guard !quiet else { return }
+            lock.lock()
+            let reqs = requestCount
+            let toks = totalTokens
+            let elapsed = max(0, Date().timeIntervalSinceReferenceDate - startedAt)
+            lock.unlock()
+
+            let p = palette
+            let up: String
+            if elapsed >= 3600 {
+                up = String(format: "%dh %dm", Int(elapsed) / 3600, (Int(elapsed) % 3600) / 60)
+            } else if elapsed >= 60 {
+                up = String(format: "%dm %ds", Int(elapsed) / 60, Int(elapsed) % 60)
+            } else {
+                up = String(format: "%.1fs", elapsed)
+            }
+            let reqLabel = "\(reqs) \(reqs == 1 ? "request" : "requests")"
+            let parts = [p.dim("Stopped"), p.dim(reqLabel), p.dim("\(toks) tok"), p.faint("up \(up)")]
+            emit("\n  \(parts.joined(separator: p.faint("  ·  ")))\n\n")
+        }
+    }
+
+    private final class StopFlag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var stopped = false
+        private let serverFD: ServeSocket.Handle
+
+        init(serverFD: ServeSocket.Handle) { self.serverFD = serverFD }
+
+        var isStopped: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return stopped
+        }
+
+        func stop() {
+            lock.lock()
+            let already = stopped
+            stopped = true
+            lock.unlock()
+            if !already {
+                ServeSocket.shutdownAndClose(serverFD)
+            }
+        }
+    }
+
+    private static func handleClient(
+        fd: ServeSocket.Handle,
+        engine: ServeEngine,
+        boundPort: UInt16,
+        allowedHosts: Set<String>,
+        workspaceBox: WorkspaceBox,
+        allowWorkspaceSwitch: Bool,
+        isRemoteTailnet: Bool,
+        uiEnabled: Bool,
+        quiet: Bool,
+        palette: Palette,
+        log: ServeLog
+    ) {
+        defer { ServeSocket.close(fd) }
+        guard let req = readHTTPRequest(fd: fd) else { return }
+
+        let path = req.path.split(separator: "?", maxSplits: 1).first.map(String.init) ?? req.path
+        if case .forbidden(let reason) = ServeRequestGuard.check(
+            method: req.method,
+            path: path,
+            headers: req.headers,
+            extraAllowedHosts: allowedHosts
+        ) {
+            let body = OpenAIFormat.encodeError(message: reason, type: "permission_error")
+            sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+            log.logEvent(route: "\(req.method) \(path)", status: 403, detail: reason)
+            return
+        }
+        let workspace = workspaceBox.current
+        let restrictSpecialistPaths = (workspace != nil) || isRemoteTailnet
+
+        if req.method == "OPTIONS" {
+            sendResponse(fd: fd, status: "204 No Content", contentType: "text/plain", body: Data())
+            return
+        }
+
+        if req.method == "GET", path == "/", uiEnabled {
+            let snap = engine.currentSnapshot()
+            let html = ServeUI.html(
+                activeModelID: snap.loaded.modelID,
+                displayName: snap.loaded.displayName,
+                edition: snap.loaded.edition.shortLabel,
+                hardware: LLMMemory.hardwareSummary(),
+                isDiffusion: snap.loaded.llm.info.isDiffusion,
+                workspace: workspace?.displayName,
+                workspaceWritable: workspace?.writable ?? false,
+                workspacePath: workspace?.shortPath
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8))
+            log.logEvent(route: "GET  /", status: 200, detail: "web chat (\(snap.loaded.displayName))")
+            return
+        }
+
+        if req.method == "GET", path.hasPrefix("/assets/"), uiEnabled {
+            let rel = String(path.dropFirst("/assets/".count))
+            if let asset = ServeUI.asset(at: rel) {
+                sendResponse(fd: fd, status: "200 OK", contentType: asset.contentType, body: asset.data, cacheControl: asset.cacheControl)
+            } else {
+                let body = OpenAIFormat.encodeError(message: "Asset not found: \(path)", type: "not_found_error")
+                sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "POST", path == "/v1/uploads", uiEnabled {
+            let contentType = req.headers["content-type"] ?? "image/png"
+            let rawName = req.headers["x-filename"]?.removingPercentEncoding
+            do {
+                let info = try ServeUI.saveUpload(data: req.body, contentType: contentType, originalName: rawName)
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(info))
+                let kb = max(1, (info.bytes + 512) / 1024)
+                log.logEvent(route: "POST /v1/uploads", status: 200, detail: "\(info.filename) (\(kb) KB)")
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)", type: "invalid_request_error")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/uploads", status: 400, detail: "\(error)")
+            }
+            return
+        }
+
+        if req.method == "GET", path.hasPrefix("/uploads/"), uiEnabled {
+            let name = String(path.dropFirst("/uploads/".count))
+            if let asset = ServeUI.loadUpload(named: name) {
+                // Uploaded files are user data: never let one run script on this origin.
+                sendResponse(
+                    fd: fd,
+                    status: "200 OK",
+                    contentType: asset.contentType,
+                    body: asset.data,
+                    cacheControl: asset.cacheControl,
+                    extraHeaders: ["Content-Security-Policy: sandbox; default-src 'none'; img-src 'self'; media-src 'self'"]
+                )
+            } else {
+                let body = OpenAIFormat.encodeError(message: "Upload not found: \(path)", type: "not_found_error")
+                sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "GET", path == "/v1/benchmark/targets", uiEnabled {
+            let snap = engine.currentSnapshot()
+            let probeParam = queryParam(named: "probe", in: req.path)
+            let resp = BenchmarkServerSupport.discoverTargets(
+                activeModelID: snap.loaded.modelID,
+                activeDisplayName: snap.loaded.displayName,
+                activeEdition: snap.loaded.edition,
+                activeIsDiffusion: snap.loaded.llm.info.isDiffusion,
+                extraDir: engine.modelDir,
+                customProbeURL: probeParam,
+                skipPort: boundPort
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+            return
+        }
+
+        if req.method == "POST", path == "/v1/benchmark/proxy", uiEnabled {
+            handleBenchmarkProxy(fd: fd, req: req, log: log)
+            return
+        }
+
+        if req.method == "GET", path == "/v1/tools" {
+            struct ToolEntry: Encodable {
+                struct Fn: Encodable {
+                    let name: String
+                    let description: String?
+                    let parameters: ToolJSONValue?
+                }
+                let type: String
+                let function: Fn
+            }
+            struct ToolListResponse: Encodable {
+                let object: String
+                let data: [ToolEntry]
+            }
+            var allDefs = SpecialistToolRegistry.definitions()
+            if let ws = workspace {
+                allDefs = WorkspaceScope.toolDefinitions(for: ws) + allDefs
+            }
+            let defs = allDefs.map {
+                ToolEntry(type: "function", function: .init(name: $0.name, description: $0.description, parameters: $0.parameters))
+            }
+            let body = OpenAIFormat.encodeJSON(ToolListResponse(object: "list", data: defs))
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            return
+        }
+
+        if req.method == "GET", path == "/v1/workspace", uiEnabled {
+            struct WorkspaceStateResp: Encodable {
+                let active: Bool
+                let displayName: String?
+                let path: String?
+                let writable: Bool
+                let canConfigure: Bool
+                let defaultPath: String
+                let files: [WorkspaceScope.FileEntry]
+            }
+            let files = (try? workspace?.listFiles()) ?? []
+            let resp = WorkspaceStateResp(
+                active: workspace != nil,
+                displayName: workspace?.displayName,
+                path: workspace?.shortPath,
+                writable: workspace?.writable ?? false,
+                canConfigure: allowWorkspaceSwitch,
+                defaultPath: WorkspaceConfig.defaultDisplayPath,
+                files: Array(files.prefix(30))
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Changing the host working folder is disabled over Tailscale. Pass --dir when starting `da serve` on the host.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/workspace", status: 403, detail: "blocked on tailnet")
+                return
+            }
+            struct UpdateReq: Decodable {
+                let action: String
+                let path: String?
+                let writable: Bool?
+            }
+            guard let upd = try? JSONDecoder().decode(UpdateReq.self, from: req.body) else {
+                let body = OpenAIFormat.encodeError(message: "Invalid JSON body.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+            if upd.action == "clear" {
+                WorkspaceConfig.clear()
+                workspaceBox.set(nil)
+                let body = Data(#"{"active":false,"writable":false,"files":[]}"#.utf8)
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/workspace", status: 200, detail: "folder disconnected")
+                return
+            }
+            let targetPath = (upd.path?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                ?? WorkspaceConfig.defaultFolderURL.path
+            let writable = upd.writable ?? true
+            do {
+                let scope = try WorkspaceConfig.save(path: targetPath, writable: writable, createIfMissing: true)
+                workspaceBox.set(scope)
+                struct Resp: Encodable {
+                    let active: Bool
+                    let displayName: String
+                    let path: String
+                    let writable: Bool
+                    let files: [WorkspaceScope.FileEntry]
+                }
+                let files = (try? scope.listFiles()) ?? []
+                let body = OpenAIFormat.encodeJSON(Resp(
+                    active: true,
+                    displayName: scope.displayName,
+                    path: scope.shortPath,
+                    writable: scope.writable,
+                    files: Array(files.prefix(30))
+                ))
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/workspace", status: 200, detail: "\(scope.shortPath) (\(scope.modeLabel))")
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "POST", path.hasPrefix("/v1/workspace/") {
+            let toolName = String(path.dropFirst("/v1/workspace/".count))
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(
+                    message: "No working folder connected. Connect one in Web Chat Settings or pass `da serve --dir <folder>`.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/workspace/\(toolName)", status: 403, detail: "no --dir granted")
+                return
+            }
+            let args: ToolJSONValue = (try? JSONDecoder().decode(ToolJSONValue.self, from: req.body)) ?? .object([:])
+            let call = ParsedToolCall(id: "ws_\(UUID().uuidString.prefix(8))", name: toolName, arguments: args)
+            let result = ws.execute(call: call)
+            let status = result.isError ? "400 Bad Request" : "200 OK"
+            sendResponse(fd: fd, status: status, contentType: "application/json", body: Data(result.jsonPayload.utf8))
+            log.logEvent(route: "POST /v1/workspace/\(toolName)", status: result.isError ? 400 : 200, detail: result.summary, elapsedMs: result.elapsedMs)
+            return
+        }
+
+        if req.method == "GET", path == "/health" {
+            struct Health: Encodable {
+                let status: String
+                let model: String
+                let edition: String
+                let backend: String
+                let context_window: Int
+            }
+            let snap = engine.currentSnapshot()
+            let body = OpenAIFormat.encodeJSON(Health(
+                status: "ok",
+                model: snap.loaded.modelID,
+                edition: snap.loaded.edition.rawValue,
+                backend: snap.backendName,
+                context_window: snap.contextLength
+            ))
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            return
+        }
+
+        if req.method == "GET", path == "/v1/models" {
+            let snap = engine.currentSnapshot()
+            let body = OpenAIFormat.encodeModelsList(
+                activeModelID: snap.loaded.modelID,
+                activeEdition: snap.loaded.edition,
+                created: engine.startedAt,
+                contextWindow: snap.contextLength,
+                extraDir: engine.modelDir
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            return
+        }
+
+        if req.method == "GET", path == "/api/tags" {
+            let snap = engine.currentSnapshot()
+            let body = OpenAIFormat.encodeOllamaTags(
+                activeModelID: snap.loaded.modelID,
+                activeEdition: snap.loaded.edition,
+                extraDir: engine.modelDir
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/chat/completions" {
+            handleChatCompletions(fd: fd, req: req, engine: engine, quiet: quiet, palette: palette, log: log)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/messages" {
+            handleAnthropicMessages(fd: fd, req: req, engine: engine, quiet: quiet, palette: palette, log: log)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/audio/transcriptions" {
+            handleAudioTranscription(fd: fd, req: req, log: log)
+            return
+        }
+
+        if req.method == "POST", path.hasPrefix("/v1/specialists/") {
+            let specialistID = String(path.dropFirst("/v1/specialists/".count))
+            handleSpecialistRequest(
+                fd: fd,
+                specialistID: specialistID,
+                req: req,
+                workspace: workspace,
+                restrictPaths: restrictSpecialistPaths,
+                log: log
+            )
+            return
+        }
+
+        let body = OpenAIFormat.encodeError(message: "Route not found: \(req.method) \(path)", type: "not_found_error")
+        sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
+        log.logEvent(route: "\(req.method) \(path)", status: 404, detail: "not found")
+    }
+
+    private static func queryParam(named name: String, in rawPath: String) -> String? {
+        guard let comps = URLComponents(string: "http://127.0.0.1" + rawPath),
+              let item = comps.queryItems?.first(where: { $0.name == name }) else {
+            return nil
+        }
+        return item.value
+    }
+
+    private static func handleBenchmarkProxy(
+        fd: ServeSocket.Handle,
+        req: HTTPRequest,
+        log: ServeLog
+    ) {
+        guard let proxyReq = try? JSONDecoder().decode(BenchmarkServerSupport.ProxyRequest.self, from: req.body),
+              let targetBase = BenchmarkServerSupport.validateLoopbackURL(proxyReq.target_url) else {
+            let body = OpenAIFormat.encodeError(
+                message: "Benchmark proxy only accepts local loopback http://127.0.0.1:<port> URLs.",
+                type: "invalid_request_error"
+            )
+            sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/benchmark/proxy", status: 400, detail: "rejected non-loopback target")
+            return
+        }
+
+        let payload = Data(proxyReq.body.toCompactJSONString().utf8)
+        let started = Date().timeIntervalSinceReferenceDate
+        final class HeaderSentBox: @unchecked Sendable {
+            private let lock = NSLock()
+            private var sent = false
+            func markSent() { lock.lock(); sent = true; lock.unlock() }
+            var isSent: Bool { lock.lock(); defer { lock.unlock() }; return sent }
+        }
+        let headerBox = HeaderSentBox()
+
+        let result = BenchmarkServerSupport.streamProxyChat(
+            baseURL: targetBase,
+            payload: payload,
+            onHeaders: { code, contentType in
+                headerBox.markSent()
+                let statusText = (200..<300).contains(code) ? "\(code) OK" : "\(code) Error"
+                let hdr = "HTTP/1.1 \(statusText)\r\n"
+                    + "Content-Type: \(contentType)\r\n"
+                    + "Cache-Control: no-cache\r\n"
+                    + "Access-Control-Allow-Origin: *\r\n"
+                    + "Connection: close\r\n\r\n"
+                return writeAll(fd: fd, data: Data(hdr.utf8))
+            },
+            onChunk: { chunk in
+                writeAll(fd: fd, data: chunk)
+            }
+        )
+
+        let elapsedMs = (Date().timeIntervalSinceReferenceDate - started) * 1000.0
+        switch result {
+        case .success(let code):
+            log.logEvent(route: "POST /v1/benchmark/proxy", status: code, detail: targetBase.absoluteString, elapsedMs: elapsedMs)
+        case .failure(let err):
+            if !headerBox.isSent {
+                let body = OpenAIFormat.encodeError(message: "Could not reach \(targetBase.absoluteString): \(err.localizedDescription)", type: "server_error")
+                sendResponse(fd: fd, status: "502 Bad Gateway", contentType: "application/json", body: body)
+            }
+            log.logEvent(route: "POST /v1/benchmark/proxy", status: 502, detail: "\(targetBase.absoluteString) unreachable", elapsedMs: elapsedMs)
+        }
+    }
+
+    private static func handleSpecialistRequest(
+        fd: ServeSocket.Handle,
+        specialistID: String,
+        req: HTTPRequest,
+        workspace: WorkspaceScope?,
+        restrictPaths: Bool,
+        log: ServeLog
+    ) {
+        guard let resolved = SpecialistToolRegistry.resolveSpecialistID(from: specialistID) else {
+            let body = OpenAIFormat.encodeError(message: "Unknown specialist model: \(specialistID)", type: "not_found_error")
+            sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/specialists/\(specialistID)", status: 404, detail: "unknown specialist")
+            return
+        }
+        let args: ToolJSONValue = (try? JSONDecoder().decode(ToolJSONValue.self, from: req.body)) ?? .object([:])
+        let call = ParsedToolCall(id: "http_\(UUID().uuidString.prefix(8))", name: resolved, arguments: args)
+        if restrictPaths, let violation = SpecialistToolRegistry.scopeViolation(
+            call: call,
+            workspace: workspace,
+            uploadsDir: ServeUI.uploadsDirectory()
+        ) {
+            let body = OpenAIFormat.encodeError(message: violation, type: "permission_error")
+            sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/specialists/\(specialistID)", status: 403, detail: "path outside scope")
+            return
+        }
+        let box = ResultBox<ToolExecutionResult>()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            box.value = await SpecialistToolRegistry.execute(call: call, maxPayloadChars: 256_000, quiet: true)
+            sem.signal()
+        }
+        sem.wait()
+        guard let res = box.value else {
+            let body = OpenAIFormat.encodeError(message: "Specialist execution did not return a result.", type: "server_error")
+            sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/specialists/\(resolved)", status: 500, detail: "no result")
+            return
+        }
+        let status = res.isError ? "400 Bad Request" : "200 OK"
+        sendResponse(fd: fd, status: status, contentType: "application/json", body: Data(res.jsonPayload.utf8))
+        log.logEvent(route: "POST /v1/specialists/\(resolved)", status: res.isError ? 400 : 200, detail: res.summary, elapsedMs: res.elapsedMs)
+    }
+
+    private static func handleAudioTranscription(
+        fd: ServeSocket.Handle,
+        req: HTTPRequest,
+        log: ServeLog
+    ) {
+        guard Runners.runner(for: "voz") != nil else {
+            let body = OpenAIFormat.encodeError(message: "Voz speech transcription is not available on this build.", type: "not_supported_error")
+            sendResponse(fd: fd, status: "501 Not Implemented", contentType: "application/json", body: body)
+            return
+        }
+        let contentType = req.headers["content-type"] ?? ""
+        let (audioBytes, fileExt) = extractAudioPayload(body: req.body, contentType: contentType)
+        guard !audioBytes.isEmpty else {
+            let body = OpenAIFormat.encodeError(message: "No audio bytes found in request body.")
+            sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/audio/transcriptions", status: 400, detail: "empty audio body")
+            return
+        }
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-voz-\(UUID().uuidString).\(fileExt)")
+        do {
+            try audioBytes.write(to: tempURL, options: .atomic)
+        } catch {
+            let body = OpenAIFormat.encodeError(message: "Could not buffer audio upload: \(error)", type: "server_error")
+            sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)
+            return
+        }
+        defer { try? FileManager.default.removeItem(at: tempURL) }
+
+        let call = ParsedToolCall(id: "voz_\(UUID().uuidString.prefix(8))", name: "voz", arguments: .object(["path": .string(tempURL.path)]))
+        let box = ResultBox<ToolExecutionResult>()
+        let sem = DispatchSemaphore(value: 0)
+        Task {
+            box.value = await SpecialistToolRegistry.execute(call: call, maxPayloadChars: 512_000, quiet: true)
+            sem.signal()
+        }
+        sem.wait()
+        guard let res = box.value else {
+            let body = OpenAIFormat.encodeError(message: "Transcription failed.", type: "server_error")
+            sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)
+            return
+        }
+        let status = res.isError ? "500 Internal Server Error" : "200 OK"
+        let format = res.isError ? nil : multipartField("response_format", body: req.body, contentType: contentType)
+        if let format, let rendered = renderTranscription(res.jsonPayload, format: format) {
+            sendResponse(fd: fd, status: status, contentType: rendered.contentType, body: Data(rendered.body.utf8))
+        } else {
+            sendResponse(fd: fd, status: status, contentType: "application/json", body: Data(res.jsonPayload.utf8))
+        }
+        log.logEvent(route: "POST /v1/audio/transcriptions", status: res.isError ? 500 : 200, detail: res.summary, elapsedMs: res.elapsedMs)
+    }
+
+    /// OpenAI's `response_format`: text, srt, and vtt as plain bodies. json and
+    /// verbose_json keep Voz's full JSON, which already carries `text`.
+    static func renderTranscription(_ json: String, format: String) -> (contentType: String, body: String)? {
+        guard let data = json.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        let captions: [Caption] = ((object["captions"] as? [[String: Any]]) ?? []).compactMap { c in
+            guard let start = (c["start"] as? NSNumber)?.doubleValue,
+                  let end = (c["end"] as? NSNumber)?.doubleValue,
+                  let text = c["text"] as? String else { return nil }
+            return Caption(start: start, end: end, text: text)
+        }
+        switch format.lowercased() {
+        case "text":
+            return ("text/plain; charset=utf-8", ((object["text"] as? String) ?? "") + "\n")
+        case "srt":
+            return ("application/x-subrip; charset=utf-8", TranscriptFile.srt(captions))
+        case "vtt":
+            return ("text/vtt; charset=utf-8", TranscriptFile.vtt(captions))
+        default:
+            return nil
+        }
+    }
+
+    /// A plain form field from a multipart body, such as `response_format`.
+    static func multipartField(_ name: String, body: Data, contentType: String) -> String? {
+        guard let range = contentType.range(of: "boundary=", options: .caseInsensitive) else { return nil }
+        let boundary = String(contentType[range.upperBound...])
+            .split(separator: ";").first
+            .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"")) } ?? ""
+        guard !boundary.isEmpty else { return nil }
+        let marker = Data("name=\"\(name)\"".utf8)
+        guard let field = body.range(of: marker),
+              let headerEnd = body.range(of: Data("\r\n\r\n".utf8), in: field.upperBound..<body.endIndex) else { return nil }
+        let valueEnd = body.range(of: Data("\r\n--\(boundary)".utf8), in: headerEnd.upperBound..<body.endIndex)?.lowerBound ?? body.endIndex
+        let value = String(decoding: body[headerEnd.upperBound..<valueEnd], as: UTF8.self)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty || value.count > 32 ? nil : value
+    }
+
+    private static func extractAudioPayload(body: Data, contentType: String) -> (Data, String) {
+        if let range = contentType.range(of: "boundary=", options: .caseInsensitive) {
+            let rawBoundary = String(contentType[range.upperBound...])
+                .split(separator: ";").first
+                .map { $0.trimmingCharacters(in: CharacterSet(charactersIn: " \"")) } ?? ""
+            if !rawBoundary.isEmpty {
+                let delim = Data("--\(rawBoundary)".utf8)
+                let sep = Data("\r\n\r\n".utf8)
+                var cursor = body.startIndex
+                while let start = body.range(of: delim, in: cursor..<body.endIndex) {
+                    let afterDelim = start.upperBound
+                    if afterDelim + 2 <= body.endIndex,
+                       body[afterDelim] == UInt8(ascii: "-"),
+                       body[afterDelim + 1] == UInt8(ascii: "-") {
+                        break
+                    }
+                    let nextStart = body.range(of: delim, in: afterDelim..<body.endIndex)?.lowerBound ?? body.endIndex
+                    if let headerSep = body.range(of: sep, in: afterDelim..<nextStart) {
+                        let headerStr = String(data: body[afterDelim..<headerSep.lowerBound], encoding: .utf8) ?? ""
+                        if headerStr.contains("name=\"file\"") || headerStr.contains("filename=") {
+                            var payload = body[headerSep.upperBound..<nextStart]
+                            if payload.suffix(2) == Data("\r\n".utf8) {
+                                payload = payload.dropLast(2)
+                            }
+                            let ext = extractFilenameExtension(from: headerStr) ?? "wav"
+                            return (Data(payload), ext)
+                        }
+                    }
+                    cursor = nextStart
+                }
+            }
+        }
+        return (body, "wav")
+    }
+
+    private static func extractFilenameExtension(from header: String) -> String? {
+        guard let r = header.range(of: "filename=\"") else { return nil }
+        let rest = header[r.upperBound...]
+        guard let end = rest.firstIndex(of: "\"") else { return nil }
+        let name = String(rest[..<end])
+        let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
+        return ext.isEmpty ? nil : ext
+    }
+
+    private final class ResultBox<T>: @unchecked Sendable {
+        var value: T?
+    }
+
+    private static func handleChatCompletions(
+        fd: ServeSocket.Handle,
+        req: HTTPRequest,
+        engine: ServeEngine,
+        quiet: Bool,
+        palette: Palette,
+        log: ServeLog
+    ) {
+        let chatReq: OpenAIFormat.ChatCompletionRequest
+        do {
+            chatReq = try OpenAIFormat.parseChatRequest(req.body)
+        } catch {
+            let body = OpenAIFormat.encodeError(message: "Invalid JSON request body: \(error)")
+            sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/chat/completions", status: 400, detail: "invalid JSON body")
+            return
+        }
+
+        guard !chatReq.messages.isEmpty else {
+            let body = OpenAIFormat.encodeError(message: "messages must not be empty.")
+            sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/chat/completions", status: 400, detail: "empty messages")
+            return
+        }
+
+        do {
+            try engine.ensureModel(requestedID: chatReq.model, quiet: quiet, palette: palette, log: log)
+        } catch {
+            let body = OpenAIFormat.encodeError(message: "Could not switch model: \(error)", type: "server_error")
+            sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/chat/completions", status: 500, detail: "model switch failed")
+            return
+        }
+
+        let snap = engine.currentSnapshot()
+        let isInkling = snap.loaded.llm.chatFormat == .inkling
+        let toolDefs: [ServeToolDefinition] = (chatReq.tools ?? []).map {
+            ServeToolDefinition(
+                name: $0.function.name,
+                description: $0.function.description,
+                parameters: $0.function.parameters
+            )
+        }
+        let llmMessages = OpenAIFormat.toLLMMessages(
+            chatReq.messages,
+            tools: chatReq.tools,
+            toolChoice: chatReq.toolChoice,
+            responseFormat: chatReq.responseFormat,
+            injectSystemTools: !isInkling
+        )
+        let diffusionOpts = try? LLMRuntime.makeDiffusionOptions(
+            canvasLength: chatReq.diffusion?.canvasLength,
+            entropyBound: chatReq.diffusion?.entropyBound,
+            maxSteps: chatReq.diffusion?.maxSteps,
+            seed: chatReq.seed ?? 42,
+            isDiffusionModel: snap.loaded.llm.info.isDiffusion
+        )
+        let sendDiffSteps = (chatReq.includeDiffusionSteps == true) && snap.loaded.llm.info.isDiffusion
+        let allowedTools: Set<String>? = chatReq.tools.map { Set($0.map(\.function.name)) }
+        let hasTools = !(chatReq.tools?.isEmpty ?? true)
+        let completionID = "chatcmpl-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12))"
+        let created = Int(Date().timeIntervalSince1970)
+        let modelName = chatReq.model?.isEmpty == false ? chatReq.model! : snap.loaded.modelID
+        let maxTokens = chatReq.requestedMaxTokens
+        let temp = chatReq.temperature ?? (chatReq.responseFormat != nil ? 0 : 0.6)
+        let seed = chatReq.seed ?? 0
+        let extraStops = chatReq.stop ?? []
+
+        if chatReq.stream == true {
+            guard writeSSEHeaders(fd: fd) else { return }
+
+            let roleEvent = OpenAIFormat.encodeSSEChunk(
+                id: completionID,
+                created: created,
+                model: modelName,
+                role: "assistant",
+                content: hasTools ? nil : ""
+            )
+            guard writeAll(fd: fd, data: Data(roleEvent.utf8)) else { return }
+
+            do {
+                let onStep: ((LLMDiffusionEvent) -> Bool)? = sendDiffSteps ? { ev in
+                    let delta = OpenAIFormat.StreamDiffusionDelta(
+                        canvas_index: ev.canvasIndex,
+                        step: ev.step,
+                        max_steps: ev.maxSteps,
+                        committed_text: ev.committedText,
+                        draft_text: ev.draftText,
+                        locked_tokens: ev.committedTokens.count,
+                        total_tokens: max(1, ev.acceptedMask.count),
+                        accepted_this_step: ev.tokensAcceptedThisStep,
+                        mean_entropy: ev.meanEntropy,
+                        is_final: ev.isFinalStep
+                    )
+                    let event = OpenAIFormat.encodeSSEChunk(
+                        id: completionID,
+                        created: created,
+                        model: modelName,
+                        diffusion: delta
+                    )
+                    return writeAll(fd: fd, data: Data(event.utf8))
+                } : nil
+
+                var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: hasTools)
+                var splitter = OpenAIFormat.ReasoningStreamSplitter()
+                var streamedAnswerChars = 0
+                let clientStillConnected = ServeSocket.keepAliveCheck(fd)
+
+                let emitSegments: ([OpenAIFormat.ReasoningStreamSplitter.Segment]) -> Bool = { segs in
+                    for seg in segs {
+                        if let c = seg.content { streamedAnswerChars += c.count }
+                        let event = OpenAIFormat.encodeSSEChunk(
+                            id: completionID,
+                            created: created,
+                            model: modelName,
+                            content: seg.content,
+                            reasoningContent: seg.reasoning
+                        )
+                        if !writeAll(fd: fd, data: Data(event.utf8)) {
+                            return false
+                        }
+                    }
+                    return true
+                }
+
+                let result = try engine.generate(
+                    messages: llmMessages,
+                    maxTokens: maxTokens,
+                    temperature: temp,
+                    seed: seed,
+                    extraStops: extraStops,
+                    tools: isInkling ? toolDefs : [],
+                    toolChoice: chatReq.toolChoice,
+                    diffusionOptions: diffusionOpts,
+                    onDiffusionStep: onStep
+                ) { chunk in
+                    let ready = gate.push(chunk)
+                    guard !ready.isEmpty else { return clientStillConnected() }
+                    let segs = splitter.push(ready)
+                    guard !segs.isEmpty else { return clientStillConnected() }
+                    return emitSegments(segs)
+                }
+
+                let m = result.metrics
+                var finishReason = m.stopped ? "stop" : "length"
+                var emittedToolCalls = 0
+
+                if hasTools {
+                    let parsed = ServeToolCodec.parseToolCalls(
+                        from: result.text,
+                        allowedToolNames: allowedTools,
+                        idPrefix: "call_"
+                    )
+                    if !parsed.toolCalls.isEmpty {
+                        _ = gate.finish(suppressFlush: true)
+                        _ = emitSegments(splitter.finish())
+                        let cleanSplit = OpenAIFormat.splitReasoningAndAnswer(parsed.content)
+                        if streamedAnswerChars == 0 && !cleanSplit.answer.isEmpty {
+                            let ev = OpenAIFormat.encodeSSEChunk(
+                                id: completionID,
+                                created: created,
+                                model: modelName,
+                                content: cleanSplit.answer
+                            )
+                            _ = writeAll(fd: fd, data: Data(ev.utf8))
+                        }
+                        finishReason = "tool_calls"
+                        emittedToolCalls = parsed.toolCalls.count
+                        for (idx, tc) in parsed.toolCalls.enumerated() {
+                            let delta = OpenAIFormat.StreamToolCallDelta(
+                                index: idx,
+                                id: tc.id,
+                                type: "function",
+                                function: .init(name: tc.name, arguments: tc.argumentsJSONString)
+                            )
+                            let ev = OpenAIFormat.encodeSSEChunk(
+                                id: completionID,
+                                created: created,
+                                model: modelName,
+                                toolCalls: [delta]
+                            )
+                            _ = writeAll(fd: fd, data: Data(ev.utf8))
+                        }
+                    } else {
+                        let tail = gate.finish(suppressFlush: false)
+                        _ = emitSegments(splitter.push(tail) + splitter.finish())
+                    }
+                } else {
+                    let tail = gate.finish(suppressFlush: false)
+                    _ = emitSegments(splitter.push(tail) + splitter.finish())
+                }
+
+                let finalEvent = OpenAIFormat.encodeSSEChunk(
+                    id: completionID,
+                    created: created,
+                    model: modelName,
+                    finishReason: finishReason,
+                    usage: OpenAIFormat.Usage(
+                        prompt_tokens: m.promptTokens,
+                        completion_tokens: m.generatedTokens,
+                        total_tokens: m.promptTokens + m.generatedTokens
+                    ),
+                    timings: OpenAIFormat.Timings(
+                        tok_per_sec: (m.decodeTokPerSec * 100).rounded() / 100,
+                        prompt_tok_per_sec: (m.promptTokPerSec * 100).rounded() / 100,
+                        ttft_ms: (m.ttftMs * 100).rounded() / 100,
+                        dirty_memory_bytes: m.dirtyMemoryBytes
+                    )
+                )
+                _ = writeAll(fd: fd, data: Data(finalEvent.utf8))
+                _ = writeAll(fd: fd, data: Data(OpenAIFormat.sseDone.utf8))
+                logRequest(route: "POST /v1/chat/completions", stream: true, status: 200, metrics: m, toolCalls: emittedToolCalls, log: log)
+            } catch {
+                let errChunk = "data: \(String(data: OpenAIFormat.encodeError(message: "\(error)", type: "server_error"), encoding: .utf8) ?? "{}")\n\n"
+                _ = writeAll(fd: fd, data: Data(errChunk.utf8))
+                _ = writeAll(fd: fd, data: Data(OpenAIFormat.sseDone.utf8))
+                log.logEvent(route: "POST /v1/chat/completions", status: 500, detail: "\(error)")
+            }
+            return
+        }
+
+        do {
+            let result = try engine.generate(
+                messages: llmMessages,
+                maxTokens: maxTokens,
+                temperature: temp,
+                seed: seed,
+                extraStops: extraStops,
+                tools: isInkling ? toolDefs : [],
+                toolChoice: chatReq.toolChoice,
+                diffusionOptions: diffusionOpts
+            ) { [clientStillConnected = ServeSocket.keepAliveCheck(fd)] _ in clientStillConnected() }
+
+            let parsed: (content: String, toolCalls: [ParsedToolCall]) = hasTools
+                ? ServeToolCodec.parseToolCalls(from: result.text, allowedToolNames: allowedTools, idPrefix: "call_")
+                : (result.text, [])
+            let split = OpenAIFormat.splitReasoningAndAnswer(parsed.content)
+            let body = OpenAIFormat.encodeCompletion(
+                id: completionID,
+                created: created,
+                model: modelName,
+                content: split.answer,
+                reasoningContent: split.reasoning,
+                metrics: result.metrics,
+                toolCalls: parsed.toolCalls
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            logRequest(route: "POST /v1/chat/completions", stream: false, status: 200, metrics: result.metrics, toolCalls: parsed.toolCalls.count, log: log)
+        } catch {
+            let body = OpenAIFormat.encodeError(message: "\(error)", type: "server_error")
+            sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/chat/completions", status: 500, detail: "\(error)")
+        }
+    }
+
+    private static func handleAnthropicMessages(
+        fd: ServeSocket.Handle,
+        req: HTTPRequest,
+        engine: ServeEngine,
+        quiet: Bool,
+        palette: Palette,
+        log: ServeLog
+    ) {
+        let msgReq: AnthropicFormat.MessagesRequest
+        do {
+            msgReq = try AnthropicFormat.parseMessagesRequest(req.body)
+        } catch {
+            let body = AnthropicFormat.encodeError(message: "Invalid JSON request body: \(error)")
+            sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/messages", status: 400, detail: "invalid JSON body")
+            return
+        }
+
+        guard !msgReq.messages.isEmpty else {
+            let body = AnthropicFormat.encodeError(message: "messages must not be empty.")
+            sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/messages", status: 400, detail: "empty messages")
+            return
+        }
+
+        do {
+            try engine.ensureModel(requestedID: msgReq.model, quiet: quiet, palette: palette, log: log)
+        } catch {
+            let body = AnthropicFormat.encodeError(message: "Could not switch model: \(error)", type: "api_error")
+            sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/messages", status: 500, detail: "model switch failed")
+            return
+        }
+
+        let snap = engine.currentSnapshot()
+        let isInkling = snap.loaded.llm.chatFormat == .inkling
+        let toolDefs: [ServeToolDefinition] = (msgReq.tools ?? []).map {
+            ServeToolDefinition(name: $0.name, description: $0.description, parameters: $0.inputSchema)
+        }
+        let llmMessages = AnthropicFormat.toLLMMessages(msgReq, injectSystemTools: !isInkling)
+        let allowedTools: Set<String>? = msgReq.tools.map { Set($0.map(\.name)) }
+        let hasTools = !(msgReq.tools?.isEmpty ?? true)
+        let msgID = "msg_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))"
+        let modelName = msgReq.model?.isEmpty == false ? msgReq.model! : snap.loaded.modelID
+        let maxTokens = msgReq.requestedMaxTokens
+        let temp = msgReq.temperature ?? 0
+        let extraStops = msgReq.stopSequences ?? []
+
+        if msgReq.stream == true {
+            guard writeSSEHeaders(fd: fd) else { return }
+            guard writeAll(fd: fd, data: Data(AnthropicFormat.encodeMessageStart(id: msgID, model: modelName).utf8)) else { return }
+
+            do {
+                var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: hasTools)
+                var thinkFilter = ThinkStreamFilter(hideThink: true, palette: Palette(enabled: false))
+                var openedTextBlock = false
+                let clientStillConnected = ServeSocket.keepAliveCheck(fd)
+                if !hasTools {
+                    guard writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStart(index: 0).utf8)) else { return }
+                    openedTextBlock = true
+                }
+
+                let result = try engine.generate(
+                    messages: llmMessages,
+                    maxTokens: maxTokens,
+                    temperature: temp,
+                    seed: 0,
+                    extraStops: extraStops,
+                    tools: isInkling ? toolDefs : [],
+                    toolChoice: msgReq.toolChoice
+                ) { chunk in
+                    let gated = gate.push(chunk)
+                    guard !gated.isEmpty else { return clientStillConnected() }
+                    let visible = thinkFilter.push(gated)
+                    guard !visible.isEmpty else { return clientStillConnected() }
+                    if !openedTextBlock {
+                        openedTextBlock = true
+                        if !writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStart(index: 0).utf8)) {
+                            return false
+                        }
+                    }
+                    let event = AnthropicFormat.encodeTextDelta(visible, index: 0)
+                    return writeAll(fd: fd, data: Data(event.utf8))
+                }
+                let m = result.metrics
+                var stopReasonOverride: String? = nil
+                var emittedToolCalls = 0
+
+                if hasTools {
+                    let parsed = ServeToolCodec.parseToolCalls(
+                        from: result.text,
+                        allowedToolNames: allowedTools,
+                        idPrefix: "toolu_"
+                    )
+                    var blockIdx = 0
+                    if parsed.toolCalls.isEmpty {
+                        let tail = thinkFilter.push(gate.finish(suppressFlush: false)) + thinkFilter.finish()
+                        if !openedTextBlock {
+                            openedTextBlock = true
+                            _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStart(index: 0).utf8))
+                        }
+                        if !tail.isEmpty {
+                            _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeTextDelta(tail, index: 0).utf8))
+                        }
+                        _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStop(index: 0).utf8))
+                        blockIdx = 1
+                    } else {
+                        _ = gate.finish(suppressFlush: true)
+                        _ = thinkFilter.finish()
+                        if openedTextBlock {
+                            _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStop(index: 0).utf8))
+                            blockIdx = 1
+                        }
+                        stopReasonOverride = "tool_use"
+                        emittedToolCalls = parsed.toolCalls.count
+                        for tc in parsed.toolCalls {
+                            _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeToolUseBlockStart(index: blockIdx, id: tc.id, name: tc.name).utf8))
+                            _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeInputJSONDelta(tc.argumentsJSONString, index: blockIdx).utf8))
+                            _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStop(index: blockIdx).utf8))
+                            blockIdx += 1
+                        }
+                    }
+                } else {
+                    let tail = thinkFilter.push(gate.finish(suppressFlush: false)) + thinkFilter.finish()
+                    if !tail.isEmpty {
+                        _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeTextDelta(tail, index: 0).utf8))
+                    }
+                    _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStop(index: 0).utf8))
+                }
+
+                _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeMessageDelta(
+                    stopped: m.stopped,
+                    inputTokens: m.promptTokens,
+                    outputTokens: m.generatedTokens,
+                    stopReasonOverride: stopReasonOverride
+                ).utf8))
+                _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeMessageStop().utf8))
+                logRequest(route: "POST /v1/messages", stream: true, status: 200, metrics: m, toolCalls: emittedToolCalls, log: log)
+            } catch {
+                let errData = AnthropicFormat.encodeError(message: "\(error)", type: "api_error")
+                let ev = "event: error\ndata: \(String(data: errData, encoding: .utf8) ?? "{}")\n\n"
+                _ = writeAll(fd: fd, data: Data(ev.utf8))
+                log.logEvent(route: "POST /v1/messages", status: 500, detail: "\(error)")
+            }
+            return
+        }
+
+        do {
+            let result = try engine.generate(
+                messages: llmMessages,
+                maxTokens: maxTokens,
+                temperature: temp,
+                seed: 0,
+                extraStops: extraStops,
+                tools: isInkling ? toolDefs : [],
+                toolChoice: msgReq.toolChoice
+            ) { [clientStillConnected = ServeSocket.keepAliveCheck(fd)] _ in clientStillConnected() }
+
+            let parsed: (content: String, toolCalls: [ParsedToolCall]) = hasTools
+                ? ServeToolCodec.parseToolCalls(from: result.text, allowedToolNames: allowedTools, idPrefix: "toolu_")
+                : (result.text, [])
+            // The streaming path hides thinking, and Messages has no place for it in a text block:
+            // a client such as Claude Code would show the raw <think> tags as the answer.
+            let body = AnthropicFormat.encodeMessage(
+                id: msgID,
+                model: modelName,
+                content: ThinkStreamFilter.stripThinkBlocks(parsed.content).trimmingCharacters(in: .whitespacesAndNewlines),
+                metrics: result.metrics,
+                toolCalls: parsed.toolCalls
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            logRequest(route: "POST /v1/messages", stream: false, status: 200, metrics: result.metrics, toolCalls: parsed.toolCalls.count, log: log)
+        } catch {
+            let body = AnthropicFormat.encodeError(message: "\(error)", type: "api_error")
+            sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/messages", status: 500, detail: "\(error)")
+        }
+    }
+
+    private static func writeSSEHeaders(fd: ServeSocket.Handle) -> Bool {
+        let headers = """
+        HTTP/1.1 200 OK\r
+        Content-Type: text/event-stream; charset=utf-8\r
+        Cache-Control: no-cache\r
+        Connection: close\r
+        Access-Control-Allow-Origin: *\r
+        Access-Control-Allow-Headers: *\r
+        Access-Control-Allow-Methods: GET, POST, OPTIONS\r
+        \r
+
+        """
+        return writeAll(fd: fd, data: Data(headers.utf8))
+    }
+
+    /// Largest request body accepted: a 50 MB upload plus multipart framing.
+    static let maxRequestBodyBytes = 64 * 1024 * 1024
+
+    private static func readHTTPRequest(fd: ServeSocket.Handle) -> HTTPRequest? {
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 8192)
+        let separator = Data("\r\n\r\n".utf8)
+        var headerEnd: Range<Data.Index>? = nil
+        let headerDeadline = Date().addingTimeInterval(30)
+
+        while headerEnd == nil {
+            if Date() > headerDeadline { return nil }
+            let n = ServeSocket.recvBytes(fd, into: &chunk)
+            if n <= 0 { return nil }
+            buffer.append(chunk, count: n)
+            if buffer.count > 1_048_576 { return nil }
+            headerEnd = buffer.range(of: separator)
+        }
+
+        guard let range = headerEnd,
+              let headerText = String(data: buffer[..<range.lowerBound], encoding: .utf8) else {
+            return nil
+        }
+
+        let lines = headerText.components(separatedBy: "\r\n")
+        guard let first = lines.first else { return nil }
+        let parts = first.split(separator: " ")
+        guard parts.count >= 2 else { return nil }
+        let method = String(parts[0])
+        let path = String(parts[1])
+
+        var headers: [String: String] = [:]
+        for line in lines.dropFirst() {
+            guard let colon = line.firstIndex(of: ":") else { continue }
+            let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
+            let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            headers[key] = val
+        }
+
+        var body = Data(buffer[range.upperBound...])
+        if let lenStr = headers["content-length"], let expected = Int(lenStr), expected > maxRequestBodyBytes || expected < 0 {
+            let msg = OpenAIFormat.encodeError(message: "Request body exceeds the 64 MB limit.")
+            sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: msg)
+            return nil
+        }
+        if let lenStr = headers["content-length"], let expected = Int(lenStr), expected > 0 {
+            while body.count < expected {
+                let n = ServeSocket.recvBytes(fd, into: &chunk)
+                if n <= 0 { break }
+                body.append(chunk, count: n)
+            }
+            if body.count > expected {
+                body = body.prefix(expected)
+            }
+        }
+
+        return HTTPRequest(method: method, path: path, headers: headers, body: body)
+    }
+
+    private static func sendResponse(
+        fd: ServeSocket.Handle,
+        status: String,
+        contentType: String,
+        body: Data,
+        cacheControl: String? = nil,
+        extraHeaders: [String] = []
+    ) {
+        let cacheHeader = cacheControl.map { "Cache-Control: \($0)\r\n" } ?? ""
+        let extra = extraHeaders.map { $0 + "\r\n" }.joined()
+        let head = """
+        HTTP/1.1 \(status)\r
+        Content-Type: \(contentType)\r
+        Content-Length: \(body.count)\r
+        X-Content-Type-Options: nosniff\r
+        X-Desert-Ant-Server: 1\r
+        \(extra)\(cacheHeader)Connection: close\r
+        Access-Control-Allow-Origin: *\r
+        Access-Control-Allow-Headers: *\r
+        Access-Control-Allow-Methods: GET, POST, OPTIONS\r
+        \r
+
+        """
+        _ = writeAll(fd: fd, data: Data(head.utf8))
+        if !body.isEmpty {
+            _ = writeAll(fd: fd, data: body)
+        }
+    }
+
+    private static func writeAll(fd: ServeSocket.Handle, data: Data) -> Bool {
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return true }
+            var sent = 0
+            while sent < raw.count {
+                let n = ServeSocket.sendBytes(fd, base: base.advanced(by: sent), count: raw.count - sent)
+                if n <= 0 { return false }
+                sent += n
+            }
+            return true
+        }
+    }
+}
