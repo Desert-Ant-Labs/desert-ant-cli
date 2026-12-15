@@ -1,0 +1,281 @@
+/* Desert Ant Labs design tokens. Generated from packages/tokens/src by build.mjs. Do not edit. */
+:root {
+  --color-cream: #fbfaf4; /** Primary canvas. Paper, not white. */
+  --color-cream-dark: #f2f1eb; /** Background for boxed content on the cream canvas. */
+  --color-cream-5: rgba(251, 250, 244, 0.05); /** Light opaque elements layered on a dark background. */
+  --color-cream-10: rgba(251, 250, 244, 0.1); /** Light opaque elements layered on a dark background. */
+  --color-cream-60: rgba(251, 250, 244, 0.6); /** Subtext on dark backgrounds. */
+  --color-ink: #0e1113; /** Typography and structure. Near black, never pure. */
+  --color-ink-5: rgba(14, 17, 19, 0.05); /** Dark opaque elements layered on a light background. */
+  --color-ink-10: rgba(14, 17, 19, 0.1); /** Dark opaque elements layered on a light background. */
+  --color-ink-60: rgba(14, 17, 19, 0.6); /** Subtext on light backgrounds. */
+  --color-sage: #adb49c; /** Model color: Uhm. Ink type on it. */
+  --color-teal: #c3d3ce; /** Model color: Clear. Ink type on it. */
+  --color-forest: #181e1d; /** Model color: Redact. Cream type on it. Also reused sitewide as the dark-mode canvas and other generic dark surfaces, an open conflict with the exclusivity rule in the Color guide, not a second intended use. */
+  --color-terracotta: #db704c; /** Model color: Emo. Ink type on it: cream reaches only 3.1:1 on it, ink 5.8:1. */
+  --color-sand: #d6d0c3; /** Model color: Shapes. Ink type on it. */
+  --color-warm-grey: #b7b6b4; /** Model color: Moderator. Ink type on it. */
+  --color-clay-red: #d53712; /** Model color: Toxic. Cream type on it. */
+  --color-dark-teal: #1c525d; /** Model color: Voz. Cream type on it. */
+  --color-dusty-pink: #b6969d; /** Model color: Clips. Ink type on it. */
+  --color-light-peach: #f8dbca; /** Model color: Ear. Ink type on it. */
+  --color-faun: #cec4bb; /** Model color: Align. Ink type on it. */
+  --color-cool-grey: #dcdedf; /** Model color: Title. Ink type on it. */
+  --color-stone: #b4aea6; /** Model color: Gist. Ink type on it. The Stone swatch on Figma's base artboard still reads #97928B, the value before the Gist card was recolored; the card is the current one. */
+  --color-dark-grey: #666967; /** Model color: Schemer. Cream type on it; ink reaches only 3.41:1. */
+  --color-slate: #344b5a; /** Model color: Eye. Cream type on it; ink reaches only 2.08:1. */
+  --color-rosewood: #cc9087; /** Model color: Who. Ink type on it: cream reaches only 2.54:1 on it, ink 7.13:1. */
+  --color-soft-beige: #e5ddca; /** Model color: Face. Ink type on it: cream reaches only 1.29:1 on it, ink 14.01:1. */
+  --color-chocolate: #2e241b; /** Model color: Groove. Cream type on it; ink reaches only 1.25:1. */
+  --color-brick: #9f463d; /** Model color: Silhouette. Cream type on it (5.88:1); ink reaches only 3.08:1. */
+  --color-sea-green: #7d9288; /** Model color: Nod. Ink type on it: cream reaches only 3.17:1 on it, ink 5.72:1. */
+  --color-mist: #57606a; /** Secondary text on cream. */
+  --color-paper: #fcfbf7; /** Raised surfaces: mockups, menus. */
+  --color-black: #000000;
+  --color-white: #ffffff;
+  --color-bg-sunken: #f2f1ea;
+  --color-bg-inset: #e9e8e0;
+  --color-bg-accent-soft: rgba(14, 17, 19, 0.05);
+  --color-bg-tint: rgba(14, 17, 19, 0.05); /** Tag pills, tracks, quiet cards. */
+  --color-bg-placeholder: #ededed; /** A card that has no model yet (Figma: Card, state Placeholder). */
+  --color-text-secondary: #2c3134;
+  --color-text-faint: #9aa1a5;
+  --color-border-subtle: rgba(14, 17, 19, 0.1);
+  --color-border-default: rgba(14, 17, 19, 0.2);
+  --color-border-inverse: rgba(251, 250, 244, 0.2);
+  --color-accent-hover: #2c3134;
+  --color-signal-success: #3c8a52;
+  --color-signal-warning: #c2691a;
+  --color-signal-danger: #be3a2e;
+  --color-signal-info: #1e8c8c;
+  --color-theme-sage-sub: rgba(14, 17, 19, 0.7); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-sage-line: rgba(14, 17, 19, 0.1);
+  --color-theme-teal-sub: rgba(14, 17, 19, 0.65); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-teal-line: rgba(14, 17, 19, 0.1);
+  --color-theme-forest-sub: rgba(251, 250, 244, 0.55); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-forest-line: rgba(251, 250, 244, 0.12);
+  --color-theme-terracotta-sub: rgba(14, 17, 19, 0.85); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-terracotta-line: rgba(14, 17, 19, 0.15);
+  --color-theme-sand-sub: rgba(14, 17, 19, 0.65); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-sand-line: rgba(14, 17, 19, 0.1);
+  --color-theme-warm-grey-sub: rgba(14, 17, 19, 0.7); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-warm-grey-line: rgba(14, 17, 19, 0.1);
+  --color-theme-clay-red-sub: #fbfaf4; /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-clay-red-line: rgba(251, 250, 244, 0.2);
+  --color-theme-dark-teal-sub: rgba(251, 250, 244, 0.7); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-dark-teal-line: rgba(251, 250, 244, 0.12);
+  --color-theme-dusty-pink-sub: rgba(14, 17, 19, 0.74); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-dusty-pink-line: rgba(14, 17, 19, 0.12);
+  --color-theme-light-peach-sub: rgba(14, 17, 19, 0.62); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-light-peach-line: rgba(14, 17, 19, 0.1);
+  --color-theme-faun-sub: rgba(14, 17, 19, 0.66); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-faun-line: rgba(14, 17, 19, 0.1);
+  --color-theme-cool-grey-sub: rgba(14, 17, 19, 0.63); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-cool-grey-line: rgba(14, 17, 19, 0.1);
+  --color-theme-stone-sub: rgba(14, 17, 19, 0.7); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-stone-line: rgba(14, 17, 19, 0.1);
+  --color-theme-dark-grey-sub: rgba(251, 250, 244, 0.9); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-dark-grey-line: rgba(251, 250, 244, 0.12);
+  --color-theme-slate-sub: rgba(251, 250, 244, 0.65); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-slate-line: rgba(251, 250, 244, 0.12);
+  --color-theme-rosewood-sub: rgba(14, 17, 19, 0.73); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-rosewood-line: rgba(14, 17, 19, 0.12);
+  --color-theme-soft-beige-sub: rgba(14, 17, 19, 0.61); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-soft-beige-line: rgba(14, 17, 19, 0.12);
+  --color-theme-chocolate-sub: rgba(251, 250, 244, 0.55); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-chocolate-line: rgba(251, 250, 244, 0.12);
+  --color-theme-brick-sub: rgba(251, 250, 244, 0.82); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-brick-line: rgba(251, 250, 244, 0.12);
+  --color-theme-sea-green-sub: rgba(14, 17, 19, 0.82); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-sea-green-line: rgba(14, 17, 19, 0.12);
+  --color-theme-ink-sub: rgba(251, 250, 244, 0.55); /** Secondary text on the fill, at least 4.5:1 against it (WCAG AA for small text). */
+  --color-theme-ink-line: rgba(251, 250, 244, 0.12);
+  --font-family-display: 'Inclusive Sans', 'Helvetica Neue', Helvetica, Arial, system-ui, sans-serif; /** Display, headlines, labels, buttons, card captions. Tight tracking. */
+  --font-family-mono: 'JetBrains Mono', SFMono-Regular, ui-monospace, Menlo, monospace; /** Body copy, technical detail, tags. */
+  --font-family-ui: -apple-system, BlinkMacSystemFont, Inter, 'Segoe UI', system-ui, sans-serif; /** Third-party UI reproduced inside mockups (GitHub, Slack). */
+  --font-weight-light: 300;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --font-size-2xs: 0.6875rem; /** 11px */
+  --font-size-xs: 0.75rem; /** 12px, mono tags and micro labels */
+  --font-size-sm: 0.875rem; /** 14px, mono card body */
+  --font-size-base: 1rem; /** 16px, mono body */
+  --font-size-lg: 1.125rem; /** 18px, mono lede, button labels */
+  --font-size-md: 1.25rem; /** 20px, a demo's section heading */
+  --font-size-xl: 1.5rem; /** 24px, h3 */
+  --font-size-2xl: 2rem; /** 32px, section numbers */
+  --font-size-3xl: 2.5rem; /** 40px, h2 */
+  --font-size-4xl: 3.5rem; /** 56px, stat values */
+  --font-size-5xl: 4.5rem; /** 72px */
+  --font-size-6xl: 6rem; /** 96px */
+  --font-size-7xl: 7.5rem; /** 120px, h1 display */
+  --font-leading-none: 1;
+  --font-leading-display: 0.9;
+  --font-leading-tight: 1.06;
+  --font-leading-snug: 1.2;
+  --font-leading-normal: 1.4;
+  --font-leading-relaxed: 1.7; /** Mono body. */
+  --font-tracking-display: -0.06em; /** 120px h1 */
+  --font-tracking-tighter: -0.04em; /** h2, labels, buttons */
+  --font-tracking-tight: -0.03em; /** h3 */
+  --font-tracking-normal: 0em;
+  --font-tracking-wide: 0.04em;
+  --font-tracking-wider: 0.06em; /** Mono uppercase tags */
+  --font-tracking-widest: 0.18em;
+  --font-measure: 46rem; /** Comfortable line length for mono body. */
+  --space-0: 0rem;
+  --space-1: 0.25rem;
+  --space-2: 0.5rem;
+  --space-3: 0.75rem;
+  --space-4: 1rem;
+  --space-5: 1.25rem;
+  --space-6: 1.5rem;
+  --space-7: 1.75rem;
+  --space-8: 2rem;
+  --space-10: 2.5rem;
+  --space-12: 3rem;
+  --space-14: 3.5rem;
+  --space-16: 4rem;
+  --space-18: 4.5rem;
+  --space-20: 5rem;
+  --space-24: 6rem;
+  --space-25: 6.25rem; /** Between model page sections */
+  --space-28: 7rem; /** Between homepage blocks */
+  --space-32: 8rem;
+  --space-40: 10rem;
+  --space-48: 12rem;
+  --space-px: 0.0625rem;
+  --container-sm: 640px;
+  --container-md: 820px;
+  --container-lg: 1080px;
+  --container-xl: 1172px; /** Figma content width: 1512 minus two 170px margins */
+  --container-2xl: 1480px;
+  --control-sm: 2rem;
+  --control-md: 2.5rem;
+  --control-lg: 3rem;
+  --radius-none: 0px;
+  --radius-xs: 2px;
+  --radius-sm: 4px;
+  --radius-md: 8px;
+  --radius-lg: 12px;
+  --radius-xl: 16px; /** Buttons */
+  --radius-2xl: 24px; /** Panels, mockups */
+  --radius-3xl: 32px; /** Cards, photos */
+  --radius-pill: 40px; /** Tags */
+  --radius-full: 9999px;
+  --border-hair: 1px;
+  --border-thin: 1.5px;
+  --border-thick: 2px; /** Outline buttons, stat boxes */
+  --shadow-xs: 0px 1px 2px 0px rgba(14, 17, 19, 0.06);
+  --shadow-sm: 0px 1px 2px 0px rgba(14, 17, 19, 0.06), 0px 2px 4px 0px rgba(14, 17, 19, 0.05);
+  --shadow-md: 0px 2px 4px 0px rgba(14, 17, 19, 0.05), 0px 6px 14px -3px rgba(14, 17, 19, 0.10);
+  --shadow-lg: 0px 12px 30px 0px rgba(0, 0, 0, 0.15);
+  --shadow-card: 0px 20px 76px 0px rgba(0, 0, 0, 0.15); /** The tilted feature cards */
+  --shadow-photo: 0px 20px 100px 0px rgba(0, 0, 0, 0.25);
+  --blur-sm: 6px;
+  --blur-md: 14px;
+  --blur-lg: 28px;
+  --duration-instant: 80ms;
+  --duration-fast: 140ms;
+  --duration-base: 220ms;
+  --duration-slow: 340ms;
+  --duration-slower: 520ms;
+  --duration-loader: 2200ms; /** One cycle of a mark loader */
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-in: cubic-bezier(0.5, 0, 0.9, 0.2);
+  --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
+  --color-bg-canvas: var(--color-cream);
+  --color-bg-surface: var(--color-paper);
+  --color-bg-raised: var(--color-white);
+  --color-bg-inverse: var(--color-ink);
+  --color-bg-accent: var(--color-ink);
+  --color-text-primary: var(--color-ink);
+  --color-text-muted: var(--color-mist);
+  --color-text-inverse: var(--color-cream);
+  --color-text-accent: var(--color-ink); /** Links. Ink, underlined by the component, never a hue. */
+  --color-text-on-accent: var(--color-cream);
+  --color-border-strong: var(--color-ink);
+  --color-border-accent: var(--color-ink);
+  --color-accent-default: var(--color-ink);
+  --color-accent-press: var(--color-black);
+  --color-accent-contrast: var(--color-cream);
+  --color-focus-ring: var(--color-ink);
+  --color-selection-bg: var(--color-teal);
+  --color-selection-fg: var(--color-ink);
+  --color-theme-sage-fill: var(--color-sage);
+  --color-theme-sage-ink: var(--color-ink);
+  --color-theme-teal-fill: var(--color-teal);
+  --color-theme-teal-ink: var(--color-ink);
+  --color-theme-forest-fill: var(--color-forest);
+  --color-theme-forest-ink: var(--color-cream);
+  --color-theme-terracotta-fill: var(--color-terracotta);
+  --color-theme-terracotta-ink: var(--color-ink); /** Ink, not cream: cream reaches only 3.1:1 on terracotta, ink 5.8:1. The secondary text was already ink for the same reason. */
+  --color-theme-sand-fill: var(--color-sand);
+  --color-theme-sand-ink: var(--color-ink);
+  --color-theme-warm-grey-fill: var(--color-warm-grey);
+  --color-theme-warm-grey-ink: var(--color-ink);
+  --color-theme-clay-red-fill: var(--color-clay-red);
+  --color-theme-clay-red-ink: var(--color-cream);
+  --color-theme-dark-teal-fill: var(--color-dark-teal);
+  --color-theme-dark-teal-ink: var(--color-cream);
+  --color-theme-dusty-pink-fill: var(--color-dusty-pink);
+  --color-theme-dusty-pink-ink: var(--color-ink);
+  --color-theme-light-peach-fill: var(--color-light-peach);
+  --color-theme-light-peach-ink: var(--color-ink);
+  --color-theme-faun-fill: var(--color-faun);
+  --color-theme-faun-ink: var(--color-ink);
+  --color-theme-cool-grey-fill: var(--color-cool-grey);
+  --color-theme-cool-grey-ink: var(--color-ink);
+  --color-theme-stone-fill: var(--color-stone);
+  --color-theme-stone-ink: var(--color-ink);
+  --color-theme-dark-grey-fill: var(--color-dark-grey);
+  --color-theme-dark-grey-ink: var(--color-cream);
+  --color-theme-slate-fill: var(--color-slate);
+  --color-theme-slate-ink: var(--color-cream);
+  --color-theme-rosewood-fill: var(--color-rosewood);
+  --color-theme-rosewood-ink: var(--color-ink); /** Ink, not cream: cream reaches only 2.54:1 on rosewood, ink 7.13:1. */
+  --color-theme-soft-beige-fill: var(--color-soft-beige);
+  --color-theme-soft-beige-ink: var(--color-ink); /** Ink, not cream: cream reaches only 1.29:1 on soft-beige, ink 14.01:1. */
+  --color-theme-chocolate-fill: var(--color-chocolate);
+  --color-theme-chocolate-ink: var(--color-cream);
+  --color-theme-brick-fill: var(--color-brick);
+  --color-theme-brick-ink: var(--color-cream);
+  --color-theme-sea-green-fill: var(--color-sea-green);
+  --color-theme-sea-green-ink: var(--color-ink); /** Ink, not cream: cream reaches only 3.17:1 on sea-green, ink 5.72:1. */
+  --color-theme-ink-fill: var(--color-ink);
+  --color-theme-ink-ink: var(--color-cream);
+}
+
+[data-theme="dark"] {
+  --color-bg-surface: #1f2624;
+  --color-bg-raised: #262e2c;
+  --color-bg-sunken: #121716;
+  --color-bg-inset: #2b3331;
+  --color-bg-accent-soft: rgba(251, 250, 244, 0.08);
+  --color-bg-tint: rgba(251, 250, 244, 0.08); /** Tag pills, tracks, quiet cards. */
+  --color-text-secondary: #d7dbd9;
+  --color-text-muted: #9aa5a1;
+  --color-text-faint: #6e7975;
+  --color-border-subtle: rgba(251, 250, 244, 0.12);
+  --color-border-default: rgba(251, 250, 244, 0.24);
+  --color-border-inverse: rgba(14, 17, 19, 0.2);
+  --color-selection-bg: #324246;
+  --color-bg-canvas: var(--color-forest);
+  --color-bg-inverse: var(--color-cream);
+  --color-bg-accent: var(--color-cream);
+  --color-text-primary: var(--color-cream);
+  --color-text-inverse: var(--color-ink);
+  --color-text-accent: var(--color-cream); /** Links. Ink, underlined by the component, never a hue. */
+  --color-text-on-accent: var(--color-ink);
+  --color-border-strong: var(--color-cream);
+  --color-border-accent: var(--color-cream);
+  --color-accent-default: var(--color-cream);
+  --color-accent-hover: var(--color-white);
+  --color-accent-press: var(--color-teal);
+  --color-accent-contrast: var(--color-ink);
+  --color-focus-ring: var(--color-cream);
+  --color-selection-fg: var(--color-cream);
+}

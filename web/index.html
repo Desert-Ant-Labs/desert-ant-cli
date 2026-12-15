@@ -1,0 +1,440 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Desert Ant Labs · __TITLE__</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 38'%3E%3Crect width='40' height='38' rx='9' fill='%230e1113'/%3E%3Cpath fill='%23fbfaf4' d='M17.9 7.5H22.1V30.5H17.9Z M22.1 16.72H26.3V21.15H22.1Z M13.7 16.72H17.9V21.15H13.7Z M26.3 12.43H30.5V16.85H26.3Z M9.5 12.43H13.7V16.85H9.5Z M26.3 21.15H30.5V25.57H26.3Z M9.5 21.15H13.7V25.57H9.5Z'/%3E%3C/svg%3E">
+  <script>
+    (function () {
+      try {
+        var mode = localStorage.getItem("da.webchat.theme") || "system";
+        var dark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
+        document.documentElement.dataset.theme = dark ? "dark" : "light";
+      } catch (e) {}
+    })();
+  </script>
+  <link rel="stylesheet" href="/assets/brand/tokens.css">
+  <link rel="stylesheet" href="/assets/brand/app.css">
+  <link rel="stylesheet" href="/assets/theme.css">
+  <link rel="stylesheet" href="/assets/chat.css">
+</head>
+<body class="app chat-shell">
+
+  <header class="chat-header">
+    <div class="chat-header-left">
+      <span class="chat-brand" title="Desert Ant Labs">
+        <span id="brand-mark"></span>
+      </span>
+      <div class="app-dropdown chat-model-dropdown">
+        <button class="app-filter" id="model-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
+          <span class="chat-model-label" id="model-label">__DISPLAY_NAME__</span>
+          <span id="model-chevron"></span>
+        </button>
+        <ul class="app-options" id="model-options" role="listbox" hidden></ul>
+      </div>
+      <span class="app-badge app-badge--info" id="edition-badge">__EDITION__</span>
+    </div>
+
+    <div class="chat-header-right">
+      <span class="app-badge app-badge--outline chat-hw-badge" id="hw-badge">__HARDWARE__</span>
+      <button class="app-btn app-btn--outline chat-bench-btn" id="bench-btn" type="button" aria-pressed="false" title="Open Benchmark" aria-label="Open Benchmark"></button>
+      <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn chat-record-btn" id="record-btn" type="button" aria-pressed="false" title="Record next prompt as 1.0x speed video" aria-label="Record speed video"></button>
+      <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="theme-btn" type="button" title="Theme" aria-label="Theme"></button>
+      <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="sdk-btn" type="button" title="Swift SDK snippet" aria-label="Swift SDK snippet"></button>
+      <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="settings-btn" type="button" title="Settings" aria-label="Settings"></button>
+      <button class="app-btn app-btn--outline" id="new-chat-btn" type="button" title="New chat (Cmd+K)"></button>
+    </div>
+  </header>
+
+  <div class="chat-record-banner" id="record-banner" hidden>
+    <span class="record-banner-left">
+      <span class="record-dot" aria-hidden="true"></span>
+      <span>Demo capture armed: send any prompt to record a 1.0x real-time speed video &amp; share card.</span>
+    </span>
+    <button class="app-btn app-btn--outline record-cancel-btn" id="record-cancel" type="button">Cancel</button>
+  </div>
+
+  <div class="chat-diff-bar" id="diff-bar">
+    <span class="app-badge app-badge--info">Diffusion Canvas</span>
+    <label>
+      Canvas
+      <select id="diff-canvas">
+        <option value="256" selected>256</option>
+        <option value="128">128</option>
+        <option value="64">64</option>
+      </select>
+    </label>
+    <label>
+      Entropy
+      <input id="diff-entropy" type="range" min="0.04" max="0.35" step="0.01" value="0.10">
+      <span id="diff-entropy-val">0.10</span>
+    </label>
+    <label>
+      Steps
+      <input id="diff-steps" type="range" min="16" max="64" step="4" value="48">
+      <span id="diff-steps-val">48</span>
+    </label>
+  </div>
+
+  <div class="chat-stage">
+    <main class="chat-scroll" id="scroll">
+      <div class="chat-thread" id="thread">
+        <section class="chat-empty" id="empty">
+          <div class="chat-empty-mark" id="empty-mark"></div>
+          <h1 class="chat-empty-title" id="empty-title">__DISPLAY_NAME__</h1>
+          <p class="chat-empty-sub" id="empty-sub"></p>
+          <div class="chat-empty-meta">
+            <span class="app-badge app-badge--success">On-device</span>
+            <span class="app-badge">OpenAI compatible</span>
+            <span class="app-badge">Tools enabled</span>
+            <button class="empty-bench-pill" id="empty-bench-btn" type="button">Run Benchmark</button>
+          </div>
+          <div class="chat-starters" id="starters"></div>
+        </section>
+      </div>
+    </main>
+
+    <button class="chat-jump" id="jump-btn" type="button"></button>
+  </div>
+
+  <!-- Dedicated Benchmark Workspace (accessible via top bar or `da bench --ui`) -->
+  <section class="bench-view" id="benchmark-view" hidden>
+    <div class="bench-inner">
+      <div class="bench-top">
+        <div class="bench-top-left">
+          <h1 class="bench-title">Benchmark</h1>
+          <span class="bench-hw-pill" id="bench-hw">__HARDWARE__</span>
+        </div>
+        <div class="bench-top-right">
+          <div class="studio-tabs" role="tablist" aria-label="Benchmark mode">
+            <button class="studio-tab is-active" type="button" role="tab" aria-selected="true" data-bench-mode="scorecard">Scorecard</button>
+            <button class="studio-tab" type="button" role="tab" aria-selected="false" data-bench-mode="race">1.0x Race</button>
+          </div>
+          <button class="bench-ghost-btn" id="bench-back-btn" type="button">Back to Chat</button>
+        </div>
+      </div>
+
+      <div class="bench-card bench-controls">
+        <div class="bench-control-row">
+          <span class="bench-label">Prompt</span>
+          <div class="studio-pills" role="group" aria-label="Benchmark prompt preset">
+            <button class="composer-pill" type="button" data-bench-preset="coding" aria-pressed="true">Quick Coding</button>
+            <button class="composer-pill" type="button" data-bench-preset="reasoning" aria-pressed="false">Architecture Table</button>
+            <button class="composer-pill" type="button" data-bench-preset="throughput" aria-pressed="false">Long Throughput</button>
+          </div>
+          <button class="app-btn bench-run-btn" id="bench-run-btn" type="button">Run Benchmark</button>
+        </div>
+
+        <div id="bench-pane-scorecard">
+          <div class="bench-subrow">
+            <span class="bench-label">Local models</span>
+            <div class="bench-models" id="bench-models"></div>
+            <button class="turn-action" id="bench-select-all" type="button">All local</button>
+          </div>
+        </div>
+
+        <div id="bench-pane-race" hidden>
+          <div class="bench-race-pickers">
+            <label class="bench-select-field">
+              <span class="bench-label">Lane 1 (Desert Ant)</span>
+              <select class="bench-select" id="bench-race-left"></select>
+            </label>
+            <span class="bench-vs">vs</span>
+            <label class="bench-select-field">
+              <span class="bench-label">Lane 2 (Model or Local Server)</span>
+              <select class="bench-select" id="bench-race-right"></select>
+            </label>
+          </div>
+          <div class="bench-probe-row">
+            <span class="bench-rivals-note" id="bench-rivals-note">Scanning localhost for Ollama, llama.cpp, LM Studio...</span>
+            <div class="bench-probe-form">
+              <input class="bench-probe-input" id="bench-probe-input" type="text" placeholder="http://127.0.0.1:11434" aria-label="Custom localhost server URL">
+              <button class="bench-ghost-btn" id="bench-probe-btn" type="button">Connect</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="bench-status-bar" id="bench-live-status">Ready · temp 0 · seed 42 · uncontended single-stream</div>
+      </div>
+
+      <div class="bench-hero" id="bench-hero" hidden>
+        <div class="bench-kpi">
+          <span class="bench-kpi-label">Peak decode</span>
+          <strong class="bench-kpi-value is-accent" id="bench-kpi-speed">--</strong>
+        </div>
+        <div class="bench-kpi">
+          <span class="bench-kpi-label">Fastest TTFT</span>
+          <strong class="bench-kpi-value" id="bench-kpi-ttft">--</strong>
+        </div>
+        <div class="bench-kpi">
+          <span class="bench-kpi-label">Prompt prefill</span>
+          <strong class="bench-kpi-value" id="bench-kpi-pp">--</strong>
+        </div>
+        <div class="bench-kpi">
+          <span class="bench-kpi-label">Memory</span>
+          <strong class="bench-kpi-value" id="bench-kpi-mem">--</strong>
+        </div>
+      </div>
+
+      <div class="bench-card bench-results" id="bench-results-body"></div>
+
+      <div class="bench-card bench-export" id="bench-scorecard-export" hidden>
+        <div class="bench-export-head">
+          <div class="bench-export-title-group">
+            <span class="bench-export-title">Benchmark Card</span>
+            <span class="bench-carousel-count" id="bench-card-count" hidden></span>
+          </div>
+          <div class="bench-export-controls">
+            <div class="studio-pills" role="group" aria-label="Card aspect ratio">
+              <button class="composer-pill" type="button" data-bench-format="card" aria-pressed="true">1200x630</button>
+              <button class="composer-pill" type="button" data-bench-format="landscape" aria-pressed="false">16:9</button>
+              <button class="composer-pill" type="button" data-bench-format="square" aria-pressed="false">1:1</button>
+              <button class="composer-pill" type="button" data-bench-format="vertical" aria-pressed="false">9:16</button>
+            </div>
+            <div class="studio-pills" role="group" aria-label="Card theme">
+              <button class="composer-pill" type="button" data-bench-theme="light" aria-pressed="true">Light</button>
+              <button class="composer-pill" type="button" data-bench-theme="dark" aria-pressed="false">Dark</button>
+            </div>
+          </div>
+        </div>
+        <div class="bench-carousel-bar" id="bench-carousel-bar" hidden>
+          <button class="app-btn app-btn--outline app-btn--icon bench-carousel-arrow" id="bench-card-prev" type="button" aria-label="Previous model card"></button>
+          <div class="bench-carousel-tabs" id="bench-card-tabs" role="tablist" aria-label="Measured models"></div>
+          <button class="app-btn app-btn--outline app-btn--icon bench-carousel-arrow" id="bench-card-next" type="button" aria-label="Next model card"></button>
+        </div>
+        <div class="studio-preview-wrap">
+          <canvas class="studio-canvas" id="bench-scorecard-canvas"></canvas>
+        </div>
+        <div class="bench-export-foot">
+          <button class="app-btn app-btn--outline" id="bench-download-all-png" type="button" hidden>Download All</button>
+          <button class="app-btn app-btn--outline" id="bench-copy-png" type="button">Copy Image</button>
+          <button class="app-btn" id="bench-download-png" type="button">Download PNG</button>
+        </div>
+      </div>
+
+      <div class="bench-card bench-export" id="bench-race-stage" hidden>
+        <div class="bench-export-head">
+          <span class="bench-export-title">1.0x Side-by-Side Race</span>
+          <div class="bench-export-controls">
+            <div class="studio-pills" role="group" aria-label="Race aspect ratio">
+              <button class="composer-pill" type="button" data-bench-race-format="landscape" aria-pressed="true">16:9</button>
+              <button class="composer-pill" type="button" data-bench-race-format="vertical" aria-pressed="false">9:16</button>
+            </div>
+            <div class="studio-pills" role="group" aria-label="Race theme">
+              <button class="composer-pill" type="button" data-bench-theme="light" aria-pressed="true">Light</button>
+              <button class="composer-pill" type="button" data-bench-theme="dark" aria-pressed="false">Dark</button>
+            </div>
+          </div>
+        </div>
+        <div class="studio-preview-wrap">
+          <canvas class="studio-canvas" id="bench-race-canvas"></canvas>
+        </div>
+        <div class="bench-export-foot">
+          <button class="app-btn app-btn--outline" id="bench-race-preview" type="button">Preview 1.0x</button>
+          <button class="app-btn app-btn--outline" id="bench-race-download-png" type="button">Download PNG</button>
+          <button class="app-btn" id="bench-race-record" type="button">Record 1.0x Video</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <footer class="chat-composer-wrap">
+    <form class="chat-composer" id="composer-form">
+      <div id="composer">
+        <div class="composer-attachments" id="composer-attachments"></div>
+        <textarea class="composer-input" id="input" rows="1" placeholder="Message..."></textarea>
+        <input id="file-input" type="file" accept="image/*,audio/*,video/*,.txt,.md,.swift,.py,.ts,.tsx,.js,.jsx,.json,.yaml,.yml,.toml,.csv,.html,.css,.sql,.sh,.rs,.go,.kt,.java,.c,.h,.cpp,.xml,.log" multiple hidden>
+        <div class="composer-bar">
+          <div class="composer-bar-left">
+            <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="attach-btn" type="button" title="Attach file (code, text, audio, image)" aria-label="Attach file"></button>
+            <div class="composer-tools-wrap" id="tools-wrap">
+              <button class="composer-pill composer-tools-btn" id="tools-toggle" type="button" aria-pressed="true" aria-haspopup="menu" aria-expanded="false" aria-controls="tools-popover" title="Choose local tools">
+                <span id="tools-toggle-icon"></span>
+                <span id="tools-toggle-label">Tools</span>
+                <span class="composer-pill-badge" id="tools-toggle-count" hidden>0</span>
+              </button>
+              <div class="tools-popover" id="tools-popover" role="menu" aria-label="Local tools" hidden>
+                <div class="tools-popover-head">
+                  <div class="tools-popover-title-row">
+                    <span class="tools-popover-title">Tools</span>
+                    <span class="tools-popover-summary" id="tools-popover-summary"></span>
+                  </div>
+                  <div class="tools-popover-actions">
+                    <button class="tools-master-btn is-accent" id="tools-enable-all" type="button" hidden>Enable all</button>
+                    <button class="tools-master-btn" id="tools-master-toggle" type="button">Turn off all</button>
+                  </div>
+                </div>
+                <div class="tools-popover-list" id="tools-popover-list"></div>
+              </div>
+            </div>
+            <button class="composer-pill composer-folder-btn" id="workspace-btn" type="button" aria-pressed="false" title="Configure local working folder">
+              <span class="composer-pill-dot" aria-hidden="true"></span>
+              <span id="workspace-btn-icon"></span>
+              <span id="workspace-btn-label">Add folder</span>
+            </button>
+          </div>
+          <div class="composer-bar-right">
+            <button class="app-btn app-btn--icon composer-send" id="send-btn" type="submit" title="Send message" aria-label="Send message"></button>
+          </div>
+        </div>
+      </div>
+    </form>
+    <div class="composer-hint">
+      <span>Enter to send, Shift+Enter for newline, paste or drop files</span>
+      <span>Private local session</span>
+    </div>
+  </footer>
+
+  <!-- Image Lightbox -->
+  <dialog class="lightbox" id="lightbox">
+    <div class="lightbox-head">
+      <span class="lightbox-title" id="lightbox-title"></span>
+      <div class="app-btn-row">
+        <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="lightbox-zoom-out" type="button" title="Zoom out" aria-label="Zoom out"></button>
+        <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="lightbox-zoom-in" type="button" title="Zoom in" aria-label="Zoom in"></button>
+        <a class="app-btn app-btn--outline" id="lightbox-open" href="#" target="_blank" rel="noopener noreferrer">Open</a>
+        <button class="app-modal-close" id="lightbox-close" type="button" aria-label="Close"></button>
+      </div>
+    </div>
+    <div class="lightbox-stage">
+      <img class="lightbox-img" id="lightbox-img" alt="">
+    </div>
+  </dialog>
+
+  <!-- Settings Modal -->
+  <dialog class="app-modal app-modal--wide" id="settings-modal">
+    <div class="app-modal-head">
+      <h2 class="app-modal-title">Chat settings</h2>
+      <button class="app-modal-close" id="settings-close" type="button" aria-label="Close"></button>
+    </div>
+    <div class="app-modal-body">
+      <div class="app-field">
+        <label class="app-label" for="set-system">System prompt</label>
+        <textarea class="app-textarea" id="set-system" rows="3" placeholder="Optional instructions for the model..."></textarea>
+      </div>
+      <div class="settings-grid">
+        <div class="app-field">
+          <label class="app-label" for="set-temp">Temperature</label>
+          <input class="app-input" id="set-temp" type="number" min="0" max="2" step="0.05" value="0.6">
+        </div>
+        <div class="app-field">
+          <label class="app-label" for="set-max-tokens">Max tokens</label>
+          <input class="app-input" id="set-max-tokens" type="number" min="64" max="65536" step="256" value="16384">
+        </div>
+      </div>
+      <div class="app-field">
+        <span class="app-label">Enabled tools</span>
+        <div class="tools-checklist" id="settings-tools"></div>
+        <p class="app-help">Specialist tools run locally via Desert Ant CLI on this machine.</p>
+      </div>
+    </div>
+    <div class="app-modal-foot">
+      <button class="app-btn" id="settings-save" type="button">Save</button>
+    </div>
+  </dialog>
+
+  <!-- Swift SDK Modal -->
+  <dialog class="app-modal app-modal--wide" id="sdk-modal">
+    <div class="app-modal-head">
+      <h2 class="app-modal-title">Swift SDK</h2>
+      <button class="app-modal-close" id="sdk-close" type="button" aria-label="Close"></button>
+    </div>
+    <div class="app-modal-body">
+      <pre class="sdk-code-box"><code id="sdk-code"></code></pre>
+    </div>
+    <div class="app-modal-foot">
+      <button class="app-copy-btn" id="sdk-copy-btn" type="button"></button>
+      <button class="app-btn" id="sdk-done" type="button">Done</button>
+    </div>
+  </dialog>
+
+  <!-- Share Card & Real-Time Speed Video Studio -->
+  <dialog class="app-modal studio-modal" id="studio-modal">
+    <div class="app-modal-head">
+      <div class="studio-head-left">
+        <h2 class="app-modal-title">Share &amp; Speed Studio</h2>
+        <div class="studio-tabs" role="tablist" aria-label="Export mode">
+          <button class="studio-tab is-active" id="studio-tab-card" type="button" role="tab" aria-selected="true" data-studio-mode="card">Share Card</button>
+          <button class="studio-tab" id="studio-tab-video" type="button" role="tab" aria-selected="false" data-studio-mode="video">1.0x Speed Video</button>
+        </div>
+      </div>
+      <button class="app-modal-close" id="studio-close" type="button" aria-label="Close"></button>
+    </div>
+    <div class="app-modal-body studio-body">
+      <div class="studio-controls">
+        <div class="studio-pills" id="studio-formats" role="group" aria-label="Aspect ratio">
+          <button class="composer-pill" type="button" data-studio-format="card" aria-pressed="true">Card 1200x630</button>
+          <button class="composer-pill" type="button" data-studio-format="landscape" aria-pressed="false">16:9</button>
+          <button class="composer-pill" type="button" data-studio-format="square" aria-pressed="false">1:1</button>
+          <button class="composer-pill" type="button" data-studio-format="vertical" aria-pressed="false">9:16</button>
+        </div>
+        <div class="studio-pills" id="studio-themes" role="group" aria-label="Theme">
+          <button class="composer-pill" type="button" data-studio-theme="light" aria-pressed="true">Light</button>
+          <button class="composer-pill" type="button" data-studio-theme="dark" aria-pressed="false">Dark</button>
+        </div>
+      </div>
+      <div class="studio-preview-wrap">
+        <canvas class="studio-canvas" id="studio-canvas"></canvas>
+      </div>
+      <div class="studio-status-row">
+        <span class="studio-status-text" id="studio-status">Ready · 100% local render in your browser</span>
+        <button class="turn-action" id="studio-arm-next" type="button">Record a new prompt</button>
+      </div>
+    </div>
+    <div class="app-modal-foot studio-foot">
+      <div class="studio-foot-card" id="studio-actions-card">
+        <button class="app-btn app-btn--outline" id="studio-copy-png" type="button">Copy Image</button>
+        <button class="app-btn" id="studio-download-png" type="button">Download PNG</button>
+      </div>
+      <div class="studio-foot-video" id="studio-actions-video" hidden>
+        <button class="app-btn app-btn--outline" id="studio-preview-video" type="button">Preview 1.0x</button>
+        <button class="app-btn" id="studio-record-video" type="button">Record &amp; Save Video</button>
+      </div>
+    </div>
+  </dialog>
+
+  <!-- Working Folder Modal -->
+  <dialog class="app-modal" id="workspace-modal">
+    <div class="app-modal-head">
+      <h2 class="app-modal-title">Working Folder</h2>
+      <button class="app-modal-close" id="workspace-close" type="button" aria-label="Close"></button>
+    </div>
+    <div class="app-modal-body ws-modal-body">
+      <p class="ws-desc">Give this local chat one dedicated folder on your machine so it can read notes, search files, and save transcripts or drafts. Symlinks outside the folder and secrets like <code>.env</code> or private keys are always blocked.</p>
+      <div class="ws-input-row">
+        <input class="app-input" id="workspace-path-input" type="text" placeholder="~/DesertAnt" aria-label="Working folder path">
+        <button class="app-btn app-btn--outline" id="workspace-default-btn" type="button">Use ~/DesertAnt</button>
+      </div>
+      <label class="ws-toggle-row">
+        <input id="workspace-writable-check" type="checkbox" checked>
+        <span>Allow saving files inside this folder (read &amp; write)</span>
+      </label>
+      <div class="ws-files-box" id="workspace-files-box" hidden>
+        <div class="ws-files-head">
+          <span id="workspace-files-title">Files in folder</span>
+          <span class="ws-files-mode" id="workspace-files-mode"></span>
+        </div>
+        <div class="ws-files-list" id="workspace-files-list"></div>
+      </div>
+      <p class="ws-note" id="workspace-note" hidden></p>
+    </div>
+    <div class="app-modal-foot ws-modal-foot">
+      <button class="app-btn app-btn--outline" id="workspace-disconnect-btn" type="button" hidden>Disconnect</button>
+      <div class="ws-modal-foot-right">
+        <button class="app-btn app-btn--outline" id="workspace-cancel-btn" type="button">Cancel</button>
+        <button class="app-btn" id="workspace-save-btn" type="button">Connect Folder</button>
+      </div>
+    </div>
+  </dialog>
+
+  <div class="chat-toast-wrap" id="toast-wrap" role="status" aria-live="polite">
+    <div class="app-toast">
+      <span class="app-toast-text" id="toast-text"></span>
+    </div>
+  </div>
+
+  <script>window.__DA_SERVE__ = __BOOT_JSON__;</script>
+  <script type="module" src="/assets/js/app.js"></script>
+</body>
+</html>

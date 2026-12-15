@@ -1,0 +1,131 @@
+/* ============================================================================
+ * Desert Ant Labs Web Chat Theme: Swarm Liquid Glass Aesthetic
+ *
+ * Layered translucency, subtle ambient depth, large continuous radii,
+ * soft diffuse shadows, and zero hard chrome lines.
+ * ============================================================================ */
+
+:root {
+  /* Layout (Swarm Tokens.swift) */
+  --chat-max-width: 47.5rem;          /* 760px readable column */
+  --chat-header-height: 4rem;         /* floating toolbar clearance */
+  --chat-gutter: 1.25rem;             /* 20px side margin */
+  --chat-turn-gap: 1.5rem;
+
+  /* Light Palette (Swarm Palette.swift: warm cream paper + frosted glass) */
+  --chat-canvas: #fbfaf4;
+  --chat-canvas-glow:
+    radial-gradient(ellipse 70% 42% at 18% -8%, rgba(28, 82, 93, 0.08), transparent 62%),
+    radial-gradient(ellipse 75% 46% at 84% -6%, rgba(173, 180, 156, 0.16), transparent 65%),
+    radial-gradient(ellipse 65% 36% at 50% 108%, rgba(173, 180, 156, 0.11), transparent 64%);
+  --chat-glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(251, 250, 244, 0.66) 100%);
+  --chat-glass-bg-strong: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(251, 250, 244, 0.80) 100%);
+  --chat-glass-blur: blur(28px) saturate(195%);
+  --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.6);
+  --chat-glass-shadow: 0 8px 28px -4px rgba(14, 17, 19, 0.085), 0 2px 6px -1px rgba(14, 17, 19, 0.045), 0 0 0 1px rgba(14, 17, 19, 0.065);
+  --chat-glass-shadow-hover: 0 12px 34px -4px rgba(14, 17, 19, 0.12), 0 3px 8px -1px rgba(14, 17, 19, 0.055), 0 0 0 1px rgba(14, 17, 19, 0.10);
+
+  /* Quiet layered surfaces */
+  --chat-surface: rgba(255, 255, 255, 0.76);
+  --chat-sunken: rgba(242, 241, 235, 0.72);
+  --chat-fill: rgba(14, 17, 19, 0.042);
+  --chat-fill-hover: rgba(14, 17, 19, 0.075);
+  --chat-user-bg: rgba(242, 241, 235, 0.88);
+  --chat-user-border: rgba(14, 17, 19, 0.055);
+  --chat-code-bg: rgba(242, 241, 235, 0.68);
+  --chat-code-head: rgba(242, 241, 235, 0.92);
+  --chat-tool-bg: rgba(255, 255, 255, 0.68);
+  --chat-tool-hover: rgba(14, 17, 19, 0.04);
+  --chat-composer-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.84) 0%, rgba(251, 250, 244, 0.74) 100%);
+  --chat-composer-shadow: 0 14px 40px -6px rgba(14, 17, 19, 0.12), 0 3px 10px -2px rgba(14, 17, 19, 0.055), 0 0 0 1px rgba(14, 17, 19, 0.075), inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.65);
+  --chat-composer-focus-shadow: 0 18px 46px -6px rgba(14, 17, 19, 0.16), 0 4px 12px -2px rgba(14, 17, 19, 0.065), 0 0 0 1px rgba(14, 17, 19, 0.14), inset 0 1px 0 rgba(255, 255, 255, 1), inset 0 0 0 0.5px rgba(255, 255, 255, 0.82);
+  --chat-chip-bg: rgba(255, 255, 255, 0.72);
+  --chat-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.82);
+
+  /* Ink, accent, and borders */
+  --chat-ink: #0e1113;
+  --chat-ink-secondary: rgba(14, 17, 19, 0.78);
+  --chat-ink-muted: rgba(14, 17, 19, 0.54);
+  --chat-ink-faint: rgba(14, 17, 19, 0.36);
+  --chat-border: rgba(14, 17, 19, 0.075);
+  --chat-border-strong: rgba(14, 17, 19, 0.13);
+  --chat-send-bg: #0e1113;
+  --chat-send-fg: #fbfaf4;
+  --chat-link: #1c525d;
+
+  /* Status signals */
+  --chat-ok: #2d8a5b;
+  --chat-warn: #b86e00;
+  --chat-err: #d93025;
+  --chat-info: #1c525d;
+
+  /* Diffusion canvas highlights */
+  --chat-diff-fresh-bg: rgba(28, 82, 93, 0.14);
+  --chat-diff-fresh-ink: #0e1113;
+  --chat-diff-draft-ink: rgba(14, 17, 19, 0.34);
+
+  /* Typography (native SF Pro / system UI crispness + JetBrains Mono) */
+  --chat-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inclusive Sans", system-ui, sans-serif;
+  --chat-font-prose: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inclusive Sans", system-ui, sans-serif;
+  --chat-font-mono: var(--font-family-mono);
+  --chat-prose-size: 0.875rem;
+  --chat-prose-leading: 1.58;
+  --chat-code-size: 0.78125rem;
+
+  /* Large continuous Swarm radii */
+  --chat-radius-bubble: 22px;
+  --chat-radius-card: 18px;
+  --chat-radius-composer: 28px;
+  --chat-radius-media: 14px;
+  --chat-radius-modal: 24px;
+}
+
+html[data-theme="dark"] {
+  /* Dark Palette (Swarm Palette.swift: deep slate-obsidian #101216 + Liquid Glass) */
+  --chat-canvas: #101216;
+  --chat-canvas-glow:
+    radial-gradient(ellipse 72% 42% at 20% -10%, rgba(125, 180, 255, 0.075), transparent 62%),
+    radial-gradient(ellipse 78% 46% at 82% -8%, rgba(173, 180, 156, 0.085), transparent 64%),
+    radial-gradient(ellipse 68% 36% at 50% 110%, rgba(125, 180, 255, 0.055), transparent 62%);
+  --chat-glass-bg: linear-gradient(180deg, rgba(38, 43, 52, 0.72) 0%, rgba(22, 25, 31, 0.66) 100%);
+  --chat-glass-bg-strong: linear-gradient(180deg, rgba(42, 47, 56, 0.86) 0%, rgba(24, 27, 34, 0.82) 100%);
+  --chat-glass-blur: blur(30px) saturate(190%);
+  --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
+  --chat-glass-shadow: 0 14px 36px -6px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --chat-glass-shadow-hover: 0 18px 42px -6px rgba(0, 0, 0, 0.60), 0 3px 10px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.14);
+
+  --chat-surface: rgba(27, 30, 35, 0.78);
+  --chat-sunken: rgba(20, 22, 27, 0.80);
+  --chat-fill: rgba(255, 255, 255, 0.06);
+  --chat-fill-hover: rgba(255, 255, 255, 0.105);
+  --chat-user-bg: rgba(31, 35, 42, 0.90);
+  --chat-user-border: rgba(255, 255, 255, 0.075);
+  --chat-code-bg: rgba(22, 25, 30, 0.82);
+  --chat-code-head: rgba(30, 34, 40, 0.86);
+  --chat-tool-bg: rgba(27, 30, 35, 0.76);
+  --chat-tool-hover: rgba(255, 255, 255, 0.055);
+  --chat-composer-bg: linear-gradient(180deg, rgba(36, 41, 50, 0.78) 0%, rgba(24, 27, 33, 0.70) 100%);
+  --chat-composer-shadow: 0 18px 46px -6px rgba(0, 0, 0, 0.56), 0 3px 10px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --chat-composer-focus-shadow: 0 22px 52px -6px rgba(0, 0, 0, 0.66), 0 4px 12px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(173, 180, 156, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.20), inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  --chat-chip-bg: rgba(27, 30, 35, 0.74);
+  --chat-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+
+  --chat-ink: #f5f4ee;
+  --chat-ink-secondary: rgba(245, 244, 238, 0.80);
+  --chat-ink-muted: rgba(245, 244, 238, 0.54);
+  --chat-ink-faint: rgba(245, 244, 238, 0.34);
+  --chat-border: rgba(255, 255, 255, 0.075);
+  --chat-border-strong: rgba(255, 255, 255, 0.13);
+  --chat-send-bg: #fbfaf4;
+  --chat-send-fg: #0e1113;
+  --chat-link: #7db4ff;
+
+  --chat-ok: #7ec89b;
+  --chat-warn: #f2a33a;
+  --chat-err: #ff6b60;
+  --chat-info: #adb49c;
+
+  --chat-diff-fresh-bg: rgba(173, 180, 156, 0.24);
+  --chat-diff-fresh-ink: #fbfaf4;
+  --chat-diff-draft-ink: rgba(245, 244, 238, 0.34);
+}
