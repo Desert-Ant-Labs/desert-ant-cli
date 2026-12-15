@@ -7118,6 +7118,7 @@ body.app.chat-shell::before {
   height: 3px;
   background: var(--chat-fill);
   border-radius: 999px;
+  corner-shape: round;
   overflow: hidden;
 }
 
@@ -7125,6 +7126,7 @@ body.app.chat-shell::before {
   height: 100%;
   background: var(--chat-ink);
   border-radius: 999px;
+  corner-shape: round;
   transition: width 70ms linear;
 }
 
@@ -7655,6 +7657,7 @@ body.app.chat-shell::before {
   padding: 0;
   border: 0;
   border-radius: 50%;
+  corner-shape: round;
   background: rgba(14, 17, 19, 0.78);
   color: #fbfaf4;
   cursor: pointer;
@@ -8116,6 +8119,7 @@ body.app.chat-shell::before {
   border: 2px solid transparent;
   background-clip: content-box;
   border-radius: 999px;
+  corner-shape: round;
 }
 
 .tools-popover-empty {
@@ -8236,6 +8240,7 @@ body.app.chat-shell::before {
   width: 14px;
   height: 14px;
   border-radius: 50%;
+  corner-shape: round;
   background: #ffffff;
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
   transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 150ms ease;
