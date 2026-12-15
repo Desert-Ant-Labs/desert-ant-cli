@@ -678,9 +678,11 @@ extension FFmpegCutter {
             try FFmpeg.run(tools.ffmpeg, arguments + ["-c:v", "libx264", "-crf", crf, "-preset", preset, "-pix_fmt", "yuv420p"] + audio,
                            file: destination.path, writing: true, in: scratch)
         } catch {
-            // An ffmpeg built without libx264 encodes with its default encoder instead.
+            // An ffmpeg built without libx264, such as Fedora's ffmpeg-free, falls back to MPEG-4,
+            // which refuses the concat filter's 1/1000000 timebase and defaults to 200kbps.
             try? FileManager.default.removeItem(at: destination)
-            try FFmpeg.run(tools.ffmpeg, arguments + ["-pix_fmt", "yuv420p"] + audio, file: destination.path, writing: true, in: scratch)
+            let fallback = ["-c:v", "mpeg4", "-q:v", "3", "-enc_time_base:v", "1/30000", "-pix_fmt", "yuv420p"]
+            try FFmpeg.run(tools.ffmpeg, arguments + fallback + audio, file: destination.path, writing: true, in: scratch)
         }
     }
 }
