@@ -126,7 +126,7 @@ final class WorkspaceHardeningTests: XCTestCase {
     }
 
     func testHomeFolderCannotBeWritable() {
-        let home = NSHomeDirectory()
+        let home = userHomeDirectory()
         XCTAssertThrowsError(try WorkspaceScope(directory: home, writable: true))
         XCTAssertThrowsError(try WorkspaceScope(directory: "/", writable: true))
         XCTAssertNoThrow(try WorkspaceScope(directory: home, writable: false))
