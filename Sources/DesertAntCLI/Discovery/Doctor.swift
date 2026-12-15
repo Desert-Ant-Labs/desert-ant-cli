@@ -232,7 +232,7 @@ struct Doctor: AsyncParsableCommand {
             && (report.system.gpu ?? "").localizedCaseInsensitiveContains("nvidia")
         let cudaNote: String? = report.backends.cuda
             ? "NVIDIA GPU"
-            : (nvidiaWithoutCUDA ? "NVIDIA GPU found, no libantcuda_llm.so: language models run on Vulkan" : nil)
+            : (nvidiaWithoutCUDA ? "NVIDIA GPU found without libantcuda_llm.so, so language models use Vulkan. Run the install script again to add it" : nil)
         lines.append(check(report.backends.cuda, "CUDA", note: cudaNote))
         lines.append(check(report.backends.vulkan, "Vulkan", note: report.backends.vulkan ? "Cross-platform GPU" : nil))
         lines.append(check(report.backends.cpu, "CPU", note: "SIMD fallback"))

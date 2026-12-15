@@ -111,3 +111,39 @@ final class ReleaseCommandTests: XCTestCase {
         XCTAssertFalse(Uninstall.isProtectedUserPath(home + "/.local/share/desertant", homeDir: home))
     }
 }
+
+final class CUDALibraryLocationTests: XCTestCase {
+    private let lib = "/opt/da/libantcuda_llm.so"
+
+    func testUsesTheCopyBesideTheBinary() {
+        let found = CUDALibraryLocation.path(environment: [:], executablePath: "/opt/da/desertant") { $0 == self.lib }
+        XCTAssertEqual(found, lib)
+    }
+
+    func testFollowsTheSymlinkToTheInstallFolder() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("da-cuda-\(UUID().uuidString)")
+        let home = dir.appendingPathComponent("share"), bin = dir.appendingPathComponent("bin")
+        try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: bin, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        FileManager.default.createFile(atPath: home.appendingPathComponent("desertant").path, contents: Data())
+        FileManager.default.createFile(atPath: home.appendingPathComponent(CUDALibraryLocation.fileName).path, contents: Data())
+        try FileManager.default.createSymbolicLink(atPath: bin.appendingPathComponent("da").path,
+                                                   withDestinationPath: home.appendingPathComponent("desertant").path)
+        let found = CUDALibraryLocation.path(environment: [:], executablePath: bin.appendingPathComponent("da").path)
+        XCTAssertEqual(found.map { URL(fileURLWithPath: $0).resolvingSymlinksInPath().path },
+                       home.appendingPathComponent(CUDALibraryLocation.fileName).resolvingSymlinksInPath().path)
+    }
+
+    func testLeavesAUserChoiceAlone() {
+        XCTAssertNil(CUDALibraryLocation.path(environment: ["ANT_CUDA_LLM_LIB": "/elsewhere.so"],
+                                              executablePath: "/opt/da/desertant") { _ in true })
+        XCTAssertNil(CUDALibraryLocation.path(environment: ["LD_LIBRARY_PATH": "/usr/local/cuda/lib:/sys"],
+                                              executablePath: "/opt/da/desertant") { $0 == "/sys/libantcuda_llm.so" || $0 == self.lib })
+    }
+
+    func testNoLibraryMeansNoChange() {
+        XCTAssertNil(CUDALibraryLocation.path(environment: [:], executablePath: "/opt/da/desertant") { _ in false })
+        XCTAssertNil(CUDALibraryLocation.path(environment: [:], executablePath: nil) { _ in true })
+    }
+}

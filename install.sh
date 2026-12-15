@@ -6,8 +6,9 @@
 # The release lands in DESERTANT_HOME (~/.local/share/desertant) with the files the
 # binary needs beside it; `desertant` and the `da` alias are symlinks in DESERTANT_BIN
 # (~/.local/bin). DESERTANT_VERSION=v0.2.0 pins a release, and DESERTANT_BASE_URL
-# installs from another folder of release assets. `desertant update` runs this
-# script again.
+# installs from another folder of release assets. On Linux with an NVIDIA driver it
+# adds the CUDA library for language models; DESERTANT_CUDA=0 skips that. `desertant
+# update` runs this script again.
 set -eu
 
 repo="Desert-Ant-Labs/desert-ant-cli"
@@ -110,8 +111,52 @@ if ! installed="$("$tmp/new/desertant" --version 2>"$tmp/error")"; then
   exit 1
 fi
 
+# On a Linux machine with an NVIDIA driver, add the CUDA library the build names in
+# cuda-library.txt, so language models run on the GPU. Anything that goes wrong here
+# leaves CUDA out, and desertant runs on Vulkan or the CPU instead.
+# DESERTANT_CUDA=0 skips it, and DESERTANT_CUDA=1 adds it without a driver present.
+cuda_wanted=0
+if [ "$os" = "linux" ] && [ -s "$tmp/new/cuda-library.txt" ]; then
+  case "${DESERTANT_CUDA:-}" in
+    0) ;;
+    1) cuda_wanted=1 ;;
+    *) if [ -e /proc/driver/nvidia/version ] || command -v nvidia-smi >/dev/null 2>&1; then cuda_wanted=1; fi ;;
+  esac
+fi
+if [ "$cuda_wanted" = "1" ]; then
+  cuda_url="$(cut -d' ' -f1 "$tmp/new/cuda-library.txt")"
+  cuda_sha="$(cut -d' ' -f2 "$tmp/new/cuda-library.txt")"
+  echo "Downloading the CUDA library for NVIDIA GPUs."
+  if ! command -v xz >/dev/null 2>&1; then
+    echo "Skipping CUDA: install xz, which the xz-utils package brings, and run this script again." >&2
+  elif ! curl -fsSL -o "$tmp/cuda.tar.xz" "$cuda_url"; then
+    echo "Skipping CUDA: could not download $cuda_url." >&2
+  else
+    if command -v sha256sum >/dev/null 2>&1; then
+      cuda_actual="$(sha256sum "$tmp/cuda.tar.xz" | cut -d' ' -f1)"
+    else
+      cuda_actual="$(shasum -a 256 "$tmp/cuda.tar.xz" | cut -d' ' -f1)"
+    fi
+    mkdir -p "$tmp/cuda"
+    if [ "$cuda_actual" != "$cuda_sha" ]; then
+      echo "Skipping CUDA: the library's checksum does not match." >&2
+    elif tar -xJf "$tmp/cuda.tar.xz" -C "$tmp/cuda" && [ -f "$tmp/cuda/lib/libantcuda_llm.so" ]; then
+      cp "$tmp/cuda/lib/libantcuda_llm.so" "$tmp/new/libantcuda_llm.so"
+      [ -f "$tmp/cuda/NVIDIA-CUDA-EULA.txt" ] && cp "$tmp/cuda/NVIDIA-CUDA-EULA.txt" "$tmp/new/NVIDIA-CUDA-EULA.txt"
+    else
+      echo "Skipping CUDA: the library archive did not unpack." >&2
+    fi
+  fi
+fi
+
 mkdir -p "$home" "$bin"
 rm -rf "$home"/*.bundle "$home"/*.resources
+# A library this install did not add, because CUDA was turned off or this build names
+# none, goes; one that failed to download keeps the copy from the last install, which
+# core refuses on its own if it no longer fits the binary.
+if [ "$cuda_wanted" = "0" ]; then
+  rm -f "$home/libantcuda_llm.so" "$home/NVIDIA-CUDA-EULA.txt"
+fi
 # Renamed over the old files: Linux won't write into the running binary `desertant update` runs from.
 for item in "$tmp/new"/*; do
   name="$(basename "$item")"
