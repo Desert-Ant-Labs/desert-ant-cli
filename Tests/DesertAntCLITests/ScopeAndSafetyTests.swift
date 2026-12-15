@@ -103,4 +103,19 @@ final class ScopeAndSafetyTests: XCTestCase {
         XCTAssertTrue(Uninstall.isProtectedUserPath("/home/u/.local/share/desertant", homeDir: home, savedWorkspacePath: "/home/u/.local/share/desertant/notes"))
         XCTAssertFalse(Uninstall.isProtectedUserPath("/home/u/.local/share/desertant", homeDir: home, savedWorkspacePath: "/home/u/notes"))
     }
+
+    func testServeStartedByAnotherCommandHasEveryDefault() throws {
+        var global = try GlobalOptions.parse([])
+        global.quiet = true
+        let cmd = try Serve.direct(model: "inkling-2-mini", open: true, global: global)
+        XCTAssertEqual(cmd.model, "inkling-2-mini")
+        XCTAssertTrue(cmd.open)
+        XCTAssertTrue(cmd.global.quiet)
+        XCTAssertEqual(cmd.host, "127.0.0.1")
+        XCTAssertEqual(cmd.port, 8080)
+        XCTAssertEqual(cmd.backend, .auto)
+        XCTAssertFalse(cmd.noUI || cmd.tailscale || cmd.tailscaleHTTPS || cmd.noDir || cmd.readOnly || cmd.configurePi)
+        XCTAssertNil(cmd.dir)
+        XCTAssertNil(cmd.context)
+    }
 }
