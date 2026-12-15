@@ -19,7 +19,7 @@ final class ServeSecurityTests: XCTestCase {
         XCTAssertNotEqual(verdict("POST", "/v1/uploads", host: "localhost:8080", origin: "http://localhost:3000"), .allow)
         XCTAssertNotEqual(verdict("POST", "/v1/specialists/eye", host: "127.0.0.1:8080", origin: "null"), .allow)
         XCTAssertNotEqual(verdict("GET", "/v1/workspace", host: "127.0.0.1:8080", origin: "https://evil.example"), .allow)
-        XCTAssertNotEqual(verdict("POST", "/v1/benchmark/proxy", host: "127.0.0.1:8080", origin: "https://evil.example"), .allow)
+        XCTAssertNotEqual(verdict("GET", "/v1/benchmark/targets", host: "127.0.0.1:8080", origin: "https://evil.example"), .allow)
     }
 
     func testDNSRebindingIsBlockedOnEveryRoute() {

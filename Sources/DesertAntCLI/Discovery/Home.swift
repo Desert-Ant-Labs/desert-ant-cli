@@ -101,7 +101,7 @@ struct Home: AsyncParsableCommand {
         let llmRows: [(cmd: String, arg: String, desc: String)] = [
             ("serve", "[model] --open", "Open local web chat, Benchmark, and OpenAI/Anthropic API"),
             ("chat", "[model]", "Interactive terminal chat with history, files, and tools"),
-            ("bench", "[model | --ui]", "Measure tok/s, memory, or run a 1.0x side-by-side race"),
+            ("bench", "[model | --ui]", "Measure tok/s, first token, and memory on this machine"),
             ("run", "<model> [prompt]", "Run a prompt or pipe text through a local model"),
             ("pull", "[model]", "Download weights to the local cache"),
         ]

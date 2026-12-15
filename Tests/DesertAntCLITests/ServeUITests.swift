@@ -167,19 +167,14 @@ final class ServeUITests: XCTestCase {
         XCTAssertTrue(lines[4].contains("142 tok"))
     }
 
-    func testBenchmarkAssetAndLoopbackProxySecurity() {
-        XCTAssertNotNil(ServeUI.asset(at: "js/benchmark.js"))
-        XCTAssertNotNil(BenchmarkServerSupport.validateLoopbackURL("http://127.0.0.1:11434"))
-        XCTAssertNotNil(BenchmarkServerSupport.validateLoopbackURL("http://localhost:8080/v1"))
-        XCTAssertNil(BenchmarkServerSupport.validateLoopbackURL("https://example.com:443"))
-        XCTAssertNil(BenchmarkServerSupport.validateLoopbackURL("http://192.168.1.5:8080"))
-        XCTAssertNil(BenchmarkServerSupport.validateLoopbackURL("http://user:pass@127.0.0.1:8080"))
-        XCTAssertNil(BenchmarkServerSupport.validateLoopbackURL("file:///etc/passwd"))
-
-        let openAI = Data(#"{"data":[{"id":"qwen2.5:7b"},{"id":"llama3.2:3b"}]}"#.utf8)
-        XCTAssertEqual(BenchmarkServerSupport.parseModelIDs(from: openAI), ["qwen2.5:7b", "llama3.2:3b"])
-        let ollama = Data(#"{"models":[{"name":"gemma3:4b"}]}"#.utf8)
-        XCTAssertEqual(BenchmarkServerSupport.parseModelIDs(from: ollama), ["gemma3:4b"])
+    func testBenchmarkOnlyMeasuresDesertAntModels() throws {
+        let asset = try XCTUnwrap(ServeUI.asset(at: "js/benchmark.js"))
+        let js = String(decoding: asset.data, as: UTF8.self)
+        XCTAssertFalse(js.contains("/v1/benchmark/proxy"))
+        XCTAssertFalse(js.localizedCaseInsensitiveContains("race"))
+        let html = String(decoding: try XCTUnwrap(ServeUI.asset(at: "index.html")).data, as: UTF8.self)
+        XCTAssertFalse(html.contains("bench-race"))
+        XCTAssertFalse(html.contains("data-bench-mode"))
     }
 
     func testOnboardingStateAutoLaunchAndReset() throws {

@@ -182,9 +182,6 @@ function init() {
   el("empty-bench-btn").innerHTML = `${ICONS.gauge}<span>Benchmark</span>`;
   el("bench-copy-png").innerHTML = `${ICONS.copy}<span>Copy Image</span>`;
   el("bench-download-png").innerHTML = `${ICONS.download}<span>Download PNG</span>`;
-  el("bench-race-preview").innerHTML = `${ICONS.play}<span>Preview 1.0x</span>`;
-  el("bench-race-download-png").innerHTML = `${ICONS.download}<span>Download PNG</span>`;
-  el("bench-race-record").innerHTML = `${ICONS.record}<span>Record 1.0x Video</span>`;
 
   // Fill boot metadata
   el("model-label").textContent = BOOT.displayName;
@@ -237,7 +234,7 @@ function init() {
   });
   el("empty-bench-btn")?.addEventListener("click", () => {
     closeToolsPopover();
-    benchmark.open("scorecard");
+    benchmark.open();
   });
 
   const initEd = el("edition-badge");
@@ -249,7 +246,7 @@ function init() {
 
   const viewParam = new URLSearchParams(window.location.search).get("view");
   if (viewParam === "benchmark") {
-    benchmark.open("scorecard");
+    benchmark.open();
   } else {
     el("input").focus();
   }
