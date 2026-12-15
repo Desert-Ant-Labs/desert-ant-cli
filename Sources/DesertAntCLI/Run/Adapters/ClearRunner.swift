@@ -10,7 +10,16 @@ struct ClearRunner: ModelRunner {
         RunOption(name: "force", help: "Replace an existing file instead of writing name-2.ext."),
     ]
 
-    private let model = Clear()
+    private let model = ClearRunner.makeModel()
+
+    /// Core 7.0.0 pins Clear's weights at v0.4.0, a tag without the `ant/` files its
+    /// runtime loads; v0.4.1 holds them with the same checksums. Drop this when core
+    /// pins v0.4.1 itself.
+    static let weightsRevision = "v0.4.1"
+
+    static func makeModel() -> Clear {
+        Clear(revision: weightsRevision)
+    }
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

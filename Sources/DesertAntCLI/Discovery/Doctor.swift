@@ -1,23 +1,59 @@
 import ArgumentParser
 import Foundation
+import LLM
 
 struct Doctor: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "doctor",
-        abstract: "Check the runtimes, cache, version, and catalog on this machine."
+        abstract: "Check hardware, backends, disk space, cache, and model readiness on this machine."
     )
 
     @OptionGroup var options: GlobalOptions
 
-    struct Report: Encodable {
+    static let lowDiskThresholdBytes: UInt64 = 5 * 1_073_741_824
+
+    struct SystemInfo: Encodable, Equatable {
+        let chip: String
+        let cpuCores: Int
+        let gpu: String?
+        let gpuCores: Int?
+        let totalMemoryBytes: UInt64
+        let unifiedMemory: Bool
+        let gpuMemoryBytes: UInt64?
         let os: String
         let arch: String
+    }
+
+    struct BackendsInfo: Encodable, Equatable {
+        let metal: Bool
+        let cuda: Bool
+        let vulkan: Bool
+        let cpu: Bool
         let coreml: Bool
-        let mlx: Bool
-        let litert: Bool
         let ffmpeg: Bool
+    }
+
+    struct DiskInfo: Encodable, Equatable {
         let cachePath: String
-        let cacheBytes: Int64
+        let cacheUsedBytes: Int64
+        let freeDiskBytes: UInt64?
+        let lowDiskWarning: String?
+    }
+
+    struct LLMReadiness: Encodable, Equatable {
+        let total: Int
+        let fits: Int
+        let tight: Int
+        let tooLarge: Int
+        let downloaded: [String]
+        let recommended: [String]
+    }
+
+    struct Report: Encodable {
+        let system: SystemInfo
+        let backends: BackendsInfo
+        let disk: DiskInfo
+        let llmReadiness: LLMReadiness
         let downloaded: [String]
         let runnable: [String]
         let version: String
@@ -31,27 +67,6 @@ struct Doctor: AsyncParsableCommand {
         let apiKeySource: APIKey.Source?
     }
 
-    // MLX (the Title model) needs Apple silicon.
-    private static let os: String = {
-        #if os(macOS)
-        "macOS"
-        #elseif os(Linux)
-        "Linux"
-        #elseif os(Windows)
-        "Windows"
-        #else
-        "other"
-        #endif
-    }()
-    private static let arch: String = {
-        #if arch(arm64)
-        "arm64"
-        #elseif arch(x86_64)
-        "x86_64"
-        #else
-        "unknown"
-        #endif
-    }()
     static let hasCoreML: Bool = {
         #if canImport(CoreML)
         true
@@ -59,90 +74,249 @@ struct Doctor: AsyncParsableCommand {
         false
         #endif
     }()
-    private static let hasMLX: Bool = {
-        #if os(macOS) && arch(arm64)
-        true
+
+    static func buildReport(
+        capabilities: LLMDeviceCapabilities = .current(cacheRoot: CacheLocation.cacheRootOverride),
+        specs: LLMSystemSpecs? = nil,
+        cachePath: String = CacheLocation.root,
+        cacheUsedBytes: Int64 = CacheLocation.sizeBytes,
+        freeDiskBytes: UInt64? = CacheLocation.freeDiskBytes,
+        downloadedSpecialists: [String] = CacheLocation.downloadedSpecialists,
+        downloadedLLMs: [String]? = nil,
+        runnable: [String] = Runners.all.keys.sorted(),
+        latest: String? = nil,
+        updateCommand: String = Release.installSource.updateCommand,
+        hasCoreML: Bool = Doctor.hasCoreML,
+        hasFFmpeg: Bool = FFmpeg.tools != nil,
+        apiKeySource: APIKey.Source? = APIKey.current?.source
+    ) -> Report {
+        let resolvedSpecs = specs ?? LLMSystemSpecs.current(capabilities: capabilities)
+        let m = Manifest.shared
+        let shipping = m.models.filter(\.ships).count
+        let newer = latest.map { Version.isNewer($0, than: Version.cli) } ?? false
+
+        let resolvedFreeDisk = freeDiskBytes ?? capabilities.freeDiskBytes
+        let lowWarning: String?
+        if let free = resolvedFreeDisk, free < lowDiskThresholdBytes {
+            lowWarning = "Low disk space: only \(LLMMemory.formatBytes(free)) free on the cache volume (under 5GB). Free up space or set DAL_CACHE_DIR."
+        } else {
+            lowWarning = nil
+        }
+
+        let localLLMs: [String]
+        if let injected = downloadedLLMs {
+            localLLMs = injected
+        } else {
+            localLLMs = Array(Set(CacheLocation.downloadedLLMs.map(\.id))).sorted()
+        }
+
+        var fitsCount = 0
+        var tightCount = 0
+        var tooLargeCount = 0
+        var recommended: [String] = []
+        let totalMem = resolvedSpecs.totalMemoryBytes > 0 ? resolvedSpecs.totalMemoryBytes : capabilities.totalMemoryBytes
+
+        for entry in LLMCatalog.all {
+            let local = LLMCatalog.findLocal(for: entry)
+            let ramFit = LLMCatalog.ramFit(
+                for: entry,
+                local: local,
+                totalMemoryBytes: totalMem,
+                gpuMemoryBytes: resolvedSpecs.gpuMemoryBytes,
+                unifiedMemory: resolvedSpecs.unifiedMemory
+            )
+            let compat = entry.descriptor?.checkCompatibility(on: capabilities, alreadyDownloaded: true)
+            let compatSupported = compat?.isSupported ?? true
+
+            if !compatSupported || ramFit == .tooLarge {
+                tooLargeCount += 1
+            } else if ramFit == .tight {
+                tightCount += 1
+            } else {
+                fitsCount += 1
+                recommended.append(entry.id)
+            }
+        }
+
+        let system = SystemInfo(
+            chip: resolvedSpecs.chip,
+            cpuCores: resolvedSpecs.cpuCores,
+            gpu: resolvedSpecs.gpu,
+            gpuCores: resolvedSpecs.gpuCores,
+            totalMemoryBytes: resolvedSpecs.totalMemoryBytes,
+            unifiedMemory: resolvedSpecs.unifiedMemory,
+            gpuMemoryBytes: resolvedSpecs.gpuMemoryBytes,
+            os: resolvedSpecs.os,
+            arch: resolvedSpecs.arch
+        )
+        let backends = BackendsInfo(
+            metal: capabilities.hasMetal,
+            cuda: capabilities.hasCUDA,
+            vulkan: capabilities.hasVulkan,
+            cpu: true,
+            coreml: hasCoreML,
+            ffmpeg: hasFFmpeg
+        )
+        let disk = DiskInfo(
+            cachePath: cachePath,
+            cacheUsedBytes: cacheUsedBytes,
+            freeDiskBytes: resolvedFreeDisk,
+            lowDiskWarning: lowWarning
+        )
+        let readiness = LLMReadiness(
+            total: LLMCatalog.all.count,
+            fits: fitsCount,
+            tight: tightCount,
+            tooLarge: tooLargeCount,
+            downloaded: localLLMs,
+            recommended: recommended
+        )
+
+        return Report(
+            system: system,
+            backends: backends,
+            disk: disk,
+            llmReadiness: readiness,
+            downloaded: downloadedSpecialists,
+            runnable: runnable,
+            version: Version.cli,
+            coreVersion: Version.core,
+            latest: latest,
+            updateAvailable: newer,
+            updateCommand: updateCommand,
+            models: m.models.count,
+            shipping: shipping,
+            apiKey: apiKeySource != nil,
+            apiKeySource: apiKeySource
+        )
+    }
+
+    static func renderLines(for report: Report, palette p: Palette, width: Int = 80) -> [String] {
+        var lines: [String] = []
+        let ruleWidth = min(max(56, width), 84)
+
+        func check(_ ok: Bool, _ label: String, note: String? = nil) -> String {
+            let status = ok ? p.ok("ok") : p.dim("--")
+            let suffix = note.map { "  \(p.faint($0))" } ?? ""
+            return "  \(status)  \(label)\(suffix)"
+        }
+
+        func field(_ label: String, _ value: String) -> String {
+            "  \(p.dim(label.padding(toLength: 13, withPad: " ", startingAt: 0)))\(value)"
+        }
+
+        let specs = LLMSystemSpecs(
+            chip: report.system.chip,
+            cpuCores: report.system.cpuCores,
+            gpu: report.system.gpu,
+            gpuCores: report.system.gpuCores,
+            totalMemoryBytes: report.system.totalMemoryBytes,
+            unifiedMemory: report.system.unifiedMemory,
+            gpuMemoryBytes: report.system.gpuMemoryBytes,
+            os: report.system.os,
+            arch: report.system.arch,
+            software: "Desert Ant SDK \(report.coreVersion)"
+        )
+
+        lines.append(p.heading("System"))
+        lines.append(field("Hardware", specs.chipAndGPU))
+        lines.append(field("Memory", specs.systemDetail))
+        lines.append(field("Platform", specs.osAndArch))
+        lines.append("")
+
+        lines.append(p.heading("Backends"))
+        lines.append(check(report.backends.metal, "Metal", note: report.backends.metal ? "Apple GPU" : nil))
+        // An NVIDIA GPU without the CUDA library runs language models on Vulkan. Say so, so a
+        // missing CUDA line does not read as a missing GPU.
+        let nvidiaWithoutCUDA = !report.backends.cuda
+            && (report.system.gpu ?? "").localizedCaseInsensitiveContains("nvidia")
+        let cudaNote: String? = report.backends.cuda
+            ? "NVIDIA GPU"
+            : (nvidiaWithoutCUDA ? "NVIDIA GPU found, no libantcuda_llm.so: language models run on Vulkan" : nil)
+        lines.append(check(report.backends.cuda, "CUDA", note: cudaNote))
+        lines.append(check(report.backends.vulkan, "Vulkan", note: report.backends.vulkan ? "Cross-platform GPU" : nil))
+        lines.append(check(report.backends.cpu, "CPU", note: "SIMD fallback"))
+        lines.append(check(report.backends.coreml, "Core ML", note: report.backends.coreml ? "Apple specialist models" : nil))
+        #if !canImport(AVFoundation)
+        lines.append(check(
+            report.backends.ffmpeg,
+            "ffmpeg",
+            note: report.backends.ffmpeg ? "audio, video, and images" : "install with \(FFmpeg.installHint)"
+        ))
         #else
-        false
+        lines.append(check(report.backends.ffmpeg, "ffmpeg", note: report.backends.ffmpeg ? "installed" : "optional on macOS"))
         #endif
-    }()
-    private static let hasLiteRT: Bool = {
-        #if os(Linux) || os(Windows)
-        true
-        #else
-        false
-        #endif
-    }()
+        lines.append("")
+
+        let r = report.llmReadiness
+        lines.append(p.heading("Language models"))
+        let fitSummary = "\(p.ok("\(r.fits) fit")), \(p.warn("\(r.tight) tight")), \(p.dim("\(r.tooLarge) too large")) of \(r.total) curated models"
+        lines.append(field("Readiness", fitSummary))
+        if r.downloaded.isEmpty, let first = r.recommended.first {
+            lines.append(field("Downloaded", p.dim("none yet, run `\(Invocation.name) pull \(first)`")))
+        } else if r.downloaded.isEmpty {
+            lines.append(field("Downloaded", p.dim("none yet, run `\(Invocation.name) models` to see what fits")))
+        } else {
+            lines.append(field("Downloaded", "\(r.downloaded.count) ready: \(r.downloaded.joined(separator: ", "))"))
+        }
+        lines.append("")
+
+        lines.append(p.heading("Specialist models"))
+        lines.append(field("Runnable", "\(report.runnable.count) on this machine: \(report.runnable.joined(separator: ", "))"))
+        lines.append(field("Downloaded", report.downloaded.isEmpty
+            ? p.dim("none downloaded yet")
+            : "\(report.downloaded.count) ready: \(report.downloaded.joined(separator: ", "))"))
+        lines.append(field("Catalog", "\(report.models) models, \(report.shipping) with a live SDK"))
+        lines.append("")
+
+        lines.append(p.heading("Disk and cache"))
+        lines.append(field("Path", report.disk.cachePath))
+        lines.append(field("Used", CacheLocation.human(report.disk.cacheUsedBytes)))
+        if let free = report.disk.freeDiskBytes {
+            let freeText = LLMMemory.formatBytes(free)
+            let styled = report.disk.lowDiskWarning != nil ? p.warn("\(freeText) free") : p.ok("\(freeText) free")
+            lines.append(field("Available", styled))
+        }
+        if let warning = report.disk.lowDiskWarning {
+            lines.append("  \(p.warn(warning))")
+        }
+        lines.append("")
+
+        lines.append(p.heading("Version"))
+        lines.append(field("CLI / SDK", "desertant \(report.version), Desert Ant SDK \(report.coreVersion)"))
+        if let latest = report.latest, report.updateAvailable {
+            lines.append("  \(p.ok("\(latest) is out")). Run \(p.bold(report.updateCommand)).")
+        } else if report.latest != nil {
+            lines.append("  \(p.dim("up to date"))")
+        } else {
+            lines.append("  \(p.dim("could not check for a newer release"))")
+        }
+        lines.append("")
+
+        lines.append(p.heading("API key"))
+        switch report.apiKeySource {
+        case .environment?: lines.append(check(true, "set, from DAL_API_KEY"))
+        case .saved?: lines.append(check(true, "set, saved by `desertant auth login`"))
+        case nil: lines.append(check(false, "not set. You only need an API key when you use our models in production."))
+        }
+        lines.append(p.rule(ruleWidth))
+        lines.append("")
+        return lines
+    }
 
     func run() async throws {
         let out = Output(options: options)
-        let m = Manifest.shared
-        let shipping = m.models.filter(\.ships).count
-        let downloaded = CacheLocation.downloaded
-        let runnable = Runners.all.keys.sorted()
-        let bytes = CacheLocation.sizeBytes
         let latest = await Release.latest()
-        let newer = latest.map { Version.isNewer($0, than: Version.cli) } ?? false
-        let source = Release.installSource
+        let report = Self.buildReport(latest: latest)
 
         if out.isJSON {
-            out.emit(Report(
-                os: Self.os, arch: Self.arch, coreml: Self.hasCoreML, mlx: Self.hasMLX,
-                litert: Self.hasLiteRT, ffmpeg: FFmpeg.tools != nil, cachePath: CacheLocation.root, cacheBytes: bytes,
-                downloaded: downloaded, runnable: runnable,
-                version: Version.cli, coreVersion: Version.core, latest: latest,
-                updateAvailable: newer, updateCommand: source.updateCommand,
-                models: m.models.count, shipping: shipping,
-                apiKey: APIKey.current != nil, apiKeySource: APIKey.current?.source
-            ))
+            out.emit(report)
             return
         }
 
         Brand.header(out)
-        let p = out.palette
-        func check(_ ok: Bool, _ label: String) -> String {
-            "  " + (ok ? p.accent("ok") : p.dim("--")) + "  " + label
+        for line in Self.renderLines(for: report, palette: out.palette, width: Terminal.columns) {
+            out.line(line)
         }
-
-        out.line(p.bold("Version"))
-        out.line("  desertant \(Version.cli), desert-ant-core \(Version.core)")
-        if let latest, newer {
-            out.line("  \(p.accent("\(latest) is out")). Run \(p.bold(source.updateCommand)).")
-        } else if latest != nil {
-            out.line("  \(p.dim("up to date"))")
-        } else {
-            out.line("  \(p.dim("could not check for a newer release"))")
-        }
-        out.line()
-        out.line(p.bold("API key"))
-        switch APIKey.current?.source {
-        case .environment?: out.line(check(true, "set, from DAL_API_KEY"))
-        case .saved?: out.line(check(true, "set, saved by `desertant auth login`"))
-        case nil: out.line(check(false, "not set. You only need an API key when you use our models in production."))
-        }
-        out.line()
-        out.line(p.bold("Machine"))
-        out.line("  \(Self.os) \(Self.arch)")
-        out.line()
-        out.line(p.bold("Runtimes"))
-        out.line(check(Self.hasCoreML, "Core ML"))
-        out.line(check(Self.hasMLX, "MLX, Apple silicon"))
-        out.line(check(Self.hasLiteRT, "LiteRT"))
-        #if !canImport(AVFoundation)
-        out.line(check(FFmpeg.tools != nil, FFmpeg.tools == nil
-            ? "ffmpeg, for audio other than WAV, video, and images. Install it with \(FFmpeg.installHint)."
-            : "ffmpeg, for audio other than WAV, video, and images"))
-        #endif
-        out.line()
-        out.line(p.bold("Models"))
-        out.line("  \(runnable.count) runnable on this machine: \(runnable.joined(separator: ", "))")
-        out.line("  \(downloaded.isEmpty ? "none downloaded yet" : "\(downloaded.count) downloaded: " + downloaded.joined(separator: ", "))")
-        out.line()
-        out.line(p.bold("Cache"))
-        out.line("  \(CacheLocation.root), \(CacheLocation.human(bytes))")
-        out.line()
-        out.line(p.bold("Catalog"))
-        out.line("  \(m.models.count) models, \(shipping) with a live SDK")
-        out.line()
     }
 }

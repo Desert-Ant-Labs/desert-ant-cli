@@ -1,7 +1,4 @@
 import Foundation
-#if canImport(CQuietLiteRt)
-import CQuietLiteRt
-#endif
 
 enum Execute {
     static func run(id: String, rawInput: String?, arguments: RunArguments, out: Output) async throws {
@@ -102,7 +99,6 @@ enum Execute {
     }
 
     static func resolveRunner(_ id: String) throws -> any ModelRunner {
-        _ = quietLiteRt
         if let runner = Runners.runner(for: id) { return runner }
         if Runners.unavailable[id.lowercased()] != nil {
             throw RunError("\(id) does not run on Linux yet. It runs on macOS.")
@@ -113,17 +109,24 @@ enum Execute {
         throw RunError("no model named \(id). Try `desertant models`.")
     }
 
-    /// Once, before a model loads: LiteRT otherwise logs each accelerator it looks for.
-    private static let quietLiteRt: Void = {
-        #if canImport(CQuietLiteRt)
-        desertant_quiet_litert()
-        #endif
-    }()
-
     static func ensureDownloaded(_ runner: any ModelRunner, out: Output) async throws {
-        guard !runner.isDownloaded() else { return }
-        let progress = Progress(palette: out.palette, quiet: out.options.quiet)
-        try await runner.download { fraction in progress.update(fraction, label: "downloading \(runner.id)") }
-        progress.finish()
+        if runner.isDownloaded() { return }
+        try await DownloadLock.withLock(key: "specialist-\(runner.id)") {
+            if runner.isDownloaded() { return }
+            try DiskSpaceCheck.validateSpecialistDownload(
+                modelName: runner.id,
+                approximateBytes: runner.approximateDownloadBytes,
+                availableBytes: CacheLocation.freeDiskBytes,
+                cachePath: CacheLocation.root
+            )
+            let progress = Progress(palette: out.palette, quiet: out.options.quiet)
+            do {
+                try await runner.download { fraction in progress.update(fraction, label: "downloading \(runner.id)") }
+                progress.finish()
+            } catch {
+                progress.finish()
+                throw error
+            }
+        }
     }
 }

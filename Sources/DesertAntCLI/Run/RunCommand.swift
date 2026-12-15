@@ -1,19 +1,28 @@
 import ArgumentParser
+import Foundation
+import LLM
 
 struct Run: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "run",
-        abstract: "Run any model by its id, with the same flags for every model.",
-        discussion: "`desertant schema` lists each model's options."
+        abstract: "Run a specialist model or a local language model.",
+        discussion: """
+        Pass a language model id or alias with a prompt, pipe text on stdin, or run with no prompt \
+        on a terminal to start an interactive chat session. For specialist models, pass --input or \
+        --file. `desertant schema` lists each model's options.
+        """
     )
 
-    @Argument(help: "The model id, such as emo.")
-    var model: String
+    @Argument(help: "The model id or alias, such as emo, qwen3.5-4b, or gemma4-e2b.")
+    var model: String?
+
+    @Argument(help: "Prompt text for a language model.")
+    var prompt: [String] = []
 
     @Option(name: .long, help: "Text for a text model. Without it, desertant reads stdin.")
     var input: String?
 
-    @Option(name: .long, help: "A file for an audio, video, or image model, or a folder of them. Pass --file once per file.")
+    @Option(name: [.short, .long], help: "Attach a file (text/code for LLMs; audio, video, or image for specialist models). Pass -f/--file once per file.")
     var file: [String] = []
 
     @Flag(help: "Also include the files in subfolders.")
@@ -22,15 +31,205 @@ struct Run: AsyncParsableCommand {
     @Option(name: .customLong("option"), help: "A model option as key=value. Pass --option once per option.")
     var options: [String] = []
 
+    @Option(name: .long, help: "System prompt for a language model.")
+    var system: String?
+
+    @Option(name: .customLong("max-tokens"), help: "Maximum tokens to generate for a language model. Defaults to 16384, clamped to the context window.")
+    var maxTokens: Int?
+
+    @Option(name: .customLong("temp"), help: "Sampling temperature for a language model. Defaults to 0.6 (0 with --json-schema).")
+    var temp: Float?
+
+    @Option(name: .long, help: "Random seed for sampling. Defaults to 0.")
+    var seed: UInt64 = 0
+
+    @Option(name: .long, help: "Context window in tokens for a language model. Defaults to the model and memory recommendation.")
+    var context: Int?
+
+    @Flag(name: .customLong("no-spec"), help: "Disable speculative decoding for a language model.")
+    var noSpec = false
+
+    @Option(name: .long, help: "Compute backend for a language model: auto (default), gpu, metal, cuda, vulkan, or cpu.")
+    var backend: LLMBackendPreference = .auto
+
+    @Flag(name: .customLong("no-hardware-check"), help: "Skip memory and hardware preflight checks when loading language model weights.")
+    var noHardwareCheck = false
+
+    @Option(name: .long, help: "Edition to run: silver (default) or standard.")
+    var edition: LLMEditionPreference?
+
+    @Flag(name: .long, help: "Use the standard Desert Ant edition instead of Desert Ant Silver.")
+    var standard = false
+
+    @Flag(name: .customLong("hide-think"), help: "Hide thinking blocks from output.")
+    var hideThink = false
+
+    @Flag(name: .customLong("no-think"), help: "Disable thinking output for models that support it.")
+    var noThink = false
+
+    @Flag(name: .long, help: "Enable thinking mode for Gemma 4 and DiffusionGemma models.")
+    var think = false
+
+    @Option(name: .customLong("canvas-length"), help: "Parallel diffusion canvas length (64, 128, or 256).")
+    var canvasLength: Int?
+
+    @Option(name: .customLong("entropy-bound"), help: "Entropy-Bound sampler budget for diffusion models. Defaults to 0.1.")
+    var entropyBound: Float?
+
+    @Option(name: .customLong("max-steps"), help: "Maximum denoising steps per canvas for diffusion models. Defaults to 48.")
+    var maxSteps: Int?
+
+    @Flag(name: .customLong("live-canvas"), help: "Show live denoising progress on a terminal for diffusion models (on by default in a TTY).")
+    var liveCanvas = false
+
+    @Flag(name: .customLong("no-live-canvas"), help: "Disable live denoising progress display for diffusion models.")
+    var noLiveCanvas = false
+
+    @Flag(name: .long, help: "Always print speed and memory stats to stderr.")
+    var stats = false
+
+    @Flag(name: .customLong("no-stats"), help: "Hide the speed and memory footer on a terminal.")
+    var noStats = false
+
+    @Flag(name: .long, help: "Equip the local LLM with Desert Ant specialist tools (voz, redact, emo, tongue, eye, ...).")
+    var tools = false
+
+    @Option(name: .customLong("dir"), help: "Grant scoped folder tools (list, read, search, and write unless --read-only) inside this local folder.")
+    var dir: String?
+
+    @Flag(name: .customLong("read-only"), help: "Disallow writing files inside --dir.")
+    var readOnly = false
+
+    @Option(name: .customLong("json-schema"), help: "Constrain LLM output to a JSON schema (inline JSON or path to a .json file).")
+    var jsonSchema: String?
+
+    @Option(name: .customLong("model-path"), help: "Path to a local .antk language model file.")
+    var modelPath: String?
+
+    @Option(name: .customLong("model-dir"), help: "Directory to search for local .antk language model files.")
+    var modelDir: String?
+
     @OptionGroup var global: GlobalOptions
 
+    func validate() throws {
+        if think && noThink {
+            throw ValidationError("Pass either --think or --no-think, not both.")
+        }
+        if liveCanvas && noLiveCanvas {
+            throw ValidationError("Pass either --live-canvas or --no-live-canvas, not both.")
+        }
+        if readOnly && dir == nil {
+            throw ValidationError("--read-only applies to --dir. Pass the folder with --dir.")
+        }
+    }
+
     func run() async throws {
+        let out = Output(options: global)
+        if LLMRun.shouldHandle(model: model, modelPath: modelPath) {
+            let (resolvedQuery, resolvedPrompt) = LLMRun.resolveModelAndPrompt(
+                model: model,
+                prompt: prompt,
+                modelPath: modelPath
+            )
+            let effectiveEdition: LLMEditionPreference? = edition ?? (standard ? .standard : nil)
+            let workspace = try dir.map { try WorkspaceScope(directory: $0, writable: !readOnly, createIfMissing: false) }
+            try await LLMRun.execute(
+                LLMRun.Request(
+                    modelQuery: resolvedQuery,
+                    modelPath: modelPath,
+                    modelDir: modelDir,
+                    editionPreference: effectiveEdition,
+                    promptParts: resolvedPrompt,
+                    explicitInput: input,
+                    attachedFiles: file,
+                    systemPrompt: system,
+                    maxTokens: maxTokens,
+                    temperature: temp ?? (jsonSchema != nil ? 0 : 0.6),
+                    seed: seed,
+                    context: context,
+                    noSpec: noSpec,
+                    backend: backend,
+                    checkHardware: !noHardwareCheck,
+                    hideThink: hideThink,
+                    noThink: noThink,
+                    think: think,
+                    showStats: stats,
+                    hideStats: noStats,
+                    canvasLength: canvasLength,
+                    entropyBound: entropyBound,
+                    maxSteps: maxSteps,
+                    liveCanvas: !noLiveCanvas,
+                    enableTools: tools || workspace != nil,
+                    jsonSchema: jsonSchema,
+                    workspace: workspace
+                ),
+                out: out
+            )
+            return
+        }
+
+        guard let model else {
+            if modelPath == nil, prompt.isEmpty, input == nil,
+               TerminalPrompt.isInteractive, !out.isJSON, !out.options.quiet {
+                guard let picked = ModelPicker.pickLLM(
+                    title: "Choose a language model to run",
+                    extraDir: modelDir,
+                    palette: out.palette
+                ) else {
+                    return
+                }
+                out.line()
+                let effectiveEdition: LLMEditionPreference? = edition ?? (standard ? .standard : nil)
+                try await LLMRun.execute(
+                    LLMRun.Request(
+                        modelQuery: picked.id,
+                        modelPath: nil,
+                        modelDir: modelDir,
+                        editionPreference: effectiveEdition,
+                        promptParts: [],
+                        explicitInput: nil,
+                        attachedFiles: file,
+                        systemPrompt: system,
+                        maxTokens: maxTokens,
+                        temperature: temp ?? (jsonSchema != nil ? 0 : 0.6),
+                        seed: seed,
+                        context: context,
+                        noSpec: noSpec,
+                        backend: backend,
+                        checkHardware: !noHardwareCheck,
+                        hideThink: hideThink,
+                        noThink: noThink,
+                        think: think,
+                        showStats: stats,
+                        hideStats: noStats,
+                        canvasLength: canvasLength,
+                        entropyBound: entropyBound,
+                        maxSteps: maxSteps,
+                        liveCanvas: !noLiveCanvas
+                    ),
+                    out: out
+                )
+                return
+            }
+            throw ValidationError("Pass a model id or --model-path, or run `\(Invocation.name) init` to pick interactively.")
+        }
+
+        // Steer cleanly if the user mistyped an LLM name rather than a specialist verb.
+        if Runners.runner(for: model) == nil {
+            let suggestions = LLMCatalog.suggestMatches(for: model)
+            if !suggestions.isEmpty {
+                let names = suggestions.map(\.id).joined(separator: ", ")
+                throw RunError("No model named \(model). Did you mean: \(names)? Run `\(Invocation.name) models` or `\(Invocation.name) init` to pick interactively.")
+            }
+        }
+
         if file.isEmpty {
-            try await Execute.run(id: model, rawInput: input,
-                                  arguments: RunArguments(options), out: Output(options: global))
+            let joined = prompt.isEmpty ? nil : prompt.joined(separator: " ")
+            try await Execute.run(id: model, rawInput: input ?? joined,
+                                  arguments: RunArguments(options), out: out)
         } else {
             try await Execute.run(id: model, rawInputs: file, recursive: recursive,
-                                  arguments: RunArguments(options), out: Output(options: global))
+                                  arguments: RunArguments(options), out: out)
         }
     }
 }
@@ -38,32 +237,142 @@ struct Run: AsyncParsableCommand {
 struct Pull: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "pull",
-        abstract: "Download a model's weights to the cache."
+        abstract: "Download a specialist or language model's weights to the cache."
     )
 
-    @Argument(help: "The model id.")
-    var model: String
+    @Argument(help: "The model id or alias, such as emo, voz, gemma-4-e2b, or qwen3.5-4b. Omit to pick interactively.")
+    var model: String?
+
+    @Flag(name: .long, help: "Download the Desert Ant Silver edition of a language model.")
+    var silver = false
+
+    @Flag(name: .long, help: "Download the standard Desert Ant edition of a language model.")
+    var standard = false
+
+    @Flag(name: .customLong("no-hardware-check"), help: "Skip memory and hardware preflight checks before downloading a language model.")
+    var noHardwareCheck = false
+
+    @Option(name: .long, help: "Compute backend for hardware preflight: auto (default), gpu, metal, cuda, vulkan, or cpu.")
+    var backend: LLMBackendPreference = .auto
 
     @OptionGroup var global: GlobalOptions
+
+    enum Target: Equatable {
+        case llm(entry: CuratedLLM, edition: LLMEditionPreference?)
+        case specialist(id: String)
+    }
 
     struct Report: Encodable {
         let model: String
         let downloaded: Bool
+        let edition: String?
+        let path: String?
+        let sizeBytes: UInt64?
+        let alreadyDownloaded: Bool
+    }
+
+    static func resolveTarget(
+        _ rawModel: String,
+        silver: Bool = false,
+        standard: Bool = false
+    ) throws -> Target {
+        if silver && standard {
+            throw ValidationError("Pass either --silver or --standard, not both.")
+        }
+        let (query, suffixEdition) = LLMCatalog.parseModelSpec(rawModel)
+        let explicitEdition: LLMEditionPreference? = silver ? .silver : (standard ? .standard : suffixEdition)
+        if let llm = LLMCatalog.resolve(query) {
+            return .llm(entry: llm, edition: explicitEdition)
+        }
+        if let runner = Runners.runner(for: rawModel) {
+            return .specialist(id: runner.id)
+        }
+        let suggestions = LLMCatalog.suggestMatches(for: rawModel)
+        if !suggestions.isEmpty {
+            let names = suggestions.map(\.id).joined(separator: ", ")
+            throw RunError("No model named \(rawModel). Did you mean: \(names)? Run `\(Invocation.name) pull` to pick interactively.")
+        }
+        let runner = try Execute.resolveRunner(rawModel)
+        return .specialist(id: runner.id)
     }
 
     func run() async throws {
         let out = Output(options: global)
-        let runner = try Execute.resolveRunner(model)
-        let already = runner.isDownloaded()
-        if !already {
-            try await Execute.ensureDownloaded(runner, out: out)
-        }
-        if out.isJSON {
-            out.emit(Report(model: runner.id, downloaded: true))
-        } else if already {
-            out.line("\(out.palette.dim("ready"))  \(runner.id) was already downloaded.")
+        let resolvedModel: String
+        if let explicit = model {
+            resolvedModel = explicit
+        } else if TerminalPrompt.isInteractive, !out.isJSON, !out.options.quiet {
+            guard let picked = ModelPicker.pickLLM(
+                title: "Choose a model to download",
+                palette: out.palette
+            ) else {
+                return
+            }
+            out.line()
+            resolvedModel = picked.id
         } else {
-            out.line("\(out.palette.accent("ready"))  \(runner.id) is downloaded.")
+            throw ValidationError("Pass a model id to download, or run `\(Invocation.name) pull` in an interactive terminal.")
+        }
+        let target = try Self.resolveTarget(resolvedModel, silver: silver, standard: standard)
+
+        switch target {
+        case .llm(let entry, let editionPreference):
+            let quietProgress = out.options.quiet || out.isJSON || !Terminal.isTTY(STDERR_FILENO)
+            let progress = Progress(palette: out.palette, quiet: quietProgress)
+            let result: (file: ResolvedLLMFile, alreadyDownloaded: Bool)
+            do {
+                result = try await LLMRuntime.ensureDownloaded(
+                    entry: entry,
+                    editionPreference: editionPreference,
+                    backend: backend,
+                    checkHardware: !noHardwareCheck,
+                    progress: progress,
+                    quiet: out.options.quiet,
+                    palette: out.palette
+                )
+                progress.finish()
+            } catch {
+                progress.finish()
+                throw error
+            }
+            if out.isJSON {
+                out.emit(Report(
+                    model: entry.id,
+                    downloaded: true,
+                    edition: result.file.edition.rawValue,
+                    path: result.file.weightPath,
+                    sizeBytes: result.file.fileSizeBytes,
+                    alreadyDownloaded: result.alreadyDownloaded
+                ))
+            } else {
+                let sizeStr = result.file.fileSizeBytes > 0 ? " (\(LLMMemory.formatBytes(result.file.fileSizeBytes)))" : ""
+                if result.alreadyDownloaded {
+                    out.line("\(out.palette.dim("ready"))  \(entry.id)\(sizeStr) was already downloaded.")
+                } else {
+                    out.line("\(out.palette.accent("ready"))  \(entry.id)\(sizeStr) is downloaded.")
+                }
+            }
+
+        case .specialist(let id):
+            let runner = try Execute.resolveRunner(id)
+            let already = runner.isDownloaded()
+            if !already {
+                try await Execute.ensureDownloaded(runner, out: out)
+            }
+            if out.isJSON {
+                out.emit(Report(
+                    model: runner.id,
+                    downloaded: true,
+                    edition: nil,
+                    path: nil,
+                    sizeBytes: nil,
+                    alreadyDownloaded: already
+                ))
+            } else if already {
+                out.line("\(out.palette.dim("ready"))  \(runner.id) was already downloaded.")
+            } else {
+                out.line("\(out.palette.accent("ready"))  \(runner.id) is downloaded.")
+            }
         }
     }
 }

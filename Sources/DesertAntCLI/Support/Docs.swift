@@ -7,7 +7,7 @@ struct Docs: ParsableCommand {
         discussion: "The pages are \(Embedded.docs.map(\.name).joined(separator: ", "))."
     )
 
-    @Argument(help: "A page name, such as agents or json. Without it, desertant prints the index.")
+    @Argument(help: "A page name, such as llm, diffusion, agents, or json. Without it, desertant prints the index.")
     var page: String?
 
     @OptionGroup var options: GlobalOptions

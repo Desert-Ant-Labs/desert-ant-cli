@@ -7,6 +7,7 @@ struct VozRunner: ModelRunner {
     let id = "voz"
     let inputKind = RunInputKind.file
     let emits: String? = "transcript"
+    let approximateDownloadBytes: UInt64? = 450 * 1_048_576
     let options = [
         RunOption(name: "timestamps", help: "Print a time before each sentence."),
         RunOption(name: "srt", help: "Also write captions as <input>.srt beside the input."),

@@ -23,6 +23,7 @@ protocol ModelRunner: Sendable {
     var options: [RunOption] { get }
     var emits: String? { get }
     var accepts: [Intake] { get }
+    var approximateDownloadBytes: UInt64? { get }
 
     func validate(_ arguments: RunArguments) throws
 
@@ -37,6 +38,7 @@ extension ModelRunner {
     var options: [RunOption] { [] }
     var emits: String? { nil }
     var accepts: [Intake] { [] }
+    var approximateDownloadBytes: UInt64? { nil }
 }
 
 protocol SetRunner: ModelRunner {
