@@ -1,10 +1,6 @@
 # Third-party notices
 
-The Windows release of desertant ships the DLLs named below beside `desertant.exe`. Every release links a few open source Swift packages into the binary and ships a font in `fonts/` for burned-in captions. This file names each one, its license, and where its source lives. desert-ant-core is covered in [LICENSE.md](LICENSE.md).
-
-## LiteRT
-
-Google's on-device inference runtime, version 2.3.0, shipped as `libLiteRt.dll` in the Windows release. Licensed under the Apache License 2.0, printed in full below. Source: https://github.com/google-ai-edge/LiteRT
+The Windows release of desertant ships the Swift runtime and ICU as DLLs beside `desertant.exe`, and the Linux install script adds NVIDIA's CUDA library on machines with an NVIDIA driver. Every release links a few open source Swift packages into the binary and ships a font in `fonts/` for burned-in captions. This file names each one, its license, and where its source lives. desert-ant-core is covered in [LICENSE.md](LICENSE.md).
 
 ## CUDA runtime
 
@@ -45,38 +41,6 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
-
-## ONNX Runtime
-
-Microsoft's inference runtime, version 1.23.0 with DirectML, shipped as `onnxruntime.dll` in the Windows release, where Voz runs on it. Licensed under the MIT License. Source: https://onnxruntime.ai, from the `onnxruntime-directml` package: https://pypi.org/project/onnxruntime-directml/1.23.0/
-
-```
-MIT License
-
-Copyright (c) Microsoft Corporation
-
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-```
-
-## DirectML
-
-Microsoft's machine learning library for DirectX 12, version 1.15.4, shipped as `DirectML.dll` in the Windows release, where ONNX Runtime loads it. Redistributed under the Microsoft DirectML license: https://www.nuget.org/packages/Microsoft.AI.DirectML/1.15.4/License
 
 ## ICU
 
