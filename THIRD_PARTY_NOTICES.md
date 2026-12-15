@@ -6,6 +6,10 @@ The Windows release of desertant ships the DLLs named below beside `desertant.ex
 
 Google's on-device inference runtime, version 2.3.0, shipped as `libLiteRt.dll` in the Windows release. Licensed under the Apache License 2.0, printed in full below. Source: https://github.com/google-ai-edge/LiteRT
 
+## CUDA runtime
+
+NVIDIA's CUDA runtime, linked statically into `libantcuda_llm.so`, which the install script adds beside the binary on Linux machines with an NVIDIA driver so language models run on the GPU. Licensed under the NVIDIA CUDA Toolkit End User License Agreement, whose full text the script installs beside the library as `NVIDIA-CUDA-EULA.txt`. Copyright 1993-2024 NVIDIA Corporation. Source: https://developer.nvidia.com/cuda-toolkit
+
 ## Swift packages linked into the binary
 
 These are licensed under the Apache License 2.0 with the Runtime Library Exception, which waives the attribution requirement for compiled code. They are listed here for completeness.

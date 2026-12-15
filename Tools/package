@@ -91,6 +91,18 @@ if [[ $linux == 1 ]]; then
     echo "desertant asks for a libcurl symbol version; it linked against Debian's libcurl." >&2
     exit 1
   fi
+  # The CUDA language model library core pins for this build, as "<url> <sha256>": install.sh
+  # fetches it on machines with an NVIDIA driver and puts it beside the binary. Read from the
+  # core SwiftPM resolved, so a core that moves to newer kernels moves this with it, and a core
+  # that stops listing the library leaves the file out and install.sh skips CUDA.
+  case "$(uname -m)" in aarch64 | arm64) cuda_arch=arm64 ;; *) cuda_arch=x86_64 ;; esac
+  python3 - "$pkgcore/kernels.lock.json" "libantcuda_llm-linux-$cuda_arch.tar.xz" >"$stage/cuda-library.txt" <<'PY' || true
+import json, sys
+artifact = json.load(open(sys.argv[1])).get("artifacts", {}).get(sys.argv[2])
+if artifact:
+    print(artifact["url"], artifact["sha256"])
+PY
+  [[ -s "$stage/cuda-library.txt" ]] || rm -f "$stage/cuda-library.txt"
 fi
 if [[ "$(uname -s)" == "Darwin" && -f "$(dirname "$binary")/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" ]]; then
   install -m 644 "$(dirname "$binary")/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" "$stage/mlx.metallib"
