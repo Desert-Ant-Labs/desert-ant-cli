@@ -93,7 +93,7 @@ enum Release {
         return .script(binDir: url.deletingLastPathComponent().path)
         #else
         let bin = ProcessInfo.processInfo.environment["DESERTANT_BIN"]
-            ?? (NSHomeDirectory() as NSString).appendingPathComponent(".local/bin")
+            ?? (userHomeDirectory() as NSString).appendingPathComponent(".local/bin")
         return .script(binDir: bin)
         #endif
     }

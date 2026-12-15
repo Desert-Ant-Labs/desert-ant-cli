@@ -20,7 +20,7 @@ struct Skills: ParsableCommand {
         }
 
         var isPresent: Bool {
-            let home = NSHomeDirectory()
+            let home = userHomeDirectory()
             switch self {
             case .claude: return Skills.onPath("claude") || FileManager.default.fileExists(atPath: home + "/.claude")
             case .codex: return Skills.onPath("codex") || FileManager.default.fileExists(atPath: home + "/.codex")
@@ -29,7 +29,7 @@ struct Skills: ParsableCommand {
         }
 
         func destination(global: Bool) -> String {
-            let root = global ? NSHomeDirectory() : FileManager.default.currentDirectoryPath
+            let root = global ? userHomeDirectory() : FileManager.default.currentDirectoryPath
             switch self {
             case .claude: return root + "/.claude/skills/desertant/SKILL.md"
             case .pi: return global ? root + "/.pi/agent/skills/desertant/SKILL.md" : root + "/.pi/skills/desertant/SKILL.md"
@@ -136,7 +136,7 @@ struct Skills: ParsableCommand {
     @discardableResult
     static func registerMCPServer(global: Bool, customPath: String? = nil) throws -> String {
         let path = customPath ?? (global
-            ? (NSHomeDirectory() as NSString).appendingPathComponent(".claude.json")
+            ? (userHomeDirectory() as NSString).appendingPathComponent(".claude.json")
             : (FileManager.default.currentDirectoryPath as NSString).appendingPathComponent(".mcp.json"))
         let url = URL(fileURLWithPath: path)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)

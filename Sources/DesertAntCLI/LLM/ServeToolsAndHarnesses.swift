@@ -890,8 +890,8 @@ struct ToolCallStreamGate {
 
 enum HarnessConfig {
     static func defaultPiModelsPath() -> String {
-        // Pi resolves ~ from $HOME, as Node does; NSHomeDirectory ignores it on macOS.
-        let home = ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+        // Pi resolves ~ from $HOME, as Node does.
+        let home = userHomeDirectory()
         return ((home as NSString)
             .appendingPathComponent(".pi/agent") as NSString)
             .appendingPathComponent("models.json")

@@ -12,7 +12,7 @@ enum WorkspaceConfig {
     }
 
     static var defaultFolderURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).appendingPathComponent("DesertAnt", isDirectory: true)
+        URL(fileURLWithPath: userHomeDirectory(), isDirectory: true).appendingPathComponent("DesertAnt", isDirectory: true)
     }
 
     static var defaultDisplayPath: String {
@@ -27,7 +27,7 @@ enum WorkspaceConfig {
     static func expandPath(_ rawPath: String) -> String {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return trimmed }
-        let home = NSHomeDirectory()
+        let home = userHomeDirectory()
         if trimmed == "~" {
             return home
         }
@@ -156,7 +156,7 @@ struct WorkspaceScope: Sendable, Equatable {
         if writable {
             // Writes into the home folder itself (or above it) reach shell startup files and
             // login items, so a write tool there is one prompt injection away from running code.
-            let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
+            let home = URL(fileURLWithPath: userHomeDirectory(), isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
             if canonicalPath == home || canonicalPath == "/" || home.hasPrefix(canonicalPath + "/") {
                 throw RunError("Writes are not allowed with the whole home folder as the working folder. Pick a subfolder such as \(WorkspaceConfig.defaultDisplayPath), or connect it read-only.")
             }
@@ -169,7 +169,7 @@ struct WorkspaceScope: Sendable, Equatable {
     var modeLabel: String { writable ? "rw" : "ro" }
 
     var shortPath: String {
-        let home = URL(fileURLWithPath: NSHomeDirectory(), isDirectory: true).resolvingSymlinksInPath().path
+        let home = URL(fileURLWithPath: userHomeDirectory(), isDirectory: true).resolvingSymlinksInPath().path
         if rootURL.path == home { return "~" }
         #if os(Windows)
         let sep = "\\"

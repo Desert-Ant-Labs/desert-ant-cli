@@ -362,7 +362,7 @@ enum LLMRuntime {
             weightPath: weightPath,
             tokenizerPath: resolvedTok,
             edition: edition,
-            fileSizeBytes: Self.fileSize(weightPath)
+            fileSizeBytes: LLMCatalog.fileSize(weightPath)
         )
         return (resolved, cachedInStore)
     }
@@ -477,7 +477,7 @@ enum LLMRuntime {
             entry = modelQuery.flatMap(LLMCatalog.resolve) ?? LLMCatalog.inferEntry(fromPath: foundPath)
             tokenizerPath = LLMCatalog.findTokenizer(near: foundPath, entry: entry, searchDirs: searchDirs)
             edition = LLMEdition.detect(fromPath: foundPath)
-            fileSizeBytes = Self.fileSize(foundPath)
+            fileSizeBytes = LLMCatalog.fileSize(foundPath)
         } else if let rawQuery = modelQuery {
             let (query, suffixEdition) = LLMCatalog.parseModelSpec(rawQuery)
             let effectiveEdition = editionPreference ?? suffixEdition
@@ -486,7 +486,7 @@ enum LLMRuntime {
                 entry = LLMCatalog.inferEntry(fromPath: localPath)
                 tokenizerPath = LLMCatalog.findTokenizer(near: localPath, entry: entry, searchDirs: searchDirs)
                 edition = LLMEdition.detect(fromPath: localPath)
-                fileSizeBytes = Self.fileSize(localPath)
+                fileSizeBytes = LLMCatalog.fileSize(localPath)
             } else if rawQuery.hasSuffix(".antk") || rawQuery.hasPrefix("/") || rawQuery.hasPrefix("./") || rawQuery.hasPrefix("~/") {
                 let expanded = NSString(string: rawQuery).expandingTildeInPath
                 throw RunError("Model file not found at \(expanded).")
@@ -848,13 +848,4 @@ enum LLMRuntime {
         return parts.joined(separator: "  ·  ")
     }
 
-    private static func fileSize(_ path: String) -> UInt64 {
-        // attributesOfItem describes a symbolic link itself, so measure what it points to.
-        let target = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
-        guard let attrs = try? FileManager.default.attributesOfItem(atPath: target),
-              let num = attrs[.size] as? NSNumber else {
-            return 0
-        }
-        return num.uint64Value
-    }
 }
