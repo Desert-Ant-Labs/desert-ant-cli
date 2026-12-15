@@ -31,6 +31,7 @@ enum ServeUI {
         let workspacePath: String?
         let defaultWorkspacePath: String
         let swiftSDK: String
+        let versions: String
     }
 
     /// Largest single media upload, 50MB. Text and code uploads stop at 512KB.
@@ -66,7 +67,8 @@ enum ServeUI {
             workspaceWritable: workspaceWritable,
             workspacePath: workspacePath,
             defaultWorkspacePath: WorkspaceConfig.defaultDisplayPath,
-            swiftSDK: swiftSnippet
+            swiftSDK: swiftSnippet,
+            versions: "Desert Ant CLI \(Version.cli) · SDK \(Version.core)"
         )
         let bootJSON = escapeScriptJSON(encodeJSON(boot))
 

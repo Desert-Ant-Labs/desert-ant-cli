@@ -682,7 +682,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
 
     ctx.fillStyle = pal.mist;
     ctx.font = `500 12.5px ${MONO}`;
-    ctx.fillText("Desert Ant CLI 1.0.0 · SDK 7.0.0", pad + 26, divY + 26);
+    ctx.fillText(versionLine(), pad + 26, divY + 26);
     const rightMeta = "100% local · zero network";
     const rw = ctx.measureText(rightMeta).width;
     ctx.fillText(rightMeta, pad + innerW - 26 - rw, divY + 26);
@@ -715,7 +715,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
     ctx.stroke();
     ctx.fillStyle = pal.mist;
     ctx.font = `500 12.5px ${MONO}`;
-    ctx.fillText("Desert Ant CLI 1.0.0 · SDK 7.0.0", pad + 26, divY + 26);
+    ctx.fillText(versionLine(), pad + 26, divY + 26);
     const rightMeta = "100% local · zero network";
     ctx.fillText(rightMeta, pad + innerW - 26 - ctx.measureText(rightMeta).width, divY + 26);
     y += specH + (isVertical ? 28 : 20);
@@ -771,8 +771,15 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
   ctx.restore();
 }
 
+/** The CLI and SDK versions the server reports, printed on each card. */
+let versionText = "Desert Ant CLI";
+function versionLine() {
+  return versionText;
+}
+
 /** Controller for the Benchmark view in index.html. */
 export function createBenchmarkController({ boot, showToast, getTheme }) {
+  if (boot.versions) versionText = boot.versions;
   const state = {
     open: false,
     presetID: BENCH_PRESETS[0].id,
