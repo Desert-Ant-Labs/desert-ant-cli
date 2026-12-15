@@ -72,7 +72,16 @@ swift build ${linker[@]+"${linker[@]}"} 2>&1 | grep -E "error:|Build complete" |
 
 # Only this package's tests: core's need core's own setup.
 echo "Testing."
-swift test --filter DesertAntCLITests ${linker[@]+"${linker[@]}"} 2>&1 | grep -E "error:|Executed .* tests" | tail -1
+test_log="$(mktemp)"
+if swift test --filter DesertAntCLITests ${linker[@]+"${linker[@]}"} >"$test_log" 2>&1; then
+  grep -E "error:|Executed .* tests" "$test_log" | tail -1
+else
+  # A crash ends the run without a summary, so name the test that was running.
+  grep -E "error:|Fatal error|Executed .* tests" "$test_log" | tail -5
+  grep -E "Test Case .* started" "$test_log" | tail -1 | sed 's/^/Last test started: /'
+  fail=1
+fi
+rm -f "$test_log"
 
 if [[ -f "$core/manifest.json" ]]; then
   if ! cmp -s <(DESERT_ANT_CORE="$core" Tools/core-manifest 2>/dev/null) manifest.json; then
