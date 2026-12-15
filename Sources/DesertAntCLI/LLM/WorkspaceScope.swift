@@ -157,7 +157,8 @@ struct WorkspaceScope: Sendable, Equatable {
             // Writes into the home folder itself (or above it) reach shell startup files and
             // login items, so a write tool there is one prompt injection away from running code.
             let home = URL(fileURLWithPath: userHomeDirectory(), isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
-            if canonicalPath == home || canonicalPath == "/" || home.hasPrefix(canonicalPath + "/") {
+            let base = canonicalPath.hasSuffix("/") ? canonicalPath : canonicalPath + "/"
+            if canonicalPath == home || Self.isFilesystemRoot(canonicalPath) || home.hasPrefix(base) {
                 throw RunError("Writes are not allowed with the whole home folder as the working folder. Pick a subfolder such as \(WorkspaceConfig.defaultDisplayPath), or connect it read-only.")
             }
         }
@@ -218,6 +219,17 @@ struct WorkspaceScope: Sendable, Equatable {
         }
         #endif
         return false
+    }
+
+    /// True for `/`, and on Windows for a drive root such as `C:/` or `/D:/`.
+    static func isFilesystemRoot(_ path: String) -> Bool {
+        if path == "/" { return true }
+        #if os(Windows)
+        let bare = path.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        return bare.count == 2 && bare.first?.isLetter == true && bare.last == ":"
+        #else
+        return false
+        #endif
     }
 
     /// Resolves a relative or absolute path inside `rootURL`, blocking escapes and secrets.
