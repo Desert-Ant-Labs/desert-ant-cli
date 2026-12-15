@@ -304,6 +304,12 @@ enum LLMRuntime {
                     "Run `\(Invocation.name) pull \(entry.id) --standard` for the standard edition, or pass --model-path <file.antk>."
                 )
             }
+            if editionPreference == .standard, entry.downloadableDescriptor(for: .silver) != nil {
+                throw RunError(
+                    "Standard weights for \(entry.id) are not published for automatic download yet. " +
+                    "Run `\(Invocation.name) pull \(entry.id)` for Desert Ant Silver, or pass --model-path <file.antk>."
+                )
+            }
             throw RunError(
                 "\(entry.displayName) is not published for automatic download yet. " +
                 "Pass --model-path <file.antk> or set DAL_LLM_DIR."
@@ -357,7 +363,8 @@ enum LLMRuntime {
             entry: entry,
             searchDirs: LLMCatalog.searchDirectories(extraDir: modelDir)
         )
-        let edition: LLMEdition = editionPreference == .silver ? .desertAntSilver : LLMEdition.detect(fromPath: weightPath)
+        let edition: LLMEdition = (editionPreference ?? entry.defaultEdition) == .silver
+            ? .desertAntSilver : LLMEdition.detect(fromPath: weightPath)
         let resolved = ResolvedLLMFile(
             weightPath: weightPath,
             tokenizerPath: resolvedTok,

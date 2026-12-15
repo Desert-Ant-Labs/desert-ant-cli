@@ -56,7 +56,7 @@ enum SDKCodeGenerator {
         case .swift:
             let rawSymbol = entry.swiftDescriptorSymbol ?? ".qwen35_4B"
             let symbol = rawSymbol.hasPrefix(".") ? String(rawSymbol.dropFirst()) : rawSymbol
-            let modelRef = edition == .desertAntSilver && entry.silverDescriptor != nil
+            let modelRef = entry.silverDescriptor != nil && (edition == .desertAntSilver || entry.descriptor == nil)
                 ? ".\(symbol)Silver"
                 : ".\(symbol)"
             let install = """

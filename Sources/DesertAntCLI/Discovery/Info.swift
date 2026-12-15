@@ -68,8 +68,12 @@ struct Info: ParsableCommand {
     }
 
     static func swiftSnippet(forLLM entry: CuratedLLM) -> String {
+        // The descriptor of the edition a download gets by default: `.<model>Silver` for a model published only in
+        // Silver.
+        let sym = entry.swiftDescriptorSymbol.map { entry.defaultEdition == .silver ? "\($0)Silver" : $0 }
+        let downloadable = entry.canDownload
         if entry.isDiffusion {
-            if let sym = entry.swiftDescriptorSymbol, entry.descriptor?.hasDownloadCoordinates == true {
+            if let sym, downloadable {
                 return """
                 import LLM
 
@@ -91,7 +95,7 @@ struct Info: ParsableCommand {
             """
         }
 
-        if let sym = entry.swiftDescriptorSymbol, entry.descriptor?.hasDownloadCoordinates == true {
+        if let sym, downloadable {
             return """
             import LLM
 
@@ -278,8 +282,8 @@ struct Info: ParsableCommand {
         let preferred = avail.preferred
         let totalRAM = capabilities.totalMemoryBytes > 0 ? capabilities.totalMemoryBytes : LLMMemory.physicalMemoryBytes
         let fit = LLMCatalog.ramFit(for: entry, local: preferred, totalMemoryBytes: totalRAM)
-        let edition = preferred?.edition ?? .desertAnt
-        let activeDesc = entry.descriptor(for: preferred?.edition == .desertAntSilver ? .silver : .standard)
+        let edition = preferred?.edition ?? entry.defaultEdition.edition
+        let activeDesc = entry.descriptor(for: preferred.map { $0.edition == .desertAntSilver ? .silver : .standard })
         let compat = activeDesc?.checkCompatibility(on: capabilities, alreadyDownloaded: true)
         let compatSupported = compat?.isSupported ?? true
         let downloadable = entry.downloadableDescriptor(for: nil) != nil

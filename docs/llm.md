@@ -167,14 +167,14 @@ Desert Ant supports seven open-weight autoregressive models plus [DiffusionGemma
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | Qwen4-35B-A3B | `Qwen/Qwen4-35B-A3B` | 35B MoE (3B active), hybrid | 25GB (`m3`) / 23GB (`x`) | 32GB | `.qwen4_35B_A3B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 | Inkling-2-Mini | `thinkingmachines/Inkling-2-Mini` | MoE with short-conv layers | 16GB | 24GB | `.inkling2Mini` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
-| Qwen3.5-9B | `Qwen/Qwen3.5-9B` | 9B hybrid DeltaNet + GQA | Local `.antk` | 12GB | `LLM.load(path:)` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
+| Qwen3.5-9B | `Qwen/Qwen3.5-9B` | 9B hybrid DeltaNet + GQA | 4.5GB (Silver) | 8GB | `.qwen35_9BSilver` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 | Qwen3.5-4B | `Qwen/Qwen3.5-4B` | 4B hybrid DeltaNet + GQA | 2.2GB | 6GB | `.qwen35_4B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 | Gemma 4 E4B | `google/gemma-4-E4B-it` | 4B effective, PLE hybrid | 5.2GB | 8GB | `.gemma4E4B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 | Gemma 4 E2B | `google/gemma-4-E2B-it` | 2B effective, PLE hybrid | 3.5GB | 6GB | `.gemma4E2B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 | Ministral 3 3B | `mistralai/Ministral-3-3B-Instruct-2512-BF16` | 3B dense GQA | 1.8GB | 4GB | `.ministral3_3B` | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 | DiffusionGemma-26B-A4B-it | `google/diffusiongemma-26B-A4B-it` | 26B MoE (4B active), block diffusion | 14.23GB (NL4) / 11.37GB (NL3 Silver) | 24GB / 16GB | [Diffusion guide](diffusion.md) | Metal, CUDA, Vulkan, CPU | Apache-2.0 |
 
-Curated presets download on demand through `ModelStore`, cache locally, and verify SHA-256 checksums before loading. Models without a preset (such as `Qwen3.5-9B` or custom conversions) load with `LLM.load(path:)`.
+Curated presets download on demand through `ModelStore`, cache locally, and verify SHA-256 checksums before loading. Qwen3.5-9B downloads in Desert Ant Silver only. Custom conversions load with `LLM.load(path:)`.
 
 ## Editions and speculative decoding
 

@@ -233,6 +233,51 @@ final class LLMTests: XCTestCase {
         XCTAssertEqual(resolved.promptParts, ["Say OK."])
     }
 
+    /// `serve`, `chat` and `pull` resolve a model by id or alias, then download `downloadableDescriptor(for: nil)`.
+    /// A nil there is the "not published for automatic download yet" error 1.0.0 gave Qwen3.5 9B.
+    func testEveryCatalogModelDownloadsItsDefaultEditionByIdAndAlias() throws {
+        XCTAssertEqual(LLMCatalog.all.count, 8)
+        for entry in LLMCatalog.all {
+            for name in [entry.id] + entry.aliases {
+                let resolved = try XCTUnwrap(LLMCatalog.resolve(name), "\(name) resolves to nothing")
+                XCTAssertEqual(resolved.id, entry.id, "\(name) resolves elsewhere")
+                XCTAssertTrue(resolved.canDownload, "\(name) has nothing to download")
+                let d = try XCTUnwrap(resolved.downloadableDescriptor(for: nil), name)
+                XCTAssertEqual(d.repo?.hasPrefix("desert-ant-labs/"), true, name)
+                XCTAssertFalse((d.revision ?? "").isEmpty, "\(name): no revision")
+                let sha = try XCTUnwrap(d.pinnedSHA256, "\(name): no checksum to verify the download")
+                XCTAssertEqual(sha.count, 64, name)
+                let file = try XCTUnwrap(d.file, name)
+                let names = resolved.defaultEdition == .silver ? resolved.silverFileNames : resolved.standardFileNames
+                XCTAssertTrue(names.contains((file as NSString).lastPathComponent),
+                              "\(name) would download \(file) and then not find it")
+                XCTAssertEqual(resolved.descriptor(for: nil), d, name)
+            }
+        }
+        let nine = try XCTUnwrap(LLMCatalog.resolve("qwen3.5-9b"))
+        XCTAssertEqual(nine.defaultEdition, .silver)
+        XCTAssertEqual(nine.downloadableDescriptor(for: nil), .qwen35_9BSilver)
+        XCTAssertEqual(nine.downloadableDescriptor(for: .silver), .qwen35_9BSilver)
+        XCTAssertNil(nine.downloadableDescriptor(for: .standard))
+        XCTAssertEqual(nine.approximateDownloadBytes, LLMDescriptor.qwen35_9BSilver.approximateBytes)
+        // Models with a downloadable Standard file keep Standard as the default download.
+        XCTAssertEqual(LLMCatalog.resolve("qwen3.5-4b")?.defaultEdition, .standard)
+    }
+
+    func testNamingStandardForASilverOnlyModelPointsToSilver() async throws {
+        let nine = try XCTUnwrap(LLMCatalog.resolve("qwen3.5-9b"))
+        try XCTSkipIf(LLMCatalog.findLocalEditions(for: nine).standard != nil, "a Standard 9B file is on disk")
+        do {
+            _ = try await LLMRuntime.ensureDownloaded(
+                entry: nine, editionPreference: .standard, checkHardware: false, quiet: true
+            )
+            XCTFail("Qwen3.5 9B has no Standard download")
+        } catch let error as RunError {
+            XCTAssertTrue(error.description.contains("Standard weights for qwen3.5-9b"), error.description)
+            XCTAssertTrue(error.description.contains("pull qwen3.5-9b` for Desert Ant Silver"), error.description)
+        }
+    }
+
     func testOpenAIRequestParsingAndFormatting() throws {
         let payload = """
         {

@@ -119,26 +119,37 @@ struct CuratedLLM: Sendable, Equatable, Identifiable {
         self.upstreamRevision = upstreamRevision
     }
 
+    /// The edition a command downloads when the user names none: Standard while it can download, Silver for a
+    /// model published only in Silver, such as Qwen3.5 9B on desert-ant-core 7.0.0.
+    var defaultEdition: LLMEditionPreference {
+        descriptor?.hasDownloadCoordinates != true && silverDescriptor?.hasDownloadCoordinates == true
+            ? .silver : .standard
+    }
+
     func descriptor(for edition: LLMEditionPreference?) -> LLMDescriptor? {
-        switch edition {
+        switch edition ?? defaultEdition {
         case .silver:
             return silverDescriptor ?? descriptor
-        case .standard, nil:
+        case .standard:
             return descriptor
         }
     }
 
     func downloadableDescriptor(for edition: LLMEditionPreference?) -> LLMDescriptor? {
-        switch edition {
+        switch edition ?? defaultEdition {
         case .silver:
             return silverDescriptor?.hasDownloadCoordinates == true ? silverDescriptor : nil
-        case .standard, nil:
+        case .standard:
             return descriptor?.hasDownloadCoordinates == true ? descriptor : nil
         }
     }
 
+    /// Whether `pull`, `serve` or `chat` can fetch this model with no edition named. A model that can't is offered
+    /// only once its file is on disk.
+    var canDownload: Bool { downloadableDescriptor(for: nil) != nil }
+
     var approximateDownloadBytes: UInt64? {
-        let bytes = descriptor?.approximateBytes ?? 0
+        let bytes = descriptor(for: nil)?.approximateBytes ?? 0
         return bytes > 0 ? bytes : nil
     }
 }
@@ -272,6 +283,8 @@ enum LLMCatalog {
             chatFormat: .chatML,
             defaultEstimatedMemoryBytes: 6_200_000_000,
             descriptor: nil,
+            silverDescriptor: .qwen35_9BSilver,
+            swiftDescriptorSymbol: ".qwen35_9B",
             silverFileNames: [
                 "qwen3.5-9b-silver.antk",
                 "qwen35-9b-silver.antk",
