@@ -24,7 +24,7 @@ enum LLMBenchShare {
     static let logicalWidth = 1200
     static let logicalHeight = 630
 
-    // Desert Ant Labs Brand v2 Tokens (`brand/packages/web/css/tokens.css`)
+    // Desert Ant Labs brand tokens, from `brand/packages/web/css/tokens.css`.
     private static let hexCream = "#fbfaf4"
     private static let hexCardSurface = "#ffffff"
     private static let hexCreamDark = "#f2f1eb"
@@ -680,7 +680,7 @@ enum LLMBenchShare {
         let pixelW = Int(CGFloat(width) * scale)
         let pixelH = Int(CGFloat(height) * scale)
 
-        // Use exact sRGB so #FBFAF4 matches embedded official lockup-cream-2x.png pixel-for-pixel.
+        // Exact sRGB, so #FBFAF4 matches the embedded lockup PNG pixel for pixel.
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
             data: nil,
@@ -819,11 +819,10 @@ enum LLMBenchShare {
             return size
         }
 
-        // 1. Background (#FBFAF4 cream paper) and outer hairline frame
         fillRect(CGRect(x: 0, y: 0, width: width, height: height), color: cCream)
         strokeRect(CGRect(x: 16, y: 16, width: width - 32, height: height - 32), color: cHairline, lineWidth: 1.5, radius: 16)
 
-        // 2. Official Desert Ant Labs brand lockup (`lockup-cream-2x.png` cropped to 570x76 -> 240x32)
+        // The embedded lockup, or a drawn mark and wordmark when the PNG fails to decode.
         let lockupHeight: CGFloat = 32
         let lockupWidth: CGFloat = lockupHeight * CGFloat(BrandLogo.aspectRatio)
         let lockupRect = CGRect(x: 48, y: 44, width: lockupWidth, height: lockupHeight)
@@ -855,7 +854,6 @@ enum LLMBenchShare {
             drawText("Desert Ant Labs", x: lockupRect.minX + 54 * ms, y: lockupRect.minY + 1, font: sansFont(size: 27, weight: .semibold), color: cInk, kern: -1.08)
         }
 
-        // Machine hardware pill (right-aligned, vertically flush with lockup at y=44..76)
         let pillText = fit(report.system.compactPillSummary(backend: report.backend, maxChars: 76), maxChars: 76)
         let hwFont = monoFont(size: 12.5, weight: .medium)
         let hwAttr = NSAttributedString(string: pillText, attributes: [.font: hwFont])
@@ -874,7 +872,6 @@ enum LLMBenchShare {
             maxWidth: hwPillW - 24
         )
 
-        // 3. Model title, edition pill, and subtitle
         let titleFont = sansFont(size: 44, weight: .bold)
         let titleSize = drawText(report.displayName, x: 48, y: 104, font: titleFont, color: cInk, kern: -1.1)
 
@@ -909,7 +906,6 @@ enum LLMBenchShare {
         }
         drawText(subtitle, x: 48, y: 162, font: sansFont(size: 15, weight: .regular), color: cMist)
 
-        // 4. Hero 4-column metric strip
         let stripRect = CGRect(x: 48, y: 206, width: 1104, height: 146)
         fillRect(stripRect, color: cCard, radius: 14)
         strokeRect(stripRect, color: cHairline, lineWidth: 1.2, radius: 14)
@@ -922,7 +918,6 @@ enum LLMBenchShare {
         let labelFont = monoFont(size: 12, weight: .semibold)
         let subFont = sansFont(size: 13, weight: .regular)
 
-        // Col 1: Write speed (Hero in Dark Teal #1C525D)
         let c1X: CGFloat = 76
         drawText("WRITE SPEED", x: c1X, y: 228, font: labelFont, color: cMist, kern: 1.1)
         let tgValSize = drawText(
@@ -950,7 +945,6 @@ enum LLMBenchShare {
         }
         drawText(decodeSub, x: c1X, y: 314, font: subFont, color: cMist)
 
-        // Col 2: Prompt read
         let c2X: CGFloat = 382
         drawText("PROMPT READ", x: c2X, y: 228, font: labelFont, color: cMist, kern: 1.1)
         let ppValSize = drawText(
@@ -970,7 +964,6 @@ enum LLMBenchShare {
         )
         drawText("\(report.promptTokens) prompt tokens", x: c2X, y: 314, font: subFont, color: cMist)
 
-        // Col 3: First token
         let c3X: CGFloat = 648
         drawText("FIRST TOKEN", x: c3X, y: 228, font: labelFont, color: cMist, kern: 1.1)
         drawText(
@@ -983,7 +976,6 @@ enum LLMBenchShare {
         )
         drawText("Time to first token", x: c3X, y: 314, font: subFont, color: cMist)
 
-        // Col 4: Process memory (+ exact .antk file size on disk)
         let c4X: CGFloat = 914
         drawText(processMemoryColumnTitle(for: report.system), x: c4X, y: 228, font: labelFont, color: cMist, kern: 1.1)
         drawText(
@@ -996,7 +988,6 @@ enum LLMBenchShare {
         )
         drawText(dirtyMemorySubline(for: report), x: c4X, y: 314, font: subFont, color: cMist)
 
-        // 5. Lower section: structured System Specs panel
         let metaRect = CGRect(x: 48, y: 376, width: 1104, height: 146)
         fillRect(metaRect, color: cCreamDark, radius: 12)
         strokeRect(metaRect, color: cHairline, lineWidth: 1, radius: 12)
@@ -1034,7 +1025,7 @@ enum LLMBenchShare {
         drawText(report.system.software, x: 76, y: 491, font: footMetaFont, color: cMist, maxWidth: 520)
         drawText(benchConfig, x: 1124, y: 491, font: footMetaFont, color: cMist, alignRight: true)
 
-        // 6. Clean footer (URL only; reproducible CLI command lives in copied Markdown)
+        // The footer carries only the URL; the reproduce command goes in the copied Markdown.
         drawText(
             "desertant.com",
             x: 48,

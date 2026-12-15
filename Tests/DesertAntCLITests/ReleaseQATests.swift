@@ -1,7 +1,7 @@
 import XCTest
 @testable import DesertAntCLI
 
-/// Edge cases found in the 1.0.0 release pass: typos, conflicting flags, and bad schemas.
+/// Edge cases at the command line: typos, conflicting flags, and bad schemas.
 final class ReleaseQATests: XCTestCase {
     func testMistypedCommandSuggestsTheClosestOne() {
         let message = CommandSuggestion.message(for: ["modles"], commands: DesertAnt.configuration.subcommands)

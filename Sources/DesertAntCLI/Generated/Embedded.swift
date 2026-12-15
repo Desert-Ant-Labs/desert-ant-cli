@@ -6115,10 +6115,7 @@ dialog.app-modal { margin: 12vh auto auto; }
 """###,
         "chat.css": ###"""
 /* ============================================================================
- * Desert Ant Labs Web Chat: Swarm Liquid Glass Layout & Components
- *
- * Floating frosted-glass chrome, soft top/bottom scroll edge fades,
- * large continuous radii, quiet borders, and tactile micro-depth.
+ * Web Chat layout and components. Tokens live in theme.css.
  * ============================================================================ */
 
 html, body {
@@ -6147,7 +6144,7 @@ body.app.chat-shell {
   background-image: var(--chat-canvas-glow);
 }
 
-/* Soft top scroll-edge veil (Swarm .scrollEdgeEffectStyle(.soft)) */
+/* Fade the thread out under the toolbar as it scrolls */
 body.app.chat-shell::before {
   content: "";
   position: fixed;
@@ -6166,7 +6163,6 @@ body.app.chat-shell::before {
   z-index: 8;
 }
 
-/* Native-feeling slim translucent scrollbar */
 .chat-scroll::-webkit-scrollbar {
   width: 9px;
 }
@@ -6186,7 +6182,7 @@ body.app.chat-shell::before {
   background-clip: content-box;
 }
 
-/* --- Floating Liquid Glass Top Chrome ------------------------------------ */
+/* --- Toolbar ------------------------------------------------------------- */
 
 .chat-header {
   position: fixed;
@@ -6260,7 +6256,6 @@ body.app.chat-shell::before {
   line-height: 1;
 }
 
-/* Sculpted glass controls inside the floating top capsules */
 .chat-header .app-filter,
 .chat-header .app-btn,
 .chat-header .app-btn--outline {
@@ -6416,7 +6411,7 @@ body.app.chat-shell::before {
   corner-shape: round;
 }
 
-/* --- Floating Record & Diffusion Sub-Pills ------------------------------- */
+/* --- Record and diffusion pills ------------------------------------------ */
 
 .chat-record-banner {
   position: fixed;
@@ -6527,7 +6522,7 @@ body.app.chat-shell::before {
   accent-color: var(--chat-ink);
 }
 
-/* --- Full-Bleed Scrollable Thread Stage ---------------------------------- */
+/* --- Thread -------------------------------------------------------------- */
 
 .chat-stage {
   position: relative;
@@ -6557,7 +6552,7 @@ body.app.chat-shell::before {
   min-height: 100%;
 }
 
-/* --- Empty State (calm floating glass cards) ----------------------------- */
+/* --- Empty state --------------------------------------------------------- */
 
 .chat-empty {
   margin: auto 0;
@@ -6698,7 +6693,7 @@ body.app.chat-shell::before {
   line-height: 1.38;
 }
 
-/* --- Messages (Swarm smooth rhythm, no hard boxes) ----------------------- */
+/* --- Messages ------------------------------------------------------------ */
 
 .turn {
   display: flex;
@@ -6774,7 +6769,7 @@ body.app.chat-shell::before {
   min-width: 0;
 }
 
-/* --- Prefill / Thinking Loader ------------------------------------------- */
+/* --- Prefill status ------------------------------------------------------ */
 
 .turn-status {
   display: inline-flex;
@@ -6811,7 +6806,7 @@ body.app.chat-shell::before {
   font-variant-numeric: tabular-nums;
 }
 
-/* --- Reasoning / Thinking Block (Live Progress & Formatted Disclosure) --- */
+/* --- Reasoning block ----------------------------------------------------- */
 
 .think-block {
   margin: 2px 0;
@@ -6938,7 +6933,7 @@ body.app.chat-shell::before {
   display: block;
 }
 
-/* --- Tool Call Cards (soft frosted Swarm step rows) ---------------------- */
+/* --- Tool call cards ----------------------------------------------------- */
 
 .tool-list {
   display: flex;
@@ -7089,7 +7084,7 @@ body.app.chat-shell::before {
   word-break: break-word;
 }
 
-/* --- Diffusion Live Canvas ----------------------------------------------- */
+/* --- Diffusion canvas ---------------------------------------------------- */
 
 .diff-canvas {
   background: var(--chat-glass-bg);
@@ -7147,7 +7142,7 @@ body.app.chat-shell::before {
 }
 .tok-draft { color: var(--chat-diff-draft-ink); }
 
-/* --- Markdown Prose ------------------------------------------------------ */
+/* --- Markdown ------------------------------------------------------------ */
 
 .md {
   font-family: var(--chat-font-prose);
@@ -7292,7 +7287,7 @@ body.app.chat-shell::before {
   color: var(--chat-ink);
 }
 
-/* Fenced Code Block */
+/* Code blocks */
 .md-code {
   margin: 0.9em 0;
   background: var(--chat-code-bg);
@@ -7375,7 +7370,7 @@ body.app.chat-shell::before {
   border-bottom: 0;
 }
 
-/* Inline Images */
+/* Images */
 .md-figure {
   margin: 0.9em 0;
   display: inline-flex;
@@ -7443,7 +7438,7 @@ body.app.chat-shell::before {
   50% { opacity: 0.15; }
 }
 
-/* --- Live Speed Telemetry Row -------------------------------------------- */
+/* --- Live speed row ------------------------------------------------------ */
 
 .turn-live {
   display: inline-flex;
@@ -7475,7 +7470,7 @@ body.app.chat-shell::before {
   50% { opacity: 0.4; transform: scale(0.85); }
 }
 
-/* --- Assistant Footer ---------------------------------------------------- */
+/* --- Reply footer -------------------------------------------------------- */
 
 .turn-foot {
   display: flex;
@@ -7534,7 +7529,7 @@ body.app.chat-shell::before {
   height: 13px;
 }
 
-/* --- Jump to Latest Floating Glass Pill ---------------------------------- */
+/* --- Jump to latest ------------------------------------------------------ */
 
 .chat-jump {
   position: fixed;
@@ -7573,7 +7568,7 @@ body.app.chat-shell::before {
   transform: translateX(-50%) translateY(0);
 }
 
-/* --- Floating Liquid Glass Composer (Swarm Composer.swift) --------------- */
+/* --- Composer ------------------------------------------------------------ */
 
 .chat-composer-wrap {
   position: fixed;
@@ -7876,7 +7871,7 @@ body.app.chat-shell::before {
   gap: 7px;
 }
 
-/* Swarm circular composer buttons (ComposerCircle) */
+/* Composer buttons */
 .composer-bar .chat-icon-btn {
   width: 34px;
   height: 34px;
@@ -7995,7 +7990,7 @@ body.app.chat-shell::before {
   display: none;
 }
 
-/* Floating Swarm frosted-glass Tools popover */
+/* Tools popover */
 .tools-popover {
   position: absolute;
   left: 0;
@@ -8301,7 +8296,7 @@ html[data-theme="dark"] .tools-popover-item[aria-checked="true"] .tools-popover-
   pointer-events: auto;
 }
 
-/* --- Frosted Liquid Glass Modals & Lightbox ------------------------------ */
+/* --- Modals and lightbox ------------------------------------------------- */
 
 dialog.app-modal,
 dialog.lightbox {
@@ -8385,7 +8380,7 @@ dialog.lightbox {
   transition: transform 160ms ease;
 }
 
-/* --- Settings & SDK Modals ----------------------------------------------- */
+/* --- Settings and SDK modals --------------------------------------------- */
 
 .settings-grid {
   display: grid;
@@ -8446,7 +8441,7 @@ dialog.lightbox {
   max-height: 20rem;
 }
 
-/* --- Share & Real-Time Speed Video Studio Modal -------------------------- */
+/* --- Share Studio -------------------------------------------------------- */
 
 dialog.studio-modal {
   width: min(94vw, 56rem);
@@ -8583,7 +8578,7 @@ dialog.studio-modal {
   gap: 8px;
 }
 
-/* --- Dedicated Benchmark View (Swarm Liquid Glass Workspace) ------------- */
+/* --- Benchmark ----------------------------------------------------------- */
 
 .bench-view {
   flex: 1;
@@ -9035,7 +9030,7 @@ dialog.studio-modal {
   padding: 0 15px;
 }
 
-/* --- Toast (floating glass pill above composer) -------------------------- */
+/* --- Toast --------------------------------------------------------------- */
 
 .chat-toast-wrap {
   position: fixed;
@@ -9243,7 +9238,7 @@ dialog.studio-modal {
     <button class="chat-jump" id="jump-btn" type="button"></button>
   </div>
 
-  <!-- Dedicated Benchmark Workspace (accessible via top bar or `da bench --ui`) -->
+  <!-- Benchmark view, opened from the toolbar or `da bench --ui` -->
   <section class="bench-view" id="benchmark-view" hidden>
     <div class="bench-inner">
       <div class="bench-top">
@@ -9383,7 +9378,7 @@ dialog.studio-modal {
     </div>
   </footer>
 
-  <!-- Image Lightbox -->
+  <!-- Image lightbox -->
   <dialog class="lightbox" id="lightbox">
     <div class="lightbox-head">
       <span class="lightbox-title" id="lightbox-title"></span>
@@ -9399,7 +9394,7 @@ dialog.studio-modal {
     </div>
   </dialog>
 
-  <!-- Settings Modal -->
+  <!-- Settings -->
   <dialog class="app-modal app-modal--wide" id="settings-modal">
     <div class="app-modal-head">
       <h2 class="app-modal-title">Chat settings</h2>
@@ -9431,7 +9426,7 @@ dialog.studio-modal {
     </div>
   </dialog>
 
-  <!-- Swift SDK Modal -->
+  <!-- Swift SDK -->
   <dialog class="app-modal app-modal--wide" id="sdk-modal">
     <div class="app-modal-head">
       <h2 class="app-modal-title">Swift SDK</h2>
@@ -9446,7 +9441,7 @@ dialog.studio-modal {
     </div>
   </dialog>
 
-  <!-- Share Card & Real-Time Speed Video Studio -->
+  <!-- Share Studio -->
   <dialog class="app-modal studio-modal" id="studio-modal">
     <div class="app-modal-head">
       <div class="studio-head-left">
@@ -9491,7 +9486,7 @@ dialog.studio-modal {
     </div>
   </dialog>
 
-  <!-- Working Folder Modal -->
+  <!-- Working folder -->
   <dialog class="app-modal" id="workspace-modal">
     <div class="app-modal-head">
       <h2 class="app-modal-title">Working Folder</h2>
@@ -9537,9 +9532,9 @@ dialog.studio-modal {
 </html>
 """###,
         "js/app.js": ###"""
-/* Desert Ant Labs Web Chat application controller.
- * Streaming SSE chat, Swarm-inspired rendering, reasoning disclosures,
- * inline URLs and images with lightbox, tool calling loop, and DiffusionGemma canvas. */
+/* Web Chat application controller: streams chat over SSE, renders reasoning,
+ * inline links, and images with a lightbox, runs the tool calling loop, and
+ * draws the DiffusionGemma canvas. */
 
 import { MARK_SVG, ICONS, loaderHTML } from "./icons.js";
 import { escapeHTML, extractThinkingStatus, renderMarkdown, renderUserText, splitReasoning } from "./markdown.js";
@@ -9613,7 +9608,7 @@ const state = {
   abortController: null,
   pinnedToBottom: true,
   lightboxZoom: 1,
-  turns: [],           // Completed turn snapshots for Share Cards & 1.0x real-time video replay
+  turns: [],           // Completed turns for Share Studio cards and 1.0x video replay
   recordArmed: false,
   studio: {
     turn: null,
@@ -9692,7 +9687,6 @@ const el = (id) => document.getElementById(id);
 // --- Initialization --------------------------------------------------------
 
 function init() {
-  // Mount Brand v2 mark and icons
   el("brand-mark").innerHTML = MARK_SVG;
   el("empty-mark").innerHTML = MARK_SVG;
   el("model-chevron").innerHTML = ICONS.chevronDown;
@@ -9722,7 +9716,6 @@ function init() {
   el("bench-copy-png").innerHTML = `${ICONS.copy}<span>Copy Image</span>`;
   el("bench-download-png").innerHTML = `${ICONS.download}<span>Download PNG</span>`;
 
-  // Fill boot metadata
   el("model-label").textContent = BOOT.displayName;
   el("edition-badge").textContent = BOOT.edition;
   el("hw-badge").textContent = BOOT.hardware;
@@ -9737,7 +9730,6 @@ function init() {
   el("input").placeholder = `Message ${BOOT.displayName}...`;
   el("sdk-code").textContent = BOOT.swiftSDK || "";
 
-  // Render starter prompt cards
   const startersEl = el("starters");
   startersEl.innerHTML = STARTERS.map((s, idx) =>
     `<button class="chat-starter" type="button" data-starter="${idx}">` +
@@ -9755,7 +9747,6 @@ function init() {
     submitPrompt();
   });
 
-  // Theme setup + system listener
   applyTheme(state.theme);
   window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener("change", () => {
     if (state.theme === "system") applyTheme("system");
@@ -9792,7 +9783,6 @@ function init() {
 }
 
 function bindEvents() {
-  // Theme cycle: system -> light -> dark
   el("theme-btn").addEventListener("click", () => {
     const order = ["system", "light", "dark"];
     const next = order[(order.indexOf(state.theme) + 1) % order.length];
@@ -9800,7 +9790,6 @@ function bindEvents() {
     showToast(`Theme set to ${next}`);
   });
 
-  // Model dropdown
   const modelBtn = el("model-btn");
   const modelList = el("model-options");
   modelBtn.addEventListener("click", (e) => {
@@ -9820,10 +9809,8 @@ function bindEvents() {
     }
   });
 
-  // New chat
   el("new-chat-btn").addEventListener("click", clearChat);
 
-  // SDK modal
   el("sdk-btn").addEventListener("click", () => {
     closeToolsPopover();
     el("sdk-modal").showModal();
@@ -9835,7 +9822,6 @@ function bindEvents() {
     await copyText(BOOT.swiftSDK || "", btn);
   });
 
-  // Working folder modal
   const defaultWorkspacePath = BOOT.defaultWorkspacePath || "~/DesertAnt";
   const wsDefBtn = el("workspace-default-btn");
   const wsPathInput = el("workspace-path-input");
@@ -9851,12 +9837,10 @@ function bindEvents() {
   el("workspace-save-btn")?.addEventListener("click", () => saveWorkspaceFromModal());
   el("workspace-disconnect-btn")?.addEventListener("click", () => clearWorkspaceFromModal());
 
-  // Settings modal
   el("settings-btn").addEventListener("click", openSettingsModal);
   el("settings-close").addEventListener("click", () => el("settings-modal").close());
   el("settings-save").addEventListener("click", saveSettingsModal);
 
-  // Tools popover menu & individual tool toggles
   el("tools-toggle").addEventListener("click", (e) => {
     e.stopPropagation();
     if (!modelList.hidden) {
@@ -9899,7 +9883,6 @@ function bindEvents() {
     rows[next]?.focus();
   });
 
-  // Diffusion sliders
   el("diff-entropy").addEventListener("input", (e) => {
     el("diff-entropy-val").textContent = Number(e.target.value).toFixed(2);
   });
@@ -9907,7 +9890,6 @@ function bindEvents() {
     el("diff-steps-val").textContent = e.target.value;
   });
 
-  // Composer input: auto-grow, Enter to send, Shift+Enter newline, paste images
   const input = el("input");
   input.addEventListener("input", autoGrowInput);
   input.addEventListener("keydown", (e) => {
@@ -9930,7 +9912,6 @@ function bindEvents() {
     }
   });
 
-  // Drag and drop files on composer (images, audio, video, text, and code)
   const composer = el("composer");
   composer.addEventListener("dragover", (e) => {
     e.preventDefault();
@@ -9945,7 +9926,6 @@ function bindEvents() {
     }
   });
 
-  // File picker for attachments
   el("attach-btn").addEventListener("click", () => el("file-input").click());
   el("file-input").addEventListener("change", (e) => {
     for (const file of e.target.files || []) {
@@ -9954,7 +9934,6 @@ function bindEvents() {
     e.target.value = "";
   });
 
-  // Send / Stop form submit
   el("composer-form").addEventListener("submit", (e) => {
     e.preventDefault();
     if (state.busy) {
@@ -9964,7 +9943,6 @@ function bindEvents() {
     }
   });
 
-  // Scroll tracking (non-fighting auto-scroll)
   const scrollEl = el("scroll");
   scrollEl.addEventListener("scroll", () => {
     const gap = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
@@ -9976,7 +9954,6 @@ function bindEvents() {
     scrollToBottom(true);
   });
 
-  // Delegated clicks inside thread (code copy, image lightbox, image load/error)
   const thread = el("thread");
   thread.addEventListener("click", async (e) => {
     const copyBtn = e.target.closest("[data-copy-code]");
@@ -9991,7 +9968,7 @@ function bindEvents() {
     }
   });
 
-  // Capture load/error on inline images cleanly
+  // Image load and error events don't bubble, so listen in the capture phase.
   thread.addEventListener("load", (e) => {
     if (e.target.matches?.("img.md-img")) {
       e.target.classList.remove("is-loading");
@@ -10008,7 +9985,6 @@ function bindEvents() {
     }
   }, true);
 
-  // Lightbox controls
   el("lightbox-close").addEventListener("click", () => el("lightbox").close());
   el("lightbox-zoom-in").addEventListener("click", () => setLightboxZoom(state.lightboxZoom + 0.35));
   el("lightbox-zoom-out").addEventListener("click", () => setLightboxZoom(state.lightboxZoom - 0.35));
@@ -10016,7 +9992,6 @@ function bindEvents() {
     if (e.target === el("lightbox")) el("lightbox").close();
   });
 
-  // Share Card & 1.0x Speed Video Studio controls
   el("record-btn").addEventListener("click", () => {
     if (state.turns.length > 0) {
       openStudioModal(state.turns[state.turns.length - 1], "video");
@@ -10027,7 +10002,6 @@ function bindEvents() {
   el("record-cancel").addEventListener("click", () => setRecordArmed(false));
   bindStudioEvents();
 
-  // Global keyboard shortcuts (Cmd/Ctrl+K new chat, Esc close popover or stop)
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
@@ -10043,7 +10017,7 @@ function bindEvents() {
   });
 }
 
-// --- Models & Tools Discovery ----------------------------------------------
+// --- Models and tools ------------------------------------------------------
 
 function shortEditionLabel(raw) {
   const s = String(raw || "").trim();
@@ -10212,7 +10186,7 @@ async function openWorkspaceModal() {
       }
     }
   } catch {
-    // Older mock servers without /v1/workspace still render cleanly
+    // Servers without /v1/workspace keep the folder state from boot.
   }
 }
 
@@ -10459,7 +10433,7 @@ function syncToolsPill() {
   }
 }
 
-// --- Attachments (Local Upload: images, audio, video, text & code) ---------
+// --- Attachments -----------------------------------------------------------
 
 function formatFileBytes(bytes) {
   if (!bytes || !Number.isFinite(bytes)) return "";
@@ -10532,7 +10506,7 @@ function renderComposerAttachments() {
   };
 }
 
-// --- Chat Flow & Tool Calling Loop -----------------------------------------
+// --- Chat flow and tool calling loop ---------------------------------------
 
 function autoGrowInput() {
   const input = el("input");
@@ -10597,7 +10571,7 @@ async function submitPrompt(overrideText = null, overrideAttachments = null) {
   const empty = el("empty");
   if (empty) empty.hidden = true;
 
-  // Build message content: inline UTF-8 text/code files and local paths for media specialists
+  // Inline text and code files; pass media as local paths for the specialist tools.
   const sections = [];
   for (const a of atts) {
     if (a.kind === "text" && a.textContent) {
@@ -10658,7 +10632,6 @@ async function runAssistantResponse() {
   turn.appendChild(stack);
   el("thread").appendChild(turn);
 
-  // Live prefill status row with official Desert Ant fill-spiral loader (whole seconds while counting)
   const statusRow = document.createElement("div");
   statusRow.className = "turn-status";
   const statusStart = performance.now();
@@ -11069,7 +11042,6 @@ async function runAssistantResponse() {
         }
       }
 
-      // Final flush for this round
       streamDone = true;
       const parts = getRoundParts();
       if (parts.thinking) {
@@ -11104,11 +11076,11 @@ async function runAssistantResponse() {
           });
           scrollToBottom();
         }
-        // Loop for next model turn with tool results
+        // Send the tool results back for the next model turn.
         continue;
       }
 
-      // Completed normal text turn
+      // No tool calls, so this round holds the final answer.
       finalMarkdown = parts.answer;
       proseEl.classList.remove("is-streaming");
       if (finalMarkdown) {
@@ -11250,7 +11222,7 @@ function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null)
   });
   footEl.querySelector("[data-regen-turn]")?.addEventListener("click", () => {
     if (state.busy) return;
-    // Remove last assistant + any trailing tool turns and re-run from the last user turn
+    // Drop the reply and its tool turns, then rerun from the last user message.
     while (state.messages.length && state.messages[state.messages.length - 1].role !== "user") {
       state.messages.pop();
     }
@@ -11260,7 +11232,7 @@ function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null)
   });
 }
 
-// --- Share Card & 1.0x Speed Video Studio ----------------------------------
+// --- Share Studio ----------------------------------------------------------
 
 function setRecordArmed(on) {
   state.recordArmed = on;
@@ -11491,7 +11463,7 @@ function bindStudioEvents() {
   });
 }
 
-// --- Settings & Lightbox ---------------------------------------------------
+// --- Settings and lightbox -------------------------------------------------
 
 function openSettingsModal() {
   closeToolsPopover();
@@ -11591,8 +11563,8 @@ function showToast(message) {
 init();
 """###,
         "js/benchmark.js": ###"""
-/* Desert Ant Labs Benchmark workspace: standardized local scorecards for the models on this
- * machine, and Benchmark Card PNG export (HTML5 Canvas). */
+/* Benchmark view: runs standard prompts against the models on this machine and
+ * draws the results as a Benchmark Card for PNG export. */
 
 import { ICONS } from "./icons.js";
 import { canvasToPNGBlob, slugify } from "./studio.js";
@@ -12002,7 +11974,7 @@ async function streamBenchmarkLane({ target, preset, signal, onUpdate }) {
   };
 }
 
-/** Splits a hardware summary like "Apple M4 Max · 64GB · Metal" into clean spec columns. */
+/** Splits a hardware summary like "Apple M4 Max · 64GB · Metal" into chip, memory, and backend. */
 function parseHardwareParts(hardwareStr) {
   const parts = String(hardwareStr || "On-device")
     .split("·")
@@ -12014,7 +11986,7 @@ function parseHardwareParts(hardwareStr) {
   return { chip, memory, backend };
 }
 
-/** Renders the Single-Model Benchmark Card (matching LLMBenchShare.swift) onto a canvas. */
+/** Draws the single-model Benchmark Card onto a canvas. Keep the layout in step with LLMBenchShare.swift. */
 export function renderScorecardCanvas(canvas, data, options = {}) {
   const fmt = CARD_FORMATS[options.format] || CARD_FORMATS.card;
   const theme = options.theme === "dark" ? "dark" : "light";
@@ -12036,14 +12008,13 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
   ctx.save();
   ctx.scale(dpr, dpr);
 
-  // Outer canvas background (no nested outer border so browser preview and PNG exports stay clean)
   ctx.fillStyle = pal.canvas;
   ctx.fillRect(0, 0, W, H);
 
   const pad = isVertical ? 56 : 48;
   let y = isVertical ? 54 : 44;
 
-  // 1. Top brand lockup + hardware pill
+  // 1. Brand lockup and hardware pill
   const markSize = isVertical ? 38 : 32;
   drawMark(ctx, pad, y, markSize, pal);
   ctx.fillStyle = pal.ink;
@@ -12076,7 +12047,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
 
   y += markSize + (isVertical ? 42 : 30);
 
-  // 2. Model Hero Title + Edition Badge + Subtitle
+  // 2. Model name, edition badge, and subtitle
   const displayName = r.target.displayName || r.target.modelID;
   const rawEdition = r.target.edition || "Local";
   const isSilver = /silver/i.test(rawEdition);
@@ -12112,7 +12083,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
   const innerW = W - pad * 2;
   const hw = parseHardwareParts(hwLabel);
 
-  // 3. Hero 4-Metric Strip (4 columns on wide cards, 2x2 grid on square/vertical cards)
+  // 3. Metrics: 4 columns on wide cards, a 2x2 grid on square and vertical cards
   const metrics = [
     {
       label: "WRITE SPEED",
@@ -12226,7 +12197,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
     y += cellH * 2 + gap + (isVertical ? 28 : 22);
   }
 
-  // 4. Lower System & Run Spec Box (matches LLMBenchShare.swift lines 619-644)
+  // 4. System and run specs
   const specs = [
     { label: "SYSTEM", primary: hw.chip, secondary: hw.memory },
     { label: "RUNTIME", primary: `${hw.backend} · Ant Kernels`, secondary: "Memory-mapped .antk" },
@@ -12314,7 +12285,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
     ctx.fillText(rightMeta, pad + innerW - 26 - ctx.measureText(rightMeta).width, divY + 26);
     y += specH + (isVertical ? 28 : 20);
 
-    // Tall cards (1:1 and 9:16): include a formatted output sample box so tall cards have zero dead space
+    // Square and vertical cards fill the leftover height with a sample of the output.
     const footReserve = isVertical ? 96 : 74;
     const sampleH = H - y - footReserve;
     if (sampleH >= 130 && r.text) {
@@ -12365,7 +12336,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
   ctx.restore();
 }
 
-/** Interactive Benchmark workspace controller mounted inside web/index.html. */
+/** Controller for the Benchmark view in index.html. */
 export function createBenchmarkController({ boot, showToast, getTheme }) {
   const state = {
     open: false,
@@ -12789,9 +12760,8 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
 }
 """###,
         "js/icons.js": ###"""
-/* Desert Ant Labs pixel mark, official loaders, and Brand v2 24px application icons.
- * Every product icon follows the Brand v2 Icon style guide: 24px grid, 1.8 stroke,
- * round caps and joins, no fill, currentColor. */
+/* Pixel mark, loaders, and 24px app icons. Icons follow the brand icon style:
+ * 24px grid, 1.8 stroke, round caps and joins, no fill, currentColor. */
 
 export const MARK_SVG = `<svg viewBox="0 0 40 38" width="23" height="22" aria-hidden="true" focusable="false"><rect class="brandmark-mark-bg" width="40" height="38" rx="9"/><g class="brandmark-mark-fg"><path d="M17.9 7.5H22.1V30.5H17.9Z M22.1 16.72H26.3V21.15H22.1Z M13.7 16.72H17.9V21.15H13.7Z M26.3 12.43H30.5V16.85H26.3Z M9.5 12.43H13.7V16.85H9.5Z M26.3 21.15H30.5V25.57H26.3Z M9.5 21.15H13.7V25.57H9.5Z"/></g></svg>`;
 
@@ -12843,8 +12813,8 @@ export const ICONS = {
 };
 """###,
         "js/markdown.js": ###"""
-/* Safe, lightweight Markdown, URL, inline image, and reasoning-block renderer.
- * Designed for streaming LLM output with zero external dependencies. */
+/* Renders streaming model output as safe HTML: Markdown, links, inline images,
+ * and reasoning blocks. No external dependencies. */
 
 import { ICONS } from "./icons.js";
 
@@ -12929,7 +12899,7 @@ export function splitReasoning(raw) {
   const thinkingParts = [];
   let thinkingOpen = false;
 
-  // Handle prompt-prefilled <think> where model text starts inside thinking and closes with </think>
+  // When the prompt prefills <think>, the output starts inside the reasoning and only </think> arrives.
   const closeThinkIdx = remaining.indexOf("</think>");
   if (closeThinkIdx !== -1) {
     const openThinkIdx = remaining.indexOf("<think>");
@@ -12970,7 +12940,7 @@ export function splitReasoning(raw) {
   };
 }
 
-/** Cleans a completed reasoning heading or sentence into a calm, self-contained milestone label. */
+/** Turns a finished reasoning heading or sentence into a short status label. */
 function cleanThinkingPhrase(raw, maxChars) {
   let phrase = String(raw || "")
     .replace(/^#{1,6}\s+/, "")
@@ -13012,14 +12982,14 @@ function cleanThinkingPhrase(raw, maxChars) {
 }
 
 /**
- * Extracts a calm, completed 1-line milestone from a live reasoning stream.
- * Never returns the currently streaming half-written trailing clause, avoiding width/text jitter.
+ * Picks a finished one-line status from a live reasoning stream. Skips the
+ * half-written trailing clause so the label doesn't jitter while tokens arrive.
  */
 export function extractThinkingStatus(rawThinking, maxChars = 140) {
   const text = String(rawThinking || "");
   if (text.length < 24) return "";
 
-  // 1. Prefer completed Markdown headings or bold section titles (e.g. "### 1. Cancellation\n" or "**SSE Parser**:")
+  // 1. Prefer the last finished heading or bold section title, such as "### 1. Cancellation" or "**SSE Parser**:".
   const headingMatches = [
     ...text.matchAll(/(?:^|\n)\s*(?:#{1,4}\s+([^\n]{6,140})\n|(?:[-*•]|\d+[.)])?\s*\*\*([^*\n]{6,120})\*\*(?:\s*[:.-]\s+\S|\s*\n))/g),
   ];
@@ -13029,7 +12999,7 @@ export function extractThinkingStatus(rawThinking, maxChars = 140) {
     if (cleaned) return cleaned;
   }
 
-  // 2. Otherwise inspect ONLY completed sentences or completed lines (ignore trailing open fragment)
+  // 2. Otherwise use finished sentences or lines only, never the open fragment at the end.
   let settled = "";
   const lastNewline = text.lastIndexOf("\n");
   const punctRe = /[.?!](?=\s|$)/g;
@@ -13088,7 +13058,7 @@ export function renderInline(text) {
   // Escape remaining raw HTML before bare URL detection and inline formatting.
   s = escapeHTML(s);
 
-  // 4. Bare URLs (strip trailing sentence punctuation cleanly).
+  // 4. Bare URLs, minus trailing sentence punctuation.
   s = s.replace(BARE_URL_RE, (match) => {
     let url = match;
     let trail = "";
@@ -13240,7 +13210,7 @@ function renderList(lines, start) {
   return { html: `<${tag}${startAttr}>${html}</${tag}>`, next: i };
 }
 
-/** Renders full Markdown document to safe HTML. */
+/** Renders a full Markdown document to safe HTML. */
 export function renderMarkdown(source) {
   const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
   const out = [];
@@ -13249,13 +13219,12 @@ export function renderMarkdown(source) {
   while (i < lines.length) {
     const line = lines[i];
 
-    // Blank line
     if (!line.trim()) {
       i++;
       continue;
     }
 
-    // Fenced code block (handles unclosed fences cleanly during streaming)
+    // Fenced code block. An unclosed fence runs to the end, as it does mid-stream.
     const fence = line.match(FENCE_OPEN_RE);
     if (fence) {
       const fenceChar = fence[1][0];
@@ -13285,7 +13254,7 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Standalone image URL on its own line
+    // Image URL alone on a line
     const loneURL = line.trim();
     if (/^(https?:\/\/[^\s]+|\/uploads\/[^\s]+)$/.test(loneURL) && isLikelyImageURL(loneURL)) {
       const safe = sanitizeURL(loneURL);
@@ -13296,7 +13265,7 @@ export function renderMarkdown(source) {
       }
     }
 
-    // Standalone Markdown image on its own line
+    // Markdown image alone on a line
     const loneImg = loneURL.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)$/);
     if (loneImg) {
       const safe = sanitizeURL(loneImg[2], { allowDataImage: true });
@@ -13314,7 +13283,6 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Heading
     const heading = line.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
       const level = Math.min(4, heading[1].length);
@@ -13323,7 +13291,7 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // GFM Table
+    // GFM table
     if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
       const headers = parseTableRow(line);
       i += 2;
@@ -13338,7 +13306,7 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Blockquote & GitHub-style callout alerts (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
+    // Blockquote, or a GitHub-style callout: > [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]
     if (/^\s*>\s?/.test(line)) {
       const quoteLines = [];
       while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
@@ -13362,7 +13330,6 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Lists (nested by indentation, with child blocks such as code fences)
     if (LIST_ITEM_RE.test(line)) {
       const list = renderList(lines, i);
       out.push(list.html);
@@ -13370,7 +13337,7 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Paragraph (collect consecutive non-block lines)
+    // Paragraph: consecutive lines that start no other block
     const para = [line];
     i++;
     while (
@@ -13394,9 +13361,8 @@ export function renderMarkdown(source) {
 }
 """###,
         "js/studio.js": ###"""
-/* Desert Ant Labs Share Card & Real-Time 1.0x Speed Video Studio.
- * Zero external dependencies: renders Brand v2 high-DPI PNG share cards and
- * authentic 1.0x real-time speed videos directly on HTML5 Canvas + MediaRecorder. */
+/* Share Studio: draws a turn as a high-DPI PNG card, or replays it at 1.0x speed
+ * on a canvas and records the replay with MediaRecorder. */
 
 export const STUDIO_FORMATS = {
   card: { id: "card", label: "Card 1200x630", width: 1200, height: 630 },
@@ -13544,7 +13510,7 @@ function drawPill(ctx, x, y, text, opts) {
 }
 
 function stripMarkdownForCanvas(md) {
-  // Keep structure (headings, bullets, code fences, tables as clean lines) while removing noisy syntax marks
+  // Keep headings, bullets, code blocks, and table rows as lines; drop the Markdown syntax.
   const lines = String(md || "").replace(/\r\n?/g, "\n").split("\n");
   const blocks = [];
   let inCode = false;
@@ -13574,7 +13540,7 @@ function stripMarkdownForCanvas(md) {
       blocks.push({ kind: "spacer" });
       continue;
     }
-    // Skip raw markdown image lines on share cards (replace with concise caption note)
+    // Replace an image line with a caption, or drop it when it has no alt text.
     const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (imgMatch) {
       if (imgMatch[1]) blocks.push({ kind: "caption", text: `[Image: ${imgMatch[1]}]` });
@@ -13634,7 +13600,7 @@ function wrapText(ctx, text, maxWidth) {
       if (ctx.measureText(word).width <= maxWidth) {
         line = word;
       } else {
-        // Hard-break long tokens/URLs cleanly
+        // Break a word or URL wider than the line at any character.
         let chunk = "";
         for (const ch of word) {
           if (ctx.measureText(chunk + ch).width > maxWidth && chunk) {
@@ -13653,7 +13619,7 @@ function wrapText(ctx, text, maxWidth) {
 }
 
 /**
- * Builds an authentic 1.0x real-time playback timeline from a completed turn snapshot.
+ * Builds a 1.0x playback timeline from a completed turn.
  */
 export function buildTimeline(turn) {
   const promptText = String(turn.prompt || "").trim();
@@ -13673,7 +13639,8 @@ export function buildTimeline(turn) {
     const totalTok = Number(turn.usage?.completion_tokens) || Math.max(1, Math.round(answerText.length / 4));
     const reportedSpeed = Number(turn.timings?.tok_per_sec) || 0;
     const expectedSpan = reportedSpeed > 0 ? (totalTok / reportedSpeed) * 1000 : rawSpan;
-    // Use real wall-clock stream timing when genuine; if synthetic/bursty (< 250ms), pace at exact reported tok/s
+    // Replay the recorded stream timing. When the answer arrived in one burst under 250ms,
+    // pace it at the reported tok/s instead, kept between 450ms and 8000ms.
     const useSpan = rawSpan >= 250 ? rawSpan : Math.max(450, Math.min(expectedSpan, 8000));
     const scale = rawSpan > 0 ? useSpan / rawSpan : 1;
 
@@ -13685,7 +13652,7 @@ export function buildTimeline(turn) {
         : ((i + 1) / rawEvents.length) * useSpan;
       answerEvents.push({ t: offset, text: acc });
     }
-    // Ensure final text matches exact answerText
+    // End on the trimmed stored answer rather than the raw joined chunks.
     if (answerEvents.length) {
       answerEvents[answerEvents.length - 1].text = answerText || acc;
     }
@@ -13746,7 +13713,6 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   const vertical = H > W;
   const pad = vertical ? 56 : compact ? 36 : 44;
 
-  // Determine frame state (static card vs real-time video frame)
   const timeline = options.timeline || buildTimeline(turn);
   const finalTok = Number(turn.usage?.completion_tokens) || Math.max(1, Math.round((turn.answer || "").length / 4));
   const finalSpeed = Number(turn.timings?.tok_per_sec) || (finalTok / Math.max(0.1, timeline.decodeSpanMs / 1000));
@@ -13789,7 +13755,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     } else if (t < timeline.streamEndMs) {
       const dt = t - timeline.streamStartMs;
       progress = Math.max(0.05, Math.min(0.99, dt / Math.max(1, timeline.decodeSpanMs)));
-      // Binary/linear search latest chunk <= dt
+      // Show the latest chunk at or before dt.
       let text = "";
       for (const ev of timeline.answerEvents) {
         if (ev.t <= dt) text = ev.text;
@@ -13806,7 +13772,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
         : finalTok;
       liveTok = Math.max(1, Math.round(answerTok * charFrac));
       liveElapsedSec = dt / 1000;
-      // Smooth realistic ramp into finalSpeed so live tok/s feels rock-steady and authentic
+      // Ease the shown speed from 88% up to the measured tok/s over the first 220ms.
       const smooth = Math.min(1, dt / 220);
       liveSpeed = finalSpeed * (0.88 + 0.12 * smooth);
       liveTtft = finalTtft;
@@ -13822,11 +13788,11 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     }
   }
 
-  // 1. Clean edge-to-edge paper canvas (no nested outer border frame)
+  // 1. Background
   ctx.fillStyle = pal.canvas;
   ctx.fillRect(0, 0, W, H);
 
-  // 2. Top Brand Header (Pixel mark + lockup on left, hardware + 100% local pills on right)
+  // 2. Header: mark and lockup on the left, hardware and "100% local" pills on the right
   let y = pad;
   const markSize = vertical ? 36 : 30;
   drawPixelMark(ctx, pad, y, markSize, pal);
@@ -13835,7 +13801,6 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   ctx.textBaseline = "middle";
   ctx.fillText("Desert Ant Labs", pad + markSize + 12, y + markSize * 0.48);
 
-  // Right pills: "100% local" + hardware chip
   const pillH = vertical ? 34 : 28;
   const pillFont = `500 ${vertical ? 14 : 12.5}px ${MONO}`;
   ctx.font = pillFont;
@@ -13863,7 +13828,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
 
   y += markSize + (vertical ? 34 : compact ? 20 : 26);
 
-  // 3. Model Identity + Hero Speed Strip
+  // 3. Model name and speed metrics
   const titleSize = vertical ? 44 : compact ? 30 : 34;
   ctx.fillStyle = pal.ink;
   ctx.font = `600 ${titleSize}px ${SANS}`;
@@ -13895,7 +13860,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     });
   }
 
-  // Hero Telemetry Metrics (right-aligned on wide/square, dedicated row on vertical)
+  // Metrics sit right-aligned on wide and square cards, in their own band on vertical ones.
   const drawMetricsRow = (mx, my, alignRight, bigSize, labelSize, gap) => {
     const items = [
       { value: liveSpeed > 0 ? formatRate(liveSpeed) : "--", unit: "tok/s", label: "DECODE SPEED", accent: true },
@@ -13954,7 +13919,6 @@ export function renderStudioFrame(canvas, turn, options = {}) {
 
   if (vertical) {
     y += titleSize + 26;
-    // Draw a dedicated rounded telemetry band on vertical 9:16
     roundRectPath(ctx, pad, y, W - pad * 2, 118, 16);
     ctx.fillStyle = pal.stage;
     ctx.fill();
@@ -13968,7 +13932,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     y += titleSize + (compact ? 28 : 34);
   }
 
-  // Real-time progress bar (subtle 3px line in video mode, crisp hairline rule in card mode)
+  // Progress bar in video mode, a hairline rule on the static card
   const trackW = W - pad * 2;
   ctx.fillStyle = isVideo ? pal.track : pal.hairline;
   ctx.fillRect(pad, y, trackW, isVideo ? 3 : 1);
@@ -13978,7 +13942,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   }
   y += isVideo ? 18 : 16;
 
-  // 4. Conversation Stage Panel
+  // 4. Conversation panel
   const footerH = vertical ? 64 : 44;
   const stageX = pad;
   const stageY = y;
@@ -13992,7 +13956,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   ctx.lineWidth = 1.2;
   ctx.stroke();
 
-  // Clip inside conversation stage so long answers scroll smoothly without overflowing!
+  // Clip to the panel so long answers scroll inside it.
   const innerPad = vertical ? 34 : compact ? 22 : 28;
   const contentW = stageW - innerPad * 2;
   const baseFontSize = vertical ? 24 : compact ? 15.5 : 17;
@@ -14002,11 +13966,11 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   roundRectPath(ctx, stageX + 2, stageY + 2, stageW - 4, stageH - 4, 14);
   ctx.clip();
 
-  // Measure all conversation elements so we can auto-scroll to keep the live streaming tail visible!
+  // Measure everything first, so the video can scroll to keep the streaming tail in view.
   const drawables = [];
   let cursorY = 0;
 
-  // Prompt bubble (right-aligned, Swarm style)
+  // Prompt bubble
   if (visiblePrompt) {
     const promptFont = `400 ${baseFontSize}px ${SANS}`;
     ctx.font = promptFont;
@@ -14020,7 +13984,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     cursorY += bh + (vertical ? 26 : 18);
   }
 
-  // Tool pills row (if local tools ran)
+  // Tool pills
   if (showTools && (turn.toolCalls || []).length) {
     drawables.push({ kind: "tools", y: cursorY, tools: turn.toolCalls });
     cursorY += (vertical ? 42 : 34) + 12;
@@ -14083,7 +14047,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   }
 
   const maxVisibleH = stageH - innerPad * 2;
-  // In video mode, smoothly follow the bottom as text streams; on static card, pin at top cleanly
+  // Video follows the bottom as text streams; the static card stays pinned to the top.
   const scrollOffset = isVideo && cursorY > maxVisibleH ? cursorY - maxVisibleH : 0;
   const originX = stageX + innerPad;
   const originY = stageY + innerPad - scrollOffset;
@@ -14208,13 +14172,13 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     }
   }
 
-  // Live streaming caret during video playback
+  // Streaming caret
   if (showCaret && caretPos) {
     ctx.fillStyle = pal.teal;
     ctx.fillRect(caretPos.x, caretPos.y, Math.max(5, Math.round(baseFontSize * 0.36)), Math.round(baseFontSize * 0.96));
   }
 
-  // Gentle bottom fade if content extends beyond card viewport on static share cards
+  // Fade out the bottom when a static card's content overflows the panel.
   if (!isVideo && cursorY > maxVisibleH) {
     const grad = ctx.createLinearGradient(0, stageY + stageH - 54, 0, stageY + stageH);
     grad.addColorStop(0, theme === "dark" ? "rgba(30,38,37,0)" : "rgba(255,255,255,0)");
@@ -14224,7 +14188,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   }
   ctx.restore();
 
-  // 5. Footer (desertant.com + reproducible command)
+  // 5. Footer: site and the da serve command for this model
   const footY = H - (vertical ? 34 : 24);
   ctx.fillStyle = pal.mist;
   ctx.font = `500 ${vertical ? 18 : 13.5}px ${MONO}`;
@@ -14264,7 +14228,7 @@ export function pickRecorderMime() {
 }
 
 /**
- * Records an authentic 1.0x real-time video of the turn directly from a canvas.
+ * Records a 1.0x video of the turn from a canvas.
  * Calls `onProgress(elapsedMs, totalMs)` each frame and resolves with `{ blob, ext, mime }`.
  */
 export async function recordRealTimeVideo(canvas, turn, options = {}) {
@@ -14324,9 +14288,8 @@ export async function recordRealTimeVideo(canvas, turn, options = {}) {
 }
 """###,
         "js/tools.js": ###"""
-/* Tool registry and execution runtime for the Desert Ant web chat.
- * Discovers on-device Desert Ant specialist tools from GET /v1/tools and pairs
- * them with two safe local utility tools (get_current_time, calculate). */
+/* Tools for Web Chat: loads the tools da serve offers from GET /v1/tools, adds
+ * two built-in tools (get_current_time, calculate), and runs tool calls. */
 
 const BUILTIN_TOOLS = [
   {
@@ -14377,12 +14340,12 @@ export async function loadAvailableTools() {
       }
     }
   } catch {
-    // Server may not expose /v1/tools on older builds; built-ins still work.
+    // Without /v1/tools, the built-in tools still work.
   }
   return list;
 }
 
-/** Returns a concise one-line argument summary for a tool call card header. */
+/** Returns a one-line argument summary for a tool card header. */
 export function summarizeToolArgs(rawArgs) {
   let obj = rawArgs;
   if (typeof rawArgs === "string") {
@@ -14421,7 +14384,7 @@ export function formatJSON(val) {
   }
 }
 
-/** Safe recursive-descent arithmetic evaluator (no eval / Function). */
+/** Recursive-descent arithmetic evaluator, so model input never reaches eval or Function. */
 function safeCalculate(expr) {
   const src = String(expr || "").replace(/\s+/g, "");
   if (!src || src.length > 256) throw new Error("Expression is empty or too long.");
@@ -14527,7 +14490,7 @@ function safeCalculate(expr) {
   return value;
 }
 
-/** Executes a single tool call locally or via POST /v1/specialists/<id>. */
+/** Runs one tool call: built-ins locally, working folder tools through /v1/workspace, specialists through /v1/specialists. */
 export async function executeToolCall(call, signal) {
   const name = call?.function?.name || "";
   const t0 = performance.now();
@@ -14561,7 +14524,6 @@ export async function executeToolCall(call, signal) {
       };
     }
 
-    // Opt-in read-only workspace folder tools via /v1/workspace/<name>
     if (name.startsWith("workspace_")) {
       const resp = await fetch(`/v1/workspace/${encodeURIComponent(name)}`, {
         method: "POST",
@@ -14577,7 +14539,7 @@ export async function executeToolCall(call, signal) {
       };
     }
 
-    // On-device Desert Ant specialist model via /v1/specialists/<id>
+    // Anything else is a specialist model.
     const specialistID = name.startsWith("desertant_") ? name.slice("desertant_".length) : name;
     const resp = await fetch(`/v1/specialists/${encodeURIComponent(specialistID)}`, {
       method: "POST",
@@ -14602,20 +14564,17 @@ export async function executeToolCall(call, signal) {
 """###,
         "theme.css": ###"""
 /* ============================================================================
- * Desert Ant Labs Web Chat Theme: Swarm Liquid Glass Aesthetic
- *
- * Layered translucency, subtle ambient depth, large continuous radii,
- * soft diffuse shadows, and zero hard chrome lines.
+ * Web Chat theme tokens: layout, color, type, and radii for light and dark.
  * ============================================================================ */
 
 :root {
-  /* Layout (Swarm Tokens.swift) */
+  /* Layout */
   --chat-max-width: 47.5rem;          /* 760px readable column */
   --chat-header-height: 4rem;         /* floating toolbar clearance */
   --chat-gutter: 1.25rem;             /* 20px side margin */
   --chat-turn-gap: 1.5rem;
 
-  /* Light Palette (Swarm Palette.swift: warm cream paper + frosted glass) */
+  /* Light palette */
   --chat-canvas: #fbfaf4;
   --chat-canvas-glow:
     radial-gradient(ellipse 70% 42% at 18% -8%, rgba(28, 82, 93, 0.08), transparent 62%),
@@ -14628,7 +14587,7 @@ export async function executeToolCall(call, signal) {
   --chat-glass-shadow: 0 8px 28px -4px rgba(14, 17, 19, 0.085), 0 2px 6px -1px rgba(14, 17, 19, 0.045), 0 0 0 1px rgba(14, 17, 19, 0.065);
   --chat-glass-shadow-hover: 0 12px 34px -4px rgba(14, 17, 19, 0.12), 0 3px 8px -1px rgba(14, 17, 19, 0.055), 0 0 0 1px rgba(14, 17, 19, 0.10);
 
-  /* Quiet layered surfaces */
+  /* Surfaces */
   --chat-surface: rgba(255, 255, 255, 0.76);
   --chat-sunken: rgba(242, 241, 235, 0.72);
   --chat-fill: rgba(14, 17, 19, 0.042);
@@ -14667,7 +14626,7 @@ export async function executeToolCall(call, signal) {
   --chat-diff-fresh-ink: #0e1113;
   --chat-diff-draft-ink: rgba(14, 17, 19, 0.34);
 
-  /* Typography (native SF Pro / system UI crispness + JetBrains Mono) */
+  /* Typography */
   --chat-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inclusive Sans", system-ui, sans-serif;
   --chat-font-prose: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inclusive Sans", system-ui, sans-serif;
   --chat-font-mono: var(--font-family-mono);
@@ -14675,7 +14634,7 @@ export async function executeToolCall(call, signal) {
   --chat-prose-leading: 1.58;
   --chat-code-size: 0.78125rem;
 
-  /* Large continuous Swarm radii */
+  /* Radii */
   --chat-radius-bubble: 22px;
   --chat-radius-card: 18px;
   --chat-radius-composer: 28px;
@@ -14684,7 +14643,7 @@ export async function executeToolCall(call, signal) {
 }
 
 html[data-theme="dark"] {
-  /* Dark Palette (Swarm Palette.swift: deep slate-obsidian #101216 + Liquid Glass) */
+  /* Dark palette */
   --chat-canvas: #101216;
   --chat-canvas-glow:
     radial-gradient(ellipse 72% 42% at 20% -10%, rgba(125, 180, 255, 0.075), transparent 62%),

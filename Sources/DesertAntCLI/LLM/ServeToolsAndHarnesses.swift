@@ -124,7 +124,7 @@ enum ServeToolCodec {
         return updated
     }
 
-    /// Renders Thinking Machines' canonical Inkling-2 chat & tool template using native special tokens
+    /// Renders Thinking Machines' canonical Inkling-2 chat and tool template with its native special tokens
     /// (`tool_declare<|content_xml|>`, `<|content_thinking|>`, `<|content_invoke_tool_json|>`, `<|message_tool|>`)
     /// without a trailing newline after `<|end_message|>`.
     static func renderInklingPrompt(
@@ -312,8 +312,8 @@ enum ServeToolCodec {
         return out
     }
 
-    /// Extracts `<tool_call>...</tool_call>` blocks (or `[TOOL_CALLS]` arrays) from assistant text.
-    /// Returns any remaining assistant text alongside structured tool calls.
+    /// Extracts tool calls from assistant text in each model's native format, then from JSON fences and
+    /// bare JSON objects when tools were requested. Returns the remaining text alongside the calls.
     static func parseToolCalls(
         from rawText: String,
         allowedToolNames: Set<String>? = nil,
@@ -398,7 +398,7 @@ enum ServeToolCodec {
             }
         }
 
-        // 3. Fallback: fenced ```json {"name": ..., "arguments": ...} ``` when tools were explicitly requested
+        // 5. Fallback: fenced ```json {"name": ..., "arguments": ...} ``` when tools were explicitly requested
         if calls.isEmpty, let allowed = allowedToolNames, !allowed.isEmpty {
             let fencePattern = #"```(?:json)?\s*([\s\S]*?)\s*```"#
             if let regex = try? NSRegularExpression(pattern: fencePattern, options: []) {
@@ -423,7 +423,7 @@ enum ServeToolCodec {
             }
         }
 
-        // 4. Fallback: bare top-level JSON object {"name": "<allowed_tool>", "arguments": {...}}
+        // 6. Fallback: bare top-level JSON object {"name": "<allowed_tool>", "arguments": {...}}
         if calls.isEmpty, let allowed = allowedToolNames, !allowed.isEmpty {
             let extracted = extractBareJSONCalls(from: remainder, allowed: allowed, idPrefix: idPrefix)
             if !extracted.calls.isEmpty {
@@ -869,7 +869,7 @@ struct ToolCallStreamGate {
     }
 }
 
-// MARK: - Coding-Agent Harness Configuration (Pi, Claude Code, Codex / K2)
+// MARK: - Coding-Agent Harness Configuration (Pi)
 
 enum HarnessConfig {
     static func defaultPiModelsPath() -> String {

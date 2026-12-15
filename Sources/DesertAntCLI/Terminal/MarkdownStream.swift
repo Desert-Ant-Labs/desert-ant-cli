@@ -1,8 +1,8 @@
 import Foundation
 
-/// Lightweight streaming terminal Markdown renderer.
+/// Streaming Markdown renderer for the terminal.
 /// Passes text through unchanged when `enabled` is false (piped stdout, `--no-color`, `--json`).
-/// On a color TTY, renders headings, box-drawn code blocks, aligned GFM tables, blockquotes,
+/// On a color TTY, renders headings, ruled code blocks, aligned GFM tables, blockquotes,
 /// bullet/numbered/task lists, bold/italic/strikethrough, inline code, and OSC 8 hyperlinks.
 struct MarkdownStreamRenderer {
     let enabled: Bool
@@ -62,7 +62,8 @@ struct MarkdownStreamRenderer {
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         let nl = trailingNewline ? "\n" : ""
 
-        // Inside a fenced code block: keep code lines border-free so terminal copy-paste stays clean.
+        // Code blocks get rules above and below but no border beside the lines, so copying
+        // from the terminal stays clean.
         if inCodeFence {
             if trimmed.hasPrefix(activeFenceMarker),
                trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces).isEmpty {
@@ -102,7 +103,6 @@ struct MarkdownStreamRenderer {
             return ""
         }
 
-        // Opening fenced code block (top/bottom rules only so code copies cleanly without gutter glyphs)
         if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") {
             inCodeFence = true
             activeFenceMarker = String(trimmed.prefix(3))
@@ -118,7 +118,6 @@ struct MarkdownStreamRenderer {
                 + palette.paint(palette.theme.hairline, " " + String(repeating: "─", count: pad))
         }
 
-        // ATX headings (#, ##, ###, ####)
         if let (level, heading) = parseHeading(line) {
             let styled = renderInline(heading)
             switch level {
@@ -133,18 +132,15 @@ struct MarkdownStreamRenderer {
             }
         }
 
-        // Horizontal rule
         if trimmed == "---" || trimmed == "***" || trimmed == "___" {
             return indent + palette.rule(min(48, boxWidth))
         }
 
-        // Blockquote
         if trimmed.hasPrefix("> ") || trimmed == ">" {
             let body = trimmed.count > 2 ? String(trimmed.dropFirst(2)) : ""
             return indent + palette.accent("▎ ") + palette.dim(renderInline(body))
         }
 
-        // Unordered list or task list (preserves leading nesting spaces)
         let leadingSpaces = line.prefix { $0 == " " }
         let afterSpaces = line.dropFirst(leadingSpaces.count)
         if afterSpaces.hasPrefix("- ") || afterSpaces.hasPrefix("* ") || afterSpaces.hasPrefix("+ ") {
@@ -158,7 +154,6 @@ struct MarkdownStreamRenderer {
             return indent + String(leadingSpaces) + palette.accent("• ") + renderInline(body)
         }
 
-        // Ordered list (e.g. "1. Item")
         if let (num, rest) = parseOrderedList(afterSpaces) {
             return indent + String(leadingSpaces) + palette.dim("\(num). ") + renderInline(rest)
         }
@@ -196,7 +191,6 @@ struct MarkdownStreamRenderer {
         let lines = tableBuffer
         tableBuffer.removeAll(keepingCapacity: true)
         guard lines.count >= 2, isTableSeparator(lines[1]) else {
-            // Not a valid GFM table; fall back to normal line rendering.
             let rendered = lines.map { renderNormalLine($0) }.joined(separator: "\n")
             return trailingNewline ? rendered + "\n" : rendered
         }
@@ -227,7 +221,6 @@ struct MarkdownStreamRenderer {
             }
         }
 
-        // Clamp wide columns softly if total exceeds boxWidth.
         let sepWidth = (colCount - 1) * 3
         let total = widths.reduce(0, +) + sepWidth
         if total > boxWidth {
@@ -322,7 +315,6 @@ struct MarkdownStreamRenderer {
         var out = ""
 
         while i < chars.count {
-            // 1. Inline code: `...`
             if chars[i] == "`" {
                 if let end = findClosing(chars, from: i + 1, needle: "`") {
                     let code = String(chars[(i + 1)..<end])
@@ -332,7 +324,6 @@ struct MarkdownStreamRenderer {
                 }
             }
 
-            // 2. Markdown link: [label](url) -> clickable OSC 8 hyperlink
             if chars[i] == "[",
                let closeBracket = findClosing(chars, from: i + 1, needle: "]"),
                closeBracket + 1 < chars.count, chars[closeBracket + 1] == "(",
@@ -346,14 +337,12 @@ struct MarkdownStreamRenderer {
                 }
             }
 
-            // 3. Bare URL: http://... or https://...
             if chars[i] == "h", let (url, endIdx) = matchBareURL(chars, from: i) {
                 out += osc8Link(label: url, url: url)
                 i = endIdx
                 continue
             }
 
-            // 4. Bold: **...**
             if chars[i] == "*", i + 1 < chars.count, chars[i + 1] == "*" {
                 if let end = findClosingPair(chars, from: i + 2, char: "*") {
                     let inner = String(chars[(i + 2)..<end])
@@ -365,7 +354,6 @@ struct MarkdownStreamRenderer {
                 }
             }
 
-            // 5. Strikethrough: ~~...~~
             if chars[i] == "~", i + 1 < chars.count, chars[i + 1] == "~" {
                 if let end = findClosingPair(chars, from: i + 2, char: "~") {
                     let inner = String(chars[(i + 2)..<end])
@@ -377,7 +365,7 @@ struct MarkdownStreamRenderer {
                 }
             }
 
-            // 6. Italic: *...* (only when not a lone bullet or spaces inside)
+            // Italic only when the `*` is not a lone bullet and the run does not start or end with a space.
             if chars[i] == "*", i + 1 < chars.count, chars[i + 1] != " ", chars[i + 1] != "*" {
                 if let end = findClosing(chars, from: i + 1, needle: "*"),
                    end > i + 1, chars[end - 1] != " " {

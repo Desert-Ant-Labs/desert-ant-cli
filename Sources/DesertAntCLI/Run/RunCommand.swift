@@ -214,7 +214,6 @@ struct Run: AsyncParsableCommand {
             throw ValidationError("Pass a model id or --model-path, or run `\(Invocation.name) init` to pick interactively.")
         }
 
-        // Steer cleanly if the user mistyped an LLM name rather than a specialist verb.
         if Runners.runner(for: model) == nil {
             let suggestions = LLMCatalog.suggestMatches(for: model)
             if !suggestions.isEmpty {

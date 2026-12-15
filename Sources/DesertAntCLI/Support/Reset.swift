@@ -1,7 +1,7 @@
 import ArgumentParser
 import Foundation
 
-/// Hidden command for clearing local Desert Ant CLI state (handy for QA and fresh demos).
+/// Hidden command that clears local Desert Ant CLI state, for QA and fresh demos.
 struct Reset: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "reset",

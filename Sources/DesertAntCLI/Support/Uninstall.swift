@@ -258,13 +258,11 @@ struct Uninstall: ParsableCommand {
             ))
         }
 
-        // 1. CLI configuration and local runtime state
         addTarget(kind: .config, label: "CLI settings and saved API key", path: resolvedConfigDir)
         addTarget(kind: .runtimeCache, label: "Release check and load markers", path: resolvedRuntimeCacheDir)
         addTarget(kind: .sessions, label: "Saved chat sessions", path: resolvedSessionsDir)
         addTarget(kind: .history, label: "Chat input history", path: resolvedCLICacheDir)
 
-        // 2. Global coding-agent skills installed in the user's home directory
         if includeGlobalSkills {
             let skillsList: [(label: String, path: String, sectionOnly: Bool)]
             if let globalSkillPaths {
@@ -281,7 +279,6 @@ struct Uninstall: ParsableCommand {
             }
         }
 
-        // 3. Shared downloaded model cache (unless --keep-cache)
         var keptCachePath: String? = nil
         if keepCache {
             if fm.fileExists(atPath: resolvedModelCache) {
@@ -295,7 +292,6 @@ struct Uninstall: ParsableCommand {
             }
         }
 
-        // 4. Script-installed CLI binary, symlinks, and support folder
         if method == .script {
             #if os(Windows)
             let winHome = scriptInstallDir

@@ -12,7 +12,7 @@ struct Color: Sendable {
         b = UInt8(n & 0xFF)
     }
 
-    // Desert Ant Brand v2 core and container tokens
+    // Desert Ant brand colors.
     static let cream = Color(hex: "#FBFAF4")
     static let ink = Color(hex: "#0E1113")
     static let sage = Color(hex: "#ADB49C")
@@ -24,7 +24,7 @@ struct Color: Sendable {
     static let warmGrey = Color(hex: "#B7B6B4")
     static let clayRed = Color(hex: "#D53712")
 
-    // High-contrast light-paper companion shades for crisp readability on cream terminals
+    // Darker sage and terracotta that stay readable on a light terminal background.
     static let deepSage = Color(hex: "#2D6A4F")
     static let deepTerracotta = Color(hex: "#B84E27")
 

@@ -1,7 +1,7 @@
 import Foundation
 
-/// Loads local text/code files attached via `-f`/`--file` or `/file` and formats them cleanly
-/// into prompt context blocks for LLM runs and chat sessions.
+/// Loads local text and code files attached with `-f`/`--file` or `/file` and formats them
+/// as prompt context blocks for LLM runs and chat sessions.
 enum LLMFileAttachments {
     struct LoadedFile: Equatable {
         let displayPath: String

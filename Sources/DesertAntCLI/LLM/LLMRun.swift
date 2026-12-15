@@ -8,12 +8,12 @@ import Glibc
 
 // MARK: - Streaming Thinking Filter (<think>...</think> and <|channel>thought...<channel|>)
 
-/// Cleanly filters reasoning blocks during live token streaming, supporting both `<think>...</think>`
-/// and Gemma 4 / DiffusionGemma `<|channel>thought...<channel|>` tags.
+/// Filters reasoning blocks out of a live token stream: `<think>...</think>`, Gemma 4 and DiffusionGemma
+/// `<|channel>thought...<channel|>`, and the other model-specific pairs in `tagPairs`.
 /// - Suppresses empty thinking blocks completely.
 /// - When `hideThink` is true, drops thinking text and emits only the answer.
 /// - When `hideThink` is false and `styled` is true, renders thinking in `palette.faint`
-///   with a subtle `thinking` header and hairline separator before the answer.
+///   with a `thinking` header and a hairline separator before the answer.
 struct ThinkStreamFilter {
     private enum State {
         case normal
@@ -225,7 +225,7 @@ struct ThinkStreamFilter {
         return trimmed.hasSuffix("<think>") || trimmed.hasSuffix("<|channel>thought")
     }
 
-    /// Strips `<think>...</think>` and model-specific reasoning/framing blocks for clean plain/JSON text extraction.
+    /// Strips `<think>...</think>` and model-specific reasoning and framing blocks for plain or JSON text output.
     static func stripThinkBlocks(_ text: String) -> String {
         var normalized = text
         if let closeRange = normalized.range(of: "</think>") {
@@ -251,9 +251,8 @@ nonisolated(unsafe) private let generationInterruptFlag: UnsafeMutablePointer<si
 }()
 
 /// Ctrl-C during a reply stops that reply and keeps the chat. Each reply installs a plain handler
-/// that sets a flag. A DispatchSource with SIGINT ignored stopped firing on Linux after the first
-/// reply: the signal stayed ignored with no handler, the kernel dropped it, and Ctrl-C could not
-/// stop the second reply or any after it.
+/// that sets a flag. A DispatchSource needs SIGINT ignored, and on Linux the kernel then drops the
+/// signal after the first reply, so Ctrl-C would stop only the first reply.
 private final class GenerationInterrupt: @unchecked Sendable {
     init() {
         generationInterruptFlag.pointee = 0
@@ -455,8 +454,7 @@ enum LLMRun {
 
         if combined == nil, !req.conversational, !Terminal.isTTY(STDIN_FILENO) {
             if !loadedFiles.isEmpty {
-                // Non-interactive with attached files and no extra prompt text: summarize/analyze attached files.
-                // Let the user know or pass the composed files directly.
+                // Attached files with no prompt text become the prompt on their own, below.
             } else {
                 throw RunError("No prompt provided. Pass a prompt argument, attach files with -f, or pipe text on stdin.")
             }
@@ -799,7 +797,7 @@ enum LLMRun {
         }
         try failIfThinkingAteTheAnswer(result, maxTokens: effectiveMax)
 
-        // Clean pipes: show telemetry footer on TTY by default (or when --stats), never when piped unless --stats.
+        // The stats footer shows on a TTY by default and in a pipe only with --stats, so piped output stays clean.
         let showFooter: Bool
         if req.hideStats {
             showFooter = false
@@ -981,7 +979,7 @@ enum LLMRun {
                     try session.rewind(to: last.preTurnPosition)
                     return last
                 } catch {
-                    // Fall through to clean session rebuild
+                    // The rewind failed: rebuild the session from the remaining turns below.
                 }
             }
             session.reset()

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build in release and install desertant, with a `da` alias, for this user: the
 # binary and its companions in DESERTANT_HOME (~/.local/share/desertant), symlinks
-# in ~/.local/bin or the directory passed. It installs the same tarball
+# in ~/.local/bin or the directory passed. The script installs the same tarball
 # Tools/package makes for a release, so a local install and a released one hold
 # the same files. On Windows, in Git Bash, install.ps1 installs the zip.
 #

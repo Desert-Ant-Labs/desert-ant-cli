@@ -5,7 +5,7 @@ struct EmoVerb: AsyncParsableCommand {
         commandName: "emo", abstract: Manifest.summary("emo"))
     @Argument(help: ArgumentHelp("The text, quoted or as several words. Without it, desertant reads stdin.", valueName: "text"))
     var words: [String] = []
-    /// `da emo pay my bills` reads as `da emo "pay my bills"`, as `da run` does.
+    /// Words typed without quotes join into one text, as `da run` does.
     var text: String? { words.isEmpty ? nil : words.joined(separator: " ") }
     @Option(help: "How many emoji to suggest. Default 3.") var limit: Int?
     @OptionGroup var global: GlobalOptions
@@ -22,7 +22,7 @@ struct RedactVerb: AsyncParsableCommand {
         commandName: "redact", abstract: Manifest.summary("redact"))
     @Argument(help: ArgumentHelp("The text, quoted or as several words. Without it, desertant reads stdin.", valueName: "text"))
     var words: [String] = []
-    /// `da emo pay my bills` reads as `da emo "pay my bills"`, as `da run` does.
+    /// Words typed without quotes join into one text, as `da run` does.
     var text: String? { words.isEmpty ? nil : words.joined(separator: " ") }
     @Option(name: .customLong("min-confidence"), help: "Redact only what scores above this confidence, from 0 to 1. Default 0.6.")
     var minConfidence: Double?
@@ -40,7 +40,7 @@ struct GistVerb: AsyncParsableCommand {
         commandName: "gist", abstract: Manifest.summary("gist"))
     @Argument(help: ArgumentHelp("The text, quoted or as several words. Without it, desertant reads stdin.", valueName: "text"))
     var words: [String] = []
-    /// `da emo pay my bills` reads as `da emo "pay my bills"`, as `da run` does.
+    /// Words typed without quotes join into one text, as `da run` does.
     var text: String? { words.isEmpty ? nil : words.joined(separator: " ") }
     @Option(help: "How many topics to list. Default 3.") var top: Int?
     @OptionGroup var global: GlobalOptions
@@ -57,7 +57,7 @@ struct TongueVerb: AsyncParsableCommand {
         commandName: "tongue", abstract: Manifest.summary("tongue"))
     @Argument(help: ArgumentHelp("The text, quoted or as several words. Without it, desertant reads stdin.", valueName: "text"))
     var words: [String] = []
-    /// `da emo pay my bills` reads as `da emo "pay my bills"`, as `da run` does.
+    /// Words typed without quotes join into one text, as `da run` does.
     var text: String? { words.isEmpty ? nil : words.joined(separator: " ") }
     @Option(help: "How many candidate languages to show. Default 3.") var top: Int?
     @OptionGroup var global: GlobalOptions
@@ -74,7 +74,7 @@ struct ToxicVerb: AsyncParsableCommand {
         commandName: "toxic", abstract: Manifest.summary("toxic"))
     @Argument(help: ArgumentHelp("The text, quoted or as several words. Without it, desertant reads stdin.", valueName: "text"))
     var words: [String] = []
-    /// `da emo pay my bills` reads as `da emo "pay my bills"`, as `da run` does.
+    /// Words typed without quotes join into one text, as `da run` does.
     var text: String? { words.isEmpty ? nil : words.joined(separator: " ") }
     @OptionGroup var global: GlobalOptions
 
@@ -192,7 +192,7 @@ struct TitleVerb: AsyncParsableCommand {
         commandName: "title", abstract: Manifest.summary("title"))
     @Argument(help: ArgumentHelp("The text, quoted or as several words. Without it, desertant reads stdin.", valueName: "text"))
     var words: [String] = []
-    /// `da emo pay my bills` reads as `da emo "pay my bills"`, as `da run` does.
+    /// Words typed without quotes join into one text, as `da run` does.
     var text: String? { words.isEmpty ? nil : words.joined(separator: " ") }
     @OptionGroup var global: GlobalOptions
 

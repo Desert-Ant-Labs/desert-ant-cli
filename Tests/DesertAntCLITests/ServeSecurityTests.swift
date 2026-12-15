@@ -83,7 +83,7 @@ final class SpecialistScopeTests: XCTestCase {
         }
         XCTAssertNil(violation(.object(["path": .string("talk.wav")])))
         XCTAssertNotNil(violation(.object(["path": .string(secret)])))
-        // These shapes used to skip the check because only a string "path" key was inspected.
+        // A secret under any key, or as a bare string, is caught, not only under a string "path" key.
         XCTAssertNotNil(violation(.object(["file": .string(secret)])))
         XCTAssertNotNil(violation(.object(["input": .string(secret)])))
         XCTAssertNotNil(violation(.object(["path": .string(""), "anything": .string(secret)])))

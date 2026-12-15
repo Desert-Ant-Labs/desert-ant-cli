@@ -1,18 +1,15 @@
 /* ============================================================================
- * Desert Ant Labs Web Chat Theme: Swarm Liquid Glass Aesthetic
- *
- * Layered translucency, subtle ambient depth, large continuous radii,
- * soft diffuse shadows, and zero hard chrome lines.
+ * Web Chat theme tokens: layout, color, type, and radii for light and dark.
  * ============================================================================ */
 
 :root {
-  /* Layout (Swarm Tokens.swift) */
+  /* Layout */
   --chat-max-width: 47.5rem;          /* 760px readable column */
   --chat-header-height: 4rem;         /* floating toolbar clearance */
   --chat-gutter: 1.25rem;             /* 20px side margin */
   --chat-turn-gap: 1.5rem;
 
-  /* Light Palette (Swarm Palette.swift: warm cream paper + frosted glass) */
+  /* Light palette */
   --chat-canvas: #fbfaf4;
   --chat-canvas-glow:
     radial-gradient(ellipse 70% 42% at 18% -8%, rgba(28, 82, 93, 0.08), transparent 62%),
@@ -25,7 +22,7 @@
   --chat-glass-shadow: 0 8px 28px -4px rgba(14, 17, 19, 0.085), 0 2px 6px -1px rgba(14, 17, 19, 0.045), 0 0 0 1px rgba(14, 17, 19, 0.065);
   --chat-glass-shadow-hover: 0 12px 34px -4px rgba(14, 17, 19, 0.12), 0 3px 8px -1px rgba(14, 17, 19, 0.055), 0 0 0 1px rgba(14, 17, 19, 0.10);
 
-  /* Quiet layered surfaces */
+  /* Surfaces */
   --chat-surface: rgba(255, 255, 255, 0.76);
   --chat-sunken: rgba(242, 241, 235, 0.72);
   --chat-fill: rgba(14, 17, 19, 0.042);
@@ -64,7 +61,7 @@
   --chat-diff-fresh-ink: #0e1113;
   --chat-diff-draft-ink: rgba(14, 17, 19, 0.34);
 
-  /* Typography (native SF Pro / system UI crispness + JetBrains Mono) */
+  /* Typography */
   --chat-font-ui: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inclusive Sans", system-ui, sans-serif;
   --chat-font-prose: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inclusive Sans", system-ui, sans-serif;
   --chat-font-mono: var(--font-family-mono);
@@ -72,7 +69,7 @@
   --chat-prose-leading: 1.58;
   --chat-code-size: 0.78125rem;
 
-  /* Large continuous Swarm radii */
+  /* Radii */
   --chat-radius-bubble: 22px;
   --chat-radius-card: 18px;
   --chat-radius-composer: 28px;
@@ -81,7 +78,7 @@
 }
 
 html[data-theme="dark"] {
-  /* Dark Palette (Swarm Palette.swift: deep slate-obsidian #101216 + Liquid Glass) */
+  /* Dark palette */
   --chat-canvas: #101216;
   --chat-canvas-glow:
     radial-gradient(ellipse 72% 42% at 20% -10%, rgba(125, 180, 255, 0.075), transparent 62%),

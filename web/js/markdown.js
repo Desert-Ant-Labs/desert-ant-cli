@@ -1,5 +1,5 @@
-/* Safe, lightweight Markdown, URL, inline image, and reasoning-block renderer.
- * Designed for streaming LLM output with zero external dependencies. */
+/* Renders streaming model output as safe HTML: Markdown, links, inline images,
+ * and reasoning blocks. No external dependencies. */
 
 import { ICONS } from "./icons.js";
 
@@ -84,7 +84,7 @@ export function splitReasoning(raw) {
   const thinkingParts = [];
   let thinkingOpen = false;
 
-  // Handle prompt-prefilled <think> where model text starts inside thinking and closes with </think>
+  // When the prompt prefills <think>, the output starts inside the reasoning and only </think> arrives.
   const closeThinkIdx = remaining.indexOf("</think>");
   if (closeThinkIdx !== -1) {
     const openThinkIdx = remaining.indexOf("<think>");
@@ -125,7 +125,7 @@ export function splitReasoning(raw) {
   };
 }
 
-/** Cleans a completed reasoning heading or sentence into a calm, self-contained milestone label. */
+/** Turns a finished reasoning heading or sentence into a short status label. */
 function cleanThinkingPhrase(raw, maxChars) {
   let phrase = String(raw || "")
     .replace(/^#{1,6}\s+/, "")
@@ -167,14 +167,14 @@ function cleanThinkingPhrase(raw, maxChars) {
 }
 
 /**
- * Extracts a calm, completed 1-line milestone from a live reasoning stream.
- * Never returns the currently streaming half-written trailing clause, avoiding width/text jitter.
+ * Picks a finished one-line status from a live reasoning stream. Skips the
+ * half-written trailing clause so the label doesn't jitter while tokens arrive.
  */
 export function extractThinkingStatus(rawThinking, maxChars = 140) {
   const text = String(rawThinking || "");
   if (text.length < 24) return "";
 
-  // 1. Prefer completed Markdown headings or bold section titles (e.g. "### 1. Cancellation\n" or "**SSE Parser**:")
+  // 1. Prefer the last finished heading or bold section title, such as "### 1. Cancellation" or "**SSE Parser**:".
   const headingMatches = [
     ...text.matchAll(/(?:^|\n)\s*(?:#{1,4}\s+([^\n]{6,140})\n|(?:[-*•]|\d+[.)])?\s*\*\*([^*\n]{6,120})\*\*(?:\s*[:.-]\s+\S|\s*\n))/g),
   ];
@@ -184,7 +184,7 @@ export function extractThinkingStatus(rawThinking, maxChars = 140) {
     if (cleaned) return cleaned;
   }
 
-  // 2. Otherwise inspect ONLY completed sentences or completed lines (ignore trailing open fragment)
+  // 2. Otherwise use finished sentences or lines only, never the open fragment at the end.
   let settled = "";
   const lastNewline = text.lastIndexOf("\n");
   const punctRe = /[.?!](?=\s|$)/g;
@@ -243,7 +243,7 @@ export function renderInline(text) {
   // Escape remaining raw HTML before bare URL detection and inline formatting.
   s = escapeHTML(s);
 
-  // 4. Bare URLs (strip trailing sentence punctuation cleanly).
+  // 4. Bare URLs, minus trailing sentence punctuation.
   s = s.replace(BARE_URL_RE, (match) => {
     let url = match;
     let trail = "";
@@ -395,7 +395,7 @@ function renderList(lines, start) {
   return { html: `<${tag}${startAttr}>${html}</${tag}>`, next: i };
 }
 
-/** Renders full Markdown document to safe HTML. */
+/** Renders a full Markdown document to safe HTML. */
 export function renderMarkdown(source) {
   const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
   const out = [];
@@ -404,13 +404,12 @@ export function renderMarkdown(source) {
   while (i < lines.length) {
     const line = lines[i];
 
-    // Blank line
     if (!line.trim()) {
       i++;
       continue;
     }
 
-    // Fenced code block (handles unclosed fences cleanly during streaming)
+    // Fenced code block. An unclosed fence runs to the end, as it does mid-stream.
     const fence = line.match(FENCE_OPEN_RE);
     if (fence) {
       const fenceChar = fence[1][0];
@@ -440,7 +439,7 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Standalone image URL on its own line
+    // Image URL alone on a line
     const loneURL = line.trim();
     if (/^(https?:\/\/[^\s]+|\/uploads\/[^\s]+)$/.test(loneURL) && isLikelyImageURL(loneURL)) {
       const safe = sanitizeURL(loneURL);
@@ -451,7 +450,7 @@ export function renderMarkdown(source) {
       }
     }
 
-    // Standalone Markdown image on its own line
+    // Markdown image alone on a line
     const loneImg = loneURL.match(/^!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)$/);
     if (loneImg) {
       const safe = sanitizeURL(loneImg[2], { allowDataImage: true });
@@ -469,7 +468,6 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Heading
     const heading = line.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
       const level = Math.min(4, heading[1].length);
@@ -478,7 +476,7 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // GFM Table
+    // GFM table
     if (line.includes("|") && i + 1 < lines.length && isTableSeparator(lines[i + 1])) {
       const headers = parseTableRow(line);
       i += 2;
@@ -493,7 +491,7 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Blockquote & GitHub-style callout alerts (> [!NOTE], > [!TIP], > [!IMPORTANT], > [!WARNING], > [!CAUTION])
+    // Blockquote, or a GitHub-style callout: > [!NOTE], [!TIP], [!IMPORTANT], [!WARNING], [!CAUTION]
     if (/^\s*>\s?/.test(line)) {
       const quoteLines = [];
       while (i < lines.length && /^\s*>\s?/.test(lines[i])) {
@@ -517,7 +515,6 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Lists (nested by indentation, with child blocks such as code fences)
     if (LIST_ITEM_RE.test(line)) {
       const list = renderList(lines, i);
       out.push(list.html);
@@ -525,7 +522,7 @@ export function renderMarkdown(source) {
       continue;
     }
 
-    // Paragraph (collect consecutive non-block lines)
+    // Paragraph: consecutive lines that start no other block
     const para = [line];
     i++;
     while (

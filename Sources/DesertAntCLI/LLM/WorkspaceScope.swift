@@ -94,7 +94,7 @@ enum WorkspaceConfig {
     }
 }
 
-/// Thread-safe holder so `da serve` can reflect live Working Folder updates from the local web UI.
+/// Thread-safe holder so `da serve` picks up working folder changes made in the local web UI.
 final class WorkspaceBox: @unchecked Sendable {
     private let lock = NSLock()
     private var scope: WorkspaceScope?

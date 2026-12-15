@@ -1,6 +1,6 @@
-/* Desert Ant Labs Web Chat application controller.
- * Streaming SSE chat, Swarm-inspired rendering, reasoning disclosures,
- * inline URLs and images with lightbox, tool calling loop, and DiffusionGemma canvas. */
+/* Web Chat application controller: streams chat over SSE, renders reasoning,
+ * inline links, and images with a lightbox, runs the tool calling loop, and
+ * draws the DiffusionGemma canvas. */
 
 import { MARK_SVG, ICONS, loaderHTML } from "./icons.js";
 import { escapeHTML, extractThinkingStatus, renderMarkdown, renderUserText, splitReasoning } from "./markdown.js";
@@ -74,7 +74,7 @@ const state = {
   abortController: null,
   pinnedToBottom: true,
   lightboxZoom: 1,
-  turns: [],           // Completed turn snapshots for Share Cards & 1.0x real-time video replay
+  turns: [],           // Completed turns for Share Studio cards and 1.0x video replay
   recordArmed: false,
   studio: {
     turn: null,
@@ -153,7 +153,6 @@ const el = (id) => document.getElementById(id);
 // --- Initialization --------------------------------------------------------
 
 function init() {
-  // Mount Brand v2 mark and icons
   el("brand-mark").innerHTML = MARK_SVG;
   el("empty-mark").innerHTML = MARK_SVG;
   el("model-chevron").innerHTML = ICONS.chevronDown;
@@ -183,7 +182,6 @@ function init() {
   el("bench-copy-png").innerHTML = `${ICONS.copy}<span>Copy Image</span>`;
   el("bench-download-png").innerHTML = `${ICONS.download}<span>Download PNG</span>`;
 
-  // Fill boot metadata
   el("model-label").textContent = BOOT.displayName;
   el("edition-badge").textContent = BOOT.edition;
   el("hw-badge").textContent = BOOT.hardware;
@@ -198,7 +196,6 @@ function init() {
   el("input").placeholder = `Message ${BOOT.displayName}...`;
   el("sdk-code").textContent = BOOT.swiftSDK || "";
 
-  // Render starter prompt cards
   const startersEl = el("starters");
   startersEl.innerHTML = STARTERS.map((s, idx) =>
     `<button class="chat-starter" type="button" data-starter="${idx}">` +
@@ -216,7 +213,6 @@ function init() {
     submitPrompt();
   });
 
-  // Theme setup + system listener
   applyTheme(state.theme);
   window.matchMedia?.("(prefers-color-scheme: dark)")?.addEventListener("change", () => {
     if (state.theme === "system") applyTheme("system");
@@ -253,7 +249,6 @@ function init() {
 }
 
 function bindEvents() {
-  // Theme cycle: system -> light -> dark
   el("theme-btn").addEventListener("click", () => {
     const order = ["system", "light", "dark"];
     const next = order[(order.indexOf(state.theme) + 1) % order.length];
@@ -261,7 +256,6 @@ function bindEvents() {
     showToast(`Theme set to ${next}`);
   });
 
-  // Model dropdown
   const modelBtn = el("model-btn");
   const modelList = el("model-options");
   modelBtn.addEventListener("click", (e) => {
@@ -281,10 +275,8 @@ function bindEvents() {
     }
   });
 
-  // New chat
   el("new-chat-btn").addEventListener("click", clearChat);
 
-  // SDK modal
   el("sdk-btn").addEventListener("click", () => {
     closeToolsPopover();
     el("sdk-modal").showModal();
@@ -296,7 +288,6 @@ function bindEvents() {
     await copyText(BOOT.swiftSDK || "", btn);
   });
 
-  // Working folder modal
   const defaultWorkspacePath = BOOT.defaultWorkspacePath || "~/DesertAnt";
   const wsDefBtn = el("workspace-default-btn");
   const wsPathInput = el("workspace-path-input");
@@ -312,12 +303,10 @@ function bindEvents() {
   el("workspace-save-btn")?.addEventListener("click", () => saveWorkspaceFromModal());
   el("workspace-disconnect-btn")?.addEventListener("click", () => clearWorkspaceFromModal());
 
-  // Settings modal
   el("settings-btn").addEventListener("click", openSettingsModal);
   el("settings-close").addEventListener("click", () => el("settings-modal").close());
   el("settings-save").addEventListener("click", saveSettingsModal);
 
-  // Tools popover menu & individual tool toggles
   el("tools-toggle").addEventListener("click", (e) => {
     e.stopPropagation();
     if (!modelList.hidden) {
@@ -360,7 +349,6 @@ function bindEvents() {
     rows[next]?.focus();
   });
 
-  // Diffusion sliders
   el("diff-entropy").addEventListener("input", (e) => {
     el("diff-entropy-val").textContent = Number(e.target.value).toFixed(2);
   });
@@ -368,7 +356,6 @@ function bindEvents() {
     el("diff-steps-val").textContent = e.target.value;
   });
 
-  // Composer input: auto-grow, Enter to send, Shift+Enter newline, paste images
   const input = el("input");
   input.addEventListener("input", autoGrowInput);
   input.addEventListener("keydown", (e) => {
@@ -391,7 +378,6 @@ function bindEvents() {
     }
   });
 
-  // Drag and drop files on composer (images, audio, video, text, and code)
   const composer = el("composer");
   composer.addEventListener("dragover", (e) => {
     e.preventDefault();
@@ -406,7 +392,6 @@ function bindEvents() {
     }
   });
 
-  // File picker for attachments
   el("attach-btn").addEventListener("click", () => el("file-input").click());
   el("file-input").addEventListener("change", (e) => {
     for (const file of e.target.files || []) {
@@ -415,7 +400,6 @@ function bindEvents() {
     e.target.value = "";
   });
 
-  // Send / Stop form submit
   el("composer-form").addEventListener("submit", (e) => {
     e.preventDefault();
     if (state.busy) {
@@ -425,7 +409,6 @@ function bindEvents() {
     }
   });
 
-  // Scroll tracking (non-fighting auto-scroll)
   const scrollEl = el("scroll");
   scrollEl.addEventListener("scroll", () => {
     const gap = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
@@ -437,7 +420,6 @@ function bindEvents() {
     scrollToBottom(true);
   });
 
-  // Delegated clicks inside thread (code copy, image lightbox, image load/error)
   const thread = el("thread");
   thread.addEventListener("click", async (e) => {
     const copyBtn = e.target.closest("[data-copy-code]");
@@ -452,7 +434,7 @@ function bindEvents() {
     }
   });
 
-  // Capture load/error on inline images cleanly
+  // Image load and error events don't bubble, so listen in the capture phase.
   thread.addEventListener("load", (e) => {
     if (e.target.matches?.("img.md-img")) {
       e.target.classList.remove("is-loading");
@@ -469,7 +451,6 @@ function bindEvents() {
     }
   }, true);
 
-  // Lightbox controls
   el("lightbox-close").addEventListener("click", () => el("lightbox").close());
   el("lightbox-zoom-in").addEventListener("click", () => setLightboxZoom(state.lightboxZoom + 0.35));
   el("lightbox-zoom-out").addEventListener("click", () => setLightboxZoom(state.lightboxZoom - 0.35));
@@ -477,7 +458,6 @@ function bindEvents() {
     if (e.target === el("lightbox")) el("lightbox").close();
   });
 
-  // Share Card & 1.0x Speed Video Studio controls
   el("record-btn").addEventListener("click", () => {
     if (state.turns.length > 0) {
       openStudioModal(state.turns[state.turns.length - 1], "video");
@@ -488,7 +468,6 @@ function bindEvents() {
   el("record-cancel").addEventListener("click", () => setRecordArmed(false));
   bindStudioEvents();
 
-  // Global keyboard shortcuts (Cmd/Ctrl+K new chat, Esc close popover or stop)
   document.addEventListener("keydown", (e) => {
     if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
       e.preventDefault();
@@ -504,7 +483,7 @@ function bindEvents() {
   });
 }
 
-// --- Models & Tools Discovery ----------------------------------------------
+// --- Models and tools ------------------------------------------------------
 
 function shortEditionLabel(raw) {
   const s = String(raw || "").trim();
@@ -673,7 +652,7 @@ async function openWorkspaceModal() {
       }
     }
   } catch {
-    // Older mock servers without /v1/workspace still render cleanly
+    // Servers without /v1/workspace keep the folder state from boot.
   }
 }
 
@@ -920,7 +899,7 @@ function syncToolsPill() {
   }
 }
 
-// --- Attachments (Local Upload: images, audio, video, text & code) ---------
+// --- Attachments -----------------------------------------------------------
 
 function formatFileBytes(bytes) {
   if (!bytes || !Number.isFinite(bytes)) return "";
@@ -993,7 +972,7 @@ function renderComposerAttachments() {
   };
 }
 
-// --- Chat Flow & Tool Calling Loop -----------------------------------------
+// --- Chat flow and tool calling loop ---------------------------------------
 
 function autoGrowInput() {
   const input = el("input");
@@ -1058,7 +1037,7 @@ async function submitPrompt(overrideText = null, overrideAttachments = null) {
   const empty = el("empty");
   if (empty) empty.hidden = true;
 
-  // Build message content: inline UTF-8 text/code files and local paths for media specialists
+  // Inline text and code files; pass media as local paths for the specialist tools.
   const sections = [];
   for (const a of atts) {
     if (a.kind === "text" && a.textContent) {
@@ -1119,7 +1098,6 @@ async function runAssistantResponse() {
   turn.appendChild(stack);
   el("thread").appendChild(turn);
 
-  // Live prefill status row with official Desert Ant fill-spiral loader (whole seconds while counting)
   const statusRow = document.createElement("div");
   statusRow.className = "turn-status";
   const statusStart = performance.now();
@@ -1530,7 +1508,6 @@ async function runAssistantResponse() {
         }
       }
 
-      // Final flush for this round
       streamDone = true;
       const parts = getRoundParts();
       if (parts.thinking) {
@@ -1565,11 +1542,11 @@ async function runAssistantResponse() {
           });
           scrollToBottom();
         }
-        // Loop for next model turn with tool results
+        // Send the tool results back for the next model turn.
         continue;
       }
 
-      // Completed normal text turn
+      // No tool calls, so this round holds the final answer.
       finalMarkdown = parts.answer;
       proseEl.classList.remove("is-streaming");
       if (finalMarkdown) {
@@ -1711,7 +1688,7 @@ function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null)
   });
   footEl.querySelector("[data-regen-turn]")?.addEventListener("click", () => {
     if (state.busy) return;
-    // Remove last assistant + any trailing tool turns and re-run from the last user turn
+    // Drop the reply and its tool turns, then rerun from the last user message.
     while (state.messages.length && state.messages[state.messages.length - 1].role !== "user") {
       state.messages.pop();
     }
@@ -1721,7 +1698,7 @@ function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null)
   });
 }
 
-// --- Share Card & 1.0x Speed Video Studio ----------------------------------
+// --- Share Studio ----------------------------------------------------------
 
 function setRecordArmed(on) {
   state.recordArmed = on;
@@ -1952,7 +1929,7 @@ function bindStudioEvents() {
   });
 }
 
-// --- Settings & Lightbox ---------------------------------------------------
+// --- Settings and lightbox -------------------------------------------------
 
 function openSettingsModal() {
   closeToolsPopover();

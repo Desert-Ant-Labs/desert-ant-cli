@@ -5,8 +5,8 @@ import Darwin
 import Glibc
 #endif
 
-/// Displays PNG images inline in supporting modern terminals (Ghostty, Kitty, WezTerm, iTerm2).
-/// Falls back silently to a no-op in unsupported terminals, tmux, or non-TTY stdout.
+/// Displays PNG images inline in terminals with a graphics protocol (Ghostty, Kitty, WezTerm, iTerm2).
+/// Does nothing in other terminals, inside tmux or screen, or when stderr is not a terminal.
 enum InlineImage {
     enum ProtocolKind: Equatable {
         case kitty
@@ -40,7 +40,6 @@ enum InlineImage {
         guard let data = FileManager.default.contents(atPath: path), !data.isEmpty else {
             return false
         }
-        // Guard against huge payloads.
         guard data.count <= 4 * 1024 * 1024 else { return false }
 
         let encoded = data.base64EncodedString()

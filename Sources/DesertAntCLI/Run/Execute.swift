@@ -23,7 +23,7 @@ enum Execute {
         out.space()
     }
 
-    /// One plain path takes the single-input route, so its result keeps today's shape.
+    /// One plain path takes the single-input route, so its result has a single input's shape.
     static func run(id: String, rawInputs: [String], recursive: Bool, arguments: RunArguments, out: Output) async throws {
         let runner = try resolveRunner(id)
         guard runner.inputKind != .text else {
