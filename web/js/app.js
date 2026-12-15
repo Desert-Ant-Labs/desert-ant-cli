@@ -632,7 +632,7 @@ async function openWorkspaceModal() {
     if (discBtn) discBtn.hidden = !data.active || data.canConfigure === false;
     if (note) {
       if (data.canConfigure === false) {
-        note.textContent = "Folder changes are disabled over Tailscale. Pass --dir when starting da serve on the host.";
+        note.textContent = "The working folder can only be changed on the machine running da serve. Pass --dir when you start it.";
         note.hidden = false;
       } else {
         note.hidden = true;

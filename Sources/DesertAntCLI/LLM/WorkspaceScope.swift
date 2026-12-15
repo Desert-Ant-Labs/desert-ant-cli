@@ -219,6 +219,11 @@ struct WorkspaceScope: Sendable, Equatable {
 
         let resolved = candidate.resolvingSymlinksInPath().standardizedFileURL
         try validateContainment(resolved, rawPath: rawPath)
+        let rel = String(resolved.path.dropFirst(rootURL.path.count))
+        if rel.split(whereSeparator: { $0 == "/" || $0 == "\\" }).contains(where: { $0.hasPrefix(".") }) {
+            // Hidden folders hold credentials and tool config (.ssh, .config, .aws, shell history).
+            throw RunError("Access denied: hidden files and folders in '\(displayName)' are not shared.")
+        }
         return resolved
     }
 
@@ -311,18 +316,24 @@ struct WorkspaceScope: Sendable, Equatable {
         return trimmed.isEmpty ? "." : trimmed
     }
 
-    /// Validates whether a file-path specialist tool is allowed to read `rawPath`.
+    /// The file a specialist tool may read for `rawPath`: an absolute path inside the uploads
+    /// folder, or a path inside the working folder, where a relative path starts at its root.
+    static func resolveMediaPath(_ rawPath: String, workspace: WorkspaceScope?, uploadsDir: URL) -> URL? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let expanded = WorkspaceConfig.expandPath(trimmed)
+        if NSString(string: expanded).isAbsolutePath {
+            let candidate = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL
+            let uploads = uploadsDir.resolvingSymlinksInPath().standardizedFileURL.path
+            if candidate.path.hasPrefix(uploads + "/") {
+                return candidate
+            }
+        }
+        return try? workspace?.resolve(trimmed)
+    }
+
     static func isAllowedMediaPath(_ rawPath: String, workspace: WorkspaceScope?, uploadsDir: URL) -> Bool {
-        let expanded = WorkspaceConfig.expandPath(rawPath)
-        let candidate = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL
-        let canonicalUploads = uploadsDir.resolvingSymlinksInPath().standardizedFileURL.path
-        if candidate.path == canonicalUploads || candidate.path.hasPrefix(canonicalUploads + "/") {
-            return true
-        }
-        if let workspace, (try? workspace.resolve(rawPath)) != nil {
-            return true
-        }
-        return false
+        resolveMediaPath(rawPath, workspace: workspace, uploadsDir: uploadsDir) != nil
     }
 
     // MARK: - Workspace Tools
