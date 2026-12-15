@@ -1182,7 +1182,12 @@ enum ServeSocket {
     /// (thinking, tool-call JSON, or a non-streaming request) stop when the client goes away.
     static func peerHasClosed(_ fd: Handle) -> Bool {
         #if os(Windows)
-        return false
+        var pfd = WSAPOLLFD(fd: fd, events: Int16(POLLRDNORM), revents: 0)
+        guard WSAPoll(&pfd, 1, 0) > 0 else { return false }
+        if Int32(pfd.revents) & Int32(POLLHUP | POLLERR) != 0 { return true }
+        var byte: CChar = 0
+        let n = WinSDK.recv(fd, &byte, 1, Int32(MSG_PEEK))
+        return n == 0 || n == SOCKET_ERROR
         #else
         var byte: UInt8 = 0
         let n = recv(fd, &byte, 1, Int32(MSG_PEEK | MSG_DONTWAIT))
@@ -2182,7 +2187,7 @@ struct Serve: AsyncParsableCommand {
             Terminal.writeError("  \(p.faint("Pi            da serve \(loaded.modelID) --configure-pi"))\n")
         }
         Terminal.writeError("  \(p.faint("Claude Code   ANTHROPIC_BASE_URL=\(baseURL) ANTHROPIC_API_KEY=local claude"))\n")
-        Terminal.writeError("  \(p.faint("Codex / K2    OPENAI_BASE_URL=\(baseURL)/v1 OPENAI_API_KEY=local"))\n")
+        Terminal.writeError("  \(p.faint("OpenAI apps   OPENAI_BASE_URL=\(baseURL)/v1 OPENAI_API_KEY=local"))\n")
         Terminal.writeError("  \(p.faint("MCP Server    da mcp  (or: da skills --mcp)"))\n")
         Terminal.writeError("  \(p.rule(width - 2))\n")
         Terminal.writeError("  \(p.faint("Live requests (Ctrl+C to stop)"))\n\n")

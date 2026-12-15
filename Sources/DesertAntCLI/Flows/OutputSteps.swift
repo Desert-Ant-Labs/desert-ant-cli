@@ -165,8 +165,8 @@ enum FolderWriter {
     static func resolve(_ setting: String, root: URL) -> URL {
         let trimmed = setting.trimmingCharacters(in: .whitespaces)
         if trimmed.isEmpty { return root }
-        if trimmed.hasPrefix("/") || trimmed.hasPrefix("~") {
-            return URL(fileURLWithPath: (trimmed as NSString).expandingTildeInPath)
+        if WorkspaceScope.isAbsolute(trimmed) {
+            return URL(fileURLWithPath: WorkspaceConfig.expandPath(trimmed))
         }
         return root.appendingPathComponent(trimmed)
     }
