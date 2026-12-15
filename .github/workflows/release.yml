@@ -37,7 +37,7 @@ jobs:
           path: desert-ant-cli/dist/*.tar.gz
 
   # Tools/linux builds the image from Tools/linux.Dockerfile and packages in it, as CI
-  # does. Core's dal.sh vendors LiteRT with uv inside it.
+  # does. Core's dal.sh vendors the precompiled Ant Kernels static libraries inside it.
   linux:
     name: linux-${{ matrix.arch }}
     runs-on: ${{ matrix.runner }}
@@ -67,9 +67,9 @@ jobs:
           name: linux-${{ matrix.arch }}
           path: desert-ant-cli/dist/*.tar.gz
 
-  # Git Bash runs the same tools as on macOS and Linux. Core's dal.sh vendors LiteRT
-  # with uv and ONNX Runtime with pip, and makes their import libraries with the Swift
-  # toolchain's llvm-lib.
+  # Git Bash runs the same tools as on macOS and Linux. Core's dal.sh vendors the
+  # precompiled Ant Kernels static libraries, and Tools/package bundles the Swift
+  # runtime DLLs beside desertant.exe.
   windows:
     name: windows-x86_64
     runs-on: windows-2025

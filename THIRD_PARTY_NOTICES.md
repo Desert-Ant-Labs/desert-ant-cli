@@ -1,10 +1,10 @@
 # Third-party notices
 
-The Linux release of desertant ships `libLiteRt.so` beside the binary, and the Windows release ships the DLLs named below beside `desertant.exe`. Every release links a few open source Swift packages into the binary and ships a font in `fonts/` for burned-in captions. This file names each one, its license, and where its source lives. desert-ant-core is covered in [LICENSE.md](LICENSE.md).
+The Windows release of desertant ships the DLLs named below beside `desertant.exe`. Every release links a few open source Swift packages into the binary and ships a font in `fonts/` for burned-in captions. This file names each one, its license, and where its source lives. desert-ant-core is covered in [LICENSE.md](LICENSE.md).
 
 ## LiteRT
 
-Google's on-device inference runtime, version 2.3.0, shipped as `libLiteRt.so` in the Linux release and `libLiteRt.dll` in the Windows release. Licensed under the Apache License 2.0, printed in full below. Source: https://github.com/google-ai-edge/LiteRT
+Google's on-device inference runtime, version 2.3.0, shipped as `libLiteRt.dll` in the Windows release. Licensed under the Apache License 2.0, printed in full below. Source: https://github.com/google-ai-edge/LiteRT
 
 ## Swift packages linked into the binary
 

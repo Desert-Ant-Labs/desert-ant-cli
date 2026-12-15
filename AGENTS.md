@@ -65,7 +65,7 @@ from its first use, and the next write crashes. `RELEASING.md` covers the Window
 package, installer, and tools.
 
 Core's `Tools/dal.sh` moves to core's root when sourced. Only ever source it inside a
-subshell that hands back a value (see how `Tools/check` finds LiteRT); sourcing
+subshell that hands back a value (see how `Tools/check` vendors the kernels); sourcing
 `dal.sh` in the main shell once made CI build and test core instead of this repo.
 
 ## Adding a model

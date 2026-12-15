@@ -147,7 +147,9 @@ if [[ $has_ffmpeg == 1 ]]; then
   check "clips into an existing name" 0 'talk_clip-1-2\.mp4' "$da" clips talk.mp4 --transcript talk.srt --count 1
   check "clips writes srt captions" 0 'talk_clip-1\.srt' "$da" clips talk.mp4 --transcript talk.srt --count 1 --captions srt --output-dir sidecar
   # A Mac burns captions with Core Text; Linux and Windows need an ffmpeg built with libass.
-  if [[ "$os" == Darwin ]] || ffmpeg -hide_banner -filters 2>/dev/null | grep -q " subtitles "; then
+  # Not grep -q: it stops at the match, ffmpeg dies of SIGPIPE, and pipefail then
+  # reads that as no subtitles filter, so the burn checks would skip at random.
+  if [[ "$os" == Darwin ]] || ffmpeg -hide_banner -filters 2>/dev/null | grep " subtitles " >/dev/null; then
     check "clips burns captions" 0 '"file" : ".*burned/talk_clip-1\.mp4"' "$da" clips talk.mp4 --transcript talk.srt --count 1 --captions burn --caption-style box --output-dir burned --json
     [[ -s burned/talk_clip-1.mp4 ]] && ok "burned clip written" || fail "burned clip written"
   fi

@@ -35,7 +35,7 @@ class Desertant < Formula
   depends_on macos: :sonoma
 
   def install
-    # The binary looks for mlx.metallib (macOS) or libLiteRt.so (Linux) beside itself.
+    # The binary looks for its resource bundles and fonts beside itself.
     libexec.install Dir["*"]
     bin.install_symlink libexec/"desertant"
     bin.install_symlink libexec/"desertant" => "da"
@@ -43,6 +43,18 @@ class Desertant < Formula
 
   # The model cache under ~/Library/Caches/desert-ant-models is shared with every
   # Desert Ant app, so uninstalling desertant leaves it in place.
+
+  def caveats
+    <<~EOS
+      Run guided setup to detect your hardware and pick your first local model:
+        da init
+
+      Or jump straight into web chat, terminal chat, or Benchmark:
+        da serve --open
+        da chat
+        da bench --ui
+    EOS
+  end
 
   test do
     assert_match "desert-ant-core", shell_output("#{bin}/desertant --version")

@@ -30,17 +30,17 @@ Discovery reads the bundled manifest, so a new model becomes visible in the CLI 
 
 ## What a release archive holds
 
-`desertant` and what the binary needs beside it: the SwiftPM resource bundles (Tongue's weights among them), `fonts/` with the caption font and its license, `THIRD_PARTY_NOTICES.md`, `mlx.metallib` on macOS (Title runs on MLX, which looks for it next to the binary), `libLiteRt.so` on Linux, and the DLLs on Windows. The script and the formula keep them together in a private directory (`~/.local/share/desertant`, Homebrew's `libexec`) and symlink `desertant` and `da` into `bin`.
+`desertant` and what the binary needs beside it: the SwiftPM resource bundles (Tongue's weights among them), `fonts/` with the caption font and its license, `THIRD_PARTY_NOTICES.md`, nothing more on macOS or Linux, and the Swift runtime DLLs on Windows. The script and the formula keep them together in a private directory (`~/.local/share/desertant`, Homebrew's `libexec`) and symlink `desertant` and `da` into `bin`.
 
 ## Linux
 
-The Linux binary links the Swift runtime and Foundation statically, so a machine needs no Swift toolchain. At run time it needs glibc 2.35 or later, libcurl, and `libLiteRt.so`, which it finds beside itself through an rpath of `$ORIGIN`. The glibc floor comes from the build image, `swift:6.2-jammy` (`Tools/linux.Dockerfile`). `install.sh` refuses an older glibc or a musl system with a message instead of installing a binary that cannot start.
+The Linux binary links the Swift runtime and Foundation statically, so a machine needs no Swift toolchain. Core's kernels link in statically too. At run time it needs only system libraries: glibc 2.35 or later, libstdc++ from GCC 12 or later, libgcc_s, and libcurl. It uses Vulkan when the machine has it, and the CPU otherwise. The glibc floor comes from the build image, `swift:6.2-jammy` (`Tools/linux.Dockerfile`). `install.sh` refuses an older glibc or a musl system with a message instead of installing a binary that cannot start.
 
 The binary links against upstream curl, built in the image for linking only. Debian's libcurl tags its symbols with versions that Fedora, openSUSE, and Arch don't have, and their loader would print a warning on every run.
 
 ffmpeg is optional. Core reads and writes WAV in Swift, and ffmpeg reads other audio, video, and images.
 
-An Amazon Linux 2 build image would lower the floor, and doesn't work. On arm64 the linker refuses LiteRT, which needs glibc 2.34. On x86_64 the binary stops with a libcurl error on Ubuntu 22.04 and Rocky 9, whose curl is older than the one that image's Foundation expects.
+An Amazon Linux 2 build image would lower the floor, and doesn't work. On x86_64 the binary stops with a libcurl error on Ubuntu 22.04 and Rocky 9, whose curl is older than the one that image's Foundation expects.
 
 `Tools/linux` runs any command in the build image, from a Mac or a Linux host, with this repo and core mounted. CI and the release workflow build through it too.
 
@@ -52,17 +52,15 @@ Tools/linux-matrix --ffmpeg ubuntu:24.04   # the same, with ffmpeg installed
 Tools/smoke path/to/desertant              # one binary, end to end
 ```
 
-`--arch x86_64` builds and tests the other architecture, under emulation on Apple silicon. `Tools/smoke` runs every model the platform supports, the file handling, and the errors a person sees. `Tools/smoke` fails on any log line on stderr except TFLite's "Created TensorFlow Lite XNNPACK delegate", which LiteRT has no setting to turn off. CI and the release workflow run the same scripts through `verify.yml`.
+`--arch x86_64` builds and tests the other architecture, under emulation on Apple silicon. `Tools/smoke` runs every model the platform supports, the file handling, and the errors a person sees. `Tools/smoke` fails on any log line on stderr it does not expect. CI and the release workflow run the same scripts through `verify.yml`.
 
 ## Windows
 
-The Windows release is a zip, `desertant-windows-x86_64.zip`, with `desertant.exe` and every DLL it loads that Windows doesn't ship: the Swift runtime and Foundation, LiteRT, and ONNX Runtime with DirectML for Voz. `Tools/package` finds them by reading the import table of each file it ships, so a new dependency needs no list to update. A machine needs no Swift toolchain. It needs the Microsoft Visual C++ Redistributable, which Windows Update keeps patched. `install.ps1` checks for it and prints the `winget` command when it's missing.
-
-Windows searches the folder of the program before System32, so Voz loads the `onnxruntime.dll` beside `desertant.exe` and not the older one Windows ML puts in System32.
+The Windows release is a zip, `desertant-windows-x86_64.zip`, with `desertant.exe` and every DLL the binary loads that Windows doesn't ship: the Swift runtime and Foundation. Core's Ant Kernels (`antkernels.lib` and `antgpu.lib`) link statically into `desertant.exe`. `Tools/package` finds the runtime DLLs by reading the COFF import table of each file it ships, so a new Swift library needs no list to update. A machine needs no Swift toolchain. It needs the Microsoft Visual C++ Redistributable, which Windows Update keeps patched. `install.ps1` checks for the redistributable and prints the `winget` command when it's missing.
 
 `install.ps1` installs into `%LOCALAPPDATA%\Programs\desertant`, adds `da.exe` as a hard link to `desertant.exe`, and puts the folder on the user's PATH. Windows doesn't let a running `.exe` or a loaded DLL be overwritten, so `desertant update` renames them, and the next install removes the renamed copies.
 
-The tools run in Git Bash, as in core's Windows CI. Core's `Tools/dal.sh` vendors LiteRT with uv and ONNX Runtime with pip, and builds their import libraries with the Swift toolchain's `llvm-lib`, so a Windows machine needs Python 3.12, uv, and Swift on PATH. CI uses the same.
+The tools run in Git Bash, as in core's Windows CI. Core's `Tools/dal.sh` vendors the SHA-256-verified Ant Kernels static libraries into `Vendor/antkernels/windows-x64/lib`, so a Windows machine needs Git Bash, PowerShell, Python 3.12, and Swift on PATH. CI uses the same.
 
 ```
 Tools/check                        # the commit gate

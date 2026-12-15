@@ -1,5 +1,6 @@
 .build/
 .swiftpm/
+.local-deps/
 dist/
 .DS_Store
 *.xcodeproj
