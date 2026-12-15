@@ -158,7 +158,8 @@ struct WorkspaceScope: Sendable, Equatable {
             // login items, so a write tool there is one prompt injection away from running code.
             let home = URL(fileURLWithPath: userHomeDirectory(), isDirectory: true).resolvingSymlinksInPath().standardizedFileURL.path
             let base = canonicalPath.hasSuffix("/") ? canonicalPath : canonicalPath + "/"
-            if canonicalPath == home || Self.isFilesystemRoot(canonicalPath) || home.hasPrefix(base) {
+            if canonicalPath == home || Self.isFilesystemRoot(canonicalPath) || Self.isFilesystemRoot(expanded)
+                || home.hasPrefix(base) {
                 throw RunError("Writes are not allowed with the whole home folder as the working folder. Pick a subfolder such as \(WorkspaceConfig.defaultDisplayPath), or connect it read-only.")
             }
         }
@@ -226,7 +227,7 @@ struct WorkspaceScope: Sendable, Equatable {
         if path == "/" { return true }
         #if os(Windows)
         let bare = path.replacingOccurrences(of: "\\", with: "/").trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-        return bare.count == 2 && bare.first?.isLetter == true && bare.last == ":"
+        return bare.isEmpty || (bare.count == 2 && bare.first?.isLetter == true && bare.last == ":")
         #else
         return false
         #endif
