@@ -3977,7 +3977,7 @@ What every command writes to stdout under `--json`. Keys are stable within a maj
     "cacheUsedBytes": 1175608980, "freeDiskBytes": 412316860416
   },
   "llmReadiness": {
-    "total": 8, "fits": 7, "tight": 1, "tooLarge": 0,
+    "total": 8, "fits": 7, "tight": 1, "tooLarge": 0, "unavailable": 0,
     "downloaded": ["qwen3.5-4b"], "recommended": ["qwen3.5-9b"]
   },
   "downloaded": ["clear", "clips", "emo", "gist", "redact", "voz"],
@@ -3989,7 +3989,7 @@ What every command writes to stdout under `--json`. Keys are stable within a maj
 }
 ```
 
-`system.gpuMemoryBytes` is the dedicated video memory of a discrete GPU, and is left out when the GPU shares system memory. `backends` says which compute backends this build and machine can use; `cuda` is true when the CUDA library sits beside the binary and an NVIDIA driver is present, and `ffmpeg` says whether ffmpeg is on PATH. On Linux and Windows, ffmpeg reads audio other than WAV, video, and images. `disk.lowDiskWarning` appears when the cache disk is nearly full. `llmReadiness` counts the curated language models by how they fit this machine's memory, the way `ramFit` does below. `apiKeySource` is `environment` when the key comes from `DAL_API_KEY` and `saved` when `desertant auth login` saved the key. `apiKeySource` is left out when no key is set, and `latest` is left out when GitHub couldn't be reached.
+`system.gpuMemoryBytes` is the dedicated video memory of a discrete GPU, and is left out when the GPU shares system memory. `backends` says which compute backends this build and machine can use; `cuda` is true when the CUDA library sits beside the binary and an NVIDIA driver is present, and `ffmpeg` says whether ffmpeg is on PATH. On Linux and Windows, ffmpeg reads audio other than WAV, video, and images. `disk.lowDiskWarning` appears when the cache disk is nearly full. `llmReadiness` counts the curated language models by how they fit this machine's memory, the way `ramFit` does below. `unavailable` counts the models that are neither on disk nor published for download, and those models are left out of the other counts and of `recommended`. `apiKeySource` is `environment` when the key comes from `DAL_API_KEY` and `saved` when `desertant auth login` saved the key. `apiKeySource` is left out when no key is set, and `latest` is left out when GitHub couldn't be reached.
 
 `desertant auth status --json` prints whether an API key is set, where from, and where `auth login` saves the key. `auth login --json` and `auth logout --json` print the same object after they run.
 
@@ -4311,7 +4311,7 @@ Clips come back best first. `file` is left out under `--select-only`. `transcrip
 
 `editions` lists the editions on disk, and `tokenizerPath` appears when the tokenizer sits beside the weights. `ramFit` is `fits`, `tight`, or `too large`. `diskFit` is `downloaded`, `ok` when the download fits on disk, `insufficient` when it doesn't, or `unknown`. `compatibilityReason` says why the model can't run on this machine, and is left out when it can.
 
-In `desertant models --json`, a language model's row has `group` set to `llm` and adds `edition`, `editions`, `sizeBytes`, `localPath`, `silverPath`, `standardPath`, `ramFit`, and `compatibility`. The paths are left out for editions that aren't on disk.
+In `desertant models --json`, a language model's row has `group` set to `llm` and adds `edition`, `editions`, `sizeBytes`, `localPath`, `silverPath`, `standardPath`, `ramFit`, `compatibility`, and `downloadable`. The paths are left out for editions that aren't on disk. `downloadable` is true when `desertant pull` can download the model with no edition named.
 
 ## Flows
 

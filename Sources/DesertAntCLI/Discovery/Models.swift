@@ -43,6 +43,8 @@ struct Models: ParsableCommand {
         let standardPath: String?
         let ramFit: String?
         let compatibility: String?
+        /// Whether `pull` can fetch a language model; nil for specialist models.
+        var downloadable: Bool? = nil
     }
 
     private func tag(_ m: Model) -> String? {
@@ -84,7 +86,7 @@ struct Models: ParsableCommand {
                     unifiedMemory: specs?.unifiedMemory ?? false
                 )
                 let compat = caps.flatMap { c in
-                    entry.descriptor?.checkCompatibility(on: c, alreadyDownloaded: true)
+                    entry.descriptor(for: nil)?.checkCompatibility(on: c, alreadyDownloaded: true)
                 }
                 return (entry, avail, fit, compat)
             }
@@ -128,7 +130,8 @@ struct Models: ParsableCommand {
                     silverPath: item.avail.silver?.weightPath,
                     standardPath: item.avail.standard?.weightPath,
                     ramFit: item.fit.rawValue,
-                    compatibility: compatLabel
+                    compatibility: compatLabel,
+                    downloadable: item.entry.canDownload
                 ))
             }
             out.emit(rows)
@@ -179,7 +182,7 @@ struct Models: ParsableCommand {
                 let idPlain = padRight(item.entry.id, to: idCol)
                 let idCell = available ? p.model(idPlain) : p.dim(idPlain)
 
-                let (edStyled, edVisible) = renderEditions(item.avail, palette: p)
+                let (edStyled, edVisible) = renderEditions(item.avail, canDownload: item.entry.canDownload, palette: p)
                 let edCell = edStyled + String(repeating: " ", count: max(0, editionCol - edVisible))
 
                 let sizePlain: String
@@ -242,7 +245,8 @@ struct Models: ParsableCommand {
         }
     }
 
-    private func renderEditions(_ avail: LocalModelAvailability, palette p: Palette) -> (styled: String, visibleWidth: Int) {
+    private func renderEditions(_ avail: LocalModelAvailability, canDownload: Bool,
+                                palette p: Palette) -> (styled: String, visibleWidth: Int) {
         switch (avail.silver != nil, avail.standard != nil) {
         case (true, true):
             let silverWidth = p.enabled ? 8 : 6 // " Silver " vs "Silver"
@@ -253,7 +257,7 @@ struct Models: ParsableCommand {
         case (false, true):
             return (p.dim("Standard"), 8)
         case (false, false):
-            return (p.faint("not downloaded"), 14)
+            return canDownload ? (p.faint("not downloaded"), 14) : (p.faint("not published"), 13)
         }
     }
 

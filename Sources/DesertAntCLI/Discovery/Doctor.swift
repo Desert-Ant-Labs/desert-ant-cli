@@ -45,6 +45,8 @@ struct Doctor: AsyncParsableCommand {
         let fits: Int
         let tight: Int
         let tooLarge: Int
+        /// Models neither on disk nor downloadable, left out of fits, tight and recommended.
+        let unavailable: Int
         let downloaded: [String]
         let recommended: [String]
     }
@@ -113,11 +115,16 @@ struct Doctor: AsyncParsableCommand {
         var fitsCount = 0
         var tightCount = 0
         var tooLargeCount = 0
+        var unavailableCount = 0
         var recommended: [String] = []
         let totalMem = resolvedSpecs.totalMemoryBytes > 0 ? resolvedSpecs.totalMemoryBytes : capabilities.totalMemoryBytes
 
         for entry in LLMCatalog.all {
             let local = LLMCatalog.findLocal(for: entry)
+            guard local != nil || entry.canDownload else {
+                unavailableCount += 1
+                continue
+            }
             let ramFit = LLMCatalog.ramFit(
                 for: entry,
                 local: local,
@@ -125,7 +132,7 @@ struct Doctor: AsyncParsableCommand {
                 gpuMemoryBytes: resolvedSpecs.gpuMemoryBytes,
                 unifiedMemory: resolvedSpecs.unifiedMemory
             )
-            let compat = entry.descriptor?.checkCompatibility(on: capabilities, alreadyDownloaded: true)
+            let compat = entry.descriptor(for: nil)?.checkCompatibility(on: capabilities, alreadyDownloaded: true)
             let compatSupported = compat?.isSupported ?? true
 
             if !compatSupported || ramFit == .tooLarge {
@@ -168,6 +175,7 @@ struct Doctor: AsyncParsableCommand {
             fits: fitsCount,
             tight: tightCount,
             tooLarge: tooLargeCount,
+            unavailable: unavailableCount,
             downloaded: localLLMs,
             recommended: recommended
         )
@@ -250,7 +258,8 @@ struct Doctor: AsyncParsableCommand {
 
         let r = report.llmReadiness
         lines.append(p.heading("Language models"))
-        let fitSummary = "\(p.ok("\(r.fits) fit")), \(p.warn("\(r.tight) tight")), \(p.dim("\(r.tooLarge) too large")) of \(r.total) curated models"
+        let unavailable = r.unavailable > 0 ? ", \(p.dim("\(r.unavailable) not published"))" : ""
+        let fitSummary = "\(p.ok("\(r.fits) fit")), \(p.warn("\(r.tight) tight")), \(p.dim("\(r.tooLarge) too large"))\(unavailable) of \(r.total) curated models"
         lines.append(field("Readiness", fitSummary))
         if r.downloaded.isEmpty, let first = r.recommended.first {
             lines.append(field("Downloaded", p.dim("none yet, run `\(Invocation.name) pull \(first)`")))

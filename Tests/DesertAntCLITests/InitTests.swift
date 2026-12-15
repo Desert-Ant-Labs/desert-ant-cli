@@ -35,6 +35,28 @@ final class InitTests: XCTestCase {
         XCTAssertEqual(ranked.last?.fit, .tooLarge)
     }
 
+    /// 1.0.0 offered Qwen3.5 9B in `da init` with no file to download, so `serve` failed right after.
+    func testRankLLMsOffersAModelOnlyWhenItCanDownloadOrIsCached() throws {
+        let real = try XCTUnwrap(LLMCatalog.resolve("qwen3.5-9b"))
+        let unpublished = CuratedLLM(
+            id: real.id, displayName: real.displayName, aliases: [], summary: real.summary,
+            chatFormat: real.chatFormat, defaultEstimatedMemoryBytes: real.defaultEstimatedMemoryBytes,
+            descriptor: nil, silverFileNames: real.silverFileNames, standardFileNames: real.standardFileNames,
+            subdirs: [], tokenizerNames: real.tokenizerNames
+        )
+        XCTAssertFalse(unpublished.canDownload)
+        let e2b = try XCTUnwrap(LLMCatalog.resolve("gemma-4-e2b"))
+        let offered = ModelPicker.rankLLMs(entries: [unpublished, e2b], capabilities: makeCaps(ramGB: 64), cachedIDs: [])
+        XCTAssertEqual(offered.map(\.id), ["gemma-4-e2b"])
+        let cached = ModelPicker.rankLLMs(entries: [unpublished, e2b], capabilities: makeCaps(ramGB: 64), cachedIDs: [real.id])
+        XCTAssertEqual(cached.map(\.id), [real.id, "gemma-4-e2b"])
+        XCTAssertTrue(cached[0].isCached)
+        // Every model in the catalog can download on desert-ant-core 7.0.0, so `da init` offers all eight.
+        let all = ModelPicker.rankLLMs(capabilities: makeCaps(ramGB: 64), cachedIDs: [])
+        XCTAssertEqual(all.count, LLMCatalog.all.count)
+        XCTAssertTrue(all.contains { $0.id == "qwen3.5-9b" && $0.downloadBytes == LLMDescriptor.qwen35_9BSilver.approximateBytes })
+    }
+
     func testRankLLMsPrioritizesCachedModelsFirst() {
         let ranked = ModelPicker.rankLLMs(
             capabilities: makeCaps(ramGB: 64),
