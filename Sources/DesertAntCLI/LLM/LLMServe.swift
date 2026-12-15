@@ -1840,11 +1840,17 @@ struct Serve: AsyncParsableCommand {
     @OptionGroup var global: GlobalOptions
 
     static func runDirect(model: String?, open: Bool = false, global: GlobalOptions) async throws {
-        var cmd = Serve()
+        try await direct(model: model, open: open, global: global).run()
+    }
+
+    /// The command `serve` runs for other commands. Parsing gives every option its default:
+    /// an unparsed `Serve()` traps on the first option it reads.
+    static func direct(model: String?, open: Bool, global: GlobalOptions) throws -> Serve {
+        var cmd = try Serve.parse([])
         cmd.model = model
         cmd.open = open
         cmd.global = global
-        try await cmd.run()
+        return cmd
     }
 
     static func runBenchmarkUI(
@@ -1859,8 +1865,7 @@ struct Serve: AsyncParsableCommand {
         noHardwareCheck: Bool,
         global: GlobalOptions
     ) async throws {
-        var cmd = Serve()
-        cmd.model = model
+        var cmd = try direct(model: model, open: true, global: global)
         cmd.modelPath = modelPath
         cmd.modelDir = modelDir
         cmd.edition = edition
@@ -1869,8 +1874,6 @@ struct Serve: AsyncParsableCommand {
         cmd.backend = backend
         cmd.context = context
         cmd.noHardwareCheck = noHardwareCheck
-        cmd.open = true
-        cmd.global = global
         try await cmd.run(initialView: "benchmark")
     }
 
