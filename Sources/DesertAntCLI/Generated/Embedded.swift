@@ -9660,6 +9660,8 @@ function formatElapsed(seconds, { final = false } = {}) {
 const state = {
   models: [{ id: BOOT.model, displayName: BOOT.displayName, edition: BOOT.edition }],
   activeModel: BOOT.model,
+  loadedModel: BOOT.model,  // The model the server has in memory
+  loadingModel: null,       // The model a preload is bringing in, if any
   isDiffusion: Boolean(BOOT.isDiffusion),
   messages: [],        // OpenAI chat history sent to /v1/chat/completions
   attachments: [],     // Pending composer uploads: [{ url, path, name, mime }]
@@ -10103,6 +10105,8 @@ async function fetchModels() {
     if (!resp.ok) return;
     const data = await resp.json();
     if (!Array.isArray(data.data) || !data.data.length) return;
+    // The server lists the loaded model first.
+    state.loadedModel = data.data[0].id;
     state.models = data.data.map((m) => ({
       id: m.id,
       displayName: m.display_name || (m.id === BOOT.model ? BOOT.displayName : m.id),
@@ -10136,7 +10140,50 @@ function renderModelOptions() {
     el("model-btn").setAttribute("aria-expanded", "false");
     renderModelOptions();
     syncDiffusionBar();
+    if (id !== state.loadedModel) preloadModel(id);
   };
+}
+
+function modelDisplayName(id) {
+  return state.models.find((m) => m.id === id)?.displayName || id;
+}
+
+// Load a model as soon as it is picked, so the wait happens while the user types,
+// not after they send. The server swaps models on any request that names one.
+async function preloadModel(id) {
+  if (state.loadingModel === id) return;
+  state.loadingModel = id;
+  syncModelLoading();
+  try {
+    const resp = await fetch("/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: id, messages: [{ role: "user", content: "Hi" }], max_tokens: 1, temperature: 0, stream: false }),
+    });
+    const body = await resp.json().catch(() => null);
+    if (resp.ok) {
+      state.loadedModel = id;
+    } else {
+      showToast(body?.error?.message || `Could not load ${modelDisplayName(id)}`);
+    }
+  } catch {
+    showToast(`Could not load ${modelDisplayName(id)}`);
+  } finally {
+    if (state.loadingModel === id) state.loadingModel = null;
+    syncModelLoading();
+  }
+}
+
+function syncModelLoading() {
+  const badge = el("edition-badge");
+  const loading = Boolean(state.loadingModel) && state.loadingModel === state.activeModel;
+  el("model-btn").setAttribute("aria-busy", String(loading));
+  if (loading) {
+    badge.innerHTML = `${loaderHTML("chase", "loader--sm")}<span>Loading</span>`;
+  } else {
+    const found = state.models.find((m) => m.id === state.activeModel);
+    badge.textContent = found?.edition || BOOT.edition || "";
+  }
 }
 
 function syncDiffusionBar() {
@@ -10799,6 +10846,7 @@ async function runAssistantResponse() {
   let lastFinishReason = null;
   let partialAnswer = "";
   let firstTokenAt = null;
+  let responseStartAt = null; // When the server began its reply, after any model load
   let liveChunkCount = 0;
   let liveCharCount = 0;
   const streamEvents = [];
@@ -10893,7 +10941,7 @@ async function runAssistantResponse() {
     const elapsedSec = Math.max(0.05, (performance.now() - firstTokenAt) / 1000);
     const estTok = Math.max(liveChunkCount, Math.round(liveCharCount / 3.8));
     const liveRate = estTok / elapsedSec;
-    const ttft = Math.round(firstTokenAt - statusStart);
+    const ttft = Math.round(firstTokenAt - (responseStartAt ?? statusStart));
     liveEl.hidden = false;
     liveEl.innerHTML =
       `<span class="turn-live-dot" aria-hidden="true"></span>` +
@@ -10935,12 +10983,36 @@ async function runAssistantResponse() {
         statusRow.querySelector(".turn-status-label").textContent = "Synthesizing...";
       }
 
-      const resp = await fetch("/v1/chat/completions", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload),
-        signal,
-      });
+      // The server loads the requested model before it replies. Say so while it does.
+      const statusLabel = statusRow.querySelector(".turn-status-label");
+      let awaitingReply = round === 0;
+      if (awaitingReply && (state.activeModel !== state.loadedModel || state.loadingModel)) {
+        statusLabel.textContent = `Loading ${modelDisplayName(state.activeModel)}`;
+      }
+      const loadPoll = awaitingReply ? setInterval(async () => {
+        try {
+          const health = await (await fetch("/health")).json();
+          if (!awaitingReply) return;
+          statusLabel.textContent = health.loading ? `Loading ${health.loading.display_name}` : "Thinking";
+        } catch {}
+      }, 500) : null;
+      let resp;
+      try {
+        resp = await fetch("/v1/chat/completions", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+          signal,
+        });
+      } finally {
+        awaitingReply = false;
+        if (loadPoll) clearInterval(loadPoll);
+      }
+      if (round === 0) {
+        responseStartAt = performance.now();
+        statusLabel.textContent = "Thinking";
+        if (resp.ok) state.loadedModel = state.activeModel;
+      }
 
       if (!resp.ok) {
         let msg = `Server returned HTTP ${resp.status}`;
