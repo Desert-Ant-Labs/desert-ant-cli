@@ -1,0 +1,718 @@
+import ArgumentParser
+import Foundation
+import LLM
+
+enum LLMRamFit: String, Sendable, Equatable, Encodable {
+    case fits = "fits"
+    case tight = "tight"
+    case tooLarge = "too large"
+
+    static func classify(estimatedBytes: UInt64, totalMemoryBytes: UInt64) -> LLMRamFit {
+        guard totalMemoryBytes > 0, estimatedBytes > 0 else { return .fits }
+        let ratio = Double(estimatedBytes) / Double(totalMemoryBytes)
+        if ratio <= 0.65 { return .fits }
+        if ratio <= 0.88 { return .tight }
+        return .tooLarge
+    }
+}
+
+enum LLMEdition: String, Sendable, Equatable, Encodable {
+    case desertAnt = "Desert Ant"
+    case desertAntSilver = "Desert Ant Silver"
+
+    var shortLabel: String {
+        switch self {
+        case .desertAnt: "Standard"
+        case .desertAntSilver: "Silver"
+        }
+    }
+
+    static func detect(fromPath path: String) -> LLMEdition {
+        let name = URL(fileURLWithPath: path).lastPathComponent.lowercased()
+        let parent = URL(fileURLWithPath: path).deletingLastPathComponent().lastPathComponent.lowercased()
+        if name.contains("silver") || parent.contains("silver") {
+            return .desertAntSilver
+        }
+        return .desertAnt
+    }
+}
+
+enum LLMEditionPreference: String, Sendable, Equatable, CaseIterable, ExpressibleByArgument {
+    case silver
+    case standard
+
+    var edition: LLMEdition {
+        switch self {
+        case .silver: .desertAntSilver
+        case .standard: .desertAnt
+        }
+    }
+}
+
+extension LLMDescriptor {
+    var hasDownloadCoordinates: Bool {
+        guard let repo, !repo.isEmpty,
+              let revision, !revision.isEmpty,
+              let file, !file.isEmpty else {
+            return false
+        }
+        return true
+    }
+
+    var pinnedSHA256: String? {
+        guard let sha256, !sha256.isEmpty else { return nil }
+        return sha256
+    }
+}
+
+struct CuratedLLM: Sendable, Equatable, Identifiable {
+    let id: String
+    let displayName: String
+    let aliases: [String]
+    let summary: String
+    let chatFormat: LLMChatFormat
+    let defaultEstimatedMemoryBytes: UInt64
+    let descriptor: LLMDescriptor?
+    let silverDescriptor: LLMDescriptor?
+    let swiftDescriptorSymbol: String?
+    let silverFileNames: [String]
+    let standardFileNames: [String]
+    let subdirs: [String]
+    let tokenizerNames: [String]
+    let isDiffusion: Bool
+    let upstreamRepo: String?
+    let upstreamRevision: String?
+
+    init(
+        id: String,
+        displayName: String,
+        aliases: [String],
+        summary: String,
+        chatFormat: LLMChatFormat,
+        defaultEstimatedMemoryBytes: UInt64,
+        descriptor: LLMDescriptor?,
+        silverDescriptor: LLMDescriptor? = nil,
+        swiftDescriptorSymbol: String? = nil,
+        silverFileNames: [String],
+        standardFileNames: [String],
+        subdirs: [String],
+        tokenizerNames: [String],
+        isDiffusion: Bool = false,
+        upstreamRepo: String? = nil,
+        upstreamRevision: String? = nil
+    ) {
+        self.id = id
+        self.displayName = displayName
+        self.aliases = aliases
+        self.summary = summary
+        self.chatFormat = chatFormat
+        self.defaultEstimatedMemoryBytes = defaultEstimatedMemoryBytes
+        self.descriptor = descriptor
+        self.silverDescriptor = silverDescriptor
+        self.swiftDescriptorSymbol = swiftDescriptorSymbol
+        self.silverFileNames = silverFileNames
+        self.standardFileNames = standardFileNames
+        self.subdirs = subdirs
+        self.tokenizerNames = tokenizerNames
+        self.isDiffusion = isDiffusion
+        self.upstreamRepo = upstreamRepo
+        self.upstreamRevision = upstreamRevision
+    }
+
+    func descriptor(for edition: LLMEditionPreference?) -> LLMDescriptor? {
+        switch edition {
+        case .silver:
+            return silverDescriptor ?? descriptor
+        case .standard, nil:
+            return descriptor
+        }
+    }
+
+    func downloadableDescriptor(for edition: LLMEditionPreference?) -> LLMDescriptor? {
+        switch edition {
+        case .silver:
+            return silverDescriptor?.hasDownloadCoordinates == true ? silverDescriptor : nil
+        case .standard, nil:
+            return descriptor?.hasDownloadCoordinates == true ? descriptor : nil
+        }
+    }
+
+    var approximateDownloadBytes: UInt64? {
+        let bytes = descriptor?.approximateBytes ?? 0
+        return bytes > 0 ? bytes : nil
+    }
+}
+
+struct ResolvedLLMFile: Sendable, Equatable {
+    let weightPath: String
+    let tokenizerPath: String?
+    let edition: LLMEdition
+    let fileSizeBytes: UInt64
+}
+
+struct LocalModelAvailability: Sendable, Equatable {
+    let silver: ResolvedLLMFile?
+    let standard: ResolvedLLMFile?
+
+    var preferred: ResolvedLLMFile? { silver ?? standard }
+    var isAnyLocal: Bool { silver != nil || standard != nil }
+
+    func resolved(for preference: LLMEditionPreference?) -> ResolvedLLMFile? {
+        switch preference {
+        case .silver: return silver
+        case .standard: return standard
+        case nil: return silver ?? standard
+        }
+    }
+
+    var availableEditions: [LLMEdition] {
+        var out: [LLMEdition] = []
+        if silver != nil { out.append(.desertAntSilver) }
+        if standard != nil { out.append(.desertAnt) }
+        return out
+    }
+}
+
+enum LLMCatalog {
+    private static let gib: UInt64 = 1_073_741_824
+
+    /// The eight curated open-weight language models.
+    static let all: [CuratedLLM] = [
+        CuratedLLM(
+            id: "qwen4-35b-a3b",
+            displayName: "Qwen4 35B-A3B",
+            aliases: ["qwen4", "qwen4-35b", "qwen4-silver", "qwen4-35b-a3b-silver", "qwen4-35b-a3b-nl4"],
+            summary: "35B flagship model (3B active per word).",
+            chatFormat: .qwen4,
+            defaultEstimatedMemoryBytes: 21 * gib,
+            descriptor: .qwen4_35B_A3B,
+            swiftDescriptorSymbol: ".qwen4_35B_A3B",
+            silverFileNames: [
+                "qwen4-35b-a3b-silver.antk",
+            ],
+            standardFileNames: [
+                "qwen4-35b-a3b.antk",
+                "qwen4-x.antk",
+                "qwen4-m3.antk",
+            ],
+            subdirs: ["qwen4-35b-a3b-silver", "qwen4-35b-a3b"],
+            tokenizerNames: [
+                "tokenizer.json",
+                "tokenizer-compat/tokenizer.json",
+                "qwen4-35b-a3b.tokenizer.json",
+                "qwen4.tokenizer.json",
+            ]
+        ),
+        CuratedLLM(
+            id: "diffusion-gemma-26b",
+            displayName: "DiffusionGemma 26B",
+            aliases: [
+                "diffusion-gemma",
+                "diffusiongemma",
+                "diffusion-gemma-26b-a4b",
+                "diffusion-gemma-26b-nl4",
+                "diffusion-gemma-26b-silver",
+                "diffusiongemma-26b",
+                "dg26b",
+            ],
+            summary: "26B diffusion model (4B active, parallel decode).",
+            chatFormat: .gemma4,
+            defaultEstimatedMemoryBytes: 15_100_000_000,
+            descriptor: .diffusionGemma26B,
+            silverDescriptor: .diffusionGemma26BSilver,
+            swiftDescriptorSymbol: ".diffusionGemma26B",
+            silverFileNames: [
+                "diffusion-gemma-26b-silver.antk",
+                "diffusiongemma-26b-a4b-silver.antk",
+                "diffusion-gemma-26b-nl3.antk",
+                "diffusiongemma-26b-a4b-nl3.antk",
+            ],
+            standardFileNames: [
+                "diffusion-gemma-26b.antk",
+                "diffusion-gemma-26b-nl4.antk",
+                "diffusiongemma-26b-a4b-nl4.antk",
+            ],
+            subdirs: ["diffusion-gemma-26b-silver", "diffusion-gemma-26b", "diffusiongemma-26b-a4b"],
+            tokenizerNames: [
+                "diffusion-gemma-26b.tokenizer.json",
+                "diffusiongemma-26b-a4b.tokenizer.json",
+                "tokenizer.json",
+            ],
+            isDiffusion: true,
+            upstreamRepo: "google/diffusiongemma-26B-A4B-it",
+            upstreamRevision: "cd40195554d3cfcb56f34b9adfb66efc790ed5b6"
+        ),
+        CuratedLLM(
+            id: "inkling-2-mini",
+            displayName: "Inkling-2-Mini",
+            aliases: ["inkling", "inkling2", "inkling-2", "inkling-2-mini-silver"],
+            summary: "22B model built for code and math.",
+            chatFormat: .inkling,
+            defaultEstimatedMemoryBytes: 12 * gib,
+            descriptor: .inkling2Mini,
+            swiftDescriptorSymbol: ".inkling2Mini",
+            silverFileNames: [
+                "inkling-2-mini-silver.antk",
+            ],
+            standardFileNames: [
+                "inkling-2-mini.antk",
+                "inkling2-mini-nv4-nl4.antk",
+            ],
+            subdirs: ["inkling-2-mini-silver", "inkling-2-mini"],
+            tokenizerNames: [
+                "inkling-2-mini.tokenizer.json",
+                "tokenizer.json",
+            ]
+        ),
+        CuratedLLM(
+            id: "qwen3.5-9b",
+            displayName: "Qwen3.5 9B",
+            aliases: ["qwen35-9b", "qwen3.5-9b-silver", "qwen35-9b-silver", "qwen3.5-9b-nl4", "qwen35-9b-nl4"],
+            summary: "9B all-purpose model for writing and code.",
+            chatFormat: .chatML,
+            defaultEstimatedMemoryBytes: 6_200_000_000,
+            descriptor: nil,
+            silverFileNames: [
+                "qwen3.5-9b-silver.antk",
+                "qwen35-9b-silver.antk",
+            ],
+            standardFileNames: [
+                "qwen3.5-9b.antk",
+                "qwen3.5-9b-nl4.antk",
+                "qwen35-9b-nl4.antk",
+            ],
+            subdirs: ["qwen3.5-9b-silver", "qwen3.5-9b", "qwen35-9b"],
+            tokenizerNames: [
+                "qwen3.5-9b.tokenizer.json",
+                "qwen35-9b.tokenizer.json",
+                "tokenizer.json",
+            ]
+        ),
+        CuratedLLM(
+            id: "gemma-4-e4b",
+            displayName: "Gemma 4 E4B",
+            aliases: ["gemma4-e4b", "gemma4-4b", "gemma-4-e4b-silver", "gemma4-e4b-nl4"],
+            summary: "Compact 4B model for daily local chat.",
+            chatFormat: .gemma4,
+            defaultEstimatedMemoryBytes: 5_500_000_000,
+            descriptor: .gemma4E4B,
+            swiftDescriptorSymbol: ".gemma4E4B",
+            silverFileNames: [
+                "gemma-4-e4b-silver.antk",
+                "gemma4-e4b-silver.antk",
+            ],
+            standardFileNames: [
+                "gemma-4-e4b.antk",
+                "gemma4-e4b-nl4.antk",
+            ],
+            subdirs: ["gemma-4-e4b-silver", "gemma-4-e4b", "gemma4-e4b"],
+            tokenizerNames: [
+                "gemma4-e4b.tokenizer.json",
+                "gemma-4-e4b.tokenizer.json",
+                "tokenizer.json",
+            ]
+        ),
+        CuratedLLM(
+            id: "qwen3.5-4b",
+            displayName: "Qwen3.5 4B",
+            aliases: ["qwen35-4b", "qwen35", "qwen3.5-4b-silver", "qwen35-4b-silver", "qwen35-4b-nl4", "qwen3.5-4b-nl4"],
+            summary: "Fast 4B model for quick answers and code.",
+            chatFormat: .chatML,
+            defaultEstimatedMemoryBytes: 2_900_000_000,
+            descriptor: .qwen35_4B,
+            swiftDescriptorSymbol: ".qwen35_4B",
+            silverFileNames: [
+                "qwen3.5-4b-silver.antk",
+                "qwen35-4b-silver.antk",
+            ],
+            standardFileNames: [
+                "qwen3.5-4b.antk",
+                "qwen35-4b-nl4.antk",
+            ],
+            subdirs: ["qwen3.5-4b-silver", "qwen3.5-4b", "qwen35-4b"],
+            tokenizerNames: [
+                "qwen35-4b.tokenizer.json",
+                "qwen3.5-4b.tokenizer.json",
+                "tokenizer.json",
+            ]
+        ),
+        CuratedLLM(
+            id: "ministral-3-3b",
+            displayName: "Ministral 3 3B",
+            aliases: ["ministral", "ministral3", "ministral3-3b", "ministral-3-3b-silver", "ministral3-3b-nl4"],
+            summary: "Fast 3B model for low-latency text tasks.",
+            chatFormat: .mistral,
+            defaultEstimatedMemoryBytes: 2_400_000_000,
+            descriptor: .ministral3_3B,
+            swiftDescriptorSymbol: ".ministral3_3B",
+            silverFileNames: [
+                "ministral-3-3b-silver.antk",
+                "ministral3-3b-silver.antk",
+            ],
+            standardFileNames: [
+                "ministral-3-3b.antk",
+                "ministral3-3b-nl4.antk",
+            ],
+            subdirs: ["ministral-3-3b-silver", "ministral-3-3b", "ministral3-3b"],
+            tokenizerNames: [
+                "ministral3-3b.tokenizer.json",
+                "ministral-3-3b.tokenizer.json",
+                "tokenizer.json",
+            ]
+        ),
+        CuratedLLM(
+            id: "gemma-4-e2b",
+            displayName: "Gemma 4 E2B",
+            aliases: ["gemma4-e2b", "gemma4-2b", "gemma4", "gemma-4-e2b-silver", "gemma4-e2b-nl4"],
+            summary: "Smallest edge model for instant replies.",
+            chatFormat: .gemma4,
+            defaultEstimatedMemoryBytes: 4_000_000_000,
+            descriptor: .gemma4E2B,
+            swiftDescriptorSymbol: ".gemma4E2B",
+            silverFileNames: [
+                "gemma-4-e2b-silver.antk",
+                "gemma4-e2b-silver.antk",
+            ],
+            standardFileNames: [
+                "gemma-4-e2b.antk",
+                "gemma4-e2b-nl4.antk",
+            ],
+            subdirs: ["gemma-4-e2b-silver", "gemma-4-e2b", "gemma4-e2b"],
+            tokenizerNames: [
+                "gemma4-e2b.tokenizer.json",
+                "gemma-4-e2b.tokenizer.json",
+                "tokenizer.json",
+            ]
+        ),
+    ]
+
+    /// Parses optional `:silver` or `:standard` suffix, e.g. `qwen4:standard`.
+    static func parseModelSpec(_ raw: String) -> (query: String, edition: LLMEditionPreference?) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.hasSuffix(".antk"), let colon = trimmed.lastIndex(of: ":") else {
+            return (trimmed, nil)
+        }
+        let base = String(trimmed[..<colon])
+        let suffix = String(trimmed[trimmed.index(after: colon)...]).lowercased()
+        if let pref = LLMEditionPreference(rawValue: suffix), !base.isEmpty {
+            return (base, pref)
+        }
+        return (trimmed, nil)
+    }
+
+    static func resolve(_ query: String) -> CuratedLLM? {
+        let (base, _) = parseModelSpec(query)
+        let normalized = base.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        guard !normalized.isEmpty else { return nil }
+        for entry in all {
+            if entry.id == normalized { return entry }
+            if entry.aliases.contains(normalized) { return entry }
+        }
+        return nil
+    }
+
+    /// Short role tag shown in interactive pickers so quality tier and size are clear at a glance.
+    static func roleLabel(for id: String) -> String {
+        switch id {
+        case "qwen4-35b-a3b": "flagship MoE"
+        case "inkling-2-mini": "code & math MoE"
+        case "diffusion-gemma-26b": "parallel diffusion"
+        case "qwen3.5-9b": "all-purpose 9B"
+        case "gemma-4-e4b": "daily 4B"
+        case "qwen3.5-4b": "fast 4B"
+        case "ministral-3-3b": "low-latency 3B"
+        case "gemma-4-e2b": "compact 2B"
+        default: "local LLM"
+        }
+    }
+
+    /// Returns all curated LLMs that currently have local weights cached.
+    static func cachedModels(extraDir: String? = nil) -> [(entry: CuratedLLM, availability: LocalModelAvailability)] {
+        all.compactMap { entry in
+            let avail = findLocalEditions(for: entry, extraDir: extraDir)
+            return avail.isAnyLocal ? (entry, avail) : nil
+        }
+    }
+
+    /// Fuzzy-matches a mistyped model id against curated ids and aliases.
+    static func suggestMatches(for rawQuery: String, limit: Int = 3) -> [CuratedLLM] {
+        let (base, _) = parseModelSpec(rawQuery)
+        let norm = base.trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+            .replacingOccurrences(of: "_", with: "-")
+        guard !norm.isEmpty else { return [] }
+
+        var scored: [(entry: CuratedLLM, score: Int)] = []
+        for entry in all {
+            let candidates = [entry.id] + entry.aliases
+            var best = Int.max
+            for cand in candidates {
+                if cand.hasPrefix(norm) || norm.hasPrefix(cand) {
+                    best = min(best, 1)
+                } else if cand.contains(norm) || norm.contains(cand) {
+                    best = min(best, 2)
+                } else {
+                    let dist = levenshtein(norm, cand)
+                    let maxAllowed = max(2, min(norm.count, cand.count) / 2)
+                    if dist <= maxAllowed {
+                        best = min(best, dist + 2)
+                    }
+                }
+            }
+            if best < Int.max {
+                scored.append((entry, best))
+            }
+        }
+        return scored
+            .sorted { a, b in a.score != b.score ? a.score < b.score : a.entry.id < b.entry.id }
+            .prefix(limit)
+            .map(\.entry)
+    }
+
+    private static func levenshtein(_ a: String, _ b: String) -> Int {
+        let lhs = Array(a)
+        let rhs = Array(b)
+        if lhs.isEmpty { return rhs.count }
+        if rhs.isEmpty { return lhs.count }
+        var prev = Array(0...rhs.count)
+        var curr = Array(repeating: 0, count: rhs.count + 1)
+        for i in 1...lhs.count {
+            curr[0] = i
+            for j in 1...rhs.count {
+                let cost = lhs[i - 1] == rhs[j - 1] ? 0 : 1
+                curr[j] = min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost)
+            }
+            swap(&prev, &curr)
+        }
+        return prev[rhs.count]
+    }
+
+    static func inferEntry(fromPath path: String) -> CuratedLLM? {
+        let lower = URL(fileURLWithPath: path).lastPathComponent.lowercased()
+        if lower.contains("diffusion-gemma") || lower.contains("diffusiongemma") { return resolve("diffusion-gemma-26b") }
+        if lower.contains("qwen4") { return resolve("qwen4-35b-a3b") }
+        if lower.contains("inkling") { return resolve("inkling-2-mini") }
+        if lower.contains("qwen3.5-9b") || lower.contains("qwen35-9b") { return resolve("qwen3.5-9b") }
+        if lower.contains("gemma-4-e4b") || lower.contains("gemma4-e4b") { return resolve("gemma-4-e4b") }
+        if lower.contains("qwen3.5-4b") || lower.contains("qwen35-4b") { return resolve("qwen3.5-4b") }
+        if lower.contains("ministral") { return resolve("ministral-3-3b") }
+        if lower.contains("gemma-4-e2b") || lower.contains("gemma4-e2b") { return resolve("gemma-4-e2b") }
+        return nil
+    }
+
+    static func searchDirectories(extraDir: String? = nil, env: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
+        var dirs: [String] = []
+        func add(_ raw: String?) {
+            guard let raw, !raw.isEmpty else { return }
+            for part in raw.split(separator: ":") {
+                let expanded = NSString(string: String(part)).expandingTildeInPath
+                if !expanded.isEmpty, !dirs.contains(expanded) {
+                    dirs.append(expanded)
+                }
+            }
+        }
+        add(extraDir)
+        add(env["DAL_LLM_DIR"])
+        add(env["DAL_LLM_MODELS_DIR"])
+        add(CacheLocation.root)
+        add(NSHomeDirectory() + "/.cache/desert-ant-models")
+        return dirs
+    }
+
+    static func findLocal(
+        for entry: CuratedLLM,
+        edition: LLMEditionPreference? = nil,
+        extraDir: String? = nil
+    ) -> ResolvedLLMFile? {
+        findLocalEditions(for: entry, extraDir: extraDir).resolved(for: edition)
+    }
+
+    static func findLocalEditions(for entry: CuratedLLM, extraDir: String? = nil) -> LocalModelAvailability {
+        let fm = FileManager.default
+        let dirs = searchDirectories(extraDir: extraDir)
+
+        var probeDirs: [String] = []
+        for base in dirs {
+            if !probeDirs.contains(base) { probeDirs.append(base) }
+            for sub in entry.subdirs {
+                let subPath = (base as NSString).appendingPathComponent(sub)
+                if !probeDirs.contains(subPath) { probeDirs.append(subPath) }
+            }
+        }
+        for desc in [entry.silverDescriptor, entry.descriptor].compactMap({ $0 }) {
+            if let repo = desc.repo, let rev = desc.revision {
+                let cacheModelDir = ((CacheLocation.root as NSString).appendingPathComponent(repo) as NSString)
+                    .appendingPathComponent(rev)
+                let antDir = (cacheModelDir as NSString).appendingPathComponent("ant")
+                if !probeDirs.contains(antDir) { probeDirs.append(antDir) }
+                if !probeDirs.contains(cacheModelDir) { probeDirs.append(cacheModelDir) }
+            }
+        }
+
+        func probe(names: [String], wantSilver: Bool) -> ResolvedLLMFile? {
+            for name in names {
+                for dir in probeDirs {
+                    let path = (dir as NSString).appendingPathComponent(name)
+                    if fm.fileExists(atPath: path) {
+                        return ResolvedLLMFile(
+                            weightPath: path,
+                            tokenizerPath: findTokenizer(near: path, entry: entry, searchDirs: dirs),
+                            edition: wantSilver ? .desertAntSilver : .desertAnt,
+                            fileSizeBytes: fileSize(path)
+                        )
+                    }
+                }
+            }
+            for dir in probeDirs {
+                guard let items = try? fm.contentsOfDirectory(atPath: dir) else { continue }
+                let matching = items.filter { $0.hasSuffix(".antk") }.sorted().filter { file in
+                    guard inferEntry(fromPath: file)?.id == entry.id else { return false }
+                    let isSilver = LLMEdition.detect(fromPath: (dir as NSString).appendingPathComponent(file)) == .desertAntSilver
+                    return isSilver == wantSilver
+                }
+                if let first = matching.first {
+                    let path = (dir as NSString).appendingPathComponent(first)
+                    return ResolvedLLMFile(
+                        weightPath: path,
+                        tokenizerPath: findTokenizer(near: path, entry: entry, searchDirs: dirs),
+                        edition: wantSilver ? .desertAntSilver : .desertAnt,
+                        fileSizeBytes: fileSize(path)
+                    )
+                }
+            }
+            return nil
+        }
+
+        return LocalModelAvailability(
+            silver: probe(names: entry.silverFileNames, wantSilver: true),
+            standard: probe(names: entry.standardFileNames, wantSilver: false)
+        )
+    }
+
+    static func findTokenizer(near weightPath: String, entry: CuratedLLM?, searchDirs: [String]) -> String? {
+        let fm = FileManager.default
+        let weightURL = URL(fileURLWithPath: weightPath)
+        let dir = weightURL.deletingLastPathComponent().path
+        let stem = weightURL.deletingPathExtension().lastPathComponent
+
+        let immediate = [
+            (dir as NSString).appendingPathComponent("tokenizer.json"),
+            (dir as NSString).appendingPathComponent("\(stem).tokenizer.json"),
+            (dir as NSString).appendingPathComponent("tokenizer-compat/tokenizer.json"),
+        ]
+        for candidate in immediate where fm.fileExists(atPath: candidate) {
+            return candidate
+        }
+
+        guard let entry else { return nil }
+        for base in searchDirs {
+            for name in entry.tokenizerNames {
+                let direct = (base as NSString).appendingPathComponent(name)
+                if fm.fileExists(atPath: direct) { return direct }
+            }
+            for sub in entry.subdirs {
+                let subDir = (base as NSString).appendingPathComponent(sub)
+                for name in entry.tokenizerNames {
+                    let candidate = (subDir as NSString).appendingPathComponent(name)
+                    if fm.fileExists(atPath: candidate) { return candidate }
+                }
+            }
+        }
+        return nil
+    }
+
+    static let discreteVRAMFitFloorBytes: UInt64 = 4 * gib
+
+    /// Selects the memory pool that governs whether an LLM fits on GPU:
+    /// dedicated discrete VRAM when non-unified and at least 4 GiB, otherwise host RAM.
+    static func effectiveFitPoolBytes(
+        totalMemoryBytes: UInt64,
+        gpuMemoryBytes: UInt64? = nil,
+        unifiedMemory: Bool = false
+    ) -> UInt64 {
+        if !unifiedMemory, let vram = gpuMemoryBytes, vram >= discreteVRAMFitFloorBytes {
+            return vram
+        }
+        return totalMemoryBytes
+    }
+
+    static func hostFitPoolBytes(
+        capabilities: LLMDeviceCapabilities? = nil,
+        specs: LLMSystemSpecs? = nil
+    ) -> UInt64 {
+        let resolved = specs ?? LLMSystemSpecs.current(capabilities: capabilities ?? .current())
+        let total = resolved.totalMemoryBytes > 0 ? resolved.totalMemoryBytes : LLMMemory.physicalMemoryBytes
+        return effectiveFitPoolBytes(
+            totalMemoryBytes: total,
+            gpuMemoryBytes: resolved.gpuMemoryBytes,
+            unifiedMemory: resolved.unifiedMemory
+        )
+    }
+
+    static func ramFit(
+        for entry: CuratedLLM,
+        local: ResolvedLLMFile?,
+        totalMemoryBytes: UInt64? = nil,
+        gpuMemoryBytes: UInt64? = nil,
+        unifiedMemory: Bool = false
+    ) -> LLMRamFit {
+        let poolBytes: UInt64
+        if let totalMemoryBytes {
+            poolBytes = effectiveFitPoolBytes(
+                totalMemoryBytes: totalMemoryBytes,
+                gpuMemoryBytes: gpuMemoryBytes,
+                unifiedMemory: unifiedMemory
+            )
+        } else if gpuMemoryBytes != nil {
+            poolBytes = effectiveFitPoolBytes(
+                totalMemoryBytes: LLMMemory.physicalMemoryBytes,
+                gpuMemoryBytes: gpuMemoryBytes,
+                unifiedMemory: unifiedMemory
+            )
+        } else {
+            poolBytes = hostFitPoolBytes()
+        }
+        let needed: UInt64
+        if let local, local.fileSizeBytes > 0 {
+            needed = UInt64(Double(local.fileSizeBytes) * 1.15) + 512 * 1_048_576
+        } else {
+            needed = entry.defaultEstimatedMemoryBytes
+        }
+        return LLMRamFit.classify(estimatedBytes: needed, totalMemoryBytes: poolBytes)
+    }
+
+    static func defaultLocalModel(
+        edition: LLMEditionPreference? = nil,
+        extraDir: String? = nil
+    ) -> (CuratedLLM, ResolvedLLMFile)? {
+        let preferredOrder = [
+            "qwen3.5-4b",
+            "ministral-3-3b",
+            "gemma-4-e2b",
+            "gemma-4-e4b",
+            "qwen3.5-9b",
+            "inkling-2-mini",
+            "diffusion-gemma-26b",
+            "qwen4-35b-a3b",
+        ]
+        for id in preferredOrder {
+            if let entry = resolve(id),
+               let found = findLocal(for: entry, edition: edition, extraDir: extraDir) {
+                return (entry, found)
+            }
+        }
+        return nil
+    }
+
+    private static func fileSize(_ path: String) -> UInt64 {
+        // attributesOfItem describes a symbolic link itself, so measure what it points to.
+        let target = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: target),
+              let num = attrs[.size] as? NSNumber else {
+            return 0
+        }
+        return num.uint64Value
+    }
+}

@@ -1,0 +1,860 @@
+import ArgumentParser
+import Foundation
+import LLM
+import ModelStore
+
+extension LLMBackendPreference: @retroactive ExpressibleByArgument {}
+
+struct LoadedLLM: @unchecked Sendable {
+    let modelID: String
+    let displayName: String
+    let edition: LLMEdition
+    let weightPath: String
+    let fileSizeBytes: UInt64
+    let ramFit: LLMRamFit
+    let llm: LLM
+}
+
+struct LLMGenerationMetrics: Sendable, Encodable {
+    let promptTokens: Int
+    let generatedTokens: Int
+    let prefillSeconds: Double
+    let decodeSeconds: Double
+    let ttftMs: Double
+    let promptTokPerSec: Double
+    let decodeTokPerSec: Double
+    let dirtyMemoryBytes: UInt64
+    let stopped: Bool
+    let speculative: Bool
+    let backend: String
+    let tokensPerForward: Double?
+    let denoisingSteps: Int?
+    let canvasesCompleted: Int?
+
+    init(
+        promptTokens: Int,
+        generatedTokens: Int,
+        prefillSeconds: Double,
+        decodeSeconds: Double,
+        ttftMs: Double,
+        promptTokPerSec: Double,
+        decodeTokPerSec: Double,
+        dirtyMemoryBytes: UInt64,
+        stopped: Bool,
+        speculative: Bool,
+        backend: String,
+        tokensPerForward: Double? = nil,
+        denoisingSteps: Int? = nil,
+        canvasesCompleted: Int? = nil
+    ) {
+        self.promptTokens = promptTokens
+        self.generatedTokens = generatedTokens
+        self.prefillSeconds = prefillSeconds
+        self.decodeSeconds = decodeSeconds
+        self.ttftMs = ttftMs
+        self.promptTokPerSec = promptTokPerSec
+        self.decodeTokPerSec = decodeTokPerSec
+        self.dirtyMemoryBytes = dirtyMemoryBytes
+        self.stopped = stopped
+        self.speculative = speculative
+        self.backend = backend
+        self.tokensPerForward = tokensPerForward
+        self.denoisingSteps = denoisingSteps
+        self.canvasesCompleted = canvasesCompleted
+    }
+}
+
+struct LLMStreamResult: Sendable {
+    let text: String
+    let metrics: LLMGenerationMetrics
+}
+
+struct LLMPreflightResult: Sendable, Equatable {
+    let backend: LLMBackend?
+    let warnings: [String]
+}
+
+enum LLMRuntime {
+    /// Default generation ceiling when the caller does not pass `--max-tokens`:
+    /// up to 16,384 tokens or the active session's remaining context budget, whichever is smaller.
+    static let defaultMaxTokensCap = 16384
+
+    /// Headroom reserved inside `sessionContextLength` for speculative / MTP draft lookahead
+    /// so generation never hits KV-capacity limits near the context boundary.
+    static let contextSafetyHeadroom = 16
+
+    static func usableContextBudget(_ sessionContextLength: Int) -> Int {
+        guard sessionContextLength > 64 else { return max(1, sessionContextLength) }
+        return sessionContextLength - contextSafetyHeadroom
+    }
+
+    static func effectiveMaxTokens(
+        requested: Int?,
+        sessionContextLength: Int,
+        promptTokens: Int
+    ) -> Int {
+        let target: Int
+        if let requested, requested > 0 {
+            target = requested
+        } else {
+            target = defaultMaxTokensCap
+        }
+        guard sessionContextLength > 0 else {
+            return max(1, target)
+        }
+        let usable = usableContextBudget(sessionContextLength)
+        let remaining = usable - max(0, promptTokens)
+        guard remaining > 0 else {
+            return (requested ?? 0) > 0 ? 1 : 256
+        }
+        return max(1, min(target, remaining))
+    }
+
+    /// Trims older middle conversation turns (keeping any leading `.system` message and the newest messages)
+    /// when a multi-turn conversation would otherwise exceed `maxPromptTokens`.
+    static func fitMessagesToPromptBudget(
+        messages: [LLMMessage],
+        maxPromptTokens: Int,
+        encode: ([LLMMessage]) -> [Int]
+    ) -> (messages: [LLMMessage], tokens: [Int]) {
+        let safeBudget = max(32, maxPromptTokens)
+        var current = messages
+        var tokens = encode(current)
+        guard tokens.count > safeBudget else { return (current, tokens) }
+
+        let hasSystem = current.first?.role == .system
+        let dropIndex = hasSystem ? 1 : 0
+        let minCount = hasSystem ? 2 : 1
+        var candidate = current
+        while tokens.count > safeBudget && candidate.count > minCount {
+            candidate.remove(at: dropIndex)
+            let candidateTokens = encode(candidate)
+            // A template can reject a shape (for example no user query left); keep dropping
+            // instead of treating the empty render as a prompt that fits.
+            guard !candidateTokens.isEmpty else { continue }
+            current = candidate
+            tokens = candidateTokens
+        }
+
+        // Still too long: keep the tail of the newest message's text and re-render, so the prompt
+        // stays a well-formed conversation instead of a spliced token sequence.
+        if tokens.count > safeBudget, let last = current.indices.last, current[last].role != .system {
+            var attempts = 0
+            while tokens.count > safeBudget && attempts < 12 {
+                attempts += 1
+                let msg = current[last]
+                let chars = msg.content.count
+                guard chars > 1 else { break }
+                let overshoot = Double(tokens.count - safeBudget) / Double(tokens.count)
+                let keep = max(1, Int(Double(chars) * (1 - min(0.9, overshoot + 0.02))))
+                guard keep < chars else { break }
+                current[last] = LLMMessage(role: msg.role, content: String(msg.content.suffix(keep)))
+                let trimmed = encode(current)
+                if !trimmed.isEmpty { tokens = trimmed }
+            }
+        }
+
+        if tokens.count > safeBudget {
+            if hasSystem {
+                let sysToks = encode([current[0]])
+                if sysToks.count < safeBudget - 16 {
+                    let keepTail = safeBudget - sysToks.count
+                    tokens = sysToks + Array(tokens.suffix(keepTail))
+                } else {
+                    tokens = Array(tokens.suffix(safeBudget))
+                }
+            } else {
+                tokens = Array(tokens.suffix(safeBudget))
+            }
+        }
+        return (current, tokens)
+    }
+
+    static func preflight(
+        descriptor: LLMDescriptor,
+        capabilities: LLMDeviceCapabilities = .current(cacheRoot: CacheLocation.cacheRootOverride),
+        backend: LLMBackendPreference = .auto,
+        alreadyDownloaded: Bool,
+        checkHardware: Bool = true,
+        cachePath: String = CacheLocation.root,
+        freeDiskBytes: UInt64? = nil
+    ) throws -> LLMPreflightResult {
+        var warnings: [String] = []
+        let compat = descriptor.checkCompatibility(
+            on: capabilities,
+            preferredBackend: backend,
+            alreadyDownloaded: true
+        )
+        if case .unsupported(let reason) = compat {
+            if checkHardware {
+                let lower = reason.lowercased()
+                let isBackendIssue = lower.contains("metal") || lower.contains("cuda")
+                    || lower.contains("vulkan") || lower.contains("cpu is not supported")
+                    || lower.contains("gpu backend")
+                if isBackendIssue && !lower.contains("memory") {
+                    throw formatError(LLMError.unsupportedBackend(reason))
+                }
+                throw formatError(LLMError.incompatibleHardware(reason))
+            } else {
+                warnings.append("Warning: \(reason) (ignored via --no-hardware-check).")
+            }
+        }
+
+        if !alreadyDownloaded {
+            let availDisk = freeDiskBytes ?? capabilities.freeDiskBytes ?? DiskSpaceCheck.freeBytes(atPath: cachePath)
+            try DiskSpaceCheck.validate(
+                requiredBytes: descriptor.approximateBytes,
+                headroomBytes: DiskSpaceCheck.defaultHeadroomBytes,
+                availableBytes: availDisk,
+                cachePath: cachePath,
+                modelName: descriptor.displayName
+            )
+        }
+
+        return LLMPreflightResult(backend: compat.backend, warnings: warnings)
+    }
+
+    static func formatDownloadError(_ error: Error, entry: CuratedLLM, descriptor: LLMDescriptor) -> RunError {
+        if let runError = error as? RunError {
+            return runError
+        }
+        let repo = descriptor.repo ?? entry.id
+        let revision = descriptor.revision ?? "main"
+        if let storeError = error as? ModelStoreError {
+            switch storeError {
+            case .notInRepo:
+                return RunError(
+                    "Could not download \(entry.displayName): weights were not found at \(repo)@\(revision). " +
+                    "Set HF_TOKEN if the repository is private, or pass --model-path <file.antk>."
+                )
+            case .unreachable(let detail):
+                let upper = detail.uppercased()
+                if upper.contains("HTTP 401") || upper.contains("HTTP 403") {
+                    return RunError(
+                        "Could not download \(entry.displayName): access denied for \(repo). " +
+                        "Run `hf auth login` or set HF_TOKEN with access to this repository, or pass --model-path <file.antk>."
+                    )
+                }
+                if upper.contains("HTTP 404") {
+                    return RunError(
+                        "Could not download \(entry.displayName): repository \(repo)@\(revision) was not found. " +
+                        "Run `hf auth login` or set HF_TOKEN if it is private, or pass --model-path <file.antk>."
+                    )
+                }
+                return RunError(
+                    "Could not download \(entry.displayName): \(detail). " +
+                    "Check your network connection or pass --model-path <file.antk>."
+                )
+            case .pinMismatch(let detail), .integrityCheckFailed(let detail):
+                return RunError(
+                    "Download verification failed for \(entry.displayName): \(detail). " +
+                    "Retry `\(Invocation.name) pull \(entry.id)` or pass --model-path <file.antk>."
+                )
+            default:
+                return RunError(
+                    "Could not download \(entry.displayName): \(storeError.description). " +
+                    "Pass --model-path <file.antk> or set DAL_LLM_DIR."
+                )
+            }
+        }
+        return RunError(
+            "Could not download \(entry.displayName): \(error). Pass --model-path <file.antk> or set DAL_LLM_DIR."
+        )
+    }
+
+    static func emitWarnings(_ warnings: [String], palette: Palette, quiet: Bool) {
+        guard !quiet else { return }
+        for warning in warnings {
+            let styled = (palette.enabled && Terminal.isTTY(STDERR_FILENO)) ? palette.warn(warning) : warning
+            Terminal.writeError("\(styled)\n")
+        }
+    }
+
+    static func ensureDownloaded(
+        entry: CuratedLLM,
+        editionPreference: LLMEditionPreference? = nil,
+        modelDir: String? = nil,
+        backend: LLMBackendPreference = .auto,
+        checkHardware: Bool = true,
+        progress: Progress? = nil,
+        quiet: Bool = false,
+        palette: Palette = Palette(enabled: false)
+    ) async throws -> (file: ResolvedLLMFile, alreadyDownloaded: Bool) {
+        let avail = LLMCatalog.findLocalEditions(for: entry, extraDir: modelDir)
+        if let local = avail.resolved(for: editionPreference) {
+            if let desc = entry.descriptor(for: editionPreference) {
+                let check = try preflight(
+                    descriptor: desc,
+                    backend: backend,
+                    alreadyDownloaded: true,
+                    checkHardware: checkHardware
+                )
+                emitWarnings(check.warnings, palette: palette, quiet: quiet)
+            }
+            return (local, true)
+        }
+
+        guard let descriptor = entry.downloadableDescriptor(for: editionPreference),
+              let repo = descriptor.repo,
+              let revision = descriptor.revision,
+              let file = descriptor.file else {
+            if editionPreference == .silver, entry.downloadableDescriptor(for: .standard) != nil {
+                throw RunError(
+                    "Desert Ant Silver weights for \(entry.id) are not published for automatic download yet. " +
+                    "Run `\(Invocation.name) pull \(entry.id) --standard` for the standard edition, or pass --model-path <file.antk>."
+                )
+            }
+            throw RunError(
+                "\(entry.displayName) is not published for automatic download yet. " +
+                "Pass --model-path <file.antk> or set DAL_LLM_DIR."
+            )
+        }
+
+        let cacheOverride = CacheLocation.cacheRootOverride
+        let store = ModelStore(cacheRoot: cacheOverride)
+        let shaMap = descriptor.pinnedSHA256.map { [file: $0] } ?? [:]
+        let weightSpec = ModelSpec(repo: repo, revision: revision, files: [file], sha256: shaMap)
+        let cachedInStore = store.isDownloaded(weightSpec)
+
+        let preflightResult = try preflight(
+            descriptor: descriptor,
+            backend: backend,
+            alreadyDownloaded: cachedInStore,
+            checkHardware: checkHardware,
+            cachePath: CacheLocation.root
+        )
+        emitWarnings(preflightResult.warnings, palette: palette, quiet: quiet)
+
+        let weightPath: String
+        var tokenizerPath: String? = nil
+        do {
+            if !cachedInStore {
+                progress?.update(0, label: "downloading \(entry.id)")
+            }
+            let stored = try await store.download(weightSpec) { p in
+                if p.totalBytes > 0 {
+                    let done = LLMMemory.formatBytes(UInt64(max(0, p.completedBytes)))
+                    let total = LLMMemory.formatBytes(UInt64(p.totalBytes))
+                    progress?.update(p.fraction, label: "downloading \(entry.id) (\(done)/\(total))")
+                } else {
+                    progress?.update(nil, label: "downloading \(entry.id)")
+                }
+            }
+            weightPath = URL(fileURLWithPath: stored.rootPath).appendingPathComponent(file).path
+
+            if let tf = descriptor.tokenizerFile, !tf.isEmpty {
+                let tokSpec = ModelSpec(repo: repo, revision: revision, files: [tf])
+                if let tokStored = try? await store.download(tokSpec) {
+                    tokenizerPath = URL(fileURLWithPath: tokStored.rootPath).appendingPathComponent(tf).path
+                }
+            }
+        } catch {
+            throw formatDownloadError(error, entry: entry, descriptor: descriptor)
+        }
+
+        let resolvedTok = tokenizerPath ?? LLMCatalog.findTokenizer(
+            near: weightPath,
+            entry: entry,
+            searchDirs: LLMCatalog.searchDirectories(extraDir: modelDir)
+        )
+        let edition: LLMEdition = editionPreference == .silver ? .desertAntSilver : LLMEdition.detect(fromPath: weightPath)
+        let resolved = ResolvedLLMFile(
+            weightPath: weightPath,
+            tokenizerPath: resolvedTok,
+            edition: edition,
+            fileSizeBytes: Self.fileSize(weightPath)
+        )
+        return (resolved, cachedInStore)
+    }
+    static func formatError(_ error: Error, path: String? = nil) -> RunError {
+        if let runError = error as? RunError {
+            return runError
+        }
+        func clean(_ text: String) -> String {
+            let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return trimmed.hasSuffix(".") ? String(trimmed.dropLast()) : trimmed
+        }
+        if let llmError = error as? LLMError {
+            switch llmError {
+            case .incompatibleHardware(let reason):
+                let fitting = ModelPicker.rankLLMs()
+                    .filter { $0.compatible && $0.fit != .tooLarge }
+                    .prefix(4)
+                    .map(\.id)
+                let fitHint = fitting.isEmpty
+                    ? ""
+                    : " Models that fit on this machine: \(fitting.joined(separator: ", "))."
+                return RunError("\(clean(reason)).\(fitHint) Pass --no-hardware-check to override.")
+            case .unsupportedBackend(let reason):
+                let body = clean(reason)
+                if body.lowercased().contains("diffusiongemma") {
+                    return RunError("\(body).")
+                }
+                return RunError("\(body). Try --backend auto or --backend cpu.")
+            case .missingTokenizer(let reason):
+                return RunError("Missing tokenizer (\(clean(reason))). Place tokenizer.json beside the .antk file.")
+            case .loadFailed(let reason):
+                if let path {
+                    return RunError("Could not load \(path): \(clean(reason)).")
+                }
+                return RunError("Could not load model: \(clean(reason)).")
+            case .nonFiniteLogits(let step):
+                return RunError("Model produced non-finite logits at token step \(step). Try a lower temperature or --backend cpu.")
+            case .unsupportedFamily(let reason):
+                return RunError("Unsupported model format: \(clean(reason)).")
+            case .invalidInput(let reason):
+                return RunError("Invalid request: \(clean(reason)).")
+            }
+        }
+        if let path {
+            return RunError("Could not load \(path): \(clean("\(error)")).")
+        }
+        return RunError("\(clean("\(error)")).")
+    }
+
+    static func warnIfBackendFallback(_ session: LLMSession, palette: Palette, quiet: Bool) {
+        guard let reason = session.backendFallbackReason, !quiet else { return }
+        let text = reason.hasSuffix(".") ? "Notice: \(reason)" : "Notice: \(reason)."
+        let styled = (palette.enabled && Terminal.isTTY(STDERR_FILENO)) ? palette.warn(text) : text
+        Terminal.writeError("\(styled)\n")
+    }
+
+    static func openSession(
+        _ llm: LLM,
+        instructions: String? = nil,
+        context: Int? = nil,
+        backend: LLMBackendPreference? = nil
+    ) throws -> LLMSession {
+        do {
+            return try llm.session(instructions: instructions, context: context, backend: backend)
+        } catch {
+            throw formatError(error)
+        }
+    }
+
+    static func resolveLocalPath(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: CharacterSet(charactersIn: " \"'"))
+        guard !trimmed.isEmpty else { return nil }
+        let expanded = NSString(string: trimmed).expandingTildeInPath
+        let fm = FileManager.default
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: expanded, isDirectory: &isDir) else { return nil }
+        if !isDir.boolValue {
+            return expanded.lowercased().hasSuffix(".antk") ? expanded : nil
+        }
+        guard let items = try? fm.contentsOfDirectory(atPath: expanded) else { return nil }
+        let antks = items.filter { $0.lowercased().hasSuffix(".antk") }.sorted()
+        guard !antks.isEmpty else { return nil }
+        let preferred = antks.first { $0.lowercased().contains("silver") } ?? antks[0]
+        return (expanded as NSString).appendingPathComponent(preferred)
+    }
+
+    static func load(
+        modelQuery: String?,
+        modelPath: String?,
+        modelDir: String?,
+        editionPreference: LLMEditionPreference? = nil,
+        context: Int? = nil,
+        backend: LLMBackendPreference = .auto,
+        checkHardware: Bool = true,
+        progress: Progress? = nil,
+        quiet: Bool = false,
+        palette: Palette = Palette(enabled: false)
+    ) async throws -> LoadedLLM {
+        let resolvedPath: String
+        let tokenizerPath: String?
+        let entry: CuratedLLM?
+        let edition: LLMEdition
+        let fileSizeBytes: UInt64
+        let searchDirs = LLMCatalog.searchDirectories(extraDir: modelDir)
+
+        if let explicit = modelPath {
+            guard let foundPath = resolveLocalPath(explicit) else {
+                let expanded = NSString(string: explicit).expandingTildeInPath
+                throw RunError("Model file not found at \(expanded).")
+            }
+            resolvedPath = foundPath
+            entry = modelQuery.flatMap(LLMCatalog.resolve) ?? LLMCatalog.inferEntry(fromPath: foundPath)
+            tokenizerPath = LLMCatalog.findTokenizer(near: foundPath, entry: entry, searchDirs: searchDirs)
+            edition = LLMEdition.detect(fromPath: foundPath)
+            fileSizeBytes = Self.fileSize(foundPath)
+        } else if let rawQuery = modelQuery {
+            let (query, suffixEdition) = LLMCatalog.parseModelSpec(rawQuery)
+            let effectiveEdition = editionPreference ?? suffixEdition
+            if let localPath = resolveLocalPath(rawQuery) ?? resolveLocalPath(query) {
+                resolvedPath = localPath
+                entry = LLMCatalog.inferEntry(fromPath: localPath)
+                tokenizerPath = LLMCatalog.findTokenizer(near: localPath, entry: entry, searchDirs: searchDirs)
+                edition = LLMEdition.detect(fromPath: localPath)
+                fileSizeBytes = Self.fileSize(localPath)
+            } else if rawQuery.hasSuffix(".antk") || rawQuery.hasPrefix("/") || rawQuery.hasPrefix("./") || rawQuery.hasPrefix("~/") {
+                let expanded = NSString(string: rawQuery).expandingTildeInPath
+                throw RunError("Model file not found at \(expanded).")
+            } else if let matched = LLMCatalog.resolve(query) {
+                let (found, _) = try await ensureDownloaded(
+                    entry: matched,
+                    editionPreference: effectiveEdition,
+                    modelDir: modelDir,
+                    backend: backend,
+                    checkHardware: checkHardware,
+                    progress: progress,
+                    quiet: quiet,
+                    palette: palette
+                )
+                resolvedPath = found.weightPath
+                tokenizerPath = found.tokenizerPath
+                entry = matched
+                edition = found.edition
+                fileSizeBytes = found.fileSizeBytes
+            } else {
+                let suggestions = LLMCatalog.suggestMatches(for: rawQuery)
+                if !suggestions.isEmpty {
+                    let names = suggestions.map(\.id).joined(separator: ", ")
+                    throw RunError("No language model named \(rawQuery). Did you mean: \(names)? Or run `\(Invocation.name) chat` to pick interactively.")
+                }
+                throw RunError("No language model named \(rawQuery). Run `\(Invocation.name) models` to list models or `\(Invocation.name) init` for guided setup.")
+            }
+        } else {
+            guard let (matched, found) = LLMCatalog.defaultLocalModel(edition: editionPreference, extraDir: modelDir) else {
+                throw RunError(
+                    "No local language model downloaded yet. Run `\(Invocation.name) init` or `\(Invocation.name) chat` to pick one for this machine."
+                )
+            }
+            resolvedPath = found.weightPath
+            tokenizerPath = found.tokenizerPath
+            entry = matched
+            edition = found.edition
+            fileSizeBytes = found.fileSizeBytes
+        }
+
+        progress?.update(nil, label: "loading \(entry?.id ?? URL(fileURLWithPath: resolvedPath).deletingPathExtension().lastPathComponent)")
+
+        let llm: LLM
+        do {
+            // Pass discovered sibling tokenizer directly so we never load multi-GB weights twice.
+            llm = try LLM.load(
+                path: resolvedPath,
+                tokenizerPath: tokenizerPath,
+                chatFormat: entry?.chatFormat,
+                context: context,
+                backend: backend,
+                checkHardware: checkHardware
+            )
+            if llm.tokenizer == nil {
+                throw RunError("No tokenizer found for \(resolvedPath). Place tokenizer.json beside the .antk file.")
+            }
+        } catch let e as RunError {
+            throw e
+        } catch {
+            throw formatError(error, path: resolvedPath)
+        }
+
+        let fallbackName = URL(fileURLWithPath: resolvedPath).deletingPathExtension().lastPathComponent
+        let fit: LLMRamFit
+        if let entry {
+            let local = ResolvedLLMFile(
+                weightPath: resolvedPath,
+                tokenizerPath: tokenizerPath,
+                edition: edition,
+                fileSizeBytes: fileSizeBytes
+            )
+            fit = LLMCatalog.ramFit(for: entry, local: local)
+        } else {
+            let needed = UInt64(Double(fileSizeBytes) * 1.15) + 512 * 1_048_576
+            fit = LLMRamFit.classify(estimatedBytes: needed, totalMemoryBytes: LLMMemory.physicalMemoryBytes)
+        }
+
+        return LoadedLLM(
+            modelID: entry?.id ?? fallbackName,
+            displayName: entry?.displayName ?? fallbackName,
+            edition: edition,
+            weightPath: resolvedPath,
+            fileSizeBytes: fileSizeBytes,
+            ramFit: fit,
+            llm: llm
+        )
+    }
+
+    static func stopTokens(for llm: LLM, extraStops: [String] = []) -> Set<Int> {
+        var stops: Set<Int> = [llm.info.eos]
+        if let tokenizer = llm.tokenizer {
+            for s in llm.chatFormat.stopTokenStrings() {
+                if let id = tokenizer.tokenID(for: s) { stops.insert(id) }
+            }
+            for s in extraStops {
+                if let id = tokenizer.tokenID(for: s) { stops.insert(id) }
+            }
+        }
+        return stops
+    }
+
+    static func makeOptions(
+        maxTokens: Int,
+        temperature: Float,
+        seed: UInt64,
+        noSpec: Bool,
+        stopTokens: Set<Int>?,
+        diffusion: LLMDiffusionOptions? = nil,
+        thinking: Bool? = nil
+    ) -> LLMOptions {
+        if temperature > 0 {
+            return LLMOptions(
+                maxTokens: maxTokens,
+                temperature: temperature,
+                topP: 0.95,
+                topK: 40,
+                seed: seed,
+                stopTokens: stopTokens,
+                diffusion: diffusion,
+                thinking: thinking
+            )
+        }
+        if noSpec {
+            // topK: 1 selects the exact greedy token while bypassing speculative decode.
+            return LLMOptions(
+                maxTokens: maxTokens,
+                temperature: 1.0,
+                topP: 1.0,
+                topK: 1,
+                seed: seed,
+                stopTokens: stopTokens,
+                diffusion: diffusion,
+                thinking: thinking
+            )
+        }
+        return LLMOptions(
+            maxTokens: maxTokens,
+            temperature: 0,
+            seed: seed,
+            stopTokens: stopTokens,
+            diffusion: diffusion,
+            thinking: thinking
+        )
+    }
+
+    static func makeDiffusionOptions(
+        canvasLength: Int?,
+        entropyBound: Float?,
+        maxSteps: Int?,
+        seed: UInt64,
+        isDiffusionModel: Bool
+    ) throws -> LLMDiffusionOptions? {
+        let hasExplicit = canvasLength != nil || entropyBound != nil || maxSteps != nil
+        guard isDiffusionModel || hasExplicit else { return nil }
+        let opts = LLMDiffusionOptions(
+            canvasLength: canvasLength ?? LLMDiffusionOptions.defaultCanvasLength,
+            maxDenoisingSteps: maxSteps ?? 48,
+            entropyBound: entropyBound ?? 0.1,
+            seed: seed == 0 ? 42 : seed
+        )
+        do {
+            try opts.validate()
+        } catch {
+            throw RunError("\(error)")
+        }
+        return opts
+    }
+
+    static func streamTurn(
+        session: LLMSession,
+        llm: LLM,
+        messages: [LLMMessage],
+        options: LLMOptions,
+        speculative: Bool,
+        noThink: Bool = false,
+        isFollowUp: Bool = false,
+        followUpUserText: String? = nil,
+        tools: [ServeToolDefinition] = [],
+        toolChoice: String? = nil,
+        onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = nil,
+        onChunk: @escaping (String) -> Bool
+    ) throws -> LLMStreamResult {
+        guard let tokenizer = llm.tokenizer else {
+            throw RunError("Model has no tokenizer loaded.")
+        }
+
+        let effectiveThinking: Bool? = noThink ? false : options.thinking
+        let renderFull: ([LLMMessage]) throws -> String = { msgs in
+            var s: String
+            if llm.chatFormat == .inkling {
+                s = ServeToolCodec.renderInklingPrompt(
+                    messages: msgs,
+                    tools: tools,
+                    toolChoice: toolChoice,
+                    thinking: effectiveThinking
+                )
+            } else {
+                do {
+                    s = try llm.formatPrompt(messages: msgs, addGenerationPrompt: true, thinking: effectiveThinking)
+                } catch {
+                    throw formatError(error)
+                }
+            }
+            if llm.chatFormat == .inkling && s.hasSuffix("<|end_message|>\n") {
+                s.removeLast()
+            }
+            return s
+        }
+        var formatted: String
+        if isFollowUp, let userText = followUpUserText {
+            formatted = llm.chatFormat.formatTurn(user: userText, instructions: nil, isFirstTurn: false, thinking: effectiveThinking)
+            if llm.chatFormat == .inkling && formatted.hasSuffix("<|end_message|>\n") {
+                formatted.removeLast()
+            }
+            if llm.chatFormat == .inkling && effectiveThinking == false {
+                formatted += tools.isEmpty
+                    ? "<|message_model|><|content_text|>"
+                    : "<|message_model|><|content_thinking|><|end_message|>"
+            }
+        } else {
+            formatted = try renderFull(messages)
+        }
+
+        var promptIDs = tokenizer.encode(formatted)
+        guard !promptIDs.isEmpty else {
+            throw RunError("Prompt encoded to zero tokens.")
+        }
+
+        var clampedOptions = options
+        var forceFreshGenerate = false
+        if !llm.info.isDiffusion, session.contextLength > 0 {
+            let usable = usableContextBudget(session.contextLength)
+            let maxPromptBudget = max(32, usable - min(64, max(1, usable / 4)))
+            if isFollowUp, session.position == 0 || session.position + promptIDs.count >= usable {
+                // The follow-up delta only makes sense on top of the cached conversation. Once the
+                // cache is gone, render the whole history (system prompt and BOS included) instead.
+                session.reset()
+                forceFreshGenerate = true
+                if !messages.isEmpty {
+                    formatted = try renderFull(messages)
+                } else if let userText = followUpUserText {
+                    formatted = try renderFull([.user(userText)])
+                }
+                promptIDs = tokenizer.encode(formatted)
+            }
+            if promptIDs.count > maxPromptBudget {
+                if !isFollowUp || forceFreshGenerate {
+                    let fitted = fitMessagesToPromptBudget(messages: messages, maxPromptTokens: maxPromptBudget) { candidate in
+                        guard let str = try? renderFull(candidate) else { return [] }
+                        return tokenizer.encode(str)
+                    }
+                    if !fitted.tokens.isEmpty {
+                        promptIDs = fitted.tokens
+                    } else {
+                        promptIDs = Array(promptIDs.suffix(maxPromptBudget))
+                    }
+                } else {
+                    promptIDs = Array(promptIDs.suffix(maxPromptBudget))
+                }
+            }
+            let usedBefore = (isFollowUp && !forceFreshGenerate) ? session.position : 0
+            let remaining = max(1, usable - (usedBefore + promptIDs.count))
+            clampedOptions.maxTokens = max(1, min(clampedOptions.maxTokens, remaining))
+        }
+
+        var decoder = tokenizer.makeStreamDecoder(skipSpecialTokens: false)
+        let prefillsThink = ThinkStreamFilter.promptPrefillsThink(formatted)
+        var emittedThinkPrefix = false
+        var fullText = ""
+        let start = Date().timeIntervalSinceReferenceDate
+        var firstTokenSeconds: Double? = nil
+
+        let callback: (Int) -> Bool = { tok in
+            if firstTokenSeconds == nil {
+                firstTokenSeconds = Date().timeIntervalSinceReferenceDate - start
+            }
+            let piece = decoder.push(tok)
+            if !piece.isEmpty {
+                let chunk: String
+                if prefillsThink && !emittedThinkPrefix {
+                    emittedThinkPrefix = true
+                    chunk = "<think>" + piece
+                } else {
+                    chunk = piece
+                }
+                fullText += chunk
+                return onChunk(chunk)
+            }
+            return true
+        }
+
+        let gen = try {
+            do {
+                return (isFollowUp && !forceFreshGenerate)
+                    ? try session.send(tokens: promptIDs, options: clampedOptions, onDiffusionStep: onDiffusionStep, onToken: callback)
+                    : try session.generate(prompt: promptIDs, options: clampedOptions, onDiffusionStep: onDiffusionStep, onToken: callback)
+            } catch {
+                throw formatError(error)
+            }
+        }()
+
+        let tail = decoder.flush()
+        if !tail.isEmpty {
+            let chunk = (prefillsThink && !emittedThinkPrefix) ? ("<think>" + tail) : tail
+            emittedThinkPrefix = true
+            fullText += chunk
+            _ = onChunk(chunk)
+        }
+
+        let ttftSec = gen.prefillSeconds > 0 ? gen.prefillSeconds : (firstTokenSeconds ?? 0)
+        let evalPromptCount = max(gen.promptTokens, promptIDs.count)
+        let promptTps = (gen.prefillSeconds >= 0.001 && evalPromptCount >= 4)
+            ? Double(evalPromptCount) / gen.prefillSeconds
+            : 0
+        let decodeCount = max(0, gen.tokens.count)
+        let decodeTps = (gen.decodeSeconds > 0 && decodeCount >= 2) ? Double(decodeCount) / gen.decodeSeconds : 0
+        let dirty = LLMMemory.currentDirtyBytes()
+        let diff = session.lastDiffusionMetrics
+
+        let metrics = LLMGenerationMetrics(
+            promptTokens: gen.promptTokens,
+            generatedTokens: decodeCount,
+            prefillSeconds: gen.prefillSeconds,
+            decodeSeconds: gen.decodeSeconds,
+            ttftMs: ttftSec * 1000.0,
+            promptTokPerSec: promptTps,
+            decodeTokPerSec: decodeTps,
+            dirtyMemoryBytes: dirty,
+            stopped: gen.stopped,
+            speculative: speculative,
+            backend: session.backend.displayName,
+            tokensPerForward: diff?.tokensPerForward,
+            denoisingSteps: diff?.denoisingSteps,
+            canvasesCompleted: diff?.canvasesCompleted
+        )
+
+        return LLMStreamResult(text: fullText, metrics: metrics)
+    }
+
+    static func formatTelemetryLine(_ m: LLMGenerationMetrics, edition: LLMEdition, compact: Bool = false) -> String {
+        var parts: [String] = [
+            String(format: "%.1f tok/s", m.decodeTokPerSec),
+        ]
+        if let tpf = m.tokensPerForward, let steps = m.denoisingSteps {
+            parts.append(String(format: "%.1f tok/fwd", tpf))
+            parts.append("\(steps) steps")
+        }
+        parts.append(String(format: "%.0fms first token", m.ttftMs))
+        // 0 means the platform has no reading, not an empty process: leave it out.
+        if m.dirtyMemoryBytes > 0 {
+            parts.append("\(LLMMemory.formatBytes(m.dirtyMemoryBytes)) memory")
+        }
+        if !compact {
+            parts.append(edition.rawValue)
+        }
+        if m.backend == "CPU" {
+            parts.append("CPU")
+        }
+        return parts.joined(separator: "  ·  ")
+    }
+
+    private static func fileSize(_ path: String) -> UInt64 {
+        // attributesOfItem describes a symbolic link itself, so measure what it points to.
+        let target = URL(fileURLWithPath: path).resolvingSymlinksInPath().path
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: target),
+              let num = attrs[.size] as? NSNumber else {
+            return 0
+        }
+        return num.uint64Value
+    }
+}
