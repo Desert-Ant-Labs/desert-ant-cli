@@ -1,6 +1,5 @@
-/* Tool registry and execution runtime for the Desert Ant web chat.
- * Discovers on-device Desert Ant specialist tools from GET /v1/tools and pairs
- * them with two safe local utility tools (get_current_time, calculate). */
+/* Tools for Web Chat: loads the tools da serve offers from GET /v1/tools, adds
+ * two built-in tools (get_current_time, calculate), and runs tool calls. */
 
 const BUILTIN_TOOLS = [
   {
@@ -51,12 +50,12 @@ export async function loadAvailableTools() {
       }
     }
   } catch {
-    // Server may not expose /v1/tools on older builds; built-ins still work.
+    // Without /v1/tools, the built-in tools still work.
   }
   return list;
 }
 
-/** Returns a concise one-line argument summary for a tool call card header. */
+/** Returns a one-line argument summary for a tool card header. */
 export function summarizeToolArgs(rawArgs) {
   let obj = rawArgs;
   if (typeof rawArgs === "string") {
@@ -95,7 +94,7 @@ export function formatJSON(val) {
   }
 }
 
-/** Safe recursive-descent arithmetic evaluator (no eval / Function). */
+/** Recursive-descent arithmetic evaluator, so model input never reaches eval or Function. */
 function safeCalculate(expr) {
   const src = String(expr || "").replace(/\s+/g, "");
   if (!src || src.length > 256) throw new Error("Expression is empty or too long.");
@@ -201,7 +200,7 @@ function safeCalculate(expr) {
   return value;
 }
 
-/** Executes a single tool call locally or via POST /v1/specialists/<id>. */
+/** Runs one tool call: built-ins locally, working folder tools through /v1/workspace, specialists through /v1/specialists. */
 export async function executeToolCall(call, signal) {
   const name = call?.function?.name || "";
   const t0 = performance.now();
@@ -235,7 +234,6 @@ export async function executeToolCall(call, signal) {
       };
     }
 
-    // Opt-in read-only workspace folder tools via /v1/workspace/<name>
     if (name.startsWith("workspace_")) {
       const resp = await fetch(`/v1/workspace/${encodeURIComponent(name)}`, {
         method: "POST",
@@ -251,7 +249,7 @@ export async function executeToolCall(call, signal) {
       };
     }
 
-    // On-device Desert Ant specialist model via /v1/specialists/<id>
+    // Anything else is a specialist model.
     const specialistID = name.startsWith("desertant_") ? name.slice("desertant_".length) : name;
     const resp = await fetch(`/v1/specialists/${encodeURIComponent(specialistID)}`, {
       method: "POST",

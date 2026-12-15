@@ -1229,7 +1229,7 @@ enum ServeSocket {
     #endif
 }
 
-// MARK: - Lightweight Cross-Platform HTTP/1.1 Server
+// MARK: - Cross-Platform HTTP/1.1 Server
 
 struct HTTPRequest {
     let method: String
@@ -1584,12 +1584,13 @@ final class ServeEngine: @unchecked Sendable {
 
         if lcp > 0 && lcp < fullTokens.count {
             if lcp == cachedTokens.count {
-                // Strict append-only continuation (zero rewind / snapshot needed).
+                // The cached tokens are a prefix of the new prompt: prefill only what follows.
                 resetCache = false
                 suffix = Array(fullTokens.dropFirst(lcp))
                 reusedPrefix = lcp
             } else if session.supportsRewind, (try? session.rewind(to: lcp)) != nil {
-                // Pure-KV exact rewind (Dense / Gemma 4 / GPT-OSS; falls back cleanly if sliding window wrapped).
+                // KV-only engines (dense, Gemma 4, GPT-OSS) rewind to the shared prefix. The rewind
+                // fails once a sliding window has wrapped, and the next branch takes over.
                 resetCache = false
                 suffix = Array(fullTokens.dropFirst(lcp))
                 reusedPrefix = lcp
@@ -1597,7 +1598,8 @@ final class ServeEngine: @unchecked Sendable {
                       fullTokens.count > sys.tokens.count,
                       fullTokens.starts(with: sys.tokens),
                       (try? session.restorePrefixSnapshot(sys.snapshot)) != nil {
-                // Hybrid DeltaNet/SSM snapshot reuse (e.g. system prompt + tool schemas).
+                // Hybrid DeltaNet and SSM engines cannot rewind, so restore the snapshot of the
+                // system prefix (system prompt and tool schemas).
                 resetCache = false
                 suffix = Array(fullTokens.dropFirst(sys.tokens.count))
                 reusedPrefix = sys.tokens.count
@@ -3262,7 +3264,7 @@ struct Serve: AsyncParsableCommand {
         return writeAll(fd: fd, data: Data(headers.utf8))
     }
 
-    /// Largest request body accepted: a 50 MB upload plus multipart framing.
+    /// Largest request body accepted: a 50MB upload plus multipart framing.
     static let maxRequestBodyBytes = 64 * 1024 * 1024
 
     private static func readHTTPRequest(fd: ServeSocket.Handle) -> HTTPRequest? {

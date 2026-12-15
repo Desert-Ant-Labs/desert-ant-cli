@@ -1,7 +1,7 @@
 import ArgumentParser
 import Foundation
 
-/// Backwards-compatible alias:
+/// Backward-compatible alias:
 /// - `da setup claude|codex|pi [--global]` (or non-TTY `da setup`) installs coding-agent skills (`da skills`).
 /// - Bare `da setup` on an interactive terminal opens the guided onboarding flow (`da init`).
 struct Setup: AsyncParsableCommand {

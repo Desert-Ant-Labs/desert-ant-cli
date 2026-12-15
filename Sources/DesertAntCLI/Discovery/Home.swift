@@ -62,7 +62,7 @@ struct Home: AsyncParsableCommand {
             return
         }
 
-        // First-time interactive run (e.g. right after `brew install`): launch guided setup seamlessly.
+        // A first interactive run, such as right after `brew install`, goes straight to guided setup.
         let cachedLLMs = LLMCatalog.cachedModels()
         if !out.options.quiet && OnboardingState.shouldAutoLaunch(
             isInteractive: TerminalPrompt.isInteractive,
@@ -77,7 +77,6 @@ struct Home: AsyncParsableCommand {
         let width = min(max(76, Terminal.columns), 92)
         let indent = "  "
 
-        // Signature header: monochrome mark + wordmark on left, machine spec right-aligned
         let hwSpec = LLMMemory.hardwareSummary()
         let markVisibleWidth = 1
         let leftVisible = markVisibleWidth + 1 + Brand.name.count
@@ -88,14 +87,12 @@ struct Home: AsyncParsableCommand {
         out.line(p.rule(width))
         out.line()
 
-        // First-run steering callout when no LLMs are cached yet
         if cachedLLMs.isEmpty {
             out.line("  \(p.ok("→")) \(p.ink("New here? Run")) \(p.model("\(me) init")) \(p.ink("to pick a model for this machine, or try:"))")
             out.line("    \(p.dim(me)) \(p.model("serve --open"))  \(p.faint("·"))  \(p.dim(me)) \(p.model("chat"))  \(p.faint("·"))  \(p.dim(me)) \(p.model("bench --ui"))")
             out.line()
         }
 
-        // Section 1: Language models
         out.line(p.heading("Language models"))
         let llmCmdCol = 26
         let llmRows: [(cmd: String, arg: String, desc: String)] = [
@@ -113,7 +110,6 @@ struct Home: AsyncParsableCommand {
             out.line("\(indent)\(styled)\(pad)\(p.ink(truncate(row.desc, to: descBudget)))")
         }
 
-        // Compact 2-row catalog strip of the curated local LLMs
         let allLLMs = LLMCatalog.all
         let mid = (allLLMs.count + 1) / 2
         for slice in [Array(allLLMs.prefix(mid)), Array(allLLMs.dropFirst(mid))] {
@@ -125,7 +121,6 @@ struct Home: AsyncParsableCommand {
         }
         out.line()
 
-        // Section 2: Specialist models (strict 1-line descriptions, zero wrapping)
         let availableIDs = Set(verbs.map(\.command))
         let specGroups: [(String, [SpecialistSpec])] = [
             ("Audio", Self.audioSpecs),
@@ -148,7 +143,6 @@ struct Home: AsyncParsableCommand {
             out.line()
         }
 
-        // Section 3: Compose
         out.line(p.heading("Compose"))
         let pipeLine = "\(p.dim(me)) \(p.model("voz")) call.mp4 \(p.faint("|")) \(p.dim(me)) \(p.model("redact")) \(p.faint("|")) \(p.dim(me)) \(p.model("run")) \(p.ink("qwen4")) \(p.dim("\"Action items\""))"
         let flowLine = "\(p.dim(me)) \(p.model("flow")) run podcast-clips episode.mp4"
@@ -156,7 +150,6 @@ struct Home: AsyncParsableCommand {
         out.line("\(indent)\(flowLine)")
         out.line()
 
-        // Footer
         out.line(p.rule(width))
         let navItems = ["\(me) init", "\(me) models", "\(me) skills", "\(me) --help"]
         let navPlain = navItems.joined(separator: "   ")

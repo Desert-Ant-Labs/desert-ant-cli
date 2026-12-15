@@ -33,7 +33,7 @@ enum ServeUI {
         let swiftSDK: String
     }
 
-    /// Maximum single uploaded media file size (50 MB; text/code uploads capped at 512 KB).
+    /// Largest single media upload, 50MB. Text and code uploads stop at 512KB.
     static let maxUploadBytes = 50 * 1024 * 1024
     static let maxTextUploadBytes = 512 * 1024
 

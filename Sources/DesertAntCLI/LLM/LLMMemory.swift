@@ -279,8 +279,8 @@ enum LLMMemory {
         #endif
     }
 
-    /// Trims noisy CPU brand suffixes like `" 16-Core Processor"`, `"(R)"`, `"(TM)"`, `"13th Gen "`,
-    /// and trailing APU `" w/ Radeon ..."` clauses while keeping the real chip model name.
+    /// Trims CPU brand noise such as `"(R)"`, `"(TM)"`, a `"13th Gen "` prefix, `" 16-Core Processor"`,
+    /// clock speeds, and trailing APU `" w/ Radeon ..."` clauses, keeping the chip model name.
     static func compactChipName(_ raw: String) -> String {
         var s = raw
             .replacingOccurrences(of: "(R)", with: "")
@@ -306,7 +306,8 @@ enum LLMMemory {
         return collapsed.isEmpty ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : collapsed
     }
 
-    /// Cleans Vulkan/driver suffixes such as `"(RADV PHOENIX)"` and optionally shortens `"NVIDIA GeForce "` to `"NVIDIA "`.
+    /// Strips Vulkan driver suffixes such as `"(RADV PHOENIX)"`. With `short`, also shortens
+    /// `"NVIDIA GeForce "` to `"NVIDIA "` and `"AMD Radeon "` to `"Radeon "`.
     static func compactGPUName(_ raw: String, short: Bool = false) -> String {
         var s = raw
             .replacingOccurrences(of: "(R)", with: "")
@@ -517,7 +518,8 @@ enum LLMMemory {
         if gpuName.range(of: #"(?i)\bRadeon\s+(?:\d{3}M|80[56]0S)\b"#, options: .regularExpression) != nil {
             return true
         }
-        // Bare "AMD Radeon Graphics" or "Radeon Graphics" with no RX / PRO / Instinct / W-series identifier.
+        // A bare integrated name such as "AMD Radeon Graphics" or "Intel Graphics", with no RX, PRO,
+        // Instinct, or W-series identifier.
         if lower == "amd radeon graphics" || lower == "radeon graphics" || lower == "intel graphics" || lower == "intel(r) graphics" {
             return true
         }

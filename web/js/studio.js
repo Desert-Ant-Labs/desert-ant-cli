@@ -1,6 +1,5 @@
-/* Desert Ant Labs Share Card & Real-Time 1.0x Speed Video Studio.
- * Zero external dependencies: renders Brand v2 high-DPI PNG share cards and
- * authentic 1.0x real-time speed videos directly on HTML5 Canvas + MediaRecorder. */
+/* Share Studio: draws a turn as a high-DPI PNG card, or replays it at 1.0x speed
+ * on a canvas and records the replay with MediaRecorder. */
 
 export const STUDIO_FORMATS = {
   card: { id: "card", label: "Card 1200x630", width: 1200, height: 630 },
@@ -148,7 +147,7 @@ function drawPill(ctx, x, y, text, opts) {
 }
 
 function stripMarkdownForCanvas(md) {
-  // Keep structure (headings, bullets, code fences, tables as clean lines) while removing noisy syntax marks
+  // Keep headings, bullets, code blocks, and table rows as lines; drop the Markdown syntax.
   const lines = String(md || "").replace(/\r\n?/g, "\n").split("\n");
   const blocks = [];
   let inCode = false;
@@ -178,7 +177,7 @@ function stripMarkdownForCanvas(md) {
       blocks.push({ kind: "spacer" });
       continue;
     }
-    // Skip raw markdown image lines on share cards (replace with concise caption note)
+    // Replace an image line with a caption, or drop it when it has no alt text.
     const imgMatch = trimmed.match(/^!\[([^\]]*)\]\(([^)]+)\)$/);
     if (imgMatch) {
       if (imgMatch[1]) blocks.push({ kind: "caption", text: `[Image: ${imgMatch[1]}]` });
@@ -238,7 +237,7 @@ function wrapText(ctx, text, maxWidth) {
       if (ctx.measureText(word).width <= maxWidth) {
         line = word;
       } else {
-        // Hard-break long tokens/URLs cleanly
+        // Break a word or URL wider than the line at any character.
         let chunk = "";
         for (const ch of word) {
           if (ctx.measureText(chunk + ch).width > maxWidth && chunk) {
@@ -257,7 +256,7 @@ function wrapText(ctx, text, maxWidth) {
 }
 
 /**
- * Builds an authentic 1.0x real-time playback timeline from a completed turn snapshot.
+ * Builds a 1.0x playback timeline from a completed turn.
  */
 export function buildTimeline(turn) {
   const promptText = String(turn.prompt || "").trim();
@@ -277,7 +276,8 @@ export function buildTimeline(turn) {
     const totalTok = Number(turn.usage?.completion_tokens) || Math.max(1, Math.round(answerText.length / 4));
     const reportedSpeed = Number(turn.timings?.tok_per_sec) || 0;
     const expectedSpan = reportedSpeed > 0 ? (totalTok / reportedSpeed) * 1000 : rawSpan;
-    // Use real wall-clock stream timing when genuine; if synthetic/bursty (< 250ms), pace at exact reported tok/s
+    // Replay the recorded stream timing. When the answer arrived in one burst under 250ms,
+    // pace it at the reported tok/s instead, kept between 450ms and 8000ms.
     const useSpan = rawSpan >= 250 ? rawSpan : Math.max(450, Math.min(expectedSpan, 8000));
     const scale = rawSpan > 0 ? useSpan / rawSpan : 1;
 
@@ -289,7 +289,7 @@ export function buildTimeline(turn) {
         : ((i + 1) / rawEvents.length) * useSpan;
       answerEvents.push({ t: offset, text: acc });
     }
-    // Ensure final text matches exact answerText
+    // End on the trimmed stored answer rather than the raw joined chunks.
     if (answerEvents.length) {
       answerEvents[answerEvents.length - 1].text = answerText || acc;
     }
@@ -350,7 +350,6 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   const vertical = H > W;
   const pad = vertical ? 56 : compact ? 36 : 44;
 
-  // Determine frame state (static card vs real-time video frame)
   const timeline = options.timeline || buildTimeline(turn);
   const finalTok = Number(turn.usage?.completion_tokens) || Math.max(1, Math.round((turn.answer || "").length / 4));
   const finalSpeed = Number(turn.timings?.tok_per_sec) || (finalTok / Math.max(0.1, timeline.decodeSpanMs / 1000));
@@ -393,7 +392,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     } else if (t < timeline.streamEndMs) {
       const dt = t - timeline.streamStartMs;
       progress = Math.max(0.05, Math.min(0.99, dt / Math.max(1, timeline.decodeSpanMs)));
-      // Binary/linear search latest chunk <= dt
+      // Show the latest chunk at or before dt.
       let text = "";
       for (const ev of timeline.answerEvents) {
         if (ev.t <= dt) text = ev.text;
@@ -410,7 +409,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
         : finalTok;
       liveTok = Math.max(1, Math.round(answerTok * charFrac));
       liveElapsedSec = dt / 1000;
-      // Smooth realistic ramp into finalSpeed so live tok/s feels rock-steady and authentic
+      // Ease the shown speed from 88% up to the measured tok/s over the first 220ms.
       const smooth = Math.min(1, dt / 220);
       liveSpeed = finalSpeed * (0.88 + 0.12 * smooth);
       liveTtft = finalTtft;
@@ -426,11 +425,11 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     }
   }
 
-  // 1. Clean edge-to-edge paper canvas (no nested outer border frame)
+  // 1. Background
   ctx.fillStyle = pal.canvas;
   ctx.fillRect(0, 0, W, H);
 
-  // 2. Top Brand Header (Pixel mark + lockup on left, hardware + 100% local pills on right)
+  // 2. Header: mark and lockup on the left, hardware and "100% local" pills on the right
   let y = pad;
   const markSize = vertical ? 36 : 30;
   drawPixelMark(ctx, pad, y, markSize, pal);
@@ -439,7 +438,6 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   ctx.textBaseline = "middle";
   ctx.fillText("Desert Ant Labs", pad + markSize + 12, y + markSize * 0.48);
 
-  // Right pills: "100% local" + hardware chip
   const pillH = vertical ? 34 : 28;
   const pillFont = `500 ${vertical ? 14 : 12.5}px ${MONO}`;
   ctx.font = pillFont;
@@ -467,7 +465,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
 
   y += markSize + (vertical ? 34 : compact ? 20 : 26);
 
-  // 3. Model Identity + Hero Speed Strip
+  // 3. Model name and speed metrics
   const titleSize = vertical ? 44 : compact ? 30 : 34;
   ctx.fillStyle = pal.ink;
   ctx.font = `600 ${titleSize}px ${SANS}`;
@@ -499,7 +497,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     });
   }
 
-  // Hero Telemetry Metrics (right-aligned on wide/square, dedicated row on vertical)
+  // Metrics sit right-aligned on wide and square cards, in their own band on vertical ones.
   const drawMetricsRow = (mx, my, alignRight, bigSize, labelSize, gap) => {
     const items = [
       { value: liveSpeed > 0 ? formatRate(liveSpeed) : "--", unit: "tok/s", label: "DECODE SPEED", accent: true },
@@ -558,7 +556,6 @@ export function renderStudioFrame(canvas, turn, options = {}) {
 
   if (vertical) {
     y += titleSize + 26;
-    // Draw a dedicated rounded telemetry band on vertical 9:16
     roundRectPath(ctx, pad, y, W - pad * 2, 118, 16);
     ctx.fillStyle = pal.stage;
     ctx.fill();
@@ -572,7 +569,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     y += titleSize + (compact ? 28 : 34);
   }
 
-  // Real-time progress bar (subtle 3px line in video mode, crisp hairline rule in card mode)
+  // Progress bar in video mode, a hairline rule on the static card
   const trackW = W - pad * 2;
   ctx.fillStyle = isVideo ? pal.track : pal.hairline;
   ctx.fillRect(pad, y, trackW, isVideo ? 3 : 1);
@@ -582,7 +579,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   }
   y += isVideo ? 18 : 16;
 
-  // 4. Conversation Stage Panel
+  // 4. Conversation panel
   const footerH = vertical ? 64 : 44;
   const stageX = pad;
   const stageY = y;
@@ -596,7 +593,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   ctx.lineWidth = 1.2;
   ctx.stroke();
 
-  // Clip inside conversation stage so long answers scroll smoothly without overflowing!
+  // Clip to the panel so long answers scroll inside it.
   const innerPad = vertical ? 34 : compact ? 22 : 28;
   const contentW = stageW - innerPad * 2;
   const baseFontSize = vertical ? 24 : compact ? 15.5 : 17;
@@ -606,11 +603,11 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   roundRectPath(ctx, stageX + 2, stageY + 2, stageW - 4, stageH - 4, 14);
   ctx.clip();
 
-  // Measure all conversation elements so we can auto-scroll to keep the live streaming tail visible!
+  // Measure everything first, so the video can scroll to keep the streaming tail in view.
   const drawables = [];
   let cursorY = 0;
 
-  // Prompt bubble (right-aligned, Swarm style)
+  // Prompt bubble
   if (visiblePrompt) {
     const promptFont = `400 ${baseFontSize}px ${SANS}`;
     ctx.font = promptFont;
@@ -624,7 +621,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     cursorY += bh + (vertical ? 26 : 18);
   }
 
-  // Tool pills row (if local tools ran)
+  // Tool pills
   if (showTools && (turn.toolCalls || []).length) {
     drawables.push({ kind: "tools", y: cursorY, tools: turn.toolCalls });
     cursorY += (vertical ? 42 : 34) + 12;
@@ -687,7 +684,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   }
 
   const maxVisibleH = stageH - innerPad * 2;
-  // In video mode, smoothly follow the bottom as text streams; on static card, pin at top cleanly
+  // Video follows the bottom as text streams; the static card stays pinned to the top.
   const scrollOffset = isVideo && cursorY > maxVisibleH ? cursorY - maxVisibleH : 0;
   const originX = stageX + innerPad;
   const originY = stageY + innerPad - scrollOffset;
@@ -812,13 +809,13 @@ export function renderStudioFrame(canvas, turn, options = {}) {
     }
   }
 
-  // Live streaming caret during video playback
+  // Streaming caret
   if (showCaret && caretPos) {
     ctx.fillStyle = pal.teal;
     ctx.fillRect(caretPos.x, caretPos.y, Math.max(5, Math.round(baseFontSize * 0.36)), Math.round(baseFontSize * 0.96));
   }
 
-  // Gentle bottom fade if content extends beyond card viewport on static share cards
+  // Fade out the bottom when a static card's content overflows the panel.
   if (!isVideo && cursorY > maxVisibleH) {
     const grad = ctx.createLinearGradient(0, stageY + stageH - 54, 0, stageY + stageH);
     grad.addColorStop(0, theme === "dark" ? "rgba(30,38,37,0)" : "rgba(255,255,255,0)");
@@ -828,7 +825,7 @@ export function renderStudioFrame(canvas, turn, options = {}) {
   }
   ctx.restore();
 
-  // 5. Footer (desertant.com + reproducible command)
+  // 5. Footer: site and the da serve command for this model
   const footY = H - (vertical ? 34 : 24);
   ctx.fillStyle = pal.mist;
   ctx.font = `500 ${vertical ? 18 : 13.5}px ${MONO}`;
@@ -868,7 +865,7 @@ export function pickRecorderMime() {
 }
 
 /**
- * Records an authentic 1.0x real-time video of the turn directly from a canvas.
+ * Records a 1.0x video of the turn from a canvas.
  * Calls `onProgress(elapsedMs, totalMs)` each frame and resolves with `{ blob, ext, mime }`.
  */
 export async function recordRealTimeVideo(canvas, turn, options = {}) {

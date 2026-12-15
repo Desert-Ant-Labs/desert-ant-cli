@@ -356,8 +356,8 @@ struct Bench: AsyncParsableCommand {
         }
 
         let ppPromptIDs = Self.makeBenchmarkPrompt(tokenizer: tokenizer, count: promptTokens)
-        // Measure tg128 from a short 16-token prompt (<= prefillChunk) matching llama-bench methodology
-        // so both KV decode and lossless MTP speculative decode run at full steady-state speed.
+        // Measure tg128 after a short chat prompt (32 tokens at most), as llama-bench does, so KV decode
+        // and lossless MTP speculative decode both run at steady-state speed.
         let tgPromptIDs = Self.makeDecodePrompt(tokenizer: tokenizer, chatFormat: loaded.llm.chatFormat)
 
         let diffOpts = try LLMRuntime.makeDiffusionOptions(

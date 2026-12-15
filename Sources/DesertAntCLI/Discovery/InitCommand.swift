@@ -557,7 +557,6 @@ struct InitCommand: AsyncParsableCommand {
         let report = buildReport(capabilities: caps)
         let width = min(max(72, Terminal.columns), 88)
 
-        // Brand header
         let hwSpec = report.hardware
         let leftVisible = 1 + 1 + Brand.name.count
         let gap = max(2, width - leftVisible - hwSpec.count)
@@ -1028,7 +1027,6 @@ struct InitCommand: AsyncParsableCommand {
             snippet = built
         }
 
-        // Print the ready-to-paste setup
         out.line()
         out.line(p.rule(width))
         out.line("  \(p.heading("\(snippet.modelName) · \(snippet.sdk.label)"))  \(p.faint("SDK \(snippet.sdkVersion)"))")

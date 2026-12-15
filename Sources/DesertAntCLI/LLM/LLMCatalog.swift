@@ -626,7 +626,7 @@ enum LLMCatalog {
     static let discreteVRAMFitFloorBytes: UInt64 = 4 * gib
 
     /// Selects the memory pool that governs whether an LLM fits on GPU:
-    /// dedicated discrete VRAM when non-unified and at least 4 GiB, otherwise host RAM.
+    /// dedicated discrete VRAM when non-unified and at least 4GiB, otherwise host RAM.
     static func effectiveFitPoolBytes(
         totalMemoryBytes: UInt64,
         gpuMemoryBytes: UInt64? = nil,

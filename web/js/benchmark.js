@@ -1,5 +1,5 @@
-/* Desert Ant Labs Benchmark workspace: standardized local scorecards for the models on this
- * machine, and Benchmark Card PNG export (HTML5 Canvas). */
+/* Benchmark view: runs standard prompts against the models on this machine and
+ * draws the results as a Benchmark Card for PNG export. */
 
 import { ICONS } from "./icons.js";
 import { canvasToPNGBlob, slugify } from "./studio.js";
@@ -409,7 +409,7 @@ async function streamBenchmarkLane({ target, preset, signal, onUpdate }) {
   };
 }
 
-/** Splits a hardware summary like "Apple M4 Max · 64GB · Metal" into clean spec columns. */
+/** Splits a hardware summary like "Apple M4 Max · 64GB · Metal" into chip, memory, and backend. */
 function parseHardwareParts(hardwareStr) {
   const parts = String(hardwareStr || "On-device")
     .split("·")
@@ -421,7 +421,7 @@ function parseHardwareParts(hardwareStr) {
   return { chip, memory, backend };
 }
 
-/** Renders the Single-Model Benchmark Card (matching LLMBenchShare.swift) onto a canvas. */
+/** Draws the single-model Benchmark Card onto a canvas. Keep the layout in step with LLMBenchShare.swift. */
 export function renderScorecardCanvas(canvas, data, options = {}) {
   const fmt = CARD_FORMATS[options.format] || CARD_FORMATS.card;
   const theme = options.theme === "dark" ? "dark" : "light";
@@ -443,14 +443,13 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
   ctx.save();
   ctx.scale(dpr, dpr);
 
-  // Outer canvas background (no nested outer border so browser preview and PNG exports stay clean)
   ctx.fillStyle = pal.canvas;
   ctx.fillRect(0, 0, W, H);
 
   const pad = isVertical ? 56 : 48;
   let y = isVertical ? 54 : 44;
 
-  // 1. Top brand lockup + hardware pill
+  // 1. Brand lockup and hardware pill
   const markSize = isVertical ? 38 : 32;
   drawMark(ctx, pad, y, markSize, pal);
   ctx.fillStyle = pal.ink;
@@ -483,7 +482,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
 
   y += markSize + (isVertical ? 42 : 30);
 
-  // 2. Model Hero Title + Edition Badge + Subtitle
+  // 2. Model name, edition badge, and subtitle
   const displayName = r.target.displayName || r.target.modelID;
   const rawEdition = r.target.edition || "Local";
   const isSilver = /silver/i.test(rawEdition);
@@ -519,7 +518,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
   const innerW = W - pad * 2;
   const hw = parseHardwareParts(hwLabel);
 
-  // 3. Hero 4-Metric Strip (4 columns on wide cards, 2x2 grid on square/vertical cards)
+  // 3. Metrics: 4 columns on wide cards, a 2x2 grid on square and vertical cards
   const metrics = [
     {
       label: "WRITE SPEED",
@@ -633,7 +632,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
     y += cellH * 2 + gap + (isVertical ? 28 : 22);
   }
 
-  // 4. Lower System & Run Spec Box (matches LLMBenchShare.swift lines 619-644)
+  // 4. System and run specs
   const specs = [
     { label: "SYSTEM", primary: hw.chip, secondary: hw.memory },
     { label: "RUNTIME", primary: `${hw.backend} · Ant Kernels`, secondary: "Memory-mapped .antk" },
@@ -721,7 +720,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
     ctx.fillText(rightMeta, pad + innerW - 26 - ctx.measureText(rightMeta).width, divY + 26);
     y += specH + (isVertical ? 28 : 20);
 
-    // Tall cards (1:1 and 9:16): include a formatted output sample box so tall cards have zero dead space
+    // Square and vertical cards fill the leftover height with a sample of the output.
     const footReserve = isVertical ? 96 : 74;
     const sampleH = H - y - footReserve;
     if (sampleH >= 130 && r.text) {
@@ -772,7 +771,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
   ctx.restore();
 }
 
-/** Interactive Benchmark workspace controller mounted inside web/index.html. */
+/** Controller for the Benchmark view in index.html. */
 export function createBenchmarkController({ boot, showToast, getTheme }) {
   const state = {
     open: false,

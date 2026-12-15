@@ -47,7 +47,7 @@ enum TerminalPrompt {
     }
 
     /// True when the most recent prompt (`choose`, `confirm`, or `readLineInterruptible`)
-    /// was cancelled with Ctrl+C (`0x03`).
+    /// was canceled with Ctrl+C (`0x03`).
     static var didCancelWithInterrupt: Bool {
         interruptLock.lock()
         defer { interruptLock.unlock() }
@@ -66,7 +66,7 @@ enum TerminalPrompt {
         interruptLock.unlock()
     }
 
-    /// Throws `ExitCode(130)` when the user cancelled the preceding prompt with Ctrl+C.
+    /// Throws `ExitCode(130)` when the user canceled the preceding prompt with Ctrl+C.
     static func throwIfInterrupted() throws {
         if didCancelWithInterrupt {
             throw ExitCode(130)
@@ -74,7 +74,7 @@ enum TerminalPrompt {
     }
 
     /// Presents a keyboard-navigable single-choice menu on an interactive terminal.
-    /// Returns `nil` if cancelled or if `choices` is empty.
+    /// Returns `nil` if canceled or if `choices` is empty.
     static func choose<Value>(
         _ title: String,
         hint: String? = nil,
@@ -167,7 +167,7 @@ enum TerminalPrompt {
 
         var raw = original
         // ISIG off so Ctrl-C arrives as a byte and cancels through the path that restores the
-        // terminal; as a signal it killed the process with the cursor still hidden.
+        // terminal; a SIGINT would kill the process with the cursor still hidden.
         raw.c_lflag &= ~tcflag_t(ICANON | ECHO | ISIG)
         // c_cc is a fixed-size tuple; set VMIN=1, VTIME=0 for single-byte blocking reads.
         withUnsafeMutableBytes(of: &raw.c_cc) { bytes in
@@ -178,7 +178,6 @@ enum TerminalPrompt {
             return nil
         }
 
-        // Hide cursor while drawing and always restore terminal state on exit.
         writeOut("\u{1B}[?25l")
         defer {
             _ = tcsetattr(STDIN_FILENO, TCSAFLUSH, &original)

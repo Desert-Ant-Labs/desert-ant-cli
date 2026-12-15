@@ -213,18 +213,15 @@ final class ServeUITests: XCTestCase {
         try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: base) }
 
-        // Cross-platform home-folder expansion (~, ~/..., ~\..., %USERPROFILE%)
         XCTAssertEqual(WorkspaceConfig.expandPath("~/DesertAnt"), WorkspaceConfig.defaultFolderURL.path)
         XCTAssertEqual(WorkspaceConfig.expandPath("~\\DesertAnt"), WorkspaceConfig.defaultFolderURL.path)
         XCTAssertEqual(WorkspaceConfig.expandPath("%USERPROFILE%\\DesertAnt"), WorkspaceConfig.defaultFolderURL.path)
 
-        // Save creates folder automatically and persists config
         let savedScope = try WorkspaceConfig.save(path: folder.path, writable: true, createIfMissing: true, to: cfgURL)
         XCTAssertTrue(savedScope.writable)
         XCTAssertEqual(savedScope.modeLabel, "rw")
         XCTAssertEqual(WorkspaceConfig.load(from: cfgURL), WorkspaceConfig.Saved(path: savedScope.rootURL.path, writable: true))
 
-        // Session resolution respects --no-dir, --read-only, and saved fallback
         let resolvedDefault = try WorkspaceConfig.resolveForSession(explicitDir: nil, noDir: false, readOnly: false, configURL: cfgURL)
         XCTAssertEqual(resolvedDefault?.rootURL, savedScope.rootURL)
         XCTAssertEqual(resolvedDefault?.writable, true)
@@ -244,7 +241,6 @@ final class ServeUITests: XCTestCase {
             "workspace_list_files", "workspace_read_file", "workspace_search_files",
         ])
 
-        // Write, overwrite, and append inside working folder
         let created = try savedScope.writeFile(path: "drafts/summary.md", content: "# Summary\nFirst line\n", append: false)
         XCTAssertTrue(created.created)
         XCTAssertFalse(created.appended)
@@ -256,7 +252,6 @@ final class ServeUITests: XCTestCase {
         let readBack = try savedScope.readFile(path: "drafts/summary.md")
         XCTAssertEqual(readBack.content, "# Summary\nFirst line\nSecond line\n")
 
-        // Read-only scope rejects writes
         XCTAssertThrowsError(try resolvedRO!.writeFile(path: "drafts/blocked.md", content: "nope"))
 
         // Secret paths and symlink escapes (existing dir and dangling symlink) are blocked on write
@@ -390,7 +385,7 @@ final class ServeUITests: XCTestCase {
         XCTAssertEqual(parsedGemma.toolCalls.count, 1)
         XCTAssertEqual(parsedGemma.toolCalls.first?.name, "workspace_read_file")
 
-        // 5. Live thinking status milestone extraction (only completed clauses, never trailing half-written fragments)
+        // 5. A thinking milestone comes only from completed clauses, never a half-written fragment.
         let milestone = ChatChrome.extractThinkingMilestone(
             from: "The user asks how to improve this press release.\nNeed maybe mention factual consistency issues in the 9x and 20x benchmark claims."
         )
@@ -410,7 +405,7 @@ final class ServeUITests: XCTestCase {
         XCTAssertEqual(ChatChrome.formatElapsed(65.8, final: false), "1m 05s")
         XCTAssertEqual(ChatChrome.formatElapsed(125.4, final: true), "2m 05s")
 
-        // 6. Native Inkling multi-round tool prompt formatting (tool_declare, <|content_thinking|>, <|content_invoke_tool_json|>, <|message_tool|>, no trailing newline)
+        // 6. Inkling's multi-round tool prompt: declarations, thinking, calls, and results, with no trailing newline.
         let inklingTools = [
             ServeToolDefinition(
                 name: "desertant_tongue",
@@ -440,7 +435,7 @@ final class ServeUITests: XCTestCase {
         XCTAssertTrue(renderedInkling.hasSuffix("<|end_message|>"))
         XCTAssertFalse(renderedInkling.hasSuffix("\n"))
 
-        // 7. Explicit max_tokens (e.g. 32000 on 32768-context session with 1153 prompt tokens) clamps with 16-token speculative headroom
+        // 7. An explicit max_tokens clamps to the context left, less 16 tokens of speculative headroom.
         XCTAssertEqual(
             LLMRuntime.effectiveMaxTokens(requested: 32_000, sessionContextLength: 32_768, promptTokens: 1_153),
             31_599

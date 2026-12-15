@@ -98,7 +98,7 @@ final class LLMTests: XCTestCase {
         XCTAssertTrue(light.warn("x").contains("184;78;39"))
         XCTAssertTrue(light.heading("x").contains("14;17;19"))
 
-        // Theme auto-detection: env override > COLORFGBG > macOS AppleInterfaceStyle
+        // DESERTANT_THEME wins over COLORFGBG, which wins over the macOS appearance.
         XCTAssertEqual(Theme.detect(env: ["DESERTANT_THEME": "light"], macInterfaceStyle: "Dark"), .light)
         XCTAssertEqual(Theme.detect(env: ["DESERTANT_THEME": "dark"], macInterfaceStyle: nil), .dark)
         XCTAssertEqual(Theme.detect(env: ["COLORFGBG": "0;15"], macInterfaceStyle: "Dark"), .light)
@@ -477,7 +477,6 @@ final class LLMTests: XCTestCase {
         let hOut = hidden.push("<|channel>thought\nHidden reasoning.<channel|>\nFinal answer.") + hidden.finish()
         XCTAssertEqual(hOut, "Final answer.")
 
-        // Live canvas renderer formatting.
         let renderer = DiffusionCanvasRenderer(palette: plain, maxWidth: 80)
         let ev = LLMDiffusionEvent(
             canvasIndex: 0,
@@ -709,7 +708,7 @@ final class LLMTests: XCTestCase {
         XCTAssertFalse(svg.contains("$ da bench"))
         XCTAssertFalse(svg.contains("—"))
 
-        // Also validate single-run card (System Specs panel, no marketing blurb)
+        // A single-run card shows the system panel and no tagline.
         let singleRun = Bench.Report(
             model: sample.model,
             displayName: sample.displayName,
@@ -810,7 +809,6 @@ final class LLMTests: XCTestCase {
             XCTAssertTrue(msg.contains("DAL_CACHE_DIR"), msg)
         }
 
-        // Sufficient space passes cleanly.
         XCTAssertNoThrow(
             try DiskSpaceCheck.validate(
                 requiredBytes: modelBytes,

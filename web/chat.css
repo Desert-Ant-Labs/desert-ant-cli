@@ -1,8 +1,5 @@
 /* ============================================================================
- * Desert Ant Labs Web Chat: Swarm Liquid Glass Layout & Components
- *
- * Floating frosted-glass chrome, soft top/bottom scroll edge fades,
- * large continuous radii, quiet borders, and tactile micro-depth.
+ * Web Chat layout and components. Tokens live in theme.css.
  * ============================================================================ */
 
 html, body {
@@ -31,7 +28,7 @@ body.app.chat-shell {
   background-image: var(--chat-canvas-glow);
 }
 
-/* Soft top scroll-edge veil (Swarm .scrollEdgeEffectStyle(.soft)) */
+/* Fade the thread out under the toolbar as it scrolls */
 body.app.chat-shell::before {
   content: "";
   position: fixed;
@@ -50,7 +47,6 @@ body.app.chat-shell::before {
   z-index: 8;
 }
 
-/* Native-feeling slim translucent scrollbar */
 .chat-scroll::-webkit-scrollbar {
   width: 9px;
 }
@@ -70,7 +66,7 @@ body.app.chat-shell::before {
   background-clip: content-box;
 }
 
-/* --- Floating Liquid Glass Top Chrome ------------------------------------ */
+/* --- Toolbar ------------------------------------------------------------- */
 
 .chat-header {
   position: fixed;
@@ -144,7 +140,6 @@ body.app.chat-shell::before {
   line-height: 1;
 }
 
-/* Sculpted glass controls inside the floating top capsules */
 .chat-header .app-filter,
 .chat-header .app-btn,
 .chat-header .app-btn--outline {
@@ -300,7 +295,7 @@ body.app.chat-shell::before {
   corner-shape: round;
 }
 
-/* --- Floating Record & Diffusion Sub-Pills ------------------------------- */
+/* --- Record and diffusion pills ------------------------------------------ */
 
 .chat-record-banner {
   position: fixed;
@@ -411,7 +406,7 @@ body.app.chat-shell::before {
   accent-color: var(--chat-ink);
 }
 
-/* --- Full-Bleed Scrollable Thread Stage ---------------------------------- */
+/* --- Thread -------------------------------------------------------------- */
 
 .chat-stage {
   position: relative;
@@ -441,7 +436,7 @@ body.app.chat-shell::before {
   min-height: 100%;
 }
 
-/* --- Empty State (calm floating glass cards) ----------------------------- */
+/* --- Empty state --------------------------------------------------------- */
 
 .chat-empty {
   margin: auto 0;
@@ -582,7 +577,7 @@ body.app.chat-shell::before {
   line-height: 1.38;
 }
 
-/* --- Messages (Swarm smooth rhythm, no hard boxes) ----------------------- */
+/* --- Messages ------------------------------------------------------------ */
 
 .turn {
   display: flex;
@@ -658,7 +653,7 @@ body.app.chat-shell::before {
   min-width: 0;
 }
 
-/* --- Prefill / Thinking Loader ------------------------------------------- */
+/* --- Prefill status ------------------------------------------------------ */
 
 .turn-status {
   display: inline-flex;
@@ -695,7 +690,7 @@ body.app.chat-shell::before {
   font-variant-numeric: tabular-nums;
 }
 
-/* --- Reasoning / Thinking Block (Live Progress & Formatted Disclosure) --- */
+/* --- Reasoning block ----------------------------------------------------- */
 
 .think-block {
   margin: 2px 0;
@@ -822,7 +817,7 @@ body.app.chat-shell::before {
   display: block;
 }
 
-/* --- Tool Call Cards (soft frosted Swarm step rows) ---------------------- */
+/* --- Tool call cards ----------------------------------------------------- */
 
 .tool-list {
   display: flex;
@@ -973,7 +968,7 @@ body.app.chat-shell::before {
   word-break: break-word;
 }
 
-/* --- Diffusion Live Canvas ----------------------------------------------- */
+/* --- Diffusion canvas ---------------------------------------------------- */
 
 .diff-canvas {
   background: var(--chat-glass-bg);
@@ -1031,7 +1026,7 @@ body.app.chat-shell::before {
 }
 .tok-draft { color: var(--chat-diff-draft-ink); }
 
-/* --- Markdown Prose ------------------------------------------------------ */
+/* --- Markdown ------------------------------------------------------------ */
 
 .md {
   font-family: var(--chat-font-prose);
@@ -1176,7 +1171,7 @@ body.app.chat-shell::before {
   color: var(--chat-ink);
 }
 
-/* Fenced Code Block */
+/* Code blocks */
 .md-code {
   margin: 0.9em 0;
   background: var(--chat-code-bg);
@@ -1259,7 +1254,7 @@ body.app.chat-shell::before {
   border-bottom: 0;
 }
 
-/* Inline Images */
+/* Images */
 .md-figure {
   margin: 0.9em 0;
   display: inline-flex;
@@ -1327,7 +1322,7 @@ body.app.chat-shell::before {
   50% { opacity: 0.15; }
 }
 
-/* --- Live Speed Telemetry Row -------------------------------------------- */
+/* --- Live speed row ------------------------------------------------------ */
 
 .turn-live {
   display: inline-flex;
@@ -1359,7 +1354,7 @@ body.app.chat-shell::before {
   50% { opacity: 0.4; transform: scale(0.85); }
 }
 
-/* --- Assistant Footer ---------------------------------------------------- */
+/* --- Reply footer -------------------------------------------------------- */
 
 .turn-foot {
   display: flex;
@@ -1418,7 +1413,7 @@ body.app.chat-shell::before {
   height: 13px;
 }
 
-/* --- Jump to Latest Floating Glass Pill ---------------------------------- */
+/* --- Jump to latest ------------------------------------------------------ */
 
 .chat-jump {
   position: fixed;
@@ -1457,7 +1452,7 @@ body.app.chat-shell::before {
   transform: translateX(-50%) translateY(0);
 }
 
-/* --- Floating Liquid Glass Composer (Swarm Composer.swift) --------------- */
+/* --- Composer ------------------------------------------------------------ */
 
 .chat-composer-wrap {
   position: fixed;
@@ -1760,7 +1755,7 @@ body.app.chat-shell::before {
   gap: 7px;
 }
 
-/* Swarm circular composer buttons (ComposerCircle) */
+/* Composer buttons */
 .composer-bar .chat-icon-btn {
   width: 34px;
   height: 34px;
@@ -1879,7 +1874,7 @@ body.app.chat-shell::before {
   display: none;
 }
 
-/* Floating Swarm frosted-glass Tools popover */
+/* Tools popover */
 .tools-popover {
   position: absolute;
   left: 0;
@@ -2185,7 +2180,7 @@ html[data-theme="dark"] .tools-popover-item[aria-checked="true"] .tools-popover-
   pointer-events: auto;
 }
 
-/* --- Frosted Liquid Glass Modals & Lightbox ------------------------------ */
+/* --- Modals and lightbox ------------------------------------------------- */
 
 dialog.app-modal,
 dialog.lightbox {
@@ -2269,7 +2264,7 @@ dialog.lightbox {
   transition: transform 160ms ease;
 }
 
-/* --- Settings & SDK Modals ----------------------------------------------- */
+/* --- Settings and SDK modals --------------------------------------------- */
 
 .settings-grid {
   display: grid;
@@ -2330,7 +2325,7 @@ dialog.lightbox {
   max-height: 20rem;
 }
 
-/* --- Share & Real-Time Speed Video Studio Modal -------------------------- */
+/* --- Share Studio -------------------------------------------------------- */
 
 dialog.studio-modal {
   width: min(94vw, 56rem);
@@ -2467,7 +2462,7 @@ dialog.studio-modal {
   gap: 8px;
 }
 
-/* --- Dedicated Benchmark View (Swarm Liquid Glass Workspace) ------------- */
+/* --- Benchmark ----------------------------------------------------------- */
 
 .bench-view {
   flex: 1;
@@ -2919,7 +2914,7 @@ dialog.studio-modal {
   padding: 0 15px;
 }
 
-/* --- Toast (floating glass pill above composer) -------------------------- */
+/* --- Toast --------------------------------------------------------------- */
 
 .chat-toast-wrap {
   position: fixed;

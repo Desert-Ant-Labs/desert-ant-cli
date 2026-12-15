@@ -1,6 +1,5 @@
-/* Desert Ant Labs pixel mark, official loaders, and Brand v2 24px application icons.
- * Every product icon follows the Brand v2 Icon style guide: 24px grid, 1.8 stroke,
- * round caps and joins, no fill, currentColor. */
+/* Pixel mark, loaders, and 24px app icons. Icons follow the brand icon style:
+ * 24px grid, 1.8 stroke, round caps and joins, no fill, currentColor. */
 
 export const MARK_SVG = `<svg viewBox="0 0 40 38" width="23" height="22" aria-hidden="true" focusable="false"><rect class="brandmark-mark-bg" width="40" height="38" rx="9"/><g class="brandmark-mark-fg"><path d="M17.9 7.5H22.1V30.5H17.9Z M22.1 16.72H26.3V21.15H22.1Z M13.7 16.72H17.9V21.15H13.7Z M26.3 12.43H30.5V16.85H26.3Z M9.5 12.43H13.7V16.85H9.5Z M26.3 21.15H30.5V25.57H26.3Z M9.5 21.15H13.7V25.57H9.5Z"/></g></svg>`;
 

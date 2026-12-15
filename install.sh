@@ -151,9 +151,9 @@ fi
 
 mkdir -p "$home" "$bin"
 rm -rf "$home"/*.bundle "$home"/*.resources
-# A library this install did not add, because CUDA was turned off or this build names
-# none, goes; one that failed to download keeps the copy from the last install, which
-# core refuses on its own if it no longer fits the binary.
+# When CUDA is off or this build names no library, the last install's copy goes. A
+# failed download keeps that copy, which core refuses on its own if it no longer fits
+# the binary.
 if [ "$cuda_wanted" = "0" ]; then
   rm -f "$home/libantcuda_llm.so" "$home/NVIDIA-CUDA-EULA.txt"
 fi

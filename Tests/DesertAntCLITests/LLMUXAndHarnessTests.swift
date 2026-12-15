@@ -62,7 +62,6 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertTrue(out.contains("code"))
         XCTAssertTrue(out.contains("let x = 1"))
 
-        // Disabled renderer passes text through unchanged.
         var plain = MarkdownStreamRenderer(enabled: false, palette: Palette(enabled: false))
         let raw = "# Heading\n**bold** and `code`"
         XCTAssertEqual(plain.push(raw) + plain.finish(), raw)
@@ -113,7 +112,6 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertTrue(injected[0].content.contains("read_file"))
         XCTAssertTrue(injected[0].content.contains("You MUST call at least one tool"))
 
-        // toolChoice == "none" leaves messages untouched.
         XCTAssertEqual(ServeToolCodec.injectTools(into: msgs, tools: tools, toolChoice: "none"), msgs)
 
         // Parse <tool_call> after <think> block.

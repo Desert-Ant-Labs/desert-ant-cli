@@ -4,8 +4,8 @@ import CoreGraphics
 import ImageIO
 #endif
 
-/// Official Desert Ant Labs brand lockup (`brand/packages/web/assets/logo/lockup-cream-2x.png`
-/// and `mark.svg` geometry) embedded for zero-dependency benchmark card rendering.
+/// The Desert Ant Labs lockup (`brand/packages/web/assets/logo/lockup-cream-2x.png`) and `mark.svg`
+/// geometry, embedded so benchmark cards render with no asset files.
 enum BrandLogo {
     /// Exact content bounding box inside `lockup-cream-2x.png` (722x228 -> 570x76, 2x of 285x38).
     static let contentCropX = 76
@@ -14,10 +14,10 @@ enum BrandLogo {
     static let contentCropHeight = 76
     static let aspectRatio: Double = 285.0 / 38.0
 
-    /// Official `mark.svg` 7-rect pixel asterisk path on a 40x38 plate (`rx="9"`).
+    /// The `mark.svg` 7-rect pixel asterisk as a path, on a 40x38 plate (`rx="9"`).
     static let markPath = "M17.9 7.5H22.1V30.5H17.9Z M22.1 16.72H26.3V21.15H22.1Z M13.7 16.72H17.9V21.15H13.7Z M26.3 12.43H30.5V16.85H26.3Z M9.5 12.43H13.7V16.85H9.5Z M26.3 21.15H30.5V25.57H26.3Z M9.5 21.15H13.7V25.57H9.5Z"
 
-    /// Base64-encoded official `lockup-cream-2x.png` (#FBFAF4 cream background, Inclusive Sans wordmark).
+    /// `lockup-cream-2x.png` as Base64 (#FBFAF4 cream background, Inclusive Sans wordmark).
     static let lockupCream2xBase64: String = """
         iVBORw0KGgoAAAANSUhEUgAAAtIAAADkCAIAAAA6tFRkAAAQAElEQVR4nOzdB3gURR/H8QFCR1pC
         DV0RUVoA6V16pBfpXbqAiCId6SCIgtgp0juE3qQLiPTeDSAlDUILLcD7T6Ixb253c5eyuct9P+bx

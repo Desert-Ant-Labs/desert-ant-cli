@@ -1,7 +1,7 @@
 import Foundation
 import LLM
 
-/// Lightweight live TTY spinner with elapsed seconds (zero output when quiet or non-TTY).
+/// Live TTY spinner with elapsed seconds. Prints nothing when quiet or not on a TTY.
 final class ChatSpinner: @unchecked Sendable {
     private static let frames = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"]
     private let lock = NSLock()
@@ -42,7 +42,7 @@ final class ChatSpinner: @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Stops the spinner and erases its line cleanly before the next write.
+    /// Stops the spinner and erases its line before the next write.
     /// Returns the elapsed seconds since `start()`.
     @discardableResult
     func stop() -> Double {
@@ -90,7 +90,7 @@ final class ChatSpinner: @unchecked Sendable {
 }
 
 enum ChatChrome {
-    /// Formats elapsed seconds cleanly (`14s` while counting, `14.2s` when done, `1m 05s` at 60s+).
+    /// Formats elapsed seconds: `14s` while counting, `14.2s` when done, `1m 05s` from 60s.
     static func formatElapsed(_ seconds: Double, final: Bool) -> String {
         let clamped = max(0, seconds)
         if clamped >= 60 {
@@ -259,7 +259,7 @@ enum ChatChrome {
         }
     }
 
-    /// Claude Code / Codex style compact tool call tree block.
+    /// Prints a tool call as a compact tree block, in the style of Claude Code and Codex.
     static func printToolCall(call: ParsedToolCall, result: ToolExecutionResult, palette p: Palette) {
         let icon = result.isError ? p.err("✗") : p.ok("●")
         let name = p.model(result.specialistID)

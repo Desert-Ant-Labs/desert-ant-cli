@@ -1,4 +1,4 @@
-// The logo is monochrome, never a hue (brand/VOICE.md).
+// The logo is monochrome, never a hue.
 
 enum Brand {
     static let name = "Desert Ant Labs"
