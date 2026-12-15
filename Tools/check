@@ -22,7 +22,6 @@ fi
 rm -f "$before"
 
 # dal.sh changes directory when sourced, so it only runs inside the subshell.
-linker=()
 if [[ "$(uname -s)" == "Linux" ]]; then
   # Core links its kernels statically from its own Vendor/antkernels, so vendor them into
   # the core checkout SwiftPM resolved: DESERT_ANT_CORE can name a different copy, or none.
@@ -68,12 +67,12 @@ fi
 [[ "$(uname -s)" == "Darwin" ]] && export DESERTANT_MLX=1
 
 echo "Building."
-swift build ${linker[@]+"${linker[@]}"} 2>&1 | grep -E "error:|Build complete" || true
+swift build 2>&1 | grep -E "error:|Build complete" || true
 
 # Only this package's tests: core's need core's own setup.
 echo "Testing."
 test_log="$(mktemp)"
-if swift test --filter DesertAntCLITests ${linker[@]+"${linker[@]}"} >"$test_log" 2>&1; then
+if swift test --filter DesertAntCLITests >"$test_log" 2>&1; then
   grep -E "error:|Executed .* tests" "$test_log" | tail -1
 else
   # A crash ends the run without a summary, so name the test that was running.

@@ -456,12 +456,9 @@ enum LLMRun {
             return nil
         }()
 
-        if combined == nil, !req.conversational, !Terminal.isTTY(STDIN_FILENO) {
-            if !loadedFiles.isEmpty {
-                // Attached files with no prompt text become the prompt on their own, below.
-            } else {
-                throw RunError("No prompt provided. Pass a prompt argument, attach files with -f, or pipe text on stdin.")
-            }
+        // Attached files with no prompt text become the prompt on their own, below.
+        if combined == nil, !req.conversational, !Terminal.isTTY(STDIN_FILENO), loadedFiles.isEmpty {
+            throw RunError("No prompt provided. Pass a prompt argument, attach files with -f, or pipe text on stdin.")
         }
 
         let quietLoader = out.options.quiet || out.isJSON || !Terminal.isTTY(STDERR_FILENO)
