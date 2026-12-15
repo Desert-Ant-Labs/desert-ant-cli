@@ -1,0 +1,584 @@
+import Foundation
+import LLM
+import XCTest
+@testable import DesertAntCLI
+
+final class LLMUXAndHarnessTests: XCTestCase {
+    func testFuzzyModelSuggestions() {
+        let qwenSuggestions = LLMCatalog.suggestMatches(for: "qwen4-35")
+        XCTAssertEqual(qwenSuggestions.first?.id, "qwen4-35b-a3b")
+
+        let gemmaSuggestions = LLMCatalog.suggestMatches(for: "gema4-e4")
+        XCTAssertTrue(gemmaSuggestions.contains { $0.id == "gemma-4-e4b" })
+
+        let ministralSuggestions = LLMCatalog.suggestMatches(for: "minstral")
+        XCTAssertEqual(ministralSuggestions.first?.id, "ministral-3-3b")
+
+        let diffSuggestions = LLMCatalog.suggestMatches(for: "difusion-gema")
+        XCTAssertEqual(diffSuggestions.first?.id, "diffusion-gemma-26b")
+
+        let inklingSuggestions = LLMCatalog.suggestMatches(for: "inklin")
+        XCTAssertEqual(inklingSuggestions.first?.id, "inkling-2-mini")
+    }
+
+    func testEffectiveMaxTokensClamping() {
+        XCTAssertEqual(LLMRuntime.defaultMaxTokensCap, 16384)
+        // Large context defaults to 16384 cap.
+        XCTAssertEqual(
+            LLMRuntime.effectiveMaxTokens(requested: nil, sessionContextLength: 32768, promptTokens: 200),
+            16384
+        )
+        // Smaller context clamps to remaining budget (with 16-token speculative headroom).
+        XCTAssertEqual(
+            LLMRuntime.effectiveMaxTokens(requested: nil, sessionContextLength: 4096, promptTokens: 1000),
+            3080
+        )
+        // Explicit request within remaining context is respected verbatim; excess clamps to remaining KV slots.
+        XCTAssertEqual(
+            LLMRuntime.effectiveMaxTokens(requested: 512, sessionContextLength: 4096, promptTokens: 1000),
+            512
+        )
+        XCTAssertEqual(
+            LLMRuntime.effectiveMaxTokens(requested: 10000, sessionContextLength: 4096, promptTokens: 3000),
+            1080
+        )
+        // Never drops below 256 floor on default budget.
+        XCTAssertEqual(
+            LLMRuntime.effectiveMaxTokens(requested: nil, sessionContextLength: 128, promptTokens: 500),
+            256
+        )
+    }
+
+    func testMarkdownStreamRendererFormatting() {
+        let palette = Palette(enabled: true, theme: .dark)
+        var md = MarkdownStreamRenderer(enabled: true, palette: palette)
+        let out = md.push("# Heading\n")
+            + md.push("Use **bold** and `code` here.\n")
+            + md.push("```swift\nlet x = 1\n```\n")
+            + md.finish()
+        XCTAssertTrue(out.contains("Heading"))
+        XCTAssertTrue(out.contains("bold"))
+        XCTAssertFalse(out.contains("**bold**"))
+        XCTAssertTrue(out.contains("code"))
+        XCTAssertTrue(out.contains("let x = 1"))
+
+        // Disabled renderer passes text through unchanged.
+        var plain = MarkdownStreamRenderer(enabled: false, palette: Palette(enabled: false))
+        let raw = "# Heading\n**bold** and `code`"
+        XCTAssertEqual(plain.push(raw) + plain.finish(), raw)
+    }
+
+    func testFileAttachmentsLoadingAndComposition() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-attach-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let swiftFile = tmp.appendingPathComponent("hello.swift")
+        try "print(\"hi\")\n".write(to: swiftFile, atomically: true, encoding: .utf8)
+
+        let attachments = try LLMFileAttachments.load(paths: [swiftFile.path])
+        XCTAssertEqual(attachments.count, 1)
+        XCTAssertFalse(attachments[0].truncated)
+        let composed = LLMFileAttachments.composePrompt(userPrompt: "Explain this", files: attachments)
+        XCTAssertTrue(composed.contains("<file path=\""))
+        XCTAssertTrue(composed.contains("hello.swift"))
+        XCTAssertTrue(composed.contains("print(\"hi\")"))
+        XCTAssertTrue(composed.contains("</file>"))
+        XCTAssertTrue(composed.contains("Explain this"))
+    }
+
+    func testServeToolCodecInjectionAndParsing() {
+        let tools = [
+            ServeToolDefinition(
+                name: "read_file",
+                description: "Read a file from disk",
+                parameters: .object([
+                    "type": .string("object"),
+                    "properties": .object(["path": .object(["type": .string("string")])]),
+                ])
+            ),
+            ServeToolDefinition(
+                name: "run_shell",
+                description: "Execute a command",
+                parameters: nil
+            ),
+        ]
+
+        let msgs: [LLMMessage] = [.system("You are a coding agent."), .user("Read main.swift")]
+        let injected = ServeToolCodec.injectTools(into: msgs, tools: tools, toolChoice: "required")
+        XCTAssertEqual(injected.count, 2)
+        XCTAssertEqual(injected[0].role, .system)
+        XCTAssertTrue(injected[0].content.contains("You are a coding agent."))
+        XCTAssertTrue(injected[0].content.contains("read_file"))
+        XCTAssertTrue(injected[0].content.contains("You MUST call at least one tool"))
+
+        // toolChoice == "none" leaves messages untouched.
+        XCTAssertEqual(ServeToolCodec.injectTools(into: msgs, tools: tools, toolChoice: "none"), msgs)
+
+        // Parse <tool_call> after <think> block.
+        let raw = """
+        <think>Need to inspect main.swift</think>
+        Checking the file now.
+        <tool_call>
+        {"name": "read_file", "arguments": {"path": "Sources/main.swift"}}
+        </tool_call>
+        """
+        let parsed = ServeToolCodec.parseToolCalls(from: raw, allowedToolNames: ["read_file", "run_shell"])
+        XCTAssertEqual(parsed.content, "Checking the file now.")
+        XCTAssertEqual(parsed.toolCalls.count, 1)
+        XCTAssertEqual(parsed.toolCalls[0].name, "read_file")
+        XCTAssertEqual(parsed.toolCalls[0].argumentsJSONString, #"{"path":"Sources/main.swift"}"#)
+
+        // Mistral [TOOL_CALLS] syntax.
+        let mistral = #"[TOOL_CALLS] [{"name": "run_shell", "arguments": {"cmd": "swift test"}}]"#
+        let parsedMistral = ServeToolCodec.parseToolCalls(from: mistral, allowedToolNames: ["run_shell"])
+        XCTAssertEqual(parsedMistral.toolCalls.count, 1)
+        XCTAssertEqual(parsedMistral.toolCalls[0].name, "run_shell")
+
+        // Unknown tool rejected when allowedToolNames is set.
+        let bad = #"<tool_call>{"name": "delete_all", "arguments": {}}</tool_call>"#
+        let parsedBad = ServeToolCodec.parseToolCalls(from: bad, allowedToolNames: ["read_file"])
+        XCTAssertTrue(parsedBad.toolCalls.isEmpty)
+    }
+
+    func testOpenAIAndAnthropicToolRoundTrip() throws {
+        // OpenAI request with tools + tool response history
+        let oaPayload = """
+        {
+          "model": "qwen4-35b-a3b",
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "bash",
+                "description": "Run a shell command",
+                "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}
+              }
+            }
+          ],
+          "tool_choice": "auto",
+          "messages": [
+            {"role": "user", "content": "Run tests"},
+            {
+              "role": "assistant",
+              "content": "",
+              "tool_calls": [
+                {"id": "call_1", "type": "function", "function": {"name": "bash", "arguments": "{\\"cmd\\":\\"swift test\\"}"}}
+              ]
+            },
+            {"role": "tool", "tool_call_id": "call_1", "name": "bash", "content": "All 10 tests passed."}
+          ]
+        }
+        """.data(using: .utf8)!
+
+        let oaReq = try OpenAIFormat.parseChatRequest(oaPayload)
+        XCTAssertEqual(oaReq.tools?.count, 1)
+        XCTAssertEqual(oaReq.toolChoice, "auto")
+        XCTAssertNil(oaReq.requestedMaxTokens)
+        XCTAssertEqual(oaReq.effectiveMaxTokens, 16384)
+        let oaMsgs = OpenAIFormat.toLLMMessages(oaReq.messages, tools: oaReq.tools, toolChoice: oaReq.toolChoice)
+        XCTAssertEqual(oaMsgs[0].role, .system)
+        XCTAssertTrue(oaMsgs[0].content.contains("bash"))
+        XCTAssertTrue(oaMsgs[2].content.contains("<tool_call>"))
+        XCTAssertTrue(oaMsgs[3].content.contains("<tool_response"))
+
+        let metrics = LLMGenerationMetrics(
+            promptTokens: 40, generatedTokens: 18, prefillSeconds: 0.05, decodeSeconds: 0.1,
+            ttftMs: 50, promptTokPerSec: 800, decodeTokPerSec: 180, dirtyMemoryBytes: 512 * 1_048_576,
+            stopped: true, speculative: true, backend: "Metal"
+        )
+        let call = ParsedToolCall(id: "call_abc", name: "bash", arguments: .object(["cmd": .string("ls")]))
+        let oaResp = OpenAIFormat.encodeCompletion(
+            id: "chatcmpl-1", created: 1_700_000_000, model: "qwen4-35b-a3b",
+            content: "", metrics: metrics, toolCalls: [call]
+        )
+        let oaJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: oaResp) as? [String: Any])
+        let choice = try XCTUnwrap((oaJSON["choices"] as? [[String: Any]])?.first)
+        XCTAssertEqual(choice["finish_reason"] as? String, "tool_calls")
+        let msgObj = try XCTUnwrap(choice["message"] as? [String: Any])
+        let respCalls = try XCTUnwrap(msgObj["tool_calls"] as? [[String: Any]])
+        XCTAssertEqual(respCalls.count, 1)
+
+        // Models list metadata + Ollama tags
+        let modelsData = OpenAIFormat.encodeModelsList(
+            activeModelID: "qwen4-35b-a3b", activeEdition: .desertAntSilver, created: 1_700_000_000, contextWindow: 32768
+        )
+        let modelsJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: modelsData) as? [String: Any])
+        let firstModel = try XCTUnwrap((modelsJSON["data"] as? [[String: Any]])?.first)
+        XCTAssertEqual(firstModel["context_window"] as? Int, 32768)
+        XCTAssertEqual(firstModel["max_tokens"] as? Int, 16384)
+
+        let tagsData = OpenAIFormat.encodeOllamaTags(activeModelID: "qwen4-35b-a3b", activeEdition: .desertAntSilver)
+        let tagsJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: tagsData) as? [String: Any])
+        let tagsModels = try XCTUnwrap(tagsJSON["models"] as? [[String: Any]])
+        XCTAssertEqual(tagsModels.first?["name"] as? String, "qwen4-35b-a3b")
+
+        // Anthropic request with tools + tool_use/tool_result blocks
+        let antPayload = """
+        {
+          "model": "claude-sonnet-4-5",
+          "tools": [
+            {"name": "read", "description": "Read a file", "input_schema": {"type": "object"}}
+          ],
+          "messages": [
+            {"role": "user", "content": "Open README"},
+            {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_1", "name": "read", "input": {"path": "README.md"}}]},
+            {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_1", "content": "# Hello"}]}
+          ]
+        }
+        """.data(using: .utf8)!
+        let antReq = try AnthropicFormat.parseMessagesRequest(antPayload)
+        XCTAssertEqual(antReq.tools?.count, 1)
+        let antMsgs = AnthropicFormat.toLLMMessages(antReq)
+        XCTAssertEqual(antMsgs[0].role, .system)
+        XCTAssertTrue(antMsgs[0].content.contains("read"))
+        XCTAssertTrue(antMsgs[2].content.contains("<tool_call>"))
+        XCTAssertTrue(antMsgs[3].content.contains("<tool_response"))
+
+        let antCall = ParsedToolCall(id: "toolu_xyz", name: "read", arguments: .object(["path": .string("README.md")]))
+        let antResp = AnthropicFormat.encodeMessage(
+            id: "msg_1", model: "claude-sonnet-4-5", content: "", metrics: metrics, toolCalls: [antCall]
+        )
+        let antJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: antResp) as? [String: Any])
+        XCTAssertEqual(antJSON["stop_reason"] as? String, "tool_use")
+        let blocks = try XCTUnwrap(antJSON["content"] as? [[String: Any]])
+        XCTAssertEqual(blocks.first?["type"] as? String, "tool_use")
+        XCTAssertEqual(blocks.first?["name"] as? String, "read")
+
+        let tuStart = AnthropicFormat.encodeToolUseBlockStart(index: 0, id: "toolu_xyz", name: "read")
+        XCTAssertTrue(tuStart.contains("\"tool_use\""))
+        let tuDelta = AnthropicFormat.encodeInputJSONDelta("{\"path\":\"README.md\"}", index: 0)
+        XCTAssertTrue(tuDelta.contains("\"input_json_delta\""))
+    }
+
+    func testHarnessConfigurePiMergesAndPreservesExistingProviders() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-pi-config-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let modelsPath = tmp.appendingPathComponent("models.json").path
+        let existing = """
+        {
+          "providers": {
+            "custom-other": {
+              "baseUrl": "http://localhost:9999/v1",
+              "apiKey": "secret"
+            }
+          }
+        }
+        """
+        try existing.write(toFile: modelsPath, atomically: true, encoding: .utf8)
+
+        let written = try HarnessConfig.configurePi(
+            baseURL: "http://127.0.0.1:8080",
+            activeModelID: "qwen4-35b-a3b",
+            contextWindow: 32768,
+            modelsFilePath: modelsPath
+        )
+        XCTAssertEqual(written, modelsPath)
+
+        let data = try XCTUnwrap(FileManager.default.contents(atPath: modelsPath))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let providers = try XCTUnwrap(root["providers"] as? [String: Any])
+        XCTAssertNotNil(providers["custom-other"], "Existing user providers must be preserved")
+        let da = try XCTUnwrap(providers["desert-ant"] as? [String: Any])
+        XCTAssertEqual(da["baseUrl"] as? String, "http://127.0.0.1:8080/v1")
+        XCTAssertEqual(da["api"] as? String, "openai-completions")
+        let models = try XCTUnwrap(da["models"] as? [[String: Any]])
+        XCTAssertEqual(models.first?["id"] as? String, "qwen4-35b-a3b")
+        XCTAssertEqual(models.first?["contextWindow"] as? Int, 32768)
+        XCTAssertEqual(models.first?["maxTokens"] as? Int, 16384)
+    }
+
+    func testInlineImageProtocolDetectionAndFormatting() {
+        XCTAssertEqual(InlineImage.detectProtocol(env: ["TERM_PROGRAM": "ghostty"]), .kitty)
+        XCTAssertEqual(InlineImage.detectProtocol(env: ["KITTY_WINDOW_ID": "1"]), .kitty)
+        XCTAssertEqual(InlineImage.detectProtocol(env: ["TERM_PROGRAM": "iTerm.app"]), .iterm2)
+        XCTAssertEqual(InlineImage.detectProtocol(env: ["TERM_PROGRAM": "WezTerm"]), .iterm2)
+        XCTAssertEqual(InlineImage.detectProtocol(env: ["TERM_PROGRAM": "ghostty", "TMUX": "/tmp/tmux"]), .none)
+        XCTAssertEqual(InlineImage.detectProtocol(env: ["TERM": "xterm-256color"]), .none)
+
+        let kitty = InlineImage.formatKittyPayload(base64PNG: "AAAA", columns: 60)
+        XCTAssertTrue(kitty.hasPrefix("\u{1B}_Ga=T,f=100,c=60,m=0;AAAA\u{1B}\\"))
+        let iterm = InlineImage.formatITerm2Payload(base64PNG: "AAAA", byteCount: 3, columns: 60)
+        XCTAssertTrue(iterm.hasPrefix("\u{1B}]1337;File=inline=1;size=3;width=60;preserveAspectRatio=1:AAAA\u{07}"))
+    }
+
+    func testMultiModelScorecardRendering() throws {
+        let specs = LLMSystemSpecs.current()
+        let r1 = Bench.Report(
+            model: "qwen4-35b-a3b", displayName: "Qwen4 35B-A3B", edition: "Desert Ant Silver",
+            backend: "Metal", hardware: "Apple M4 · 32GB", system: specs,
+            weightPath: "/tmp/qwen4.antk", weightFileBytes: 15 * 1_073_741_824,
+            promptTokens: 512, genTokens: 128, runs: 1, speculative: true,
+            ppTokPerSec: 1200.0, tgTokPerSec: 145.5, ttftMs: 420.0,
+            peakDirtyMemoryBytes: 512 * 1_048_576,
+            tokensPerForward: nil, denoisingSteps: nil, canvasesCompleted: nil,
+            samples: [], comparisons: nil
+        )
+        let r2 = Bench.Report(
+            model: "gemma-4-e4b", displayName: "Gemma 4 E4B", edition: "Desert Ant Silver",
+            backend: "Metal", hardware: "Apple M4 · 32GB", system: specs,
+            weightPath: "/tmp/gemma4.antk", weightFileBytes: 4 * 1_073_741_824,
+            promptTokens: 512, genTokens: 128, runs: 1, speculative: true,
+            ppTokPerSec: 1850.0, tgTokPerSec: 112.0, ttftMs: 270.0,
+            peakDirtyMemoryBytes: 380 * 1_048_576,
+            tokensPerForward: nil, denoisingSteps: nil, canvasesCompleted: nil,
+            samples: [], comparisons: nil
+        )
+
+        let svg = LLMBenchShare.renderMultiSVG(reports: [r1, r2])
+        XCTAssertTrue(svg.contains("<svg"))
+        XCTAssertTrue(svg.contains("Qwen4 35B-A3B"))
+        XCTAssertTrue(svg.contains("Gemma 4 E4B"))
+        XCTAssertTrue(svg.contains("145.5 tok/s"))
+
+        let md = LLMBenchShare.renderMultiMarkdown(reports: [r1, r2], reproduceCmd: "da bench --all --share")
+        XCTAssertTrue(md.contains("| **Qwen4 35B-A3B** |"))
+        XCTAssertTrue(md.contains("| **Gemma 4 E4B** |"))
+
+        #if os(macOS)
+        let png = try LLMBenchShare.renderMultiPNG(reports: [r1, r2])
+        XCTAssertGreaterThan(png.count, 10_000)
+        XCTAssertEqual(Array(png.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
+        #endif
+    }
+
+    func testNewCLIFlagsParseCleanly() throws {
+        let runCmd = try XCTUnwrap(
+            try DesertAnt.parseAsRoot(["run", "qwen4", "Review", "-f", "a.swift", "-f", "b.md", "--no-live-canvas"]) as? Run
+        )
+        XCTAssertEqual(runCmd.file, ["a.swift", "b.md"])
+        XCTAssertTrue(runCmd.noLiveCanvas)
+        XCTAssertNil(runCmd.maxTokens)
+
+        let chatCmd = try XCTUnwrap(
+            try DesertAnt.parseAsRoot(["chat", "-f", "a.swift", "--no-live-canvas"]) as? Chat
+        )
+        XCTAssertEqual(chatCmd.file, ["a.swift"])
+        XCTAssertTrue(chatCmd.noLiveCanvas)
+        XCTAssertNil(chatCmd.maxTokens)
+
+        let serveCmd = try XCTUnwrap(
+            try DesertAnt.parseAsRoot(["serve", "--no-ui", "--configure-pi"]) as? Serve
+        )
+        XCTAssertNil(serveCmd.model)
+        XCTAssertTrue(serveCmd.noUI)
+        XCTAssertTrue(serveCmd.configurePi)
+
+        let pullCmd = try XCTUnwrap(
+            try DesertAnt.parseAsRoot(["pull"]) as? Pull
+        )
+        XCTAssertNil(pullCmd.model)
+
+        let benchCmd = try XCTUnwrap(
+            try DesertAnt.parseAsRoot(["bench", "--all", "--share"]) as? Bench
+        )
+        XCTAssertTrue(benchCmd.all)
+        XCTAssertTrue(benchCmd.share)
+
+        let mcpCmd = try XCTUnwrap(try DesertAnt.parseAsRoot(["mcp", "--model", "qwen4"]) as? MCPCommand)
+        XCTAssertEqual(mcpCmd.model, "qwen4")
+
+        let codeCmd = try XCTUnwrap(try DesertAnt.parseAsRoot(["code", "diffusion-gemma", "--lang", "swift", "--copy"]) as? CodeCommand)
+        XCTAssertEqual(codeCmd.model, "diffusion-gemma")
+        XCTAssertEqual(codeCmd.lang, .swift)
+        XCTAssertTrue(codeCmd.copy)
+
+        let demoCmd = try XCTUnwrap(try DesertAnt.parseAsRoot(["demo", "agent", "--model", "qwen3.5-4b"]) as? DemoCommand)
+        XCTAssertEqual(demoCmd.kind, .agent)
+        XCTAssertEqual(demoCmd.model, "qwen3.5-4b")
+
+        let chatToolsCmd = try XCTUnwrap(try DesertAnt.parseAsRoot(["chat", "--tools", "--continue"]) as? Chat)
+        XCTAssertTrue(chatToolsCmd.tools)
+        XCTAssertTrue(chatToolsCmd.resume)
+
+        let runToolsCmd = try XCTUnwrap(try DesertAnt.parseAsRoot(["run", "qwen4", "hi", "--tools", "--json-schema", #"{"type":"object"}"#]) as? Run)
+        XCTAssertTrue(runToolsCmd.tools)
+        XCTAssertEqual(runToolsCmd.jsonSchema, #"{"type":"object"}"#)
+
+        let skillsMCP = try XCTUnwrap(try DesertAnt.parseAsRoot(["skills", "claude", "--mcp"]) as? Skills)
+        XCTAssertTrue(skillsMCP.mcp)
+    }
+
+    func testSpecialistToolRegistryDefinitionsAndResolution() {
+        let defs = SpecialistToolRegistry.definitions()
+        XCTAssertGreaterThanOrEqual(defs.count, 10)
+        XCTAssertTrue(defs.contains { $0.name == "desertant_redact" })
+        XCTAssertTrue(defs.contains { $0.name == "desertant_emo" })
+        XCTAssertEqual(SpecialistToolRegistry.resolveSpecialistID(from: "desertant_redact"), "redact")
+        XCTAssertEqual(SpecialistToolRegistry.resolveSpecialistID(from: "redact"), "redact")
+        XCTAssertNil(SpecialistToolRegistry.resolveSpecialistID(from: "nonexistent_tool"))
+    }
+
+    func testMCPProtocolHandlerInitializeListAndModelsTool() async throws {
+        let handler = MCPProtocolHandler()
+
+        let rawInit = await handler.handle(line: #"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+        let initResp = try XCTUnwrap(rawInit)
+        XCTAssertTrue(initResp.contains(MCPProtocolHandler.protocolVersion))
+        XCTAssertTrue(initResp.contains("desert-ant"))
+
+        let notifResp = await handler.handle(line: #"{"jsonrpc":"2.0","method":"notifications/initialized"}"#)
+        XCTAssertNil(notifResp)
+
+        let rawList = await handler.handle(line: #"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+        let listResp = try XCTUnwrap(rawList)
+        XCTAssertTrue(listResp.contains("desertant_redact"))
+        XCTAssertTrue(listResp.contains("desertant_models"))
+        XCTAssertTrue(listResp.contains("desertant_llm"))
+
+        let rawCall = await handler.handle(line: #"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"desertant_models","arguments":{}}}"#)
+        let callResp = try XCTUnwrap(rawCall)
+        XCTAssertTrue(callResp.contains("qwen4-35b-a3b"))
+        XCTAssertTrue(callResp.contains("diffusion-gemma-26b"))
+    }
+
+    func testDiffusionCanvasMultiLineFormattingAndPresets() {
+        XCTAssertEqual(DiffusionPreset.fast.canvasLength, 256)
+        XCTAssertEqual(DiffusionPreset.balanced.canvasLength, 128)
+        XCTAssertEqual(DiffusionPreset.quality.canvasLength, 64)
+
+        let renderer = DiffusionCanvasRenderer(palette: Palette(enabled: false), maxWidth: 80, maxPreviewLines: 4)
+        let ev1 = LLMDiffusionEvent(
+            canvasIndex: 0, step: 3, maxSteps: 48,
+            committedTokens: [1, 2, 3], committedText: "func binarySearch",
+            draftTokens: [1, 2, 3, 4, 5], draftText: "func binarySearch<T: Comparable>(_ a: [T])",
+            acceptedMask: [true, true, true, false, false],
+            meanEntropy: 0.082, tokensAcceptedThisStep: 3, isFinalStep: false
+        )
+        let block = renderer.formatBlock(for: ev1)
+        XCTAssertGreaterThanOrEqual(block.count, 2)
+        XCTAssertTrue(block[0].contains("canvas 1"))
+        XCTAssertTrue(block[0].contains("step 3/48"))
+        XCTAssertTrue(block[0].contains("3/5 tok"))
+        XCTAssertTrue(block.joined(separator: "\n").contains("func binarySearch"))
+    }
+
+    func testChatSessionStoreSaveListAndLatest() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-sessions-test-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: tmp) }
+
+        let s1 = SavedChatSession(
+            id: "sess1", modelID: "qwen4-35b-a3b", edition: "Desert Ant Silver",
+            systemPrompt: "Be concise.",
+            turns: [SavedChatTurn(user: "Hello", assistant: "Hi there.")],
+            updatedAt: 1000
+        )
+        let s2 = SavedChatSession(
+            id: "sess2", modelID: "diffusion-gemma-26b", edition: "Desert Ant Silver",
+            systemPrompt: nil,
+            turns: [SavedChatTurn(user: "Write quicksort", assistant: "func qs() {}")],
+            updatedAt: 2000
+        )
+        ChatSessionStore.save(s1, directory: tmp)
+        ChatSessionStore.save(s2, directory: tmp)
+
+        let listed = ChatSessionStore.list(directory: tmp)
+        XCTAssertEqual(listed.map(\.id), ["sess2", "sess1"])
+        XCTAssertEqual(ChatSessionStore.latest(directory: tmp)?.id, "sess2")
+        XCTAssertEqual(ChatSessionStore.latest(forModel: "qwen4-35b-a3b", directory: tmp)?.id, "sess1")
+    }
+
+    func testSDKCodeGeneratorForDiffusionAndSpecialists() throws {
+        let diff = try XCTUnwrap(LLMCatalog.resolve("diffusion-gemma-26b"))
+        let swiftDiff = SDKCodeGenerator.generateForLLM(entry: diff, language: .swift)
+        XCTAssertTrue(swiftDiff.code.contains("LLMDiffusionOptions"))
+        XCTAssertTrue(swiftDiff.code.contains("onDiffusionStep"))
+        XCTAssertFalse(swiftDiff.code.contains(".."))
+
+        let pyDiff = SDKCodeGenerator.generateForLLM(entry: diff, language: .python)
+        XCTAssertTrue(pyDiff.code.contains("include_diffusion_steps"))
+
+        let redact = try XCTUnwrap(Manifest.shared.model("redact"))
+        let swiftRedact = SDKCodeGenerator.generateForSpecialist(meta: redact, language: .swift)
+        XCTAssertTrue(swiftRedact.code.contains("Redact"))
+    }
+
+    func testSkillsRegisterMCPPreservesExistingServers() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-mcp-reg-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let mcpPath = tmp.appendingPathComponent(".mcp.json").path
+        try #"{"mcpServers":{"other":{"command":"echo","args":["hi"]}}}"#.write(toFile: mcpPath, atomically: true, encoding: .utf8)
+
+        let written = try Skills.registerMCPServer(global: false, customPath: mcpPath)
+        XCTAssertEqual(written, mcpPath)
+        let data = try XCTUnwrap(FileManager.default.contents(atPath: mcpPath))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let servers = try XCTUnwrap(root["mcpServers"] as? [String: Any])
+        XCTAssertNotNil(servers["other"])
+        let da = try XCTUnwrap(servers["desert-ant"] as? [String: Any])
+        XCTAssertEqual(da["args"] as? [String], ["mcp"])
+    }
+
+    func testServeResponseFormatAndDiffusionRequestParsing() throws {
+        let payload = """
+        {
+          "model": "diffusion-gemma-26b",
+          "stream": true,
+          "include_diffusion_steps": true,
+          "diffusion": {"canvas_length": 128, "entropy_bound": 0.15, "max_steps": 32},
+          "response_format": {"type": "json_object"},
+          "messages": [{"role": "user", "content": "Return JSON"}]
+        }
+        """.data(using: .utf8)!
+        let req = try OpenAIFormat.parseChatRequest(payload)
+        XCTAssertEqual(req.includeDiffusionSteps, true)
+        XCTAssertEqual(req.diffusion?.canvasLength, 128)
+        XCTAssertEqual(req.diffusion?.maxSteps, 32)
+        XCTAssertEqual(req.responseFormat?.type, "json_object")
+
+        let msgs = OpenAIFormat.toLLMMessages(req.messages, responseFormat: req.responseFormat)
+        XCTAssertEqual(msgs.first?.role, .system)
+        XCTAssertTrue(msgs.first?.content.contains("valid JSON") == true)
+    }
+
+    func testResolveLocalModelFileAndDirectory() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-local-antk-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let stdFile = tmp.appendingPathComponent("inkling-nl4.antk")
+        let silverFile = tmp.appendingPathComponent("inkling-silver.antk")
+        try Data("a".utf8).write(to: stdFile)
+        try Data("b".utf8).write(to: silverFile)
+
+        XCTAssertEqual(LLMRuntime.resolveLocalPath(stdFile.path), stdFile.path)
+        XCTAssertEqual(LLMRuntime.resolveLocalPath(tmp.path), silverFile.path)
+        XCTAssertTrue(LLMRun.shouldHandle(model: tmp.path, modelPath: nil))
+    }
+
+    func testTailscaleStatusParsingAndServeFlags() throws {
+        let runningJSON = """
+        {
+          "BackendState": "Running",
+          "TailscaleIPs": ["100.64.0.10", "fd7a:115c:a1e0::1"],
+          "Self": {
+            "HostName": "workstation",
+            "DNSName": "workstation.tailnet.ts.net."
+          }
+        }
+        """.data(using: .utf8)!
+        let node = try TailscaleSupport.parseStatusJSON(runningJSON)
+        XCTAssertEqual(node.ipv4, "100.64.0.10")
+        XCTAssertEqual(node.dnsName, "workstation.tailnet.ts.net")
+        XCTAssertEqual(node.preferredHost, "workstation.tailnet.ts.net")
+
+        let stoppedJSON = #"{"BackendState":"Stopped","TailscaleIPs":[]}"#.data(using: .utf8)!
+        XCTAssertThrowsError(try TailscaleSupport.parseStatusJSON(stoppedJSON))
+
+        let serveTS = try XCTUnwrap(try DesertAnt.parseAsRoot(["serve", "qwen4", "--tailscale"]) as? Serve)
+        XCTAssertTrue(serveTS.tailscale)
+        XCTAssertFalse(serveTS.tailscaleHTTPS)
+
+        let serveTSHTTPS = try XCTUnwrap(try DesertAnt.parseAsRoot(["serve", "qwen4", "--tailscale-https"]) as? Serve)
+        XCTAssertTrue(serveTSHTTPS.tailscaleHTTPS)
+    }
+}
