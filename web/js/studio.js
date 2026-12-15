@@ -262,14 +262,18 @@ export function buildTimeline(turn) {
   const promptText = String(turn.prompt || "").trim();
   const answerText = String(turn.answer || "").trim();
   const promptIntroMs = Math.max(360, Math.min(680, promptText.length * 11));
-  const realTtft = Number(turn.timings?.ttft_ms) || Number(turn.ttftMs) || 32;
-  const ttftMs = Math.max(85, Math.min(realTtft, 1800));
+  // realTtft stays 0 when the turn has no measurement, so the card shows "--" rather than
+  // the 32ms used only to pace the replay.
+  const realTtft = Number(turn.timings?.ttft_ms) || Number(turn.ttftMs) || 0;
+  const ttftMs = Math.max(85, Math.min(realTtft || 32, 1800));
 
   const rawEvents = Array.isArray(turn.streamEvents) && turn.streamEvents.length
     ? turn.streamEvents.filter((e) => e.kind === "answer" && e.text)
     : [];
 
   let answerEvents = [];
+  // True when the answer's timing is made up for playback rather than recorded.
+  let paced = true;
   if (rawEvents.length > 0) {
     const firstT = rawEvents[0].t;
     const rawSpan = Math.max(0, rawEvents[rawEvents.length - 1].t - firstT);
@@ -279,6 +283,7 @@ export function buildTimeline(turn) {
     // Replay the recorded stream timing. When the answer arrived in one burst under 250ms,
     // pace it at the reported tok/s instead, kept between 450ms and 8000ms.
     const useSpan = rawSpan >= 250 ? rawSpan : Math.max(450, Math.min(expectedSpan, 8000));
+    paced = rawSpan < 250;
     const scale = rawSpan > 0 ? useSpan / rawSpan : 1;
 
     let acc = "";
@@ -317,6 +322,7 @@ export function buildTimeline(turn) {
     promptIntroMs,
     ttftMs,
     realTtft,
+    paced,
     streamStartMs,
     decodeSpanMs,
     streamEndMs,
@@ -352,7 +358,8 @@ export function renderStudioFrame(canvas, turn, options = {}) {
 
   const timeline = options.timeline || buildTimeline(turn);
   const finalTok = Number(turn.usage?.completion_tokens) || Math.max(1, Math.round((turn.answer || "").length / 4));
-  const finalSpeed = Number(turn.timings?.tok_per_sec) || (finalTok / Math.max(0.1, timeline.decodeSpanMs / 1000));
+  const finalSpeed = Number(turn.timings?.tok_per_sec)
+    || (timeline.paced ? 0 : finalTok / Math.max(0.1, timeline.decodeSpanMs / 1000));
   const finalTtft = Number(turn.timings?.ttft_ms) || timeline.realTtft;
 
   let visiblePrompt = turn.prompt || "";

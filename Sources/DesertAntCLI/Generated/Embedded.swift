@@ -10166,7 +10166,7 @@ async function openWorkspaceModal() {
     if (discBtn) discBtn.hidden = !data.active || data.canConfigure === false;
     if (note) {
       if (data.canConfigure === false) {
-        note.textContent = "Folder changes are disabled over Tailscale. Pass --dir when starting da serve on the host.";
+        note.textContent = "The working folder can only be changed on the machine running da serve. Pass --dir when you start it.";
         note.hidden = false;
       } else {
         note.hidden = true;
@@ -12247,7 +12247,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
 
     ctx.fillStyle = pal.mist;
     ctx.font = `500 12.5px ${MONO}`;
-    ctx.fillText("Desert Ant CLI 1.0.0 · SDK 7.0.0", pad + 26, divY + 26);
+    ctx.fillText(versionLine(), pad + 26, divY + 26);
     const rightMeta = "100% local · zero network";
     const rw = ctx.measureText(rightMeta).width;
     ctx.fillText(rightMeta, pad + innerW - 26 - rw, divY + 26);
@@ -12280,7 +12280,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
     ctx.stroke();
     ctx.fillStyle = pal.mist;
     ctx.font = `500 12.5px ${MONO}`;
-    ctx.fillText("Desert Ant CLI 1.0.0 · SDK 7.0.0", pad + 26, divY + 26);
+    ctx.fillText(versionLine(), pad + 26, divY + 26);
     const rightMeta = "100% local · zero network";
     ctx.fillText(rightMeta, pad + innerW - 26 - ctx.measureText(rightMeta).width, divY + 26);
     y += specH + (isVertical ? 28 : 20);
@@ -12336,8 +12336,15 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
   ctx.restore();
 }
 
+/** The CLI and SDK versions the server reports, printed on each card. */
+let versionText = "Desert Ant CLI";
+function versionLine() {
+  return versionText;
+}
+
 /** Controller for the Benchmark view in index.html. */
 export function createBenchmarkController({ boot, showToast, getTheme }) {
+  if (boot.versions) versionText = boot.versions;
   const state = {
     open: false,
     presetID: BENCH_PRESETS[0].id,
@@ -13625,14 +13632,18 @@ export function buildTimeline(turn) {
   const promptText = String(turn.prompt || "").trim();
   const answerText = String(turn.answer || "").trim();
   const promptIntroMs = Math.max(360, Math.min(680, promptText.length * 11));
-  const realTtft = Number(turn.timings?.ttft_ms) || Number(turn.ttftMs) || 32;
-  const ttftMs = Math.max(85, Math.min(realTtft, 1800));
+  // realTtft stays 0 when the turn has no measurement, so the card shows "--" rather than
+  // the 32ms used only to pace the replay.
+  const realTtft = Number(turn.timings?.ttft_ms) || Number(turn.ttftMs) || 0;
+  const ttftMs = Math.max(85, Math.min(realTtft || 32, 1800));
 
   const rawEvents = Array.isArray(turn.streamEvents) && turn.streamEvents.length
     ? turn.streamEvents.filter((e) => e.kind === "answer" && e.text)
     : [];
 
   let answerEvents = [];
+  // True when the answer's timing is made up for playback rather than recorded.
+  let paced = true;
   if (rawEvents.length > 0) {
     const firstT = rawEvents[0].t;
     const rawSpan = Math.max(0, rawEvents[rawEvents.length - 1].t - firstT);
@@ -13642,6 +13653,7 @@ export function buildTimeline(turn) {
     // Replay the recorded stream timing. When the answer arrived in one burst under 250ms,
     // pace it at the reported tok/s instead, kept between 450ms and 8000ms.
     const useSpan = rawSpan >= 250 ? rawSpan : Math.max(450, Math.min(expectedSpan, 8000));
+    paced = rawSpan < 250;
     const scale = rawSpan > 0 ? useSpan / rawSpan : 1;
 
     let acc = "";
@@ -13680,6 +13692,7 @@ export function buildTimeline(turn) {
     promptIntroMs,
     ttftMs,
     realTtft,
+    paced,
     streamStartMs,
     decodeSpanMs,
     streamEndMs,
@@ -13715,7 +13728,8 @@ export function renderStudioFrame(canvas, turn, options = {}) {
 
   const timeline = options.timeline || buildTimeline(turn);
   const finalTok = Number(turn.usage?.completion_tokens) || Math.max(1, Math.round((turn.answer || "").length / 4));
-  const finalSpeed = Number(turn.timings?.tok_per_sec) || (finalTok / Math.max(0.1, timeline.decodeSpanMs / 1000));
+  const finalSpeed = Number(turn.timings?.tok_per_sec)
+    || (timeline.paced ? 0 : finalTok / Math.max(0.1, timeline.decodeSpanMs / 1000));
   const finalTtft = Number(turn.timings?.ttft_ms) || timeline.realTtft;
 
   let visiblePrompt = turn.prompt || "";
