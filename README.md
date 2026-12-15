@@ -6,6 +6,20 @@
 
 Run open-weight language models and specialized models for audio, text, and vision from the terminal, with [Desert Ant Labs](https://desertant.com) models running on your own machine. The weights download once, and nothing leaves the device. `da` is short for `desertant`.
 
+Install on macOS or Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
+```
+
+On Windows, from PowerShell:
+
+```powershell
+irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex
+```
+
+To install with Homebrew or mise, or for Linux and Windows system requirements, see [Install](#install).
+
 Start with `da init` (launched automatically after running the install script, or on your first interactive `da`) to detect your hardware, pick a model that fits your machine, open the local web chat and Benchmark view, chat in your terminal, connect coding agents, or copy SDK snippets:
 
 ```console
