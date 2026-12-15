@@ -95,7 +95,7 @@ final class CatalogTests: XCTestCase {
     func testDocsAreEmbeddedWithTitles() {
         let names = Embedded.docs.map(\.name)
         XCTAssertEqual(names.first, "index")
-        for page in ["agents", "json", "files", "clips", "pipelines", "performance"] {
+        for page in ["llm", "diffusion", "agents", "json", "files", "clips", "pipelines", "performance"] {
             XCTAssertTrue(names.contains(page), "docs/\(page).md is not embedded")
         }
         for doc in Embedded.docs {

@@ -1,0 +1,113 @@
+import ArgumentParser
+import LLM
+import XCTest
+@testable import DesertAntCLI
+
+final class ReasoningStreamSplitterTests: XCTestCase {
+    private func run(_ chunks: [String]) -> (reasoning: String, content: String) {
+        var splitter = OpenAIFormat.ReasoningStreamSplitter()
+        var segments: [OpenAIFormat.ReasoningStreamSplitter.Segment] = []
+        for chunk in chunks { segments += splitter.push(chunk) }
+        segments += splitter.finish()
+        return (segments.compactMap(\.reasoning).joined(), segments.compactMap(\.content).joined())
+    }
+
+    func testThinkingMovesOutOfContent() {
+        let out = run(["<think>Count the ones that stay.</think>", "9"])
+        XCTAssertEqual(out.reasoning, "Count the ones that stay.")
+        XCTAssertTrue(out.content.contains("9"))
+        XCTAssertFalse(out.content.contains("<think>"))
+    }
+
+    func testTagsSplitAcrossChunks() {
+        let out = run(["<thi", "nk>plan</th", "ink>answer"])
+        XCTAssertEqual(out.reasoning, "plan")
+        XCTAssertTrue(out.content.hasSuffix("answer"))
+        XCTAssertFalse(out.content.contains("<"))
+    }
+
+    func testPlainAnswerPassesThrough() {
+        let out = run(["4 is ", "the answer"])
+        XCTAssertEqual(out.reasoning, "")
+        XCTAssertEqual(out.content, "4 is the answer")
+    }
+}
+
+final class InklingNoThinkTests: XCTestCase {
+    func testNoThinkPrefillsAnEmptyThinkingTurn() {
+        let messages = [LLMMessage(role: .user, content: "What is 6 * 7?")]
+        let off = ServeToolCodec.renderInklingPrompt(messages: messages, thinking: false)
+        XCTAssertTrue(off.contains("Thinking effort level: 0<"), off)
+        XCTAssertTrue(off.hasSuffix("<|message_model|><|content_text|>")
+            || off.hasSuffix("<|message_model|><|content_thinking|><|end_message|>"), off)
+        let on = ServeToolCodec.renderInklingPrompt(messages: messages, thinking: true)
+        XCTAssertTrue(on.contains("Thinking effort level: 0.9"), on)
+    }
+}
+
+final class DownloadLockTests: XCTestCase {
+    func testKeysAreSafeFileNames() {
+        XCTAssertEqual(DownloadLock.sanitizeKey("desert-ant-labs/voz@v0.7.0"), "desert-ant-labs_voz_v0.7.0")
+        XCTAssertEqual(DownloadLock.sanitizeKey("../../etc"), "_.._etc")
+        XCTAssertEqual(DownloadLock.sanitizeKey(""), "default")
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("da-lock-\(UUID().uuidString)").path
+        defer { try? FileManager.default.removeItem(atPath: root) }
+        XCTAssertEqual(DownloadLock.lockFilePath(for: "voz", cacheRoot: root), root + "/.locks/voz.lock")
+    }
+
+    func testSameKeyRunsOneAtATime() async {
+        actor Counter {
+            var active = 0, peak = 0
+            func enter() { active += 1; peak = max(peak, active) }
+            func leave() { active -= 1 }
+        }
+        let counter = Counter()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<4 {
+                group.addTask {
+                    await DownloadLock.withLock(key: "release-qa-lock-test") {
+                        await counter.enter()
+                        try? await Task.sleep(nanoseconds: 20_000_000)
+                        await counter.leave()
+                    }
+                }
+            }
+        }
+        let peak = await counter.peak
+        XCTAssertEqual(peak, 1)
+    }
+}
+
+final class ReleaseCommandTests: XCTestCase {
+    func testCacheCleanWithoutForceFails() throws {
+        let cache = try XCTUnwrap(DesertAnt.parseAsRoot(["cache", "--clean"]) as? Cache)
+        XCTAssertThrowsError(try cache.run()) { error in
+            XCTAssertEqual((error as? ExitCode)?.rawValue, ExitCode.failure.rawValue)
+        }
+    }
+
+    func testInfoResolvesAntkFileAndFolder() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("da-info-\(UUID().uuidString)")
+        let ant = dir.appendingPathComponent("ant")
+        try FileManager.default.createDirectory(at: ant, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = ant.appendingPathComponent("model-silver.antk")
+        FileManager.default.createFile(atPath: file.path, contents: Data())
+        let expected = file.standardizedFileURL.path
+        XCTAssertEqual(try Info.resolveLocalAntkPath(file.path), expected)
+        XCTAssertEqual(try Info.resolveLocalAntkPath(dir.path), expected)
+        XCTAssertThrowsError(try Info.resolveLocalAntkPath(dir.appendingPathComponent("missing.antk").path))
+        XCTAssertNil(try Info.resolveLocalAntkPath("emo"))
+    }
+
+    func testUninstallDryRunParsesAndProtectsUserFolders() throws {
+        let cmd = try XCTUnwrap(DesertAnt.parseAsRoot(["uninstall", "--dry-run"]) as? Uninstall)
+        XCTAssertTrue(cmd.dryRun)
+        let home = "/home/someone"
+        XCTAssertTrue(Uninstall.isProtectedUserPath(home, homeDir: home))
+        XCTAssertTrue(Uninstall.isProtectedUserPath(home + "/DesertAnt", homeDir: home))
+        XCTAssertTrue(Uninstall.isProtectedUserPath(home + "/DesertAnt/notes.md", homeDir: home))
+        XCTAssertTrue(Uninstall.isProtectedUserPath("/", homeDir: home))
+        XCTAssertFalse(Uninstall.isProtectedUserPath(home + "/.local/share/desertant", homeDir: home))
+    }
+}
