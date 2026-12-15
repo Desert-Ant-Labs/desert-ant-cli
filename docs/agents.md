@@ -16,7 +16,7 @@ The catalog of every shipping model: its id, whether it runs on this machine, wh
 
 `desertant models --json` lists the models that run on this machine; `--all` lists the full catalog, including models with no runner on this machine. `desertant info <id> --json` is one model's card with `runnableHere` and `downloaded`.
 
-`desertant setup` writes your own setup: a skill for Claude Code or Pi, a marked section in `AGENTS.md` for Codex, in the current project (`--global` for the user). `desertant docs skill` and `desertant docs codex` print the same text.
+`desertant skills` writes your own setup: a skill for Claude Code or Pi, a marked section in `AGENTS.md` for Codex, in the current project (`--global` for the user). `desertant docs skill` and `desertant docs codex` print the same text.
 
 The docs are inside the binary. `desertant docs --json` lists the pages; `desertant docs json --json` returns a page as `{name, title, markdown}`. Read `docs json` for the exact shape of each result before parsing one.
 
@@ -31,7 +31,7 @@ desertant clear meeting.mp4 --json
 desertant run clear --file meeting.mp4 --option output=clean.mp4 --json
 ```
 
-A text model reads its text from the argument, or from stdin when no argument is given, so a long passage can be piped in. A file or image model takes a path, several paths, or a folder, with `--recursive` for the folders inside, and loads the model once for all of them. Media never comes from stdin. With more than one file the `--json` result is an array, one document per file in the order they ran. A file that fails is reported on stderr and the rest still run. The exit code is 1 at the end. `clips --transcript -` and `who --transcript -` read a transcript document from stdin, so `voz --json` pipes into either; see [pipelines.md](pipelines.md).
+A text model reads its text from the argument, or from stdin when no argument is given, so a long passage can be piped in. A language model `run` that already has a prompt or a file reads stdin only when something arrives on it within a second, so an open pipe that sends nothing never hangs it. A file or image model takes a path, several paths, or a folder, with `--recursive` for the folders inside, and loads the model once for all of them. Media never comes from stdin. With more than one file the `--json` result is an array, one document per file in the order they ran. A file that fails is reported on stderr and the rest still run. The exit code is 1 at the end. `clips --transcript -` and `who --transcript -` read a transcript document from stdin, so `voz --json` pipes into either; see [pipelines.md](pipelines.md).
 
 `eye` also answers questions about a set of photos: `--has` and `--not` filter, `--duplicates` groups near-duplicates, `--best` picks one, and `--sort` and `--similar-to` rank. Each returns one JSON value for the whole set; see [eye.md](eye.md).
 

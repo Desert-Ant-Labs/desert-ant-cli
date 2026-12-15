@@ -4,9 +4,58 @@
 
 ![Swift](https://img.shields.io/badge/Swift-macOS%20%7C%20Linux%20%7C%20Windows-F05138?logo=swift&logoColor=white) ![Release](https://img.shields.io/github/v/release/Desert-Ant-Labs/desert-ant-cli?color=ADB49C&label=release) ![License](https://img.shields.io/badge/license-MIT-ADB49C)
 
-Transcribe recordings, cut captioned clips, clean up audio, sort photos, and redact personal data from the terminal, with [Desert Ant Labs](https://desertant.com) models running on your own machine. The weights download once, and nothing leaves the device. `da` is short for `desertant`.
+Run open-weight language models and specialized models for audio, text, and vision from the terminal, with [Desert Ant Labs](https://desertant.com) models running on your own machine. The weights download once, and nothing leaves the device. `da` is short for `desertant`.
 
-[Transcribe](#transcripts-and-captions) a recording, with a time on each line:
+Start with `da init` (launched automatically after running the install script, or on your first interactive `da`) to detect your hardware, pick a model that fits your machine, open the local web chat and Benchmark view, chat in your terminal, connect coding agents, or copy SDK snippets:
+
+```console
+$ da init
+```
+
+Open the offline web chat and Benchmark view in your browser, or chat directly in your terminal:
+
+```console
+$ da serve qwen3.5-4b --open
+$ da chat qwen3.5-4b
+$ da bench qwen3.5-4b --ui
+```
+
+## Gallery
+
+<table>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/web-chat-light.png" alt="Desert Ant web chat in light mode with tool calls, tables, and floating glass composer">
+      <br><sub><b>Offline Web Chat (Light)</b> · floating glass UI, live tool calls, file drops, and a single working folder</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/web-chat-dark.png" alt="Desert Ant web chat in dark mode with inline charts, code blocks, and live tok/s metrics">
+      <br><sub><b>Offline Web Chat (Dark)</b> · inline charts, copyable code blocks, and one-click Share Cards</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/benchmark-scorecard.png" alt="Interactive Benchmark Scorecard comparing local models with exportable PNG card">
+      <br><sub><b>Benchmark Scorecard</b> · sweep local models and export high-DPI Hardware Scorecard PNGs</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/benchmark-race.png" alt="1.0x Side-by-Side real-time speed race comparing Desert Ant against a local server">
+      <br><sub><b>1.0x Side-by-Side Race</b> · uncontended local speed races with native MP4 video export</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/terminal-chat.png" alt="Interactive terminal chat with tool calls, aligned tables, and border-free Swift code blocks">
+      <br><sub><b>Terminal Chat</b> · streaming Markdown, aligned tables, border-free code blocks, and <code>/copy code</code></sub>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/terminal-serve.png" alt="da serve startup panel and live SSE request log">
+      <br><sub><b>Local API Server</b> · OpenAI, Anthropic, specialist routes, Tailscale, and live request log</sub>
+    </td>
+  </tr>
+</table>
+
+Or run any specialized model directly. [Transcribe](#transcripts-and-captions) a recording, with a time on each line:
 
 ```console
 $ da voz talk.mp4 -t
@@ -58,6 +107,8 @@ desertant runs on Apple silicon Macs with macOS 14 or later, on Linux on x86_64 
 curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
 ```
 
+The installer walks straight into `da init` in interactive terminals so you can pick a model and start chatting or benchmarking right away. Pass `DESERTANT_NO_INIT=1` in CI or scripts to skip setup.
+
 ```sh
 brew install desert-ant-labs/tap/desertant
 ```
@@ -72,7 +123,7 @@ On Windows, install it from PowerShell. desertant needs the Microsoft Visual C++
 irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex
 ```
 
-Update with `da update`, `brew upgrade desertant`, or `mise upgrade`.
+Update with `da update`, `brew upgrade desertant`, or `mise upgrade`. After installing, run `da init` to pick a model for your machine, start chatting, benchmark your hardware, or copy SDK setup snippets.
 
 On Linux, desertant needs glibc 2.35 or later, such as Ubuntu 22.04, Debian 12, or Fedora 41, and libcurl. ffmpeg reads compressed audio, video, and images, and libheif reads HEIC photos:
 
@@ -86,6 +137,17 @@ On Windows, ffmpeg reads compressed audio, video, and images:
 winget install Gyan.FFmpeg
 ```
 
+### Uninstall
+
+Remove the CLI, saved settings, chat history, and downloaded models with `da uninstall`:
+
+```sh
+da uninstall
+da uninstall --keep-cache   # keep downloaded models for other Desert Ant apps
+```
+
+If you installed with Homebrew, run `da uninstall` to clear local settings and cached models, then remove the formula with `brew uninstall desertant`. `da uninstall` never deletes your files in `~/DesertAnt`.
+
 ## API key
 
 You only need an API key when you use our models in production. Create a free API key and save the key:
@@ -98,24 +160,105 @@ In CI or a pipeline, set `DAL_API_KEY` instead.
 
 ## Coding agents
 
-`desertant setup` adds desertant's instructions to the coding agents you have installed, in the current project. Claude Code and Pi get a skill file, and Codex gets a section in `AGENTS.md`.
+`desertant skills` adds desertant's instructions to the coding agents you have installed, in the current project. Claude Code and Pi get a skill file, and Codex gets a section in `AGENTS.md`. Add `--mcp` to register the local `da mcp` server in `.mcp.json` (or `~/.claude.json` with `--global`).
 
 ```sh
-desertant setup
+da skills
+da skills --mcp
 ```
 
-`desertant setup claude` sets up Claude Code alone, and `--global` sets up the agent for all your projects. To have an agent install desertant and set itself up, paste this into it:
+`da mcp` runs a local Model Context Protocol server over stdio so Claude Code, Pi, Cursor, and Codex can call every local specialist model (`desertant_voz`, `desertant_redact`, `desertant_emo`, `desertant_eye`, and the rest) and local language models (`desertant_llm`, `desertant_models`) without cloud API keys.
+
+To connect a coding agent directly to a local language model server:
+
+```sh
+da serve qwen4-35b-a3b --configure-pi        # writes desert-ant provider to ~/.pi/agent/models.json
+pi --provider desert-ant --model qwen4-35b-a3b
+
+# Claude Code (Anthropic Messages API)
+ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=local claude
+
+# Codex, K2, or OpenAI SDK
+OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=local
+```
+
+`desertant skills claude` sets up Claude Code alone, and `--global` sets up the agent for all your projects. To have an agent install desertant and set itself up, paste this into it:
 
 ```text
 Install the Desert Ant CLI with: curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
-Then run `desertant setup` in this project.
+Then run `desertant skills --mcp` in this project.
 ```
 
 An agent with a shell can also use desertant without setup: every command returns JSON with `--json`, reads stdin, and exits 0, 1, or 64, and `da schema --json` describes each command and how they chain.
 
+## Language models
+
+desertant runs eight curated open-weight models on device with Metal, CUDA, Vulkan, and CPU kernels: `qwen4-35b-a3b`, `diffusion-gemma-26b`, `inkling-2-mini`, `qwen3.5-9b`, `gemma-4-e4b`, `qwen3.5-4b`, `ministral-3-3b`, and `gemma-4-e2b`. Each model runs in Desert Ant Silver by default; pass `--standard` or `:standard` for the standard 4-bit edition.
+
+Pass a local `.antk` file or folder directly to `da chat`, `da run`, `da serve`, or `da bench`, or set `DAL_LLM_DIR` to a folder of local weights:
+
+```sh
+da chat qwen3.5-4b
+da chat /path/to/model.antk
+da run gemma-4-e4b "Summarize these release notes" -f CHANGELOG.md
+da run qwen3.5-4b "Return name and date as JSON" --json-schema schema.json
+```
+
+### Interactive chat
+
+`da chat` renders streaming Markdown in the terminal with aligned tables, border-free code blocks that copy cleanly, clickable links, persistent input history, and `Ctrl-C` cancellation that stops only the current reply. Pass `--continue` to resume the last saved session, or run `/sessions` to pick one.
+
+Pass `--tools` (or run `/tools` inside chat) to let the local language model call Desert Ant specialist models on device during a conversation, such as transcribing a recording with Voz and redacting personal data with Redact in one turn. If you choose a working folder during `da init` (default `~/DesertAnt` on macOS and Linux, `%USERPROFILE%\DesertAnt` on Windows) or pass `--dir <folder>`, chat also gets strictly scoped tools inside that one folder (`workspace_list_files`, `workspace_read_file`, `workspace_search_files`, and `workspace_write_file` with symlinks jailed and secret files such as `.env` and private keys blocked). Pass `--read-only` to disallow writes, or `--no-dir` to disable the saved folder for one session.
+
+Inside chat, slash commands control the session without restarting: `/model`, `/tools`, `/dir [path|off]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, and `/clear`.
+
+For `diffusion-gemma-26b`, `da chat` and `da run` show a live multi-line denoising canvas on a terminal by default (pass `--no-live-canvas` to disable). Inside chat, tune diffusion settings live with `/preset fast|balanced|quality`, `/canvas 64|128|256`, `/entropy 0.10`, and `/steps 48`.
+
+### Local server, web chat, and Tailscale
+
+`da serve` starts an OpenAI- and Anthropic-compatible local server (`POST /v1/chat/completions`, `POST /v1/messages`, `GET /v1/models`, `GET /api/tags`) with tool calling, cached model auto-swap, local audio transcription (`POST /v1/audio/transcriptions`), and specialist routes (`POST /v1/specialists/<id>`).
+
+Pass `--open` to open the offline web chat in your browser, or `--no-ui` to run an API-only server without the browser app. If you set a working folder during `da init` (or click the folder pill in the composer), local chat can read and save notes, drafts, and transcripts inside that single folder. You can also override it per session with `--dir <folder>`, `--read-only`, or `--no-dir`:
+
+```sh
+da serve qwen3.5-4b --open
+da serve qwen3.5-4b --open --dir ~/DesertAnt
+da serve qwen3.5-4b --open --dir ./notes --read-only
+da serve qwen3.5-4b --no-ui
+da serve diffusion-gemma-26b --open
+```
+
+The web chat runs with zero external network requests and includes streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images (with a lightbox), an optional single working folder with live read/write controls, live tok/s and TTFT readouts, tool calling with per-tool enable/disable controls, DiffusionGemma live canvas streaming, the built-in Benchmark view, and Share Cards. Click Share on any reply or Record in the top bar to export PNG share cards (1200x630, 16:9, 1:1, or 9:16 in light or dark mode) or record 1.0x real-time speed videos directly in the browser as MP4 or WebM.
+
+To reach the web chat and API from your other devices over Tailscale without exposing the server on local Wi-Fi (specialist file paths stay jailed to session uploads and any granted folder, and remote browsers cannot change the host working folder):
+
+```sh
+da serve qwen3.5-4b --tailscale        # tailnet-only HTTP on your Tailscale IP
+da serve qwen3.5-4b --tailscale-https  # trusted Tailscale HTTPS via `tailscale serve` (cleans up on exit)
+```
+
+### Benchmark, SDK code, and demos
+
+Measure prompt prefill, token generation speed, time to first token, and dirty memory on your hardware. Pass `--ui` to open the interactive Benchmark view in your browser (local multi-model scorecards, Hardware Scorecard PNG export, and 1.0x side-by-side speed races against another Desert Ant model or a local Ollama, llama.cpp, or LM Studio server), or use `--share` in the terminal to save a benchmark card and copy a Markdown summary:
+
+```sh
+da bench qwen3.5-4b --ui
+da bench qwen3.5-4b --share
+da bench --all --share
+```
+
+Print copy-pasteable Swift, Kotlin, TypeScript, Python, or cURL SDK code for any language model or specialist model (including `LLMDiffusionOptions` for DiffusionGemma), or run a guided live showcase:
+
+```sh
+da code diffusion-gemma --lang swift --copy
+da code redact --lang js
+da demo diffusion
+da demo agent
+```
+
 ## Models
 
-Each model has a page on [desertant.com](https://desertant.com/models/) with its numbers, its limits, and a live demo. `da info <model>` prints the same card.
+Each model has a page on [desertant.com](https://desertant.com/models/) with its numbers, its limits, and a live demo. `da info <model>` prints the same card, and `da info /path/to/model.antk` inspects local weights on disk.
 
 - **[Voz](https://desertant.com/models/voz/)** `da voz talk.mp4`  
   Transcribe a recording, with a time on every word, in 25 languages.
@@ -148,7 +291,7 @@ Each model has a page on [desertant.com](https://desertant.com/models/) with its
 - **[Title](https://desertant.com/models/title/)** `da title "<text>"`  
   Suggest a short factual title and a one- or two-sentence description for any text.
 
-Redact, Emo, Gist, and Tongue are multilingual, and Toxic reads 35 languages. Title runs on Apple silicon Macs. The rest also run on Linux and Windows, and `da models` lists what runs on your machine.
+Redact, Emo, Gist, and Tongue are multilingual, and Toxic reads 35 languages. Every model above runs on Apple silicon Macs, Linux, and Windows, and `da models` lists what runs on your machine.
 
 ## Transcripts and captions
 
@@ -248,7 +391,7 @@ desertant comes with nine ready-made flows:
 | `transcript-and-captions` | Transcribes a recording into text, SRT, and WebVTT. |
 | `who-said-what` | Transcribes a recording and names the speaker of each line. |
 | `studio-sound` | Takes the noise and echo out of a recording and levels the voice. A video keeps its picture. |
-| `filler-words` | Lists each uh, um, and hmm with its time. Runs on macOS. |
+| `filler-words` | Lists each uh, um, and hmm with its time. |
 | `photo-keepers` | Copies the photos worth keeping into a Keepers folder, one of each near-duplicate. |
 | `find-receipts` | Copies the receipts among your photos into a Receipts folder. |
 | `redact-a-document` | Replaces the personal data in a text with placeholders and prints it. |
@@ -315,8 +458,8 @@ Under `--json` the result is an array with one entry per file. A file that fails
 
 ## Docs
 
-`da docs` prints the docs offline. The same docs are in the repo, indexed by `llms.txt`: [using desertant from an agent](docs/agents.md), the [JSON contracts](docs/json.md), [files and the cache](docs/files.md), [speakers](docs/who.md), [photos and video](docs/eye.md), [clips](docs/clips.md), [flows](docs/flows.md), [pipelines](docs/pipelines.md), and [performance](docs/performance.md).
+`da docs` prints the docs offline. The same docs are in the repo, indexed by `llms.txt`: [open-weight LLMs](docs/llm.md), [DiffusionGemma](docs/diffusion.md), [using desertant from an agent](docs/agents.md), the [JSON contracts](docs/json.md), [files and the cache](docs/files.md), [speakers](docs/who.md), [photos and video](docs/eye.md), [clips](docs/clips.md), [flows](docs/flows.md), [pipelines](docs/pipelines.md), and [performance](docs/performance.md).
 
 ## License
 
-MIT for the CLI. The models desertant runs are under the [Desert Ant Labs source-available license](https://license.desertant.com/).
+MIT for the CLI. The Desert Ant SDK, Ant Kernels runtime, and specialized models ship under the [Desert Ant Labs Source-Available License](https://license.desertant.com/). Each converted open-weight language model keeps its upstream Apache-2.0 license.
