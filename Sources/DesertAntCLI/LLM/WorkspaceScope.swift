@@ -204,13 +204,29 @@ struct WorkspaceScope: Sendable, Equatable {
         return false
     }
 
+    /// True for a path that names its own location rather than one under the working folder.
+    /// On Windows that includes drive paths (`C:\Users`, `C:/Users`) and UNC paths.
+    static func isAbsolute(_ path: String) -> Bool {
+        if path.hasPrefix("/") || path.hasPrefix("~") || path.uppercased().hasPrefix("%USERPROFILE%") {
+            return true
+        }
+        #if os(Windows)
+        if path.hasPrefix("\\") { return true }
+        let chars = Array(path.prefix(3))
+        if chars.count == 3, chars[0].isLetter, chars[1] == ":", chars[2] == "\\" || chars[2] == "/" {
+            return true
+        }
+        #endif
+        return false
+    }
+
     /// Resolves a relative or absolute path inside `rootURL`, blocking escapes and secrets.
     func resolve(_ rawPath: String) throws -> URL {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return rootURL }
 
         let candidate: URL
-        if trimmed.hasPrefix("/") || trimmed.hasPrefix("~") || trimmed.uppercased().hasPrefix("%USERPROFILE%") {
+        if Self.isAbsolute(trimmed) {
             let expanded = WorkspaceConfig.expandPath(trimmed)
             candidate = URL(fileURLWithPath: expanded).standardizedFileURL
         } else {
@@ -238,7 +254,7 @@ struct WorkspaceScope: Sendable, Equatable {
         }
 
         let candidate: URL
-        if trimmed.hasPrefix("/") || trimmed.hasPrefix("~") || trimmed.uppercased().hasPrefix("%USERPROFILE%") {
+        if Self.isAbsolute(trimmed) {
             let expanded = WorkspaceConfig.expandPath(trimmed)
             candidate = URL(fileURLWithPath: expanded).standardizedFileURL
         } else {
