@@ -1,0 +1,654 @@
+/* Desert Ant Labs Brand v2 Application CSS (lightweight subset from brand/packages/web). */
+
+@layer tokens, base, components, app, utilities;
+
+
+
+@layer base {
+/* The two brand faces, self-hosted from ../fonts (latin subset, woff2).
+ *   Inclusive Sans   display, headlines, labels, buttons (variable 300..700 + italic)
+ *   JetBrains Mono   body copy, technical detail, tags
+ * No CDN: the same files render identically offline, in published artifacts,
+ * and behind a strict CSP. */
+
+@font-face {
+  font-family: "Inclusive Sans";
+  font-style: normal;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("./fonts/inclusive-sans-var.woff2") format("woff2");
+}
+@font-face {
+  font-family: "Inclusive Sans";
+  font-style: italic;
+  font-weight: 300 700;
+  font-display: swap;
+  src: url("./fonts/inclusive-sans-var-italic.woff2") format("woff2");
+}
+
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 400; font-display: swap; src: url("./fonts/jetbrains-mono-400.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 500; font-display: swap; src: url("./fonts/jetbrains-mono-500.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 600; font-display: swap; src: url("./fonts/jetbrains-mono-600.woff2") format("woff2"); }
+@font-face { font-family: "JetBrains Mono"; font-style: normal; font-weight: 700; font-display: swap; src: url("./fonts/jetbrains-mono-700.woff2") format("woff2"); }
+
+/* Element defaults. A light reset that wires the tokens onto bare HTML:
+ * mono body on cream, Inclusive Sans headings with tight tracking. */
+
+*, *::before, *::after { box-sizing: border-box; }
+* { margin: 0; }
+
+/* Squircle corners. Where the browser draws corner-shape, every rounded
+ * corner is a squircle, and the radii go up to keep the same softness: a
+ * squircle cuts less of the corner than a circle at the same radius. Other
+ * browsers keep the token radii and round corners, since the larger values
+ * would read as bulbous circles. The tokens (and Swift and Kotlin) keep the
+ * circular values. Pills and circles (radius pill, full, 50%) set
+ * corner-shape: round beside their radius, so they stay fully round. */
+@supports (corner-shape: squircle) {
+  :root { --radius-md: 12px; --radius-lg: 18px; --radius-xl: 24px; --radius-2xl: 40px; --radius-3xl: 56px; }
+  *, *::before, *::after { corner-shape: squircle; }
+}
+
+html {
+  -webkit-text-size-adjust: 100%;
+  tab-size: 4;
+  color-scheme: light;
+}
+html[data-theme="dark"] { color-scheme: dark; }
+
+html, body {
+  background: var(--color-bg-canvas);
+  color: var(--color-text-primary);
+  overflow-x: clip;
+}
+
+body {
+  font-family: var(--font-family-mono);
+  font-size: var(--font-size-base);
+  line-height: var(--font-leading-relaxed);
+  font-weight: var(--font-weight-regular);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-feature-settings: "kern" 1, "liga" 1;
+}
+
+::selection { background: var(--color-selection-bg); color: var(--color-selection-fg); }
+
+h1, h2, h3, h4, h5, h6 {
+  font-family: var(--font-family-display);
+  font-weight: var(--font-weight-semibold);
+  color: var(--color-text-primary);
+  text-wrap: balance;
+}
+h1 { font-size: clamp(3.25rem, 8vw, var(--font-size-7xl)); line-height: var(--font-leading-display); letter-spacing: var(--font-tracking-display); }
+h2 { font-size: clamp(1.75rem, 3.2vw, var(--font-size-3xl)); line-height: var(--font-leading-snug); letter-spacing: var(--font-tracking-tighter); }
+h3 { font-size: var(--font-size-xl); line-height: var(--font-leading-snug); letter-spacing: var(--font-tracking-tight); }
+h4, h5, h6 { font-size: var(--font-size-lg); line-height: var(--font-leading-snug); letter-spacing: var(--font-tracking-tighter); }
+
+p { text-wrap: pretty; }
+
+/* links in running text are ink with a hairline underline; components (buttons,
+   cards, the mark, nav) turn the underline off themselves */
+a {
+  color: var(--color-text-accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.18em;
+  transition: color var(--duration-fast) var(--ease-standard);
+}
+
+code, kbd, samp, pre { font-family: var(--font-family-mono); font-size: 0.95em; }
+:not(pre) > code {
+  font-size: 0.9em;
+  background: var(--color-bg-tint);
+  border-radius: var(--radius-sm);
+  padding: 0.08em 0.35em;
+  color: var(--color-text-primary);
+  overflow-wrap: break-word;
+}
+
+img, svg, video, canvas { display: block; max-width: 100%; }
+
+button, input, select, textarea { font: inherit; color: inherit; }
+
+hr { border: 0; border-top: 1px solid var(--color-border-subtle); }
+
+:focus-visible {
+  outline: 2px solid var(--color-focus-ring);
+  outline-offset: 3px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-instant: 0ms;
+    --duration-fast: 0ms;
+    --duration-base: 0ms;
+    --duration-slow: 0ms;
+    --duration-slower: 0ms;
+  }
+}
+}
+
+@layer components {
+/* The mark on its 40x38 rounded plate (ink at 10%), with the
+ * wordmark in Inclusive Sans. Markup from js/mark.js brandmark(), or:
+ *   <a class="brandmark" href="/">{MARK_SVG}<span class="brandmark-name">Desert Ant Labs</span></a>
+ * States: .brandmark--lg (40px), .is-inverted (solid plate, canvas glyph),
+ * .is-isolated (no plate). Color is inherited, so on a dark surface the mark
+ * turns cream by itself; --mark-surface is what the inverted glyph is cut from. */
+:root { --mark-surface: var(--color-bg-canvas); }
+.brandmark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  text-decoration: none;
+  color: inherit;
+}
+.brandmark svg { width: 23px; height: 22px; flex: 0 0 auto; }
+.brandmark-name {
+  font-family: var(--font-family-display);
+  font-weight: var(--font-weight-semibold);
+  font-size: 1.15rem;
+  line-height: 1.2;
+  letter-spacing: -0.04em;
+  white-space: nowrap;
+  color: inherit;
+}
+.brandmark--lg { gap: 0.875rem; }
+.brandmark--lg svg { width: 40px; height: 38px; }
+.brandmark--lg .brandmark-name { font-size: 2rem; }
+.brandmark-mark-bg { fill: currentColor; fill-opacity: 0.1; }
+.brandmark-mark-fg { fill: currentColor; }
+.brandmark.is-inverted .brandmark-mark-bg { fill-opacity: 1; }
+.brandmark.is-inverted .brandmark-mark-fg { fill: var(--mark-surface); }
+.brandmark.is-isolated .brandmark-mark-bg { display: none; }
+
+/* =====================================================================
+ * Loading indicators, built from the pixel mark
+ * <span class="loader loader--<variant>" role="status" aria-label="Loading">…</span>
+ * Markup: js/mark.js loader(variant).
+ * Mark loaders (drop, chase, spin, orbit) animate the seven
+ * <rect data-cell> pieces of the mark (the tall bar is cell 0). Grid loaders
+ * (fill, fill-spiral, fill-rise, twinkle, emerge and its variants, tetris,
+ * tetris-clear) play on a
+ * five-by-five <rect data-px="c-r"> square in which the mark's own pixels
+ * carry class is-mark.
+ * Keep in step: every loader is ported to Swift in desert-ant-swift
+ * (Sources/DesertAntUI/Loaders.swift, LoaderData.swift generated from this
+ * file): same cells, delays, durations, and keyframes.
+ * ===================================================================== */
+.loader { display: inline-block; width: 40px; height: 38px; color: var(--color-text-primary); vertical-align: middle; }
+.loader svg { width: 100%; height: 100%; overflow: visible; }
+.loader .loader-plate { display: none; }
+.loader .loader-cell, .loader .loader-px { fill: currentColor; }
+.loader--sm { width: 8px; height: 8.5px; }
+.loader--lg { width: 64px; height: 61px; }
+.loader--inverse { color: var(--color-cream); }
+
+/* chase: one pixel at a time lights up, running round the mark, the bar
+   flashing as it passes through the middle */
+.loader--chase .loader-cell { opacity: 0.18; animation: loader-chase calc(var(--duration-loader) * 0.7) linear infinite; }
+.loader--chase [data-cell="1"] { animation-delay: calc(var(--duration-loader) * 0.0); }
+.loader--chase [data-cell="3"] { animation-delay: calc(var(--duration-loader) * 0.1); }
+.loader--chase [data-cell="5"] { animation-delay: calc(var(--duration-loader) * 0.2); }
+.loader--chase [data-cell="0"] { animation-delay: calc(var(--duration-loader) * 0.3); }
+.loader--chase [data-cell="6"] { animation-delay: calc(var(--duration-loader) * 0.4); }
+.loader--chase [data-cell="4"] { animation-delay: calc(var(--duration-loader) * 0.5); }
+.loader--chase [data-cell="2"] { animation-delay: calc(var(--duration-loader) * 0.6); }
+@keyframes loader-chase { 0%, 100% { opacity: 0.18; } 8% { opacity: 1; } 40% { opacity: 0.18; } }
+
+/* fill, fill-spiral, fill-rise: the square fills pixel by pixel in an order
+   (snake, spiral from the outside in, rows from the bottom), holds, and
+   empties in the same order; the mark's own pixels are full ink, the rest a tint */
+@keyframes loader-fill { 0% { opacity: 0.08; } 3% { opacity: var(--on); } 50% { opacity: var(--on); } 53% { opacity: 0.08; } 100% { opacity: 0.08; } }
+.loader--fill-spiral .loader-px { --on: 0.22; opacity: 0.08; animation: loader-fill var(--duration-loader, 2200ms) linear infinite; }
+.loader--fill-spiral .loader-px.is-mark { --on: 1; }
+.loader--fill-spiral [data-px="0-0"] { animation-delay: calc(var(--duration-loader) * 0.0000); }
+.loader--fill-spiral [data-px="1-0"] { animation-delay: calc(var(--duration-loader) * 0.0188); }
+.loader--fill-spiral [data-px="2-0"] { animation-delay: calc(var(--duration-loader) * 0.0376); }
+.loader--fill-spiral [data-px="3-0"] { animation-delay: calc(var(--duration-loader) * 0.0564); }
+.loader--fill-spiral [data-px="4-0"] { animation-delay: calc(var(--duration-loader) * 0.0752); }
+.loader--fill-spiral [data-px="4-1"] { animation-delay: calc(var(--duration-loader) * 0.0940); }
+.loader--fill-spiral [data-px="4-2"] { animation-delay: calc(var(--duration-loader) * 0.1128); }
+.loader--fill-spiral [data-px="4-3"] { animation-delay: calc(var(--duration-loader) * 0.1316); }
+.loader--fill-spiral [data-px="4-4"] { animation-delay: calc(var(--duration-loader) * 0.1504); }
+.loader--fill-spiral [data-px="3-4"] { animation-delay: calc(var(--duration-loader) * 0.1692); }
+.loader--fill-spiral [data-px="2-4"] { animation-delay: calc(var(--duration-loader) * 0.1880); }
+.loader--fill-spiral [data-px="1-4"] { animation-delay: calc(var(--duration-loader) * 0.2068); }
+.loader--fill-spiral [data-px="0-4"] { animation-delay: calc(var(--duration-loader) * 0.2256); }
+.loader--fill-spiral [data-px="0-3"] { animation-delay: calc(var(--duration-loader) * 0.2444); }
+.loader--fill-spiral [data-px="0-2"] { animation-delay: calc(var(--duration-loader) * 0.2632); }
+.loader--fill-spiral [data-px="0-1"] { animation-delay: calc(var(--duration-loader) * 0.2820); }
+.loader--fill-spiral [data-px="1-1"] { animation-delay: calc(var(--duration-loader) * 0.3008); }
+.loader--fill-spiral [data-px="2-1"] { animation-delay: calc(var(--duration-loader) * 0.3196); }
+.loader--fill-spiral [data-px="3-1"] { animation-delay: calc(var(--duration-loader) * 0.3384); }
+.loader--fill-spiral [data-px="3-2"] { animation-delay: calc(var(--duration-loader) * 0.3572); }
+.loader--fill-spiral [data-px="3-3"] { animation-delay: calc(var(--duration-loader) * 0.3760); }
+.loader--fill-spiral [data-px="2-3"] { animation-delay: calc(var(--duration-loader) * 0.3948); }
+.loader--fill-spiral [data-px="1-3"] { animation-delay: calc(var(--duration-loader) * 0.4136); }
+.loader--fill-spiral [data-px="1-2"] { animation-delay: calc(var(--duration-loader) * 0.4324); }
+.loader--fill-spiral [data-px="2-2"] { animation-delay: calc(var(--duration-loader) * 0.4512); }
+
+@media (prefers-reduced-motion: reduce) {
+  .loader .loader-cell, .loader .loader-mark, .loader .loader-px { animation: none !important; opacity: 1; transform: none; }
+  .loader .loader-px:not(.is-mark) { opacity: 0.10 !important; }
+}
+}
+
+@layer app {
+/* Application layer: the few values the app- components need that the brand
+ * tokens do not carry. They are named --app-* and live only here. A value that
+ * more than one platform needs belongs in packages/tokens instead.
+ * Source: the console in dal-core and the Application components in Figma. */
+:root {
+  --app-font-size: 0.8125rem; /* 13px: buttons, menu rows, nav links. Body text in a form is font-size-sm, 14px. */
+  --app-control-height: 2.25rem; /* 36px: inputs and selects. Buttons are control-sm, 32px. */
+  --app-radius-row: 6px; /* menu rows, options, the modal close button */
+  --app-radius-menu: 10px; /* menus and dropdown lists */
+  --app-radius-card: 10px; /* cards, stat tiles, the empty-state icon */
+  --app-shadow-menu: 0 8px 24px rgba(0, 0, 0, 0.12);
+  --app-backdrop: color-mix(in srgb, var(--color-ink) 32%, transparent); /* behind a modal, in light and dark */
+}
+
+/* Where the browser draws squircles, base.css raises the token radii by half to keep the same softness; these follow, so a card never sits squarer than the buttons inside it. */
+@supports (corner-shape: squircle) {
+  :root { --app-radius-row: 9px; --app-radius-menu: 15px; --app-radius-card: 15px; }
+}
+
+/* Values that read a theme color are set on every themed scope, so a dark
+ * section inside a light page (or the reverse) resolves them against its own tokens. */
+:root, [data-theme], .app {
+  --app-surface: color-mix(in srgb, var(--color-bg-surface), var(--color-white) 75%); /* sidebar, menus, modals, outline buttons: a touch lighter than bg-surface */
+  --app-sunken: color-mix(in srgb, var(--color-bg-sunken), var(--color-white) 65%); /* the modal action bar */
+  --app-hover: color-mix(in srgb, var(--color-text-primary) 6%, transparent); /* row hover in menus, nav and outline buttons */
+  --app-border-hover: color-mix(in srgb, var(--color-text-primary) 35%, transparent); /* hover and focus border of a field */
+  --app-focus: 0 0 0 2px var(--app-surface), 0 0 0 4px var(--color-focus-ring); /* the focus ring: a 2px gap, then the ring */
+  --app-good: color-mix(in srgb, var(--color-signal-success), var(--color-ink) 15%); /* a change for the better, as text: success darkened to 4.5:1 on cream */
+  --app-bad: var(--color-signal-danger); /* a change for the worse, as text */
+}
+[data-theme="dark"], [data-theme="dark"] .app {
+  --app-surface: var(--color-bg-surface);
+  --app-sunken: var(--color-bg-sunken);
+  --app-hover: color-mix(in srgb, var(--color-text-primary) 10%, transparent);
+  --app-good: color-mix(in srgb, var(--color-signal-success), var(--color-cream) 25%);
+  --app-bad: color-mix(in srgb, var(--color-signal-danger), var(--color-cream) 35%);
+}
+
+/* The root of an application screen: the dense type and the canvas. */
+.app {
+  background: var(--color-bg-canvas);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-display);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+}
+
+/* Line icons for the application set: 16px, 1.8px round stroke in the text
+ * color. Draw them on a 24px grid and give the svg this class. */
+.app-icon {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 1.8;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.app-icon--sm { width: 12px; height: 12px; stroke-width: 2.2; }
+.app-icon--muted { stroke: var(--color-text-muted); }
+
+/* Application buttons. 32px, radius 8, Inclusive Sans Medium 13.
+ *   .app-btn            filled: the one action that matters
+ *   .app-btn--outline   1px border, the rest
+ *   .app-btn--danger    filled red: only the confirm button of something that cannot be undone
+ *   .app-btn--icon      a 32px square with an icon and no label
+ * An icon before or after the label rides at 14px. Not the marketing .btn. */
+.app-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: var(--control-sm);
+  padding: 0 var(--space-3);
+  background: var(--color-bg-accent);
+  color: var(--color-text-on-accent);
+  font-family: var(--font-family-display);
+  font-size: var(--app-font-size);
+  font-weight: var(--font-weight-medium);
+  line-height: 1;
+  white-space: nowrap;
+  text-decoration: none;
+  border: var(--border-hair) solid var(--color-bg-accent);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
+}
+.app-btn:hover { background: var(--color-accent-hover); border-color: var(--color-accent-hover); color: var(--color-text-on-accent); }
+.app-btn:focus-visible { outline: none; box-shadow: var(--app-focus); }
+.app-btn:disabled, .app-btn[aria-disabled="true"] { opacity: 0.45; cursor: default; }
+.app-btn svg { width: 14px; height: 14px; flex: none; }
+
+.app-btn--outline { background: var(--app-surface); color: var(--color-text-primary); border-color: var(--color-border-default); }
+.app-btn--outline:hover { background: var(--app-hover); color: var(--color-text-primary); border-color: var(--color-border-default); }
+
+.app-btn--danger { background: var(--color-signal-danger); color: var(--color-cream); border-color: var(--color-signal-danger); }
+.app-btn--danger:hover { background: color-mix(in srgb, var(--color-signal-danger), var(--color-ink) 18%); border-color: color-mix(in srgb, var(--color-signal-danger), var(--color-ink) 18%); color: var(--color-cream); }
+
+.app-btn--icon { width: var(--control-sm); padding: 0; }
+
+.app-btn-row { display: flex; flex-flow: row wrap; align-items: center; gap: var(--space-2); }
+
+/* Form fields: a label, the control, a line of help.
+ *   .app-field      the stack: label, control, help
+ *   .app-label      14px Medium
+ *   .app-input      36px, one line   .app-textarea   the same, taller
+ *   .app-select     wraps a <select class="app-input"> and the chevron
+ *   .app-help       12px, muted      .app-help--error   red dot, primary text
+ *   .app-check      a checkbox       .app-switch        a switch
+ * Mark a control invalid with aria-invalid="true". */
+.app-field { display: flex; flex-direction: column; gap: 6px; min-width: 0; font-family: var(--font-family-display); }
+.app-label { font-size: var(--font-size-sm); font-weight: var(--font-weight-medium); line-height: 1.25; }
+.app-help { display: flex; align-items: center; gap: var(--space-2); margin: 0; font-size: var(--font-size-xs); line-height: 1.5; color: var(--color-text-muted); }
+.app-help--error { color: var(--color-text-primary); }
+.app-help--error::before { content: ""; flex: none; width: 6px; height: 6px; background: var(--color-signal-danger); border-radius: 50%; corner-shape: round; }
+
+.app-input, .app-textarea {
+  box-sizing: border-box;
+  width: 100%;
+  margin: 0;
+  padding: 0 var(--space-3);
+  background: var(--color-bg-canvas);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-display);
+  font-size: var(--font-size-sm);
+  line-height: 1.25;
+  border: var(--border-hair) solid var(--color-border-default);
+  border-radius: var(--radius-md);
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+.app-input { height: var(--app-control-height); }
+.app-textarea { min-height: 6rem; padding-block: var(--space-2); line-height: 1.45; resize: vertical; }
+.app-input::placeholder, .app-textarea::placeholder { color: var(--color-text-faint); }
+.app-input:hover, .app-textarea:hover, .app-input:focus-visible, .app-textarea:focus-visible { border-color: var(--app-border-hover); }
+.app-input:focus-visible, .app-textarea:focus-visible { outline: none; box-shadow: var(--app-focus); }
+.app-input[aria-invalid="true"], .app-textarea[aria-invalid="true"] { border-color: var(--color-signal-danger); }
+.app-input:disabled, .app-textarea:disabled { opacity: 0.5; cursor: not-allowed; }
+
+.app-select { position: relative; display: block; }
+.app-select .app-input { appearance: none; padding-right: var(--space-8); cursor: pointer; }
+.app-select .app-icon { position: absolute; top: 50%; right: var(--space-3); width: 12px; height: 12px; margin-top: -6px; stroke: var(--color-text-muted); stroke-width: 2.2; pointer-events: none; }
+
+.app-check, .app-switch { display: inline-flex; font-family: var(--font-family-display); align-items: center; gap: var(--space-2); font-size: var(--font-size-sm); line-height: 1.25; cursor: pointer; }
+.app-check input, .app-switch input {
+  position: relative;
+  flex: none;
+  margin: 0;
+  appearance: none;
+  background: var(--color-bg-canvas);
+  border: var(--border-hair) solid var(--color-border-default);
+  cursor: inherit;
+  transition: background-color var(--duration-fast) var(--ease-standard), border-color var(--duration-fast) var(--ease-standard);
+}
+.app-check input:hover, .app-switch input:hover { border-color: var(--app-border-hover); }
+.app-check input:focus-visible, .app-switch input:focus-visible { outline: none; box-shadow: var(--app-focus); }
+.app-check input:disabled, .app-switch input:disabled { opacity: 0.5; cursor: not-allowed; }
+.app-check input:disabled + span, .app-switch input:disabled + span { opacity: 0.5; }
+
+.app-check input { width: 16px; height: 16px; border-radius: var(--radius-sm); }
+.app-check input:checked { background: var(--color-bg-accent); border-color: var(--color-bg-accent); }
+.app-check input:checked::after { content: ""; position: absolute; left: 4.5px; top: 1.5px; width: 4px; height: 8px; border: solid var(--color-text-on-accent); border-width: 0 1.75px 1.75px 0; transform: rotate(45deg); }
+
+.app-switch input { width: 32px; height: 18px; border-radius: var(--radius-pill); corner-shape: round; }
+.app-switch input::after { content: ""; position: absolute; left: 2px; top: 2px; width: 12px; height: 12px; background: var(--color-text-muted); border-radius: 50%; corner-shape: round; transition: transform var(--duration-fast) var(--ease-standard), background-color var(--duration-fast) var(--ease-standard); }
+.app-switch input:checked { background: var(--color-bg-accent); border-color: var(--color-bg-accent); }
+.app-switch input:checked::after { background: var(--color-text-on-accent); transform: translateX(14px); }
+
+/* The copy field: a value to take away, such as an API key, an ID or an install command.
+ *   .app-copy          the box, 36px like a field, on the sunken fill so it reads as read-only
+ *   .app-copy-value    the value in mono, cut with an ellipsis when it runs out of room
+ *   .app-copy-btn      the copy button at the right: the copy icon and "Copy"
+ * The product writes the value to the clipboard and sets data-copied on the button for
+ * a beat; swap the label to "Copied" and the icon to check. */
+.app-copy { display: flex; align-items: center; gap: var(--space-2); box-sizing: border-box; width: 100%; height: var(--app-control-height); padding: 0 4px 0 var(--space-3); font-family: var(--font-family-display); background: var(--app-sunken); border: var(--border-hair) solid var(--color-border-default); border-radius: var(--radius-md); }
+.app-copy-value { flex: 1; min-width: 0; overflow: hidden; font-family: var(--font-family-mono); font-size: var(--app-font-size); color: var(--color-text-primary); white-space: nowrap; text-overflow: ellipsis; user-select: all; }
+.app-copy-btn { display: inline-flex; flex: none; align-items: center; gap: 6px; height: 1.75rem; padding: 0 var(--space-2); font-family: var(--font-family-display); font-size: var(--app-font-size); font-weight: var(--font-weight-medium); color: var(--color-text-muted); background: transparent; border: 0; border-radius: var(--app-radius-row); cursor: pointer; }
+.app-copy-btn:hover, .app-copy-btn[data-copied] { color: var(--color-text-primary); background: var(--app-hover); }
+.app-copy-btn:focus-visible { outline: none; box-shadow: var(--app-focus); }
+.app-copy-btn svg { width: 14px; height: 14px; }
+
+/* Menus and dropdowns. The popover is one surface: 4px padding, a hair border,
+ * radius 10, a soft shadow.
+ *   .app-menu        the account or team menu: .app-menu-head, .app-menu-item, .app-menu-sep
+ *   .app-dropdown    a filter button (.app-filter) that opens a list (.app-options of .app-option)
+ * The component only styles. Opening, closing and arrow-key focus are the page's. */
+.app-menu, .app-options {
+  box-sizing: border-box;
+  margin: 0;
+  padding: var(--space-1);
+  list-style: none;
+  font-family: var(--font-family-display);
+  background: var(--app-surface);
+  border: var(--border-hair) solid var(--color-border-subtle);
+  border-radius: var(--app-radius-menu);
+  box-shadow: var(--app-shadow-menu);
+}
+.app-menu { width: 13.5rem; }
+
+.app-menu-head { display: flex; flex-direction: column; margin: calc(var(--space-1) * -1) calc(var(--space-1) * -1) var(--space-1); padding: var(--space-3) 14px var(--space-2); line-height: 1.3; border-bottom: var(--border-hair) solid var(--color-border-subtle); }
+.app-menu-name { font-size: var(--app-font-size); font-weight: var(--font-weight-medium); }
+.app-menu-email { overflow: hidden; font-size: var(--font-size-xs); color: var(--color-text-muted); white-space: nowrap; text-overflow: ellipsis; }
+.app-menu-sep { margin: var(--space-1) calc(var(--space-1) * -1); border: 0; border-top: var(--border-hair) solid var(--color-border-subtle); }
+
+.app-menu-item, .app-option {
+  display: flex;
+  align-items: center;
+  box-sizing: border-box;
+  width: 100%;
+  height: var(--control-sm);
+  padding: 0 10px;
+  font-family: var(--font-family-display);
+  font-size: var(--app-font-size);
+  color: var(--color-text-primary);
+  text-align: left;
+  text-decoration: none;
+  background: transparent;
+  border: 0;
+  border-radius: var(--app-radius-row);
+  cursor: pointer;
+}
+.app-menu-item { gap: 10px; }
+.app-option { gap: var(--space-2); }
+.app-menu-item:hover, .app-option:hover, .app-option:focus { background: var(--app-hover); outline: none; }
+.app-menu-item:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.app-menu-label, .app-option-label { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+
+.app-dropdown { position: relative; display: inline-block; }
+.app-dropdown .app-options { position: absolute; top: calc(100% + var(--space-1)); right: 0; z-index: 4; min-width: 13rem; }
+.app-option-hint { font-family: var(--font-family-mono); font-size: var(--font-size-2xs); color: var(--color-text-muted); }
+.app-option-check { flex: none; width: 13px; height: 13px; fill: none; stroke: var(--color-text-primary); stroke-width: 2.6; stroke-linecap: round; stroke-linejoin: round; opacity: 0; }
+.app-option[aria-selected="true"] .app-option-check { opacity: 1; }
+
+.app-filter {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 1.75rem;
+  padding: 0 var(--space-2) 0 10px;
+  background: var(--app-surface);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-display);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  border: var(--border-hair) solid var(--color-border-subtle);
+  border-radius: var(--radius-md);
+  cursor: pointer;
+  transition: border-color var(--duration-fast) var(--ease-standard);
+}
+.app-filter svg { width: 12px; height: 12px; fill: none; stroke: var(--color-text-muted); stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+.app-filter:hover, .app-filter:focus-visible, .app-filter[aria-expanded="true"] { border-color: var(--color-border-strong); outline: none; }
+
+/* Modals. 440px, or 560px with .app-modal--wide. Put it on a <dialog> and open
+ * it with showModal(): the browser gives the backdrop, focus trap and Escape.
+ *   .app-modal-head    the title and the close button
+ *   .app-modal-body    the content
+ *   .app-modal-foot    the actions, on a sunken bar
+ * Under 600px a dialog rises from the bottom edge as a sheet. */
+.app-modal {
+  box-sizing: border-box;
+  width: min(440px, calc(100vw - 2rem));
+  max-height: calc(100dvh - 4rem);
+  padding: 0;
+  overflow: hidden;
+  background: var(--app-surface);
+  color: var(--color-text-primary);
+  font-family: var(--font-family-display);
+  font-size: var(--font-size-sm);
+  line-height: 1.45;
+  border: var(--border-hair) solid var(--color-border-subtle);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-lg);
+}
+dialog.app-modal { margin: 12vh auto auto; }
+.app-modal--wide { width: min(560px, calc(100vw - 2rem)); }
+.app-modal::backdrop { background: var(--app-backdrop); }
+
+.app-modal-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-3) var(--space-3) var(--space-4); border-bottom: var(--border-hair) solid var(--color-border-subtle); }
+.app-modal-title { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); }
+.app-modal-close { display: grid; place-items: center; width: 28px; height: 28px; padding: 0; color: var(--color-text-muted); background: transparent; border: 0; border-radius: var(--app-radius-row); cursor: pointer; }
+.app-modal-close:hover { color: var(--color-text-primary); background: var(--color-bg-tint); }
+.app-modal-close:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: -2px; }
+.app-modal-close svg { width: 14px; height: 14px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; }
+.app-modal-body > p { margin: 0; }
+.app-modal-body { display: flex; flex-direction: column; gap: var(--space-4); padding: var(--space-4); }
+.app-modal-foot { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--space-2); padding: var(--space-3) var(--space-4); background: var(--app-sunken); border-top: var(--border-hair) solid var(--color-border-subtle); }
+
+@media (max-width: 599px) {
+  dialog.app-modal, dialog.app-modal--wide { width: 100%; max-width: none; margin: auto 0 0; border-radius: var(--radius-lg) var(--radius-lg) 0 0; }
+}
+
+/* Badges: a 20px pill for a status or a count. 12px Medium, radius pill.
+ *   .app-badge             neutral, a tint
+ *   .app-badge--outline    a hairline instead of a fill
+ *   .app-badge--success, --warning, --danger, --info
+ *                          the text stays ink; a 6px dot carries the signal color
+ * Color is never the only cue: the label says the state in words.
+ * The change on a stat or a metric is the one place a signal colors text:
+ *   .app-change            a figure with a trend icon, mono Medium, muted when there is no change
+ *   .app-change--good, --bad   the color says better or worse; the icon (trend-up, trend-down) says the direction */
+.app-badge {
+  --app-badge-dot: transparent;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  height: 1.25rem;
+  padding: 0 var(--space-2);
+  font-family: var(--font-family-display);
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-medium);
+  line-height: 1;
+  color: var(--color-text-primary);
+  white-space: nowrap;
+  background: var(--color-bg-tint);
+  border: var(--border-hair) solid transparent;
+  border-radius: var(--radius-pill); corner-shape: round;
+}
+.app-badge--outline { background: transparent; border-color: var(--color-border-default); }
+.app-badge--success { --app-badge-dot: var(--color-signal-success); }
+.app-badge--warning { --app-badge-dot: var(--color-signal-warning); }
+.app-badge--danger { --app-badge-dot: var(--color-signal-danger); }
+.app-badge--info { --app-badge-dot: var(--color-signal-info); }
+.app-badge--success::before, .app-badge--warning::before, .app-badge--danger::before, .app-badge--info::before { content: ""; flex: none; width: 6px; height: 6px; background: var(--app-badge-dot); border-radius: 50%; corner-shape: round; }
+.app-badge .app-icon { width: 12px; height: 12px; stroke-width: 2.2; }
+
+.app-change { display: inline-flex; align-items: center; gap: 4px; font-family: var(--font-family-mono); font-weight: var(--font-weight-medium); color: var(--color-text-muted); white-space: nowrap; }
+.app-change .app-icon { width: 12px; height: 12px; stroke-width: 2.2; }
+.app-change--good { color: var(--app-good); }
+.app-change--bad { color: var(--app-bad); }
+
+/* Messages. The signal color is a 6px dot, the words say the rest.
+ *   .app-alert       a message in the flow of a page or a form (role="alert" for an error)
+ *   .app-alert--box  the same on a sunken box, for a message that needs to be seen
+ *   .app-toast       a short notice that floats; the page places and times it
+ * Variants: --success, --warning, --danger, --info. With none, the dot is muted. */
+.app-alert, .app-toast {
+  --app-signal: var(--color-text-muted);
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-2);
+  box-sizing: border-box;
+  margin: 0;
+  font-family: var(--font-family-display);
+  font-size: var(--app-font-size);
+  line-height: 1.5;
+  color: var(--color-text-primary);
+}
+.app-alert::before, .app-toast::before { content: ""; flex: none; width: 6px; height: 6px; background: var(--app-signal); border-radius: 50%; corner-shape: round; transform: translateY(-0.1em); }
+.app-alert--success, .app-toast--success { --app-signal: var(--color-signal-success); }
+.app-alert--warning, .app-toast--warning { --app-signal: var(--color-signal-warning); }
+.app-alert--danger, .app-toast--danger { --app-signal: var(--color-signal-danger); }
+.app-alert--info, .app-toast--info { --app-signal: var(--color-signal-info); }
+.app-alert--box { padding: 10px var(--space-3); background: var(--app-sunken); border: var(--border-hair) solid var(--color-border-subtle); border-radius: var(--radius-md); }
+
+.app-toast { align-items: center; width: max-content; max-width: min(26rem, 100%); padding: 10px var(--space-3) 10px var(--space-4); background: var(--app-surface); border: var(--border-hair) solid var(--color-border-subtle); border-radius: var(--app-radius-menu); box-shadow: var(--app-shadow-menu); }
+.app-toast::before { transform: none; }
+.app-toast-text { flex: 1; min-width: 0; }
+.app-toast-action { flex: none; padding: 0 var(--space-1); font: inherit; font-weight: var(--font-weight-medium); color: var(--color-text-primary); text-decoration: underline; text-underline-offset: 3px; background: none; border: 0; cursor: pointer; }
+.app-toast-action:focus-visible { outline: 2px solid var(--color-focus-ring); outline-offset: 2px; border-radius: var(--radius-sm); }
+
+/* Cards, stat tiles and the empty state: the containers a data screen is made of.
+ *   .app-card        a bordered surface: .app-card-head (.app-card-title, .app-card-note), .app-card-body, .app-card-foot
+ *   .app-stats       a grid of .app-stat tiles: .app-stat-label, .app-stat-value, .app-stat-note
+ *   .app-empty       what a card shows with no rows: .app-empty-icon, .app-empty-title, .app-empty-text
+ * A table sits flush in a card, so the card clips it and the head and foot carry the padding. */
+.app-card {
+  box-sizing: border-box;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-family-display);
+  color: var(--color-text-primary);
+  background: var(--app-surface);
+  border: var(--border-hair) solid var(--color-border-subtle);
+  border-radius: var(--app-radius-card);
+}
+.app-card-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 4px 12px; padding: 14px var(--space-4); }
+.app-card-title { margin: 0; font-size: var(--font-size-sm); font-weight: var(--font-weight-semibold); letter-spacing: -0.01em; }
+.app-card-note { margin: 0; font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.app-card-body { display: flex; flex-direction: column; gap: 14px; padding: 14px var(--space-4) var(--space-4); }
+.app-card-head + .app-card-body { padding-top: 0; }
+.app-card-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: 10px var(--space-4); border-top: var(--border-hair) solid var(--color-border-subtle); }
+.app-count { font-family: var(--font-family-mono); font-size: var(--font-size-2xs); color: var(--color-text-muted); }
+
+.app-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(10rem, 1fr)); gap: 12px; margin: 0; padding: 0; list-style: none; }
+.app-stat { display: flex; flex-direction: column; gap: 10px; box-sizing: border-box; min-width: 0; padding: 14px var(--space-4); font-family: var(--font-family-display); background: var(--app-surface); border: var(--border-hair) solid var(--color-border-subtle); border-radius: var(--app-radius-card); }
+.app-stat-label { font-size: var(--font-size-xs); color: var(--color-text-muted); }
+.app-stat-value { font-family: var(--font-family-mono); font-size: 1.625rem; font-weight: var(--font-weight-medium); line-height: 1; letter-spacing: -0.02em; color: var(--color-text-primary); }
+.app-stat-note { overflow: hidden; font-family: var(--font-family-mono); font-size: var(--font-size-2xs); color: var(--color-text-muted); white-space: pre; text-overflow: ellipsis; }
+
+.app-empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 72px var(--space-6); font-family: var(--font-family-display); text-align: center; }
+.app-empty-icon { display: grid; place-items: center; width: 40px; height: 40px; margin-bottom: var(--space-2); color: var(--color-text-primary); background: var(--color-bg-tint); border-radius: var(--app-radius-card); }
+.app-empty-icon .app-icon { width: 18px; height: 18px; }
+.app-empty-title { margin: 0; font-size: 0.9375rem; font-weight: var(--font-weight-semibold); letter-spacing: -0.01em; color: var(--color-text-primary); }
+.app-empty-text { max-width: 24rem; margin: 0; font-size: var(--app-font-size); color: var(--color-text-muted); }
+
+/* Loading: grey shapes where the content will be, so the screen keeps its layout while data loads.
+ *   .app-skeleton           a bar in the subtle border color that pulses; set its width with --w (default 100%)
+ *   .app-skeleton--value    the height of a stat or metric figure
+ *   .app-skeleton--circle   a 24px dot, for an avatar
+ * Inside .app-columns, give each skeleton column a height with --v, as with data. While loading,
+ * the plot drops its gridlines and baseline, so only the grey columns show.
+ * Mark the container aria-busy="true" and give it a label; the pulse stops under reduced motion. */
+.app-skeleton { display: block; box-sizing: border-box; width: var(--w, 100%); max-width: 100%; height: 0.75rem; background: var(--color-border-subtle); border-radius: var(--radius-xs); animation: app-pulse 1.2s var(--ease-standard) infinite alternate; }
+.app-skeleton--value { height: 1.75rem; border-radius: var(--radius-sm); }
+.app-skeleton--circle { width: 24px; height: 24px; border-radius: 50%; corner-shape: round; }
+.app-columns > .app-skeleton { width: auto; background: var(--color-border-subtle); border-radius: var(--radius-sm) var(--radius-sm) 0 0; }
+.app-cell-num > .app-skeleton { margin-left: auto; }
+[aria-busy="true"] .app-plot-area { border-bottom-color: transparent; }
+[aria-busy="true"] .app-plot-area::before { content: none; }
+@keyframes app-pulse { from { opacity: 1; } to { opacity: 0.5; } }
+@media (prefers-reduced-motion: reduce) { .app-skeleton { animation: none; } }
+}
