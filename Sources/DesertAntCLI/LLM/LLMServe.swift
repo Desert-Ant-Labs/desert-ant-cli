@@ -1047,10 +1047,15 @@ enum ServeSocket {
         addr.sin_family = ADDRESS_FAMILY(AF_INET)
         addr.sin_port = port.bigEndian
         let ip = host == "localhost" ? "127.0.0.1" : host
-        let converted = ip.withCString { InetPtonA(AF_INET, $0, &addr.sin_addr) }
-        guard converted == 1 else {
+        // Parsed here: InetPtonA is a C macro, and Swift does not import macros.
+        let parts = ip.split(separator: ".", omittingEmptySubsequences: false)
+        let octets = parts.compactMap { UInt8($0) }
+        guard parts.count == 4, octets.count == 4 else {
             close(fd)
             throw RunError("Invalid IPv4 host address: \(host).")
+        }
+        withUnsafeMutableBytes(of: &addr.sin_addr) { raw in
+            raw.copyBytes(from: octets)
         }
 
         let bound = withUnsafePointer(to: &addr) { ptr in
@@ -1263,7 +1268,7 @@ enum ServeRequestGuard {
         var names: Set<String> = [bindHost.lowercased()]
         // gethostname is a local call; ProcessInfo.hostName can block on a reverse DNS lookup.
         var buf = [CChar](repeating: 0, count: 256)
-        let machine = gethostname(&buf, buf.count) == 0
+        let machine = gethostname(&buf, numericCast(buf.count)) == 0
             ? String(decoding: buf.prefix(while: { $0 != 0 }).map { UInt8(bitPattern: $0) }, as: UTF8.self).lowercased()
             : ""
         if !machine.isEmpty {
