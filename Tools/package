@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Build a release binary on this machine and archive it as a release asset,
 # dist/desertant-<target>.tar.gz, or .zip on Windows: `desertant`, the resource bundles,
-# the caption fonts, the notices, and the runtime DLLs on Windows.
-# The release workflow runs this on each platform, on Windows in Git Bash.
+# the caption fonts, the notices, mlx.metallib on macOS, cuda-library.txt on Linux, and
+# the runtime DLLs on Windows. The release workflow runs this on each platform, on
+# Windows in Git Bash.
 #
 #   Tools/package <darwin-arm64|linux-x86_64|linux-arm64|windows-x86_64>
 set -euo pipefail
@@ -13,12 +14,12 @@ core="${DESERT_ANT_CORE:-$here/../desert-ant-core}"
 
 linker=()
 linux=0
+pkgcore=""
 if [[ "$(uname -s)" == "Linux" ]]; then
   linux=1
-  # dal.sh changes directory when sourced, so it only runs inside the subshell. Core
-  # links its kernels statically from its Vendor/antkernels.
-  # Vendor into the core checkout SwiftPM resolved, whose Package.swift links from its
-  # own Vendor/antkernels: DESERT_ANT_CORE can name a different copy, or none.
+  # Core links its kernels statically from its own Vendor/antkernels, so vendor them into
+  # the core checkout SwiftPM resolved: DESERT_ANT_CORE can name a different copy, or none.
+  # dal.sh changes directory when sourced, so it only runs inside the subshell.
   pkgcore="$(swift package show-dependencies --format json | python3 -c '
 import json, sys
 def find(node):
@@ -48,7 +49,6 @@ print(find(json.load(sys.stdin)) or "")
 fi
 exe=""
 windows=0
-pkgcore=""
 win_kernels_arch="windows-x64"
 if [[ "$(uname -s)" == MINGW* ]]; then
   # Core links its Ant Kernels static libraries from Vendor/antkernels/<arch>/lib.
@@ -96,6 +96,7 @@ if [[ $linux == 1 ]]; then
   # core SwiftPM resolved, so a core that moves to newer kernels moves this with it, and a core
   # that stops listing the library leaves the file out and install.sh skips CUDA.
   case "$(uname -m)" in aarch64 | arm64) cuda_arch=arm64 ;; *) cuda_arch=x86_64 ;; esac
+  [[ -f "$pkgcore/kernels.lock.json" ]] || { echo "No kernels.lock.json in $pkgcore." >&2; exit 1; }
   python3 - "$pkgcore/kernels.lock.json" "libantcuda_llm-linux-$cuda_arch.tar.xz" >"$stage/cuda-library.txt" <<'PY' || true
 import json, sys
 artifact = json.load(open(sys.argv[1])).get("artifacts", {}).get(sys.argv[2])
