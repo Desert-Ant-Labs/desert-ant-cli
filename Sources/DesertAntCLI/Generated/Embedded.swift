@@ -2475,7 +2475,7 @@ enum Embedded {
       "family": "diffusionGemma",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2542,7 +2542,7 @@ enum Embedded {
       "family": "gemma4",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2638,7 +2638,7 @@ enum Embedded {
       "family": "gemma4",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2734,7 +2734,7 @@ enum Embedded {
       "family": "inkling",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2807,7 +2807,7 @@ enum Embedded {
       "family": "dense",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2888,7 +2888,7 @@ enum Embedded {
       "family": "qwen35",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -2962,7 +2962,7 @@ enum Embedded {
       "family": "qwen35",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
@@ -3028,7 +3028,7 @@ enum Embedded {
       "family": "hybrid",
       "origin": "converted",
       "lifecycle": "beta",
-      "visibility": "internal",
+      "visibility": "public",
       "home": "desert-ant-core",
       "sdks": {
         "swift": {
