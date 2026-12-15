@@ -661,6 +661,9 @@ struct ToolCallStreamGate {
     private var buffer: String = ""
     private var activeThinkClose: String? = nil
     private var suppressedForToolCall: Bool = false
+    /// Text held back because it opened like a JSON tool call. Released as prose when the
+    /// caller finds no tool call in it, so ordinary JSON in an answer isn't lost.
+    private var heldJSON: String? = nil
 
     init(normalizeThinkingTags: Bool = true, enableToolHoldback: Bool = true) {
         self.normalizeThinkingTags = normalizeThinkingTags
@@ -670,15 +673,27 @@ struct ToolCallStreamGate {
     var sawToolCallPrefix: Bool { suppressedForToolCall }
 
     mutating func push(_ chunk: String) -> String {
-        guard !chunk.isEmpty, !suppressedForToolCall else { return "" }
+        guard !chunk.isEmpty else { return "" }
+        if suppressedForToolCall {
+            heldJSON? += chunk
+            return ""
+        }
         buffer += chunk
         return drain(isFinal: false)
     }
 
+    /// Pass `suppressFlush: true` when the response held a tool call, and false otherwise.
     mutating func finish(suppressFlush: Bool = false) -> String {
-        if suppressedForToolCall || suppressFlush {
+        defer { heldJSON = nil }
+        if suppressFlush {
             buffer = ""
             return ""
+        }
+        if suppressedForToolCall {
+            buffer = ""
+            guard let held = heldJSON else { return "" }
+            var plain = ToolCallStreamGate(normalizeThinkingTags: normalizeThinkingTags, enableToolHoldback: false)
+            return plain.push(held) + plain.finish()
         }
         return drain(isFinal: true)
     }
@@ -785,6 +800,7 @@ struct ToolCallStreamGate {
                 let sample = String(after.prefix(24))
                 if sample.hasPrefix("{\"name\"") || sample.hasPrefix("[{\"name\"") || sample.hasPrefix("{\n  \"name\"") {
                     suppressedForToolCall = true
+                    heldJSON = buffer
                     buffer = ""
                     return false
                 }
@@ -805,6 +821,7 @@ struct ToolCallStreamGate {
                 let sample = String(after.prefix(12))
                 if sample.hasPrefix("\"name\"") {
                     suppressedForToolCall = true
+                    heldJSON = buffer
                     buffer = ""
                     return false
                 }
@@ -894,11 +911,7 @@ enum HarnessConfig {
         let url = URL(fileURLWithPath: modelsFilePath)
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-        var root: [String: Any] = [:]
-        if let existingData = fm.contents(atPath: modelsFilePath),
-           let existingObj = try? JSONSerialization.jsonObject(with: existingData) as? [String: Any] {
-            root = existingObj
-        }
+        var root = try JSONConfigFile.loadObject(at: modelsFilePath)
         var providers = (root["providers"] as? [String: Any]) ?? [:]
 
         // List active model first plus all other cached curated models so Pi's model switcher sees them.
