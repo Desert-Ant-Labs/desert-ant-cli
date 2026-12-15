@@ -1,25 +1,9 @@
-// swift-tools-version: 6.1
+// swift-tools-version: 6.2
 import Foundation
 import PackageDescription
 
-// A trait request is unconditional and would pull mlx-swift into the Linux build,
-// so DESERTANT_MLX=1 turns it on. Tools/check, install, and package set it on macOS.
-let mlx = ProcessInfo.processInfo.environment["DESERTANT_MLX"] != nil
-
 // Move this pin and CORE_REF together.
 let core = "desert-ant-core"
-
-func vendoredLibPath(_ runtime: String) -> [LinkerSetting] {
-    #if os(Windows)
-    let root = Context.packageDirectory
-    for dir in ["\(root)/Vendor/\(runtime)/lib/windows-x64",
-                "\(root)/../desert-ant-core/Vendor/\(runtime)/lib/windows-x64"]
-    where FileManager.default.fileExists(atPath: dir) {
-        return [.unsafeFlags(["-Xlinker", "/LIBPATH:\(dir)"], .when(platforms: [.windows]))]
-    }
-    #endif
-    return []
-}
 
 let package = Package(
     name: "desert-ant-cli",
@@ -32,7 +16,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
         .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0"),
-        .package(url: "https://github.com/desert-ant-labs/desert-ant-core.git", exact: "6.0.1", traits: mlx ? ["MLX"] : []),
+        .package(url: "https://github.com/desert-ant-labs/desert-ant-core.git", exact: "7.0.0"),
     ],
     targets: [
         .executableTarget(
@@ -56,14 +40,16 @@ let package = Package(
                 .product(name: "Eye", package: core),
                 .product(name: "Face", package: core),
                 .product(name: "Who", package: core),
+                .product(name: "Title", package: core, condition: .when(platforms: [.macOS, .linux, .windows])),
+                .product(name: "LLM", package: core),
                 .product(name: "ModelStore", package: core),
                 .product(name: "Usage", package: core),
-                .target(name: "CQuietLiteRt", condition: .when(platforms: [.linux])),
-            ] + (mlx ? [.product(name: "Title", package: core, condition: .when(platforms: [.macOS]))] : []),
-            swiftSettings: mlx ? [.define("TITLE")] : [],
-            linkerSettings: vendoredLibPath("litert") + vendoredLibPath("onnxruntime")
+                .target(name: "CGlibcCompat", condition: .when(platforms: [.linux])),
+            ],
+            swiftSettings: [.define("TITLE")]
         ),
-        .target(name: "CQuietLiteRt"),
+        // Two glibc 2.38 symbols the Ant Kernels libraries ask for; see glibc_compat.c.
+        .target(name: "CGlibcCompat"),
         .testTarget(
             name: "DesertAntCLITests",
             dependencies: ["DesertAntCLI"]

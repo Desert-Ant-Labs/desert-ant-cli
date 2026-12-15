@@ -36,7 +36,9 @@ if [[ ${#images[@]} -eq 0 ]]; then images=("${default[@]}"); fi
 
 tarball="$here/dist/desertant-linux-$arch.tar.gz"
 [[ -f "$tarball" ]] || { echo "No $tarball. Run Tools/package linux-$arch first." >&2; exit 1; }
-release="$(mktemp -d)"
+# Under dist/, not the system temp folder: Docker on a Mac shares the home folder, and
+# colima shares nothing else, so a release in /var/folders would look empty to the image.
+release="$(mktemp -d "$here/dist/matrix.XXXXXX")"
 trap 'rm -rf "$release"' EXIT
 cp "$tarball" "$release/"
 (cd "$release" && shasum -a 256 "$(basename "$tarball")" > checksums.txt)
@@ -91,7 +93,7 @@ for entry in "${images[@]}"; do
     pass=$((pass + 1))
   else
     echo "FAIL  exit $code"
-    grep -E "FAIL|error|Error|needs|did not start|not found" "$log" | head -15 | sed 's/^/      /'
+    grep -E "FAIL|error|Error|needs|did not start|not found|Could not" "$log" | head -15 | sed 's/^/      /'
     fail=$((fail + 1))
   fi
   rm -f "$log"

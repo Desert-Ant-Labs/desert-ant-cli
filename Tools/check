@@ -24,27 +24,53 @@ rm -f "$before"
 # dal.sh changes directory when sourced, so it only runs inside the subshell.
 linker=()
 if [[ "$(uname -s)" == "Linux" ]]; then
-  litert="$(cd "$core" && source Tools/dal.sh && dal_vendor_litert >&2 && echo "$core/$(dal_litert_dir)")"
-  linker=(-Xlinker "-L$litert")
-  export LD_LIBRARY_PATH="$litert${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+  # Core links its kernels statically from its Vendor/antkernels, which Package.swift
+  # finds on its own; the binary loads no runtime library from beside itself.
+  # Vendor into the core checkout SwiftPM resolved, whose Package.swift links from its
+  # own Vendor/antkernels: DESERT_ANT_CORE can name a different copy, or none.
+  pkgcore="$(swift package show-dependencies --format json | python3 -c '
+import json, sys
+def find(node):
+    for dep in node.get("dependencies", []):
+        if dep["identity"] == "desert-ant-core":
+            return dep["path"]
+        found = find(dep)
+        if found:
+            return found
+print(find(json.load(sys.stdin)) or "")
+')"
+  [[ -n "$pkgcore" ]] || { echo "SwiftPM did not resolve desert-ant-core." >&2; exit 1; }
+  (cd "$pkgcore" && source Tools/dal.sh && case "$(dal_arch)" in
+    arm64) dal_vendor_antkernels linux-arm64 ;;
+    *) dal_vendor_antkernels linux-x86_64 ;;
+  esac) >&2
 fi
-# Package.swift links the import libraries in core's Vendor. The tests load LiteRT from
-# PATH, and ONNX Runtime from beside them, since System32's older copy outranks PATH.
-windows=0
 if [[ "$(uname -s)" == MINGW* ]]; then
-  windows=1
-  vendor="$(cd "$core" && source Tools/dal.sh && dal_vendor_litert >&2 && dal_vendor_onnxruntime >&2 && echo "$core/Vendor")"
-  export PATH="$vendor/litert/lib/windows-x64:$PATH"
+  py=python3; command -v python3 >/dev/null 2>&1 || py=python
+  pkgcore="$(swift package show-dependencies --format json | "$py" -c '
+import json, sys
+def find(node):
+    for dep in node.get("dependencies", []):
+        if dep["identity"] == "desert-ant-core":
+            return dep["path"]
+        found = find(dep)
+        if found:
+            return found
+print(find(json.load(sys.stdin)) or "")
+')"
+  command -v cygpath >/dev/null 2>&1 && [[ -n "$pkgcore" ]] && pkgcore="$(cygpath -u "$pkgcore")"
+  [[ -n "$pkgcore" ]] || { echo "SwiftPM did not resolve desert-ant-core." >&2; exit 1; }
+  (cd "$pkgcore" && source Tools/dal.sh && if dal_windows_arm64; then
+    dal_vendor_antkernels windows-arm64
+  else
+    dal_vendor_antkernels windows-x64
+  fi) >&2
 fi
 # Title (MLX) is part of the macOS build; see Package.swift.
 [[ "$(uname -s)" == "Darwin" ]] && export DESERTANT_MLX=1
 
 echo "Building."
 swift build ${linker[@]+"${linker[@]}"} 2>&1 | grep -E "error:|Build complete" || true
-if [[ $windows == 1 ]]; then
-  products="$(cygpath -u "$(swift build --show-bin-path)")"
-  (cd "$core" && source Tools/dal.sh && dal_stage_onnxruntime "$products")
-fi
 
 # Only this package's tests: core's need core's own setup.
 echo "Testing."

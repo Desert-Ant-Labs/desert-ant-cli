@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Build a release binary on this machine and archive it as a release asset,
 # dist/desertant-<target>.tar.gz, or .zip on Windows: `desertant`, the resource bundles,
-# the caption fonts, the notices, and mlx.metallib on macOS, libLiteRt.so on Linux, or
-# the DLLs on Windows. The release workflow runs this on each platform, on Windows in
-# Git Bash.
+# the caption fonts, the notices, and the runtime DLLs on Windows.
+# The release workflow runs this on each platform, on Windows in Git Bash.
 #
 #   Tools/package <darwin-arm64|linux-x86_64|linux-arm64|windows-x86_64>
 set -euo pipefail
@@ -13,14 +12,32 @@ target="${1:?usage: Tools/package <darwin-arm64|linux-x86_64|linux-arm64|windows
 core="${DESERT_ANT_CORE:-$here/../desert-ant-core}"
 
 linker=()
-litert=""
+linux=0
 if [[ "$(uname -s)" == "Linux" ]]; then
-  # dal.sh changes directory when sourced, so it only runs inside the subshell. The
-  # $ORIGIN rpath lets the binary find libLiteRt.so beside itself without setup.
-  litert="$(cd "$core" && source Tools/dal.sh && dal_vendor_litert >&2 && echo "$core/$(dal_litert_dir)")"
+  linux=1
+  # dal.sh changes directory when sourced, so it only runs inside the subshell. Core
+  # links its kernels statically from its Vendor/antkernels.
+  # Vendor into the core checkout SwiftPM resolved, whose Package.swift links from its
+  # own Vendor/antkernels: DESERT_ANT_CORE can name a different copy, or none.
+  pkgcore="$(swift package show-dependencies --format json | python3 -c '
+import json, sys
+def find(node):
+    for dep in node.get("dependencies", []):
+        if dep["identity"] == "desert-ant-core":
+            return dep["path"]
+        found = find(dep)
+        if found:
+            return found
+print(find(json.load(sys.stdin)) or "")
+')"
+  [[ -n "$pkgcore" ]] || { echo "SwiftPM did not resolve desert-ant-core." >&2; exit 1; }
+  (cd "$pkgcore" && source Tools/dal.sh && case "$(dal_arch)" in
+    arm64) dal_vendor_antkernels linux-arm64 ;;
+    *) dal_vendor_antkernels linux-x86_64 ;;
+  esac) >&2
   # The Swift runtime and Foundation go into the binary: a machine without a Swift
   # toolchain has no libswiftCore.so to load.
-  linker=(--static-swift-stdlib -Xlinker "-L$litert" -Xlinker -rpath -Xlinker '$ORIGIN')
+  linker=(--static-swift-stdlib)
   # Link against upstream curl, which has no versioned symbols (see
   # Tools/linux.Dockerfile), so the binary loads any distribution's libcurl.so.4.
   if [[ ! -d /opt/curl-link/lib ]]; then
@@ -30,15 +47,32 @@ if [[ "$(uname -s)" == "Linux" ]]; then
   linker+=(-Xlinker -L/opt/curl-link/lib)
 fi
 exe=""
-vendor=""
+windows=0
+pkgcore=""
+win_kernels_arch="windows-x64"
 if [[ "$(uname -s)" == MINGW* ]]; then
-  # Package.swift links the import libraries in core's Vendor; their DLLs ship beside the binary.
-  vendor="$(cd "$core" && source Tools/dal.sh && dal_vendor_litert >&2 && dal_vendor_onnxruntime >&2 && echo "$core/Vendor")"
+  # Core links its Ant Kernels static libraries from Vendor/antkernels/<arch>/lib.
+  windows=1
   exe=".exe"
+  py=python3; command -v python3 >/dev/null 2>&1 || py=python
+  pkgcore="$(swift package show-dependencies --format json | "$py" -c '
+import json, sys
+def find(node):
+    for dep in node.get("dependencies", []):
+        if dep["identity"] == "desert-ant-core":
+            return dep["path"]
+        found = find(dep)
+        if found:
+            return found
+print(find(json.load(sys.stdin)) or "")
+')"
+  command -v cygpath >/dev/null 2>&1 && [[ -n "$pkgcore" ]] && pkgcore="$(cygpath -u "$pkgcore")"
+  [[ -n "$pkgcore" ]] || { echo "SwiftPM did not resolve desert-ant-core." >&2; exit 1; }
+  if [[ "$target" == *arm64* ]]; then
+    win_kernels_arch="windows-arm64"
+  fi
+  (cd "$pkgcore" && source Tools/dal.sh && dal_vendor_antkernels "$win_kernels_arch") >&2
 fi
-# Title (MLX) is part of the macOS build; see Package.swift.
-[[ "$(uname -s)" == "Darwin" ]] && export DESERTANT_MLX=1
-
 [[ "$(uname -s)" == "Darwin" ]] && linker+=(--build-system swiftbuild --arch arm64)
 swift build -c release ${linker[@]+"${linker[@]}"}
 binary="$(swift build -c release --show-bin-path ${linker[@]+"${linker[@]}"})/desertant$exe"
@@ -50,8 +84,7 @@ install -m 644 THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"
 # Burned-in captions look for fonts/ beside the binary.
 mkdir -p "$stage/fonts"
 install -m 644 fonts/*.ttf fonts/OFL.txt "$stage/fonts/"
-if [[ -n "$litert" ]]; then
-  install -m 644 "$litert/libLiteRt.so" "$stage/libLiteRt.so"
+if [[ $linux == 1 ]]; then
   # The static Swift runtime brings its debug info along; a download does not need it.
   strip "$stage/desertant"
   if readelf -V -W "$stage/desertant" | grep -q CURL_; then
@@ -59,19 +92,22 @@ if [[ -n "$litert" ]]; then
     exit 1
   fi
 fi
-if [[ "$(uname -s)" == "Darwin" ]]; then
-  # MLX looks for mlx.metallib next to the binary.
+if [[ "$(uname -s)" == "Darwin" && -f "$(dirname "$binary")/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" ]]; then
   install -m 644 "$(dirname "$binary")/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" "$stage/mlx.metallib"
 fi
-if [[ -n "$vendor" ]]; then
-  # Every DLL the binary loads that Windows does not ship: the Swift runtime, LiteRT, and
-  # ONNX Runtime with DirectML. The C++ runtime comes from the Visual C++ Redistributable.
+if [[ $windows == 1 ]]; then
+  # Every DLL the binary loads that Windows does not ship: the Swift runtime and
+  # Foundation. Ant Kernels link statically, and the C++ runtime comes from the
+  # Visual C++ Redistributable.
   swift_runtime="$(IFS=:; for dir in $PATH; do [[ -f "$dir/swiftCore.dll" ]] && echo "$dir" && break; done; true)"
   if [[ -z "$swift_runtime" ]]; then
     echo "No swiftCore.dll on PATH. Put the Swift runtime's usr/bin on PATH." >&2
     exit 1
   fi
-  search=("$vendor/litert/lib/windows-x64" "$vendor/onnxruntime/lib/windows-x64" "$swift_runtime")
+  search=("$swift_runtime")
+  for kdir in "$pkgcore/Vendor/antkernels/$win_kernels_arch/bin" "$pkgcore/Vendor/antkernels/$win_kernels_arch/lib"; do
+    [[ -d "$kdir" ]] && search+=("$kdir")
+  done
   queue=("$stage/desertant.exe")
   while [[ ${#queue[@]} -gt 0 ]]; do
     file="${queue[0]}"; queue=("${queue[@]:1}")
@@ -88,7 +124,7 @@ if [[ -n "$vendor" ]]; then
 fi
 Tools/resources "$(dirname "$binary")" "$stage"
 
-if [[ -n "$vendor" ]]; then
+if [[ $windows == 1 ]]; then
   # Windows' own bsdtar writes a zip, which Expand-Archive and Explorer open.
   (cd "$stage" && "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -a -cf "../desertant-$target.zip" *)
   rm -rf "$stage"
