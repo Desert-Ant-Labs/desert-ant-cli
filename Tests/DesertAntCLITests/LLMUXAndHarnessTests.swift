@@ -316,7 +316,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
             ppTokPerSec: 1200.0, tgTokPerSec: 145.5, ttftMs: 420.0,
             peakDirtyMemoryBytes: 512 * 1_048_576,
             tokensPerForward: nil, denoisingSteps: nil, canvasesCompleted: nil,
-            samples: [], comparisons: nil
+            samples: []
         )
         let r2 = Bench.Report(
             model: "gemma-4-e4b", displayName: "Gemma 4 E4B", edition: "Desert Ant Silver",
@@ -326,7 +326,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
             ppTokPerSec: 1850.0, tgTokPerSec: 112.0, ttftMs: 270.0,
             peakDirtyMemoryBytes: 380 * 1_048_576,
             tokensPerForward: nil, denoisingSteps: nil, canvasesCompleted: nil,
-            samples: [], comparisons: nil
+            samples: []
         )
 
         let svg = LLMBenchShare.renderMultiSVG(reports: [r1, r2])

@@ -47,12 +47,6 @@ struct Bench: AsyncParsableCommand {
     @Option(name: .customLong("max-steps"), help: "Maximum denoising steps per canvas for diffusion models. Defaults to 48.")
     var maxSteps: Int?
 
-    @Flag(name: .long, help: "Detect local ollama, llama-bench, or mlx_lm and print a comparison chart.")
-    var compare = false
-
-    @Option(name: .customLong("compare-gguf"), help: "Optional GGUF path to time live with llama-bench during --compare.")
-    var compareGGUF: String?
-
     @Flag(name: .long, help: "Save a shareable benchmark card and copy a Markdown summary to the clipboard.")
     var share = false
 
@@ -90,15 +84,6 @@ struct Bench: AsyncParsableCommand {
         let canvasesCompleted: Int?
     }
 
-    struct ComparisonRow: Encodable {
-        let runtime: String
-        let status: String
-        let ppTokPerSec: Double?
-        let tgTokPerSec: Double?
-        let dirtyMemoryBytes: UInt64?
-        let note: String
-    }
-
     struct Report: Encodable {
         let model: String
         let displayName: String
@@ -120,17 +105,14 @@ struct Bench: AsyncParsableCommand {
         let denoisingSteps: Int?
         let canvasesCompleted: Int?
         let samples: [RunSample]
-        let comparisons: [ComparisonRow]?
     }
 
     static func runDirect(
         model: String,
-        compare: Bool,
         share: Bool,
         global: GlobalOptions
     ) async throws {
         var args = [model]
-        if compare { args.append("--compare") }
         if share { args.append("--share") }
         if global.json { args.append("--json") }
         if global.quiet { args.append("--quiet") }
@@ -187,7 +169,6 @@ struct Bench: AsyncParsableCommand {
             promptTokens: promptTokens,
             genTokens: genTokens,
             runs: runs,
-            compare: compare,
             backend: report.backend
         )
 
@@ -465,19 +446,6 @@ struct Bench: AsyncParsableCommand {
         let systemSpecs = LLMSystemSpecs.current()
         let hwSummary = LLMMemory.hardwareSummary(backend: session.backend.displayName)
 
-        let comparisons = compare
-            ? Self.detectComparisons(
-                ppTokPerSec: meanPP,
-                tgTokPerSec: meanTG,
-                dirtyBytes: peakDirty,
-                edition: loaded.edition,
-                backend: session.backend.displayName,
-                promptTokens: promptTokens,
-                genTokens: genTokens,
-                compareGGUF: compareGGUF
-            )
-            : nil
-
         let report = Report(
             model: loaded.modelID,
             displayName: loaded.displayName,
@@ -498,8 +466,7 @@ struct Bench: AsyncParsableCommand {
             tokensPerForward: meanTPF,
             denoisingSteps: meanSteps,
             canvasesCompleted: meanCanvases,
-            samples: samples,
-            comparisons: comparisons
+            samples: samples
         )
         return (report, loaded)
     }
@@ -552,41 +519,6 @@ struct Bench: AsyncParsableCommand {
         }
         out.line(p.rule(cardWidth))
 
-        if let comparisons = report.comparisons {
-            out.line()
-            out.line("\(p.heading("Compare runtimes"))  \(p.dim("write speed"))")
-
-            let maxTG = max(1.0, comparisons.compactMap(\.tgTokPerSec).max() ?? report.tgTokPerSec)
-            let nameCol = max(18, (comparisons.map(\.runtime.count).max() ?? 18))
-            let barWidth = 24
-
-            for (idx, c) in comparisons.enumerated() {
-                let namePlain = c.runtime.padding(toLength: nameCol, withPad: " ", startingAt: 0)
-                if let tg = c.tgTokPerSec {
-                    let ratio = tg / maxTG
-                    let isOurs = idx == 0
-                    let bar = p.bar(ratio, width: barWidth, color: isOurs ? nil : p.theme.muted)
-                    let speed = String(format: "%6.1f tok/s", tg)
-                    let ram = c.dirtyMemoryBytes.map { "  \(p.dim(LLMMemory.formatBytes($0)))" } ?? ""
-                    var speedup = ""
-                    if isOurs, let bestOther = comparisons.dropFirst().compactMap(\.tgTokPerSec).max(), bestOther > 0 {
-                        let mult = tg / bestOther
-                        if mult >= 1.05 {
-                            let label = String(format: "%.1fx faster", mult)
-                            speedup = "  " + p.speedupBadge(label)
-                        }
-                    }
-                    let nameStyled = isOurs ? p.model(namePlain) : p.dim(namePlain)
-                    let speedStyled = isOurs ? p.heading(speed) : p.dim(speed)
-                    out.line("  \(nameStyled)  \(bar)  \(speedStyled)\(ram)\(speedup)")
-                } else {
-                    let bar = p.bar(0, width: barWidth, color: p.theme.muted)
-                    out.line("  \(p.dim(namePlain))  \(bar)  \(p.faint(c.note))")
-                }
-            }
-            out.line(p.rule(cardWidth))
-        }
-
         if let savedPath {
             let label = p.dim("Saved card".padding(toLength: 13, withPad: " ", startingAt: 0))
             out.line("  \(label)\(savedPath)")
@@ -627,120 +559,6 @@ struct Bench: AsyncParsableCommand {
         )
         let ids = tokenizer.encode(formatted)
         return ids.isEmpty ? [1] : Array(ids.prefix(32))
-    }
-
-    static func detectComparisons(
-        ppTokPerSec: Double,
-        tgTokPerSec: Double,
-        dirtyBytes: UInt64,
-        edition: LLMEdition,
-        backend: String,
-        promptTokens: Int,
-        genTokens: Int,
-        compareGGUF: String?
-    ) -> [ComparisonRow] {
-        var rows: [ComparisonRow] = [
-            ComparisonRow(
-                runtime: edition.rawValue,
-                status: "measured",
-                ppTokPerSec: ppTokPerSec,
-                tgTokPerSec: tgTokPerSec,
-                dirtyMemoryBytes: dirtyBytes,
-                note: "measured (\(backend))"
-            )
-        ]
-
-        if let path = findExecutable(named: ["llama-bench"]) {
-            if let gguf = compareGGUF, FileManager.default.fileExists(atPath: gguf),
-               let measured = runLlamaBench(binary: path, ggufPath: gguf, promptTokens: promptTokens, genTokens: genTokens) {
-                rows.append(ComparisonRow(
-                    runtime: "llama-bench",
-                    status: "measured",
-                    ppTokPerSec: measured.pp,
-                    tgTokPerSec: measured.tg,
-                    dirtyMemoryBytes: nil,
-                    note: "measured (\(URL(fileURLWithPath: gguf).lastPathComponent))"
-                ))
-            } else {
-                rows.append(ComparisonRow(
-                    runtime: "llama-bench",
-                    status: "installed",
-                    ppTokPerSec: nil,
-                    tgTokPerSec: nil,
-                    dirtyMemoryBytes: nil,
-                    note: "installed, pass --compare-gguf <file.gguf> to compare"
-                ))
-            }
-        } else {
-            rows.append(ComparisonRow(
-                runtime: "llama-bench",
-                status: "not installed",
-                ppTokPerSec: nil,
-                tgTokPerSec: nil,
-                dirtyMemoryBytes: nil,
-                note: "not installed"
-            ))
-        }
-
-        let others: [(name: String, binaries: [String], hint: String)] = [
-            ("ollama", ["ollama"], "installed, run `ollama run <model> --verbose`"),
-            ("mlx_lm", ["mlx_lm.generate", "mlx_lm"], "installed, run `mlx_lm.generate`"),
-        ]
-        for item in others {
-            if findExecutable(named: item.binaries) != nil {
-                rows.append(ComparisonRow(
-                    runtime: item.name,
-                    status: "installed",
-                    ppTokPerSec: nil,
-                    tgTokPerSec: nil,
-                    dirtyMemoryBytes: nil,
-                    note: item.hint
-                ))
-            } else {
-                rows.append(ComparisonRow(
-                    runtime: item.name,
-                    status: "not installed",
-                    ppTokPerSec: nil,
-                    tgTokPerSec: nil,
-                    dirtyMemoryBytes: nil,
-                    note: "not installed"
-                ))
-            }
-        }
-        return rows
-    }
-
-    private static func runLlamaBench(
-        binary: String,
-        ggufPath: String,
-        promptTokens: Int,
-        genTokens: Int
-    ) -> (pp: Double?, tg: Double?)? {
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: binary)
-        proc.arguments = ["-m", ggufPath, "-p", "\(promptTokens)", "-n", "\(genTokens)", "-r", "1", "-o", "json"]
-        let pipe = Pipe()
-        proc.standardOutput = pipe
-        proc.standardError = Pipe()
-        do {
-            try proc.run()
-            proc.waitUntilExit()
-            guard proc.terminationStatus == 0 else { return nil }
-            let data = pipe.fileHandleForReading.readDataToEndOfFile()
-            guard let items = try JSONSerialization.jsonObject(with: data) as? [[String: Any]] else { return nil }
-            var pp: Double? = nil
-            var tg: Double? = nil
-            for item in items {
-                let nPrompt = item["n_prompt"] as? Int ?? 0
-                let nGen = item["n_gen"] as? Int ?? 0
-                let avgTs = item["avg_ts"] as? Double
-                if nPrompt > 0 && nGen == 0 { pp = avgTs }
-                if nGen > 0 && nPrompt == 0 { tg = avgTs }
-            }
-            return (pp, tg)
-        } catch {
-            return nil
-        }
     }
 
     static func findExecutable(named names: [String]) -> String? {

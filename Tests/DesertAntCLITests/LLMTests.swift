@@ -205,14 +205,13 @@ final class LLMTests: XCTestCase {
 
         let benchCmd = try XCTUnwrap(
             try DesertAnt.parseAsRoot([
-                "bench", "ministral", "--runs", "3", "--edition", "silver", "--no-spec", "--compare", "--json",
+                "bench", "ministral", "--runs", "3", "--edition", "silver", "--no-spec", "--json",
             ]) as? Bench
         )
         XCTAssertEqual(benchCmd.model, "ministral")
         XCTAssertEqual(benchCmd.runs, 3)
         XCTAssertEqual(benchCmd.edition, .silver)
         XCTAssertTrue(benchCmd.noSpec)
-        XCTAssertTrue(benchCmd.compare)
         XCTAssertTrue(benchCmd.global.json)
 
         let modelsCmd = try XCTUnwrap(
@@ -653,25 +652,7 @@ final class LLMTests: XCTestCase {
             tokensPerForward: nil,
             denoisingSteps: nil,
             canvasesCompleted: nil,
-            samples: [],
-            comparisons: [
-                Bench.ComparisonRow(
-                    runtime: "Desert Ant Silver",
-                    status: "measured",
-                    ppTokPerSec: 9586.0,
-                    tgTokPerSec: 236.6,
-                    dirtyMemoryBytes: 164 * 1_048_576,
-                    note: "measured (Metal)"
-                ),
-                Bench.ComparisonRow(
-                    runtime: "llama-bench",
-                    status: "measured",
-                    ppTokPerSec: 6120.0,
-                    tgTokPerSec: 175.2,
-                    dirtyMemoryBytes: nil,
-                    note: "measured (q4_k_m.gguf)"
-                ),
-            ]
+            samples: []
         )
 
         let cmd = LLMBenchShare.reproduceCommand(
@@ -680,17 +661,15 @@ final class LLMTests: XCTestCase {
             promptTokens: 512,
             genTokens: 128,
             runs: 1,
-            compare: true,
             backend: "Metal"
         )
-        XCTAssertEqual(cmd, "da bench gemma-4-e2b --compare --share")
+        XCTAssertEqual(cmd, "da bench gemma-4-e2b --share")
         let customCmd = LLMBenchShare.reproduceCommand(
             modelID: "qwen3.5-4b",
             edition: .desertAnt,
             promptTokens: 256,
             genTokens: 64,
             runs: 3,
-            compare: false,
             backend: "CPU"
         )
         XCTAssertEqual(customCmd, "da bench qwen3.5-4b --standard -p 256 -g 64 --runs 3 --backend cpu --share")
@@ -707,7 +686,7 @@ final class LLMTests: XCTestCase {
         XCTAssertTrue(md.contains("macOS 15.4 · arm64"))
         XCTAssertTrue(md.contains("Desert Ant SDK 6.1.0"))
         XCTAssertFalse(md.contains("Ant Kernels 0.1.0"))
-        XCTAssertTrue(md.contains("1.35x faster"))
+        XCTAssertFalse(md.contains("faster"))
         XCTAssertTrue(md.contains("https://desertant.com"))
         XCTAssertFalse(md.contains("—"))
         XCTAssertFalse(md.contains("–"))
@@ -717,14 +696,13 @@ final class LLMTests: XCTestCase {
         XCTAssertTrue(svg.contains("#fbfaf4"))
         XCTAssertTrue(svg.contains("#0e1113"))
         XCTAssertTrue(svg.contains("#1c525d"))
-        XCTAssertTrue(svg.contains("#b8bcba"))
         XCTAssertTrue(svg.contains("Desert Ant Labs"))
         XCTAssertFalse(svg.contains(">DESERT ANT<"))
         XCTAssertFalse(svg.contains(">BENCHMARK<"))
         XCTAssertTrue(svg.contains("Gemma 4 E2B"))
         XCTAssertTrue(svg.contains("236.6"))
         XCTAssertTrue(svg.contains("3.4GB on disk"))
-        XCTAssertTrue(svg.contains("1.35x"))
+        XCTAssertFalse(svg.contains("RUNTIME COMPARISON"))
         XCTAssertTrue(svg.contains("Desert Ant SDK 6.1.0"))
         XCTAssertFalse(svg.contains("Ant Kernels 0.1.0"))
         XCTAssertTrue(svg.contains("desertant.com"))
@@ -752,8 +730,7 @@ final class LLMTests: XCTestCase {
             tokensPerForward: nil,
             denoisingSteps: nil,
             canvasesCompleted: nil,
-            samples: [],
-            comparisons: nil
+            samples: []
         )
         let singleSVG = LLMBenchShare.renderSVG(
             report: singleRun,
@@ -1077,7 +1054,7 @@ final class LLMTests: XCTestCase {
         XCTAssertTrue(rendered.contains("Gemma 4 E2B"))
         XCTAssertTrue(rendered.contains("Metal"))
         XCTAssertTrue(rendered.contains("Disk space"))
-        XCTAssertTrue(rendered.contains("bench gemma-4-e2b --compare --share"))
+        XCTAssertTrue(rendered.contains("bench gemma-4-e2b --share"))
         XCTAssertTrue(rendered.contains("serve gemma-4-e2b"))
         XCTAssertTrue(rendered.contains("Swift SDK"))
         XCTAssertTrue(rendered.contains("LLM.load(.gemma4E2B)"))
