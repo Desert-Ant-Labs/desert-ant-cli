@@ -1299,23 +1299,28 @@ enum ServeRequestGuard {
         if method == "OPTIONS" || isOpenInferenceRoute(method: method, path: path) {
             return .allow
         }
-        guard let origin = headers["origin"] else {
-            // Non-browser clients and same-origin navigations send no Origin header.
-            return .allow
-        }
-        guard let comps = URLComponents(string: origin),
+        return isCrossOrigin(headers: headers) ? .forbidden("Cross-origin request blocked.") : .allow
+    }
+
+    /// True when a browser sent the request from a page on another origin. Non-browser
+    /// clients and same-origin navigations send no Origin header.
+    static func isCrossOrigin(headers: [String: String]) -> Bool {
+        guard let origin = headers["origin"] else { return false }
+        guard let rawHost = headers["host"], let host = parseAuthority(rawHost),
+              let comps = URLComponents(string: origin),
               let scheme = comps.scheme?.lowercased(),
               scheme == "http" || scheme == "https",
               let originHost = comps.host.map(normalizeHost) else {
-            return .forbidden("Cross-origin request blocked.")
+            return true
         }
         let defaultPort = scheme == "https" ? 443 : 80
-        let originPort = comps.port ?? defaultPort
-        let hostPort = host.port ?? defaultPort
-        guard originHost == host.name, originPort == hostPort else {
-            return .forbidden("Cross-origin request blocked.")
-        }
-        return .allow
+        return originHost != host.name || (comps.port ?? defaultPort) != (host.port ?? defaultPort)
+    }
+
+    /// True when `host` only accepts connections from this machine.
+    static func isLoopbackBind(_ host: String) -> Bool {
+        let name = normalizeHost(host)
+        return name == "localhost" || name == "::1" || name.hasPrefix("127.")
     }
 
     static func normalizeHost(_ raw: String) -> String {
@@ -1894,7 +1899,9 @@ struct Serve: AsyncParsableCommand {
 
         let initialWorkspace = try WorkspaceConfig.resolveForSession(explicitDir: dir, noDir: noDir, readOnly: readOnly)
         let workspaceBox = WorkspaceBox(initialWorkspace)
-        let isRemoteTailnet = tailscale || tailscaleHTTPS
+        // Anything that isn't loopback can be reached from other machines, so it gets the
+        // same limits as a tailnet.
+        let isExposed = tailscale || tailscaleHTTPS || !ServeRequestGuard.isLoopbackBind(host)
 
         let effectiveEdition: LLMEditionPreference? = edition ?? (standard ? .standard : nil)
         let quietLoader = out.options.quiet || !Terminal.isTTY(STDERR_FILENO)
@@ -2032,8 +2039,8 @@ struct Serve: AsyncParsableCommand {
                             boundPort: boundPort,
                             allowedHosts: allowedHosts,
                             workspaceBox: workspaceBox,
-                            allowWorkspaceSwitch: !isRemoteTailnet,
-                            isRemoteTailnet: isRemoteTailnet,
+                            allowWorkspaceSwitch: !isExposed,
+                            isExposed: isExposed,
                             uiEnabled: serveUI,
                             quiet: out.options.quiet,
                             palette: stderrPalette,
@@ -2322,7 +2329,7 @@ struct Serve: AsyncParsableCommand {
         allowedHosts: Set<String>,
         workspaceBox: WorkspaceBox,
         allowWorkspaceSwitch: Bool,
-        isRemoteTailnet: Bool,
+        isExposed: Bool,
         uiEnabled: Bool,
         quiet: Bool,
         palette: Palette,
@@ -2344,7 +2351,10 @@ struct Serve: AsyncParsableCommand {
             return
         }
         let workspace = workspaceBox.current
-        let restrictSpecialistPaths = (workspace != nil) || isRemoteTailnet
+        // A browser request may carry a tool call a prompt injection wrote, so it only reaches
+        // uploads and the working folder. Local non-browser clients can already read any file.
+        let restrictSpecialistPaths = workspace != nil || isExposed || req.headers["origin"] != nil
+        let allowModelSwap = !ServeRequestGuard.isCrossOrigin(headers: req.headers)
 
         if req.method == "OPTIONS" {
             sendResponse(fd: fd, status: "204 No Content", contentType: "text/plain", body: Data())
@@ -2480,11 +2490,11 @@ struct Serve: AsyncParsableCommand {
         if req.method == "POST", path == "/v1/workspace", uiEnabled {
             guard allowWorkspaceSwitch else {
                 let body = OpenAIFormat.encodeError(
-                    message: "Changing the host working folder is disabled over Tailscale. Pass --dir when starting `da serve` on the host.",
+                    message: "The working folder can only be changed on the machine running `da serve`. Pass --dir when you start it.",
                     type: "permission_error"
                 )
                 sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
-                log.logEvent(route: "POST /v1/workspace", status: 403, detail: "blocked on tailnet")
+                log.logEvent(route: "POST /v1/workspace", status: 403, detail: "blocked off this machine")
                 return
             }
             struct UpdateReq: Decodable {
@@ -2600,12 +2610,12 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/chat/completions" {
-            handleChatCompletions(fd: fd, req: req, engine: engine, quiet: quiet, palette: palette, log: log)
+            handleChatCompletions(fd: fd, req: req, engine: engine, allowModelSwap: allowModelSwap, quiet: quiet, palette: palette, log: log)
             return
         }
 
         if req.method == "POST", path == "/v1/messages" {
-            handleAnthropicMessages(fd: fd, req: req, engine: engine, quiet: quiet, palette: palette, log: log)
+            handleAnthropicMessages(fd: fd, req: req, engine: engine, allowModelSwap: allowModelSwap, quiet: quiet, palette: palette, log: log)
             return
         }
 
@@ -2647,16 +2657,16 @@ struct Serve: AsyncParsableCommand {
             return
         }
         let args: ToolJSONValue = (try? JSONDecoder().decode(ToolJSONValue.self, from: req.body)) ?? .object([:])
-        let call = ParsedToolCall(id: "http_\(UUID().uuidString.prefix(8))", name: resolved, arguments: args)
-        if restrictPaths, let violation = SpecialistToolRegistry.scopeViolation(
-            call: call,
-            workspace: workspace,
-            uploadsDir: ServeUI.uploadsDirectory()
-        ) {
-            let body = OpenAIFormat.encodeError(message: violation, type: "permission_error")
-            sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
-            log.logEvent(route: "POST /v1/specialists/\(specialistID)", status: 403, detail: "path outside scope")
-            return
+        var call = ParsedToolCall(id: "http_\(UUID().uuidString.prefix(8))", name: resolved, arguments: args)
+        if restrictPaths {
+            do {
+                call = try SpecialistToolRegistry.scoped(call: call, workspace: workspace, uploadsDir: ServeUI.uploadsDirectory())
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/specialists/\(specialistID)", status: 403, detail: "path outside scope")
+                return
+            }
         }
         let box = ResultBox<ToolExecutionResult>()
         let sem = DispatchSemaphore(value: 0)
@@ -2819,6 +2829,7 @@ struct Serve: AsyncParsableCommand {
         fd: ServeSocket.Handle,
         req: HTTPRequest,
         engine: ServeEngine,
+        allowModelSwap: Bool,
         quiet: Bool,
         palette: Palette,
         log: ServeLog
@@ -2841,7 +2852,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         do {
-            try engine.ensureModel(requestedID: chatReq.model, quiet: quiet, palette: palette, log: log)
+            try engine.ensureModel(requestedID: allowModelSwap ? chatReq.model : nil, quiet: quiet, palette: palette, log: log)
         } catch {
             let body = OpenAIFormat.encodeError(message: "Could not switch model: \(error)", type: "server_error")
             sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)
@@ -3074,6 +3085,7 @@ struct Serve: AsyncParsableCommand {
         fd: ServeSocket.Handle,
         req: HTTPRequest,
         engine: ServeEngine,
+        allowModelSwap: Bool,
         quiet: Bool,
         palette: Palette,
         log: ServeLog
@@ -3096,7 +3108,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         do {
-            try engine.ensureModel(requestedID: msgReq.model, quiet: quiet, palette: palette, log: log)
+            try engine.ensureModel(requestedID: allowModelSwap ? msgReq.model : nil, quiet: quiet, palette: palette, log: log)
         } catch {
             let body = AnthropicFormat.encodeError(message: "Could not switch model: \(error)", type: "api_error")
             sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)

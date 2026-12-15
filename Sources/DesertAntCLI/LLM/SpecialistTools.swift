@@ -195,35 +195,103 @@ enum SpecialistToolRegistry {
     /// Option keys whose value is a file or folder the specialist writes.
     static let writePathKeys: Set<String> = ["output", "output-dir"]
 
-    /// Returns why a call would read or write outside the uploads folder and the granted
-    /// working folder, or nil when every path it names stays inside them. The primary
-    /// input is found exactly as `execute` finds it, so no argument key can slip past.
-    static func scopeViolation(call: ParsedToolCall, workspace: WorkspaceScope?, uploadsDir: URL) -> String? {
+    /// Resolves every path a call names against the uploads folder and the granted working
+    /// folder, and returns the call with those paths made absolute, so the runner opens the
+    /// file that was checked. Throws when a path falls outside them.
+    static func scoped(call: ParsedToolCall, workspace: WorkspaceScope?, uploadsDir: URL) throws -> ParsedToolCall {
         guard let id = resolveSpecialistID(from: call.name), let runner = Runners.runner(for: id) else {
-            return nil
+            return call
+        }
+        var obj: [String: ToolJSONValue]
+        switch call.arguments {
+        case .object(let o): obj = o
+        case .string(let s): obj = [runner.inputKind == .text ? "text" : "path": .string(s)]
+        default: obj = [:]
         }
         if runner.inputKind != .text,
-           let input = extractPrimaryInput(from: call.arguments, kind: runner.inputKind), !input.isEmpty,
-           !WorkspaceScope.isAllowedMediaPath(input, workspace: workspace, uploadsDir: uploadsDir) {
-            return "Path '\(input)' is outside allowed uploads and granted folder scope."
+           let key = primaryInputKey(in: obj, kind: runner.inputKind),
+           case .string(let input) = obj[key] {
+            guard let url = WorkspaceScope.resolveMediaPath(input, workspace: workspace, uploadsDir: uploadsDir) else {
+                throw RunError("Path '\(input)' is outside the uploads folder and the granted working folder.")
+            }
+            obj.removeValue(forKey: key)
+            obj["path"] = .string(url.path)
         }
-        guard case .object(let obj) = call.arguments else { return nil }
         for (key, value) in obj {
-            guard case .string(let raw) = value, !raw.isEmpty else { continue }
+            guard case .string(let raw) = value else { continue }
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, trimmed != "-" else { continue }
             let lower = key.lowercased()
             if readPathKeys.contains(lower) {
                 let looksLikePath = lower != "caption-font"
                     || raw.contains("/") || raw.contains("\\")
                     || [".ttf", ".otf", ".ttc"].contains(where: { raw.lowercased().hasSuffix($0) })
-                if looksLikePath && !WorkspaceScope.isAllowedMediaPath(raw, workspace: workspace, uploadsDir: uploadsDir) {
-                    return "Path '\(raw)' is outside allowed uploads and granted folder scope."
+                guard looksLikePath else { continue }
+                guard let url = WorkspaceScope.resolveMediaPath(raw, workspace: workspace, uploadsDir: uploadsDir) else {
+                    throw RunError("Path '\(raw)' is outside the uploads folder and the granted working folder.")
                 }
+                obj[key] = .string(url.path)
             } else if writePathKeys.contains(lower) {
-                guard let ws = workspace, ws.writable,
-                      (try? ws.resolveForWrite(raw)) != nil || (try? ws.resolve(raw)) != nil else {
-                    return "Output path '\(raw)' is outside the writable working folder."
+                guard let ws = workspace, ws.writable else {
+                    throw RunError("Output path '\(raw)' is outside the writable working folder.")
                 }
+                let url: URL
+                if lower == "output-dir", let dir = try? ws.resolve(raw), dir.path == ws.rootURL.path {
+                    url = dir
+                } else {
+                    do {
+                        url = try ws.resolveForWrite(raw)
+                    } catch {
+                        throw RunError("Output path '\(raw)' is outside the writable working folder.")
+                    }
+                }
+                obj[key] = .string(url.path)
             }
+        }
+        return ParsedToolCall(id: call.id, name: call.name, arguments: .object(obj))
+    }
+
+    /// Why `scoped` would refuse a call, or nil when every path stays inside scope.
+    static func scopeViolation(call: ParsedToolCall, workspace: WorkspaceScope?, uploadsDir: URL) -> String? {
+        do {
+            _ = try scoped(call: call, workspace: workspace, uploadsDir: uploadsDir)
+            return nil
+        } catch {
+            return "\(error)"
+        }
+    }
+
+    /// Runs a specialist call with its paths confined to the uploads folder and `workspace`.
+    static func executeScoped(
+        call: ParsedToolCall,
+        workspace: WorkspaceScope?,
+        uploadsDir: URL,
+        maxPayloadChars: Int = 16_000,
+        quiet: Bool = true
+    ) async -> ToolExecutionResult {
+        do {
+            let confined = try scoped(call: call, workspace: workspace, uploadsDir: uploadsDir)
+            return await execute(call: confined, maxPayloadChars: maxPayloadChars, quiet: quiet)
+        } catch {
+            let msg = "\(error)".replacingOccurrences(of: "\"", with: "'")
+            return ToolExecutionResult(
+                toolName: call.name,
+                specialistID: resolveSpecialistID(from: call.name) ?? call.name,
+                summary: "path outside scope",
+                jsonPayload: #"{"error":"\#(msg)","retryable":false}"#,
+                elapsedMs: 0,
+                isError: true
+            )
+        }
+    }
+
+    private static func primaryInputKey(in obj: [String: ToolJSONValue], kind: RunInputKind) -> String? {
+        let keys = kind == .text ? ["text", "input", "content", "path"] : ["path", "file", "input", "text"]
+        for key in keys {
+            if case .string(let s) = obj[key], !s.isEmpty { return key }
+        }
+        for (key, value) in obj {
+            if case .string(let s) = value, !s.isEmpty { return key }
         }
         return nil
     }
@@ -233,20 +301,8 @@ enum SpecialistToolRegistry {
         case .string(let s):
             return s
         case .object(let obj):
-            let keys = kind == .text
-                ? ["text", "input", "content", "path"]
-                : ["path", "file", "input", "text"]
-            for key in keys {
-                if case .string(let s) = obj[key], !s.isEmpty {
-                    return s
-                }
-            }
-            for (_, v) in obj {
-                if case .string(let s) = v, !s.isEmpty {
-                    return s
-                }
-            }
-            return nil
+            guard let key = primaryInputKey(in: obj, kind: kind), case .string(let s) = obj[key] else { return nil }
+            return s
         default:
             return nil
         }

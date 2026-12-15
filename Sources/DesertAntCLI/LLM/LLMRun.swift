@@ -439,7 +439,11 @@ enum LLMRun {
         let loadedFiles = try LLMFileAttachments.load(paths: req.attachedFiles)
         // With a prompt or a file already given, an idle stdin pipe must not hang the run.
         let hasInput = !req.promptParts.isEmpty || req.explicitInput != nil || !req.attachedFiles.isEmpty
-        let stdinText = req.conversational ? nil : readStdin(optionalAfter: hasInput ? 1 : nil)
+        let stdinText = req.conversational ? nil : readStdin(optionalAfter: hasInput ? 1 : nil) {
+            if !out.options.quiet {
+                out.warn("Nothing arrived on stdin within 1s, so the model sees only your prompt. To include slow output, save it to a file and pass -f.")
+            }
+        }
         let combinedRaw = combinePrompt(
             arguments: req.promptParts,
             explicitInput: req.explicitInput,
@@ -739,6 +743,10 @@ enum LLMRun {
                     let exec: ToolExecutionResult
                     if let ws = req.workspace, WorkspaceScope.isWorkspaceTool(call.name) {
                         exec = ws.execute(call: call)
+                    } else if let ws = req.workspace {
+                        exec = await SpecialistToolRegistry.executeScoped(
+                            call: call, workspace: ws, uploadsDir: ServeUI.uploadsDirectory()
+                        )
                     } else {
                         exec = await SpecialistToolRegistry.execute(call: call, quiet: true)
                     }
@@ -1251,6 +1259,10 @@ enum LLMRun {
                             let exec: ToolExecutionResult
                             if let ws = activeWorkspace, WorkspaceScope.isWorkspaceTool(call.name) {
                                 exec = ws.execute(call: call)
+                            } else if let ws = activeWorkspace {
+                                exec = await SpecialistToolRegistry.executeScoped(
+                                    call: call, workspace: ws, uploadsDir: ServeUI.uploadsDirectory()
+                                )
                             } else {
                                 exec = await SpecialistToolRegistry.execute(call: call, quiet: true)
                             }
