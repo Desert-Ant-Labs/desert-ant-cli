@@ -661,6 +661,7 @@ body.app.chat-shell::before {
   display: inline-flex;
   align-items: baseline;
   gap: 6px;
+  margin: 2px 0;
   padding: 4px 0;
   color: var(--chat-ink-muted);
   font-size: 0.8125rem;
@@ -671,6 +672,8 @@ body.app.chat-shell::before {
 .turn-status .loader {
   width: 7.5px;
   height: 8px;
+  /* Same 10px slot as .think-icon, so the label doesn't shift when the reasoning block replaces this row. */
+  margin: 0 1.25px;
   color: var(--chat-ink-muted);
   flex: none;
   align-self: center;
