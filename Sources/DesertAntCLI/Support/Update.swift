@@ -57,7 +57,7 @@ struct Update: AsyncParsableCommand {
         case .script(let binDir):
             out.line("Installing \(latest) into \(binDir).")
             try await runInstaller(binDir: binDir)
-        case .homebrew, .mise, .source:
+        case .homebrew, .mise, .scoop, .source:
             out.line("This copy is managed by \(label(source)). Run \(p.bold(source.updateCommand)).")
         }
     }
@@ -66,6 +66,7 @@ struct Update: AsyncParsableCommand {
         switch s {
         case .homebrew: "homebrew"
         case .mise: "mise"
+        case .scoop: "scoop"
         case .script: "install script"
         case .source: "a source build"
         }
