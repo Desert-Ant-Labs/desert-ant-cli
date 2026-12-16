@@ -27,7 +27,17 @@ struct Uninstall: ParsableCommand {
         case script = "script"
         case homebrew = "homebrew"
         case mise = "mise"
+        case scoop = "scoop"
         case source = "source"
+
+        var managerName: String {
+            switch self {
+            case .homebrew: "Homebrew"
+            case .mise: "mise"
+            case .scoop: "Scoop"
+            case .script, .source: rawValue
+            }
+        }
     }
 
     enum TargetKind: String, Encodable, Equatable {
@@ -85,6 +95,9 @@ struct Uninstall: ParsableCommand {
             if candidate.contains("/mise/") {
                 return .mise
             }
+            if Release.isScoop(candidate) {
+                return .scoop
+            }
             if candidate.contains("/.build/") || candidate.contains("/DerivedData/") {
                 return .source
             }
@@ -98,6 +111,8 @@ struct Uninstall: ParsableCommand {
             return "brew uninstall desertant"
         case .mise:
             return "mise uninstall \"ubi:\(Release.repo)\""
+        case .scoop:
+            return "scoop uninstall desertant"
         case .script, .source:
             return nil
         }
@@ -426,7 +441,7 @@ struct Uninstall: ParsableCommand {
             out.line("  \(p.ok("✓")) \(p.dim("Your working folder files will stay untouched:")) \(p.ink(ws))")
         }
         if let ext = plan.externalUninstallCommand {
-            let manager = plan.installMethod == .homebrew ? "Homebrew" : "mise"
+            let manager = plan.installMethod.managerName
             out.line()
             out.line("  \(p.dim("Binary managed by \(manager). Run this afterward to remove the package:"))")
             out.line("    \(p.bold(ext))")
@@ -525,7 +540,7 @@ struct Uninstall: ParsableCommand {
             out.line("  \(p.dim("Your files in \(ws) were left untouched."))")
         }
         if let ext = plan.externalUninstallCommand {
-            let manager = plan.installMethod == .homebrew ? "Homebrew" : "mise"
+            let manager = plan.installMethod.managerName
             out.line("  To remove the \(manager) binary itself, run: \(p.bold(ext))")
         }
     }

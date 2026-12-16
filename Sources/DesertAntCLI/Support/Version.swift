@@ -66,6 +66,7 @@ enum Release {
     enum Source {
         case homebrew
         case mise
+        case scoop
         case script(binDir: String)
         case source
 
@@ -73,6 +74,7 @@ enum Release {
             switch self {
             case .homebrew: "brew upgrade desertant"
             case .mise: "mise upgrade ubi:\(Release.repo)"
+            case .scoop: "scoop update desertant"
             case .script: "desertant update"
             case .source: "git pull && Tools/install"
             }
@@ -87,6 +89,8 @@ enum Release {
             return .homebrew
         }
         if path.contains("/mise/") { return .mise }
+        // Resolving can turn Scoop's `current` junction into the version folder.
+        if isScoop(path) || isScoop(exe.replacingOccurrences(of: "\\", with: "/")) { return .scoop }
         if path.contains("/.build/") { return .source }
         #if os(Windows)
         // install.ps1 puts the binary, da.exe, and the DLLs in one folder on PATH.
@@ -96,5 +100,12 @@ enum Release {
             ?? (userHomeDirectory() as NSString).appendingPathComponent(".local/bin")
         return .script(binDir: bin)
         #endif
+    }
+
+    /// Scoop runs the binary from `<root>/apps/desertant/current/` through a shim, where
+    /// `current` is a junction to the version folder; the root moves with `SCOOP`.
+    static func isScoop(_ path: String) -> Bool {
+        let lower = path.lowercased()
+        return lower.contains("/scoop/apps/") || lower.contains("/apps/desertant/current/")
     }
 }

@@ -110,6 +110,13 @@ final class ReleaseCommandTests: XCTestCase {
         XCTAssertTrue(Uninstall.isProtectedUserPath("/", homeDir: home))
         XCTAssertFalse(Uninstall.isProtectedUserPath(home + "/.local/share/desertant", homeDir: home))
     }
+
+    func testScoopCopyBelongsToScoop() {
+        XCTAssertEqual(Uninstall.detectInstallMethod(executablePath: #"C:\Users\someone\scoop\apps\desertant\current\desertant.exe"#), .scoop)
+        XCTAssertEqual(Uninstall.detectInstallMethod(executablePath: #"D:\Tools\apps\desertant\current\desertant.exe"#), .scoop)
+        XCTAssertEqual(Uninstall.externalCommand(for: .scoop), "scoop uninstall desertant")
+        XCTAssertFalse(Release.isScoop(#"C:/Users/someone/AppData/Local/Programs/desertant/desertant.exe"#))
+    }
 }
 
 final class CUDALibraryLocationTests: XCTestCase {
