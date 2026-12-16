@@ -114,7 +114,7 @@ final class DiffusionCanvasRenderer: @unchecked Sendable {
                 width: bodyWidth,
                 maxLines: maxPreviewLines
             )
-            let gutter = palette.paint(palette.theme.hairline, "│")
+            let gutter = palette.paint(.hairline, "│")
             for line in styledLines {
                 lines.append("  \(gutter) \(line)")
             }

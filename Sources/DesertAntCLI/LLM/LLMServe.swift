@@ -1941,8 +1941,7 @@ struct Serve: AsyncParsableCommand {
         }
         let out = Output(options: global)
         let stderrPalette = Palette(
-            enabled: !global.noColor && ProcessInfo.processInfo.environment["NO_COLOR"] == nil && Terminal.isTTY(STDERR_FILENO),
-            theme: Theme.detect()
+            enabled: !global.noColor && ProcessInfo.processInfo.environment["NO_COLOR"] == nil && Terminal.isTTY(STDERR_FILENO)
         )
 
         var chosenModel = model
@@ -2204,7 +2203,7 @@ struct Serve: AsyncParsableCommand {
         let width = min(max(66, Terminal.columns - 4), 88)
         let edBadge = loaded.edition == .desertAntSilver
             ? p.silverBadge()
-            : p.badge(loaded.edition.shortLabel, fg: p.theme.muted, bg: p.theme.plate)
+            : p.editionLabel(loaded.edition.shortLabel)
         let cpuSuffix = backend == "CPU" ? " · CPU" : ""
         let machine = LLMMemory.hardwareSummary() + cpuSuffix
         let ctxK = contextLength >= 1024 ? "\(contextLength / 1024)K ctx" : "\(contextLength) ctx"

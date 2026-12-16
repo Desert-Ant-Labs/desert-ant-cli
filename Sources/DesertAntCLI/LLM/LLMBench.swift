@@ -300,7 +300,7 @@ struct Bench: AsyncParsableCommand {
 
         for (idx, r) in reports.enumerated() {
             let name = r.displayName.padding(toLength: nameCol, withPad: " ", startingAt: 0)
-            let bar = p.bar(r.tgTokPerSec / maxTG, width: barWidth, color: idx == 0 ? nil : p.theme.muted)
+            let bar = p.bar(r.tgTokPerSec / maxTG, width: barWidth, color: idx == 0 ? nil : .muted)
             let tg = String(format: "%6.1f tok/s", r.tgTokPerSec)
             let pp = String(format: "%6.0f pp", r.ppTokPerSec)
             let ram = LLMMemory.formatBytes(r.peakDirtyMemoryBytes).padding(toLength: 7, withPad: " ", startingAt: 0)

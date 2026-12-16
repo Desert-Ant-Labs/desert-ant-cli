@@ -86,26 +86,24 @@ final class LLMTests: XCTestCase {
         XCTAssertEqual(plain.warn("tight"), "tight")
         XCTAssertEqual(plain.err("too large"), "too large")
 
-        let dark = Palette(enabled: true, theme: .dark)
-        XCTAssertTrue(dark.silverBadge().contains(" Silver "))
-        XCTAssertTrue(dark.terracotta("x").contains("219;112;76"))
-        XCTAssertTrue(dark.err("x").contains("213;55;18"))
-        XCTAssertTrue(dark.model("x").contains("195;211;206"))
-
-        let light = Palette(enabled: true, theme: .light)
-        XCTAssertTrue(light.model("x").contains("28;82;93"))
-        XCTAssertTrue(light.ok("x").contains("45;106;79"))
-        XCTAssertTrue(light.warn("x").contains("184;78;39"))
-        XCTAssertTrue(light.heading("x").contains("14;17;19"))
-
-        // DESERTANT_THEME wins over COLORFGBG, which wins over the macOS appearance.
-        XCTAssertEqual(Theme.detect(env: ["DESERTANT_THEME": "light"], macInterfaceStyle: "Dark"), .light)
-        XCTAssertEqual(Theme.detect(env: ["DESERTANT_THEME": "dark"], macInterfaceStyle: nil), .dark)
-        XCTAssertEqual(Theme.detect(env: ["COLORFGBG": "0;15"], macInterfaceStyle: "Dark"), .light)
-        #if os(macOS)
-        XCTAssertEqual(Theme.detect(env: [:], macInterfaceStyle: nil), .light)
-        XCTAssertEqual(Theme.detect(env: [:], macInterfaceStyle: "Dark"), .dark)
-        #endif
+        // Colors come from the terminal's 16-color set, so they follow its theme.
+        let color = Palette(enabled: true)
+        XCTAssertEqual(color.silverBadge(), "\u{1B}[30;46m Silver \u{1B}[0m")
+        XCTAssertEqual(color.heading("x"), "\u{1B}[1mx\u{1B}[0m")
+        XCTAssertEqual(color.ink("x"), "x")
+        XCTAssertEqual(color.dim("x"), "\u{1B}[2mx\u{1B}[0m")
+        XCTAssertEqual(color.faint("x"), "\u{1B}[2mx\u{1B}[0m")
+        XCTAssertTrue(color.model("x").contains("\u{1B}[36m"))
+        XCTAssertEqual(color.ok("x"), "\u{1B}[32mx\u{1B}[0m")
+        XCTAssertEqual(color.warn("x"), "\u{1B}[33mx\u{1B}[0m")
+        XCTAssertEqual(color.err("x"), "\u{1B}[31mx\u{1B}[0m")
+        XCTAssertEqual(color.rule(2), "\u{1B}[2m──\u{1B}[0m")
+        XCTAssertEqual(color.bar(0.5, width: 2), "\u{1B}[32m█\u{1B}[0m\u{1B}[2m░\u{1B}[0m")
+        for line in [color.heading("x"), color.model("x"), color.silverBadge(), color.bar(0.5, width: 4)] {
+            XCTAssertFalse(line.contains("38;2;"))
+            XCTAssertFalse(line.contains("48;2;"))
+            XCTAssertFalse(line.contains("38;5;"))
+        }
     }
 
     func testThinkStreamFilterSuppressesEmptyAndHandlesSplitTags() {

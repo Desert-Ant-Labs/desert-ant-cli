@@ -49,7 +49,7 @@ struct MarkdownStreamRenderer {
         }
         if inCodeFence {
             inCodeFence = false
-            out += "\n" + indent + palette.paint(palette.theme.hairline, String(repeating: "─", count: boxWidth))
+            out += "\n" + indent + palette.paint(.hairline, String(repeating: "─", count: boxWidth))
         }
         return out
     }
@@ -68,7 +68,7 @@ struct MarkdownStreamRenderer {
             if trimmed.hasPrefix(activeFenceMarker),
                trimmed.dropFirst(3).trimmingCharacters(in: .whitespaces).isEmpty {
                 inCodeFence = false
-                return indent + palette.paint(palette.theme.hairline, String(repeating: "─", count: boxWidth)) + nl
+                return indent + palette.paint(.hairline, String(repeating: "─", count: boxWidth)) + nl
             }
             let isComment = trimmed.hasPrefix("//") || trimmed.hasPrefix("# ") || trimmed.hasPrefix("/*") || trimmed.hasPrefix("* ")
             let body = isComment ? palette.faint(line) : palette.ink(line)
@@ -108,14 +108,14 @@ struct MarkdownStreamRenderer {
             activeFenceMarker = String(trimmed.prefix(3))
             let lang = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
             if lang.isEmpty {
-                return indent + palette.paint(palette.theme.hairline, String(repeating: "─", count: boxWidth))
+                return indent + palette.paint(.hairline, String(repeating: "─", count: boxWidth))
             }
             let headPrefix = "── "
             let pad = max(2, boxWidth - headPrefix.count - lang.count - 1)
             return indent
-                + palette.paint(palette.theme.hairline, headPrefix)
+                + palette.paint(.hairline, headPrefix)
                 + palette.dim(lang)
-                + palette.paint(palette.theme.hairline, " " + String(repeating: "─", count: pad))
+                + palette.paint(.hairline, " " + String(repeating: "─", count: pad))
         }
 
         if let (level, heading) = parseHeading(line) {
@@ -244,14 +244,14 @@ struct MarkdownStreamRenderer {
             }
         }
 
-        let vbar = palette.paint(palette.theme.hairline, " │ ")
+        let vbar = palette.paint(.hairline, " │ ")
         let headerLine = indent + (0..<colCount).map { c in
             let align = c < alignments.count ? alignments[c] : .left
             return formatCell(c < headers.count ? headers[c] : "", width: widths[c], align: align, isHeader: true)
         }.joined(separator: vbar)
 
         let dividerLine = indent + palette.paint(
-            palette.theme.hairline,
+            .hairline,
             widths.map { String(repeating: "─", count: $0) }.joined(separator: "─┼─")
         )
 

@@ -62,7 +62,7 @@ final class ServeUITests: XCTestCase {
     }
 
     func testMarkdownStreamTablesCodeBoxesListsAndLinks() {
-        let palette = Palette(enabled: true, theme: .dark)
+        let palette = Palette(enabled: true)
         var md = MarkdownStreamRenderer(enabled: true, palette: palette, indent: "  ", maxWidth: 80)
         let input = """
         ## Summary
@@ -118,14 +118,14 @@ final class ServeUITests: XCTestCase {
     }
 
     func testMarkdownStreamDisabledPassesThroughUnchangedForPipes() {
-        var md = MarkdownStreamRenderer(enabled: false, palette: Palette(enabled: false, theme: .dark))
+        var md = MarkdownStreamRenderer(enabled: false, palette: Palette(enabled: false))
         let raw = "## Title\n\n- item\n\n```swift\nlet x = 1\n```\n"
         XCTAssertEqual(md.push(raw) + md.finish(), raw)
     }
 
     func testServeLogFormatsRequestsEventsModelSwitchesAndShutdown() {
         var lines: [String] = []
-        let log = Serve.ServeLog(palette: Palette(enabled: false, theme: .dark), quiet: false) { lines.append($0) }
+        let log = Serve.ServeLog(palette: Palette(enabled: false), quiet: false) { lines.append($0) }
 
         let metrics = LLMGenerationMetrics(
             promptTokens: 120,

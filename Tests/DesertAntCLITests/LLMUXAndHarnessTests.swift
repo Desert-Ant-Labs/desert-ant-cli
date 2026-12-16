@@ -50,7 +50,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
     }
 
     func testMarkdownStreamRendererFormatting() {
-        let palette = Palette(enabled: true, theme: .dark)
+        let palette = Palette(enabled: true)
         var md = MarkdownStreamRenderer(enabled: true, palette: palette)
         let out = md.push("# Heading\n")
             + md.push("Use **bold** and `code` here.\n")

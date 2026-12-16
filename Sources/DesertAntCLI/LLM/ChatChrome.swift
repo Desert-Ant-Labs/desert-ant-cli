@@ -185,7 +185,7 @@ enum ChatChrome {
         let width = cardWidth()
         let edBadge = loaded.edition == .desertAntSilver
             ? p.silverBadge()
-            : p.badge(loaded.edition.shortLabel, fg: p.theme.muted, bg: p.theme.plate)
+            : p.editionLabel(loaded.edition.shortLabel)
         let cpuSuffix = session.backend == .cpu ? " · CPU" : ""
         let machine = LLMMemory.hardwareSummary() + cpuSuffix
         let ctxK = session.contextLength >= 1024 ? "\(session.contextLength / 1024)K ctx" : "\(session.contextLength) ctx"
