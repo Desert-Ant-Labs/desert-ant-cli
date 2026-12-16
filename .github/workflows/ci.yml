@@ -58,6 +58,10 @@ jobs:
           repository: Desert-Ant-Labs/desert-ant-core
           ref: ${{ steps.core.outputs.ref }}
           path: desert-ant-core
+      # The hosted runners can carry a Docker Hub login that Docker Hub rejects with
+      # "too many failed login attempts". The images are public, so pull them anonymously.
+      - name: Docker Hub, anonymous
+        run: docker logout || true; docker logout docker.io || true
       - name: Check
         working-directory: desert-ant-cli
         run: Tools/linux Tools/check

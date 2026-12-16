@@ -30,6 +30,10 @@ jobs:
           path: ${{ runner.temp }}/models
           key: models-linux-${{ matrix.arch }}-${{ hashFiles('manifest.json') }}
           restore-keys: models-linux-${{ matrix.arch }}-
+      # The hosted runners can carry a Docker Hub login that Docker Hub rejects with
+      # "too many failed login attempts". The images are public, so pull them anonymously.
+      - name: Docker Hub, anonymous
+        run: docker logout || true; docker logout docker.io || true
       - name: Distributions, without ffmpeg
         env:
           DESERTANT_MODELS_DIR: ${{ runner.temp }}/models
