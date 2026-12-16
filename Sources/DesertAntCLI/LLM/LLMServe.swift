@@ -2459,6 +2459,11 @@ struct Serve: AsyncParsableCommand {
             return
         }
 
+        if req.method == "GET", uiEnabled, let icon = ServeUI.rootIcon(at: path) {
+            sendResponse(fd: fd, status: "200 OK", contentType: icon.contentType, body: icon.data, cacheControl: icon.cacheControl)
+            return
+        }
+
         if req.method == "POST", path == "/v1/uploads", uiEnabled {
             let contentType = req.headers["content-type"] ?? "image/png"
             let rawName = req.headers["x-filename"]?.removingPercentEncoding

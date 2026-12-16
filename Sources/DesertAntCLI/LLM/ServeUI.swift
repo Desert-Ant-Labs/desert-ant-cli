@@ -105,6 +105,15 @@ enum ServeUI {
         return nil
     }
 
+    /// The icon a browser asks for at the site root: `/favicon.ico`, and `/apple-touch-icon.png`
+    /// with any `-precomposed` and `-NNxNN` variant Safari tries, all mapped to the one 180x180 PNG.
+    static func rootIcon(at path: String) -> Asset? {
+        if path == "/favicon.ico" { return asset(at: "icons/favicon.ico") }
+        let touchIcon = #"^/apple-touch-icon(-precomposed)?(-[0-9]{1,4}x[0-9]{1,4})?(-precomposed)?\.png$"#
+        guard path.range(of: touchIcon, options: .regularExpression) != nil else { return nil }
+        return asset(at: "icons/apple-touch-icon.png")
+    }
+
     /// Stores an uploaded image, audio, video, or text/code file in the session upload sandbox.
     static func saveUpload(data: Data, contentType: String, originalName: String?) throws -> UploadInfo {
         guard !data.isEmpty, data.count <= maxUploadBytes else {
@@ -228,6 +237,7 @@ enum ServeUI {
         case "svg": return "image/svg+xml"
         case "woff2": return "font/woff2"
         case "png": return "image/png"
+        case "ico": return "image/x-icon"
         case "jpg", "jpeg": return "image/jpeg"
         case "webp": return "image/webp"
         case "gif": return "image/gif"

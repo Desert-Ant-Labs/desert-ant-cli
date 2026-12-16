@@ -44,6 +44,38 @@ final class ServeUITests: XCTestCase {
         XCTAssertNil(ServeUI.asset(at: "does-not-exist.js"))
     }
 
+    func testRootIconsServeTheDesertAntMark() {
+        let html = ServeUI.html(
+            activeModelID: "gemma-4-e2b",
+            displayName: "Gemma 4 E2B",
+            edition: "Silver",
+            hardware: "Apple M4 Max"
+        )
+        XCTAssertTrue(html.contains("<link rel=\"icon\" type=\"image/x-icon\" href=\"/favicon.ico\""))
+        XCTAssertTrue(html.contains("<link rel=\"apple-touch-icon\" href=\"/apple-touch-icon.png\""))
+
+        let favicon = ServeUI.rootIcon(at: "/favicon.ico")
+        XCTAssertEqual(favicon?.contentType, "image/x-icon")
+        XCTAssertEqual(favicon?.data.prefix(4), Data([0, 0, 1, 0]))
+
+        let png = Data([0x89, 0x50, 0x4E, 0x47])
+        for path in [
+            "/apple-touch-icon.png",
+            "/apple-touch-icon-precomposed.png",
+            "/apple-touch-icon-120x120.png",
+            "/apple-touch-icon-180x180-precomposed.png",
+        ] {
+            let icon = ServeUI.rootIcon(at: path)
+            XCTAssertEqual(icon?.contentType, "image/png", path)
+            XCTAssertEqual(icon?.data.prefix(4), png, path)
+        }
+
+        XCTAssertNil(ServeUI.rootIcon(at: "/apple-touch-icon-x.png"))
+        XCTAssertNil(ServeUI.rootIcon(at: "/apple-touch-icon-12x.png"))
+        XCTAssertNil(ServeUI.rootIcon(at: "/apple-touch-icon.png.exe"))
+        XCTAssertNil(ServeUI.rootIcon(at: "/favicon.png"))
+    }
+
     func testUploadRoundTripAndValidation() throws {
         let sample = Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A])
         let info = try ServeUI.saveUpload(data: sample, contentType: "image/png", originalName: "chart.png")
