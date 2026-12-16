@@ -2030,10 +2030,10 @@ struct Serve: AsyncParsableCommand {
         let tailscaleNote: String?
         if let proxy = httpsProxy, let node = tsInfo?.node {
             baseURL = proxy.publicURL
-            tailscaleNote = "HTTPS · \(node.ipv4), tailnet-only"
+            tailscaleNote = "HTTPS, tailnet only"
         } else if tailscale, let node = tsInfo?.node {
             baseURL = "http://\(node.preferredHost):\(boundPort)"
-            tailscaleNote = "\(node.ipv4), tailnet-only"
+            tailscaleNote = "plain HTTP, tailnet only; --tailscale-https for HTTPS"
         } else {
             baseURL = "http://\(bindHost):\(boundPort)"
             tailscaleNote = nil
@@ -2210,7 +2210,7 @@ struct Serve: AsyncParsableCommand {
         let mem = LLMMemory.formatBytes(LLMMemory.currentDirtyBytes())
         let toolCount = SpecialistToolRegistry.definitions().count + (workspace.map { $0.writable ? 4 : 3 } ?? 0)
         let clickableURL = p.enabled
-            ? "\u{1B}]8;;\(baseURL)\u{1B}\\\(p.ok(baseURL))\u{1B}]8;;\u{1B}\\"
+            ? "\u{1B}]8;;\(baseURL)\u{1B}\\\(p.bold(p.ok(baseURL)))\u{1B}]8;;\u{1B}\\"
             : baseURL
 
         Terminal.writeError("\n")
@@ -2221,7 +2221,7 @@ struct Serve: AsyncParsableCommand {
         Terminal.writeError("  \(p.dim("\(machine)  ·  \(ctxK)  ·  \(mem)  ·  \(toolCount) local tools"))\n")
         Terminal.writeError("  \(p.rule(width - 2))\n")
 
-        let addrLabel = tailscaleNote != nil ? "Tailscale" : (uiEnabled ? "Web chat" : "Address")
+        let addrLabel = uiEnabled ? "Web chat" : (tailscaleNote != nil ? "Tailscale" : "Address")
         let tsSuffix = tailscaleNote.map { "  \(p.faint("(\($0))"))" } ?? ""
         Terminal.writeError("  \(p.dim(addrLabel.padding(toLength: 14, withPad: " ", startingAt: 0)))\(clickableURL)\(tsSuffix)\n")
         if let ws = workspace {
