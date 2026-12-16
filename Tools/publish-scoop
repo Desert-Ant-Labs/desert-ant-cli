@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Publish a release's Scoop manifest to the bucket, the way Tools/publish-formula
+# publishes the formula: from this machine, with your git credentials. Run it after the
+# release workflow has finished.
+#
+#   Tools/publish-scoop            # the version in VERSION
+#   Tools/publish-scoop 1.0.3
+#
+# The bucket is a checkout of Desert-Ant-Labs/scoop-bucket, beside this repo unless
+# DESERTANT_SCOOP_BUCKET names another folder.
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+version="${1:-$(tr -d '[:space:]' < "$here/VERSION")}"
+bucket="${DESERTANT_SCOOP_BUCKET:-$here/../scoop-bucket}"
+
+if [[ ! -d "$bucket/.git" ]]; then
+  echo "The Scoop bucket is not checked out at $bucket. Run:" >&2
+  echo "  git clone https://github.com/Desert-Ant-Labs/scoop-bucket \"$bucket\"" >&2
+  exit 1
+fi
+
+git -C "$bucket" pull -q --ff-only
+mkdir -p "$bucket/bucket"
+gh release download "v$version" -R Desert-Ant-Labs/desert-ant-cli -p desertant.json -O "$bucket/bucket/desertant.json" --clobber
+if git -C "$bucket" diff --quiet -- bucket/desertant.json && git -C "$bucket" ls-files --error-unmatch bucket/desertant.json >/dev/null 2>&1; then
+  echo "The bucket already has desertant $version."
+  exit 0
+fi
+git -C "$bucket" add bucket/desertant.json
+git -C "$bucket" commit -q -m "desertant $version"
+git -C "$bucket" push -q
+echo "Published desertant $version to the Scoop bucket."

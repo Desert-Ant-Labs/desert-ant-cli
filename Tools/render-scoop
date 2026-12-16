@@ -1,0 +1,52 @@
+#!/usr/bin/env bash
+# Render desertant.json, the Scoop manifest for Windows, with the version and the
+# checksum of the Windows zip, for the Scoop bucket. The zip has no top-level folder,
+# so Scoop extracts desertant.exe, its DLLs, and the resource bundles side by side.
+#
+#   Tools/render-scoop dist/checksums.txt > desertant.json
+#   Tools/render-scoop dist/checksums.txt file:///D:/a/dist > desertant.json
+#
+# The second argument replaces the release download folder, so CI can install the zip
+# it just built.
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+checksums="${1:?usage: Tools/render-scoop <checksums.txt> [base-url]}"
+version="$(tr -d '[:space:]' < "$here/VERSION")"
+repo="https://github.com/Desert-Ant-Labs/desert-ant-cli"
+asset="desertant-windows-x86_64.zip"
+base="${2:-$repo/releases/download/v$version}"
+
+# sha256sum marks a file it read in binary mode with a star before the name.
+hash="$(grep -E "^[0-9a-fA-F]{64} [ *]$asset\$" "$checksums" | cut -c1-64 | tr 'A-F' 'a-f')"
+[[ -n "$hash" ]] || { echo "$checksums has no line for $asset." >&2; exit 1; }
+
+jq -n \
+  --arg version "$version" \
+  --arg repo "$repo" \
+  --arg url "$base/$asset" \
+  --arg hash "$hash" \
+  --arg asset "$asset" \
+  '{
+    version: $version,
+    description: "Runs Desert Ant Labs on-device models from the terminal",
+    homepage: $repo,
+    license: "MIT",
+    notes: [
+      "desertant needs the Microsoft Visual C++ Redistributable. Install it with `scoop install extras/vcredist2022` or `winget install Microsoft.VCRedist.2015+.x64`.",
+      "Run `da init` to pick a model for this machine."
+    ],
+    suggest: {
+      "Microsoft Visual C++ Redistributable": "extras/vcredist2022"
+    },
+    architecture: {
+      "64bit": {url: $url, hash: $hash}
+    },
+    bin: ["desertant.exe", ["desertant.exe", "da"]],
+    checkver: {github: $repo},
+    autoupdate: {
+      architecture: {
+        "64bit": {url: ($repo + "/releases/download/v$version/" + $asset)}
+      },
+      hash: {url: "$baseurl/checksums.txt"}
+    }
+  }'
