@@ -1,8 +1,9 @@
 # Build and publish a release when a v* tag is pushed (Tools/release makes the tag):
-# one archive per platform, checksums.txt, and desertant.rb rendered with the real
-# checksums, attached to the GitHub release. Nothing publishes until verify.yml has
-# installed every archive and run Tools/smoke against it. Tools/publish-formula puts
-# the formula in the tap afterwards, from a maintainer's machine.
+# one archive per platform, checksums.txt, desertant.rb, and the Scoop manifest
+# desertant.json, both rendered with the real checksums, attached to the GitHub
+# release. Nothing publishes until verify.yml has installed every archive and run
+# Tools/smoke against it. Tools/publish-formula and Tools/publish-scoop put the formula
+# in the tap and the manifest in the Scoop bucket afterwards, from a maintainer's machine.
 name: release
 
 on:
@@ -123,10 +124,11 @@ jobs:
           path: dist
           merge-multiple: true
 
-      - name: Checksums and formula
+      - name: Checksums, formula, and Scoop manifest
         run: |
           (cd dist && sha256sum *.tar.gz *.zip > checksums.txt)
           Tools/render-formula dist/checksums.txt > dist/desertant.rb
+          Tools/render-scoop dist/checksums.txt > dist/desertant.json
 
       # The notes are written by hand before Tools/release tags; the tag is v<version>.
       - name: Release notes
