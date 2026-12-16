@@ -277,7 +277,8 @@ enum LLMRuntime {
         checkHardware: Bool = true,
         progress: Progress? = nil,
         quiet: Bool = false,
-        palette: Palette = Palette(enabled: false)
+        palette: Palette = Palette(enabled: false),
+        onBytes: (@Sendable (_ completed: Int64, _ total: Int64) -> Void)? = nil
     ) async throws -> (file: ResolvedLLMFile, alreadyDownloaded: Bool) {
         // With no edition named, Silver runs: a cached Standard file never stands in for it.
         let wanted = editionPreference ?? entry.defaultEdition
@@ -345,6 +346,7 @@ enum LLMRuntime {
                 progress?.update(0, label: "downloading \(entry.id)")
             }
             let stored = try await store.download(weightSpec) { p in
+                onBytes?(p.completedBytes, p.totalBytes)
                 if p.totalBytes > 0 {
                     let done = LLMMemory.formatBytes(UInt64(max(0, p.completedBytes)))
                     let total = LLMMemory.formatBytes(UInt64(p.totalBytes))

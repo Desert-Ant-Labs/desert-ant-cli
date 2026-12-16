@@ -2082,6 +2082,7 @@ struct Serve: AsyncParsableCommand {
         let workerQueue = DispatchQueue(label: "desertant.serve.conn", attributes: .concurrent)
         let serveUI = !noUI
         let allowedHosts = ServeRequestGuard.defaultExtraHosts(bindHost: bindHost, tailscale: tsInfo?.node)
+        let pulls = ServePull.Jobs()
 
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
@@ -2099,6 +2100,7 @@ struct Serve: AsyncParsableCommand {
                             workspaceBox: workspaceBox,
                             allowWorkspaceSwitch: !isExposed,
                             isExposed: isExposed,
+                            pulls: pulls,
                             uiEnabled: serveUI,
                             quiet: out.options.quiet,
                             palette: stderrPalette,
@@ -2395,6 +2397,7 @@ struct Serve: AsyncParsableCommand {
         workspaceBox: WorkspaceBox,
         allowWorkspaceSwitch: Bool,
         isExposed: Bool,
+        pulls: ServePull.Jobs,
         uiEnabled: Bool,
         quiet: Bool,
         palette: Palette,
@@ -2689,6 +2692,23 @@ struct Serve: AsyncParsableCommand {
             return
         }
 
+        if req.method == "GET", path == "/v1/catalog", uiEnabled {
+            let catalog = ServePull.catalog(
+                canDownload: !isExposed,
+                edition: engine.editionPreference,
+                capabilities: .current(cacheRoot: CacheLocation.cacheRootOverride),
+                extraDir: engine.modelDir,
+                jobs: pulls
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(catalog))
+            return
+        }
+
+        if req.method == "POST", path == "/api/pull" {
+            handlePull(fd: fd, req: req, engine: engine, isExposed: isExposed, pulls: pulls, log: log)
+            return
+        }
+
         if req.method == "POST", path == "/v1/chat/completions" {
             handleChatCompletions(fd: fd, req: req, engine: engine, allowModelSwap: allowModelSwap, quiet: quiet, palette: palette, log: log)
             return
@@ -2720,6 +2740,57 @@ struct Serve: AsyncParsableCommand {
         let body = OpenAIFormat.encodeError(message: "Route not found: \(req.method) \(path)", type: "not_found_error")
         sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
         log.logEvent(route: "\(req.method) \(path)", status: 404, detail: "not found")
+    }
+
+    private static func handlePull(
+        fd: ServeSocket.Handle,
+        req: HTTPRequest,
+        engine: ServeEngine,
+        isExposed: Bool,
+        pulls: ServePull.Jobs,
+        log: ServeLog
+    ) {
+        let modelDir = engine.modelDir
+        let backend = engine.backend
+        let checkHardware = engine.checkHardware
+        let downloader: ServePull.Downloader = { entry, edition, onBytes in
+            _ = try await LLMRuntime.ensureDownloaded(
+                entry: entry,
+                editionPreference: edition,
+                modelDir: modelDir,
+                backend: backend,
+                checkHardware: checkHardware,
+                quiet: true,
+                onBytes: onBytes
+            )
+        }
+        let started = Date()
+        let outcome = ServePull.handle(
+            body: req.body,
+            isExposed: isExposed,
+            defaultEdition: engine.editionPreference,
+            jobs: pulls,
+            downloader: downloader,
+            connection: ServePull.Connection(
+                respond: { status, body in
+                    sendResponse(fd: fd, status: status, contentType: "application/json", body: body)
+                },
+                startStream: { writeNDJSONHeaders(fd: fd) },
+                send: { writeAll(fd: fd, data: $0) },
+                clientGone: { ServeSocket.peerHasClosed(fd) }
+            )
+        )
+        let elapsedMs = Date().timeIntervalSince(started) * 1000
+        switch outcome {
+        case .refused(let status, let message):
+            log.logEvent(route: "POST /api/pull", status: status, detail: message)
+        case .finished(let model):
+            log.logEvent(route: "POST /api/pull", status: 200, detail: "\(model) downloaded", elapsedMs: elapsedMs)
+        case .failed(let model, let message):
+            log.logEvent(route: "POST /api/pull", status: 500, detail: "\(model): \(message)", elapsedMs: elapsedMs)
+        case .clientLeft(let model):
+            log.logEvent(route: "POST /api/pull", status: 200, detail: "\(model): client left, the download continues", elapsedMs: elapsedMs)
+        }
     }
 
     private static func handleSpecialistRequest(
@@ -3350,6 +3421,22 @@ struct Serve: AsyncParsableCommand {
         Access-Control-Allow-Origin: *\r
         Access-Control-Allow-Headers: *\r
         Access-Control-Allow-Methods: GET, POST, OPTIONS\r
+        \r
+
+        """
+        return writeAll(fd: fd, data: Data(headers.utf8))
+    }
+
+    /// Headers for a newline-delimited JSON stream, the format Ollama's pull uses. No CORS header: only this
+    /// server's own page and non-browser clients may pull.
+    private static func writeNDJSONHeaders(fd: ServeSocket.Handle) -> Bool {
+        let headers = """
+        HTTP/1.1 200 OK\r
+        Content-Type: application/x-ndjson\r
+        Cache-Control: no-cache\r
+        X-Content-Type-Options: nosniff\r
+        X-Desert-Ant-Server: 1\r
+        Connection: close\r
         \r
 
         """
