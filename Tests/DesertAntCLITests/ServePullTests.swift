@@ -180,7 +180,7 @@ final class ServePullTests: XCTestCase {
         gate.release.signal()
         XCTAssertEqual(gate.finished.wait(timeout: .now() + 5), .success)
         let deadline = Date().addingTimeInterval(5)
-        while jobs.job(for: "gemma-4-e2b") != nil && Date() < deadline { usleep(10_000) }
+        while jobs.job(for: "gemma-4-e2b") != nil && Date() < deadline { Thread.sleep(forTimeInterval: 0.01) }
         XCTAssertNil(jobs.job(for: "gemma-4-e2b"))
     }
 

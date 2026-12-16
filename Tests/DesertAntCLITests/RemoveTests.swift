@@ -1,6 +1,9 @@
 import ArgumentParser
 import Foundation
 import XCTest
+#if os(Windows)
+import WinSDK
+#endif
 @testable import DesertAntCLI
 
 final class RemoveTests: XCTestCase {
@@ -164,8 +167,13 @@ final class RemoveTests: XCTestCase {
     func testRefusesWithoutATerminalOrForce() throws {
         try XCTSkipIf(TerminalPrompt.isInteractive, "the test needs stdin and stdout off a terminal")
         try install("desert-ant-labs/emo/v0.8.0", requested: ["emo.antk"], files: ["emo.antk"])
+        #if os(Windows)
+        _ = _putenv_s("DAL_CACHE_DIR", base.path)
+        defer { _ = _putenv_s("DAL_CACHE_DIR", "") }
+        #else
         setenv("DAL_CACHE_DIR", base.path, 1)
         defer { unsetenv("DAL_CACHE_DIR") }
+        #endif
         XCTAssertEqual(CacheLocation.root, root)
 
         var plain = try Remove.parse(["emo"])
