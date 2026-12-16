@@ -519,22 +519,38 @@ enum LLMCatalog {
         return nil
     }
 
-    static func searchDirectories(extraDir: String? = nil, env: [String: String] = ProcessInfo.processInfo.environment) -> [String] {
+    /// What separates the folders in `DAL_LLM_DIR`, as in `PATH`: `;` on Windows, where `:` follows the drive letter.
+    #if os(Windows)
+    static let pathListSeparator: Character = ";"
+    #else
+    static let pathListSeparator: Character = ":"
+    #endif
+
+    /// `extraDir` (`--model-dir`), the cache root and the home cache are one folder each and are never split;
+    /// only the `DAL_LLM_DIR` and `DAL_LLM_MODELS_DIR` lists are.
+    static func searchDirectories(
+        extraDir: String? = nil,
+        env: [String: String] = ProcessInfo.processInfo.environment,
+        listSeparator: Character = pathListSeparator
+    ) -> [String] {
         var dirs: [String] = []
         func add(_ raw: String?) {
             guard let raw, !raw.isEmpty else { return }
-            for part in raw.split(separator: ":") {
-                let expanded = NSString(string: String(part)).expandingTildeInPath
-                if !expanded.isEmpty, !dirs.contains(expanded) {
-                    dirs.append(expanded)
-                }
+            let expanded = NSString(string: raw).expandingTildeInPath
+            if !expanded.isEmpty, !dirs.contains(expanded) {
+                dirs.append(expanded)
             }
         }
+        func addList(_ raw: String?) {
+            guard let raw else { return }
+            for part in raw.split(separator: listSeparator) { add(String(part)) }
+        }
         add(extraDir)
-        add(env["DAL_LLM_DIR"])
-        add(env["DAL_LLM_MODELS_DIR"])
+        addList(env["DAL_LLM_DIR"])
+        addList(env["DAL_LLM_MODELS_DIR"])
         add(CacheLocation.root)
-        add(userHomeDirectory() + "/.cache/desert-ant-models")
+        add(((userHomeDirectory() as NSString).appendingPathComponent(".cache") as NSString)
+            .appendingPathComponent("desert-ant-models"))
         return dirs
     }
 

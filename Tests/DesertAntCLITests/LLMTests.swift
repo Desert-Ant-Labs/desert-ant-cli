@@ -883,6 +883,26 @@ final class LLMTests: XCTestCase {
         #endif
     }
 
+    /// A Windows folder keeps its drive letter: `--model-dir` is never split, and `DAL_LLM_DIR` splits on `;` there.
+    func testSearchDirectoriesKeepWindowsDriveLetters() {
+        let modelDir = #"C:\Users\runner\AppData\Local\Temp\models"#
+        let dirs = LLMCatalog.searchDirectories(
+            extraDir: modelDir,
+            env: ["DAL_LLM_DIR": #"D:\weights;E:\more weights"#],
+            listSeparator: ";"
+        )
+        XCTAssertEqual(Array(dirs.prefix(3)), [modelDir, #"D:\weights"#, #"E:\more weights"#])
+        XCTAssertFalse(dirs.contains("C"), "\(dirs)")
+
+        // Elsewhere the list splits on `:`, and a `--model-dir` with a colon in it stays whole.
+        let unix = LLMCatalog.searchDirectories(
+            extraDir: "/tmp/a:b",
+            env: ["DAL_LLM_DIR": "/srv/one:/srv/two"],
+            listSeparator: ":"
+        )
+        XCTAssertEqual(Array(unix.prefix(3)), ["/tmp/a:b", "/srv/one", "/srv/two"])
+    }
+
     func testLLMCatalogHygieneHasNoPersonalPathsOrInternalFilenames() {
         let searchDirs = LLMCatalog.searchDirectories(extraDir: nil, env: [:])
         for dir in searchDirs {
