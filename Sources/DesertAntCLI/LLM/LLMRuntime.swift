@@ -11,7 +11,6 @@ struct LoadedLLM: @unchecked Sendable {
     let edition: LLMEdition
     let weightPath: String
     let fileSizeBytes: UInt64
-    let ramFit: LLMRamFit
     let llm: LLM
 }
 
@@ -568,27 +567,12 @@ enum LLMRuntime {
         }
 
         let fallbackName = URL(fileURLWithPath: resolvedPath).deletingPathExtension().lastPathComponent
-        let fit: LLMRamFit
-        if let entry {
-            let local = ResolvedLLMFile(
-                weightPath: resolvedPath,
-                tokenizerPath: tokenizerPath,
-                edition: edition,
-                fileSizeBytes: fileSizeBytes
-            )
-            fit = LLMCatalog.ramFit(for: entry, local: local)
-        } else {
-            let needed = UInt64(Double(fileSizeBytes) * 1.15) + 512 * 1_048_576
-            fit = LLMRamFit.classify(estimatedBytes: needed, totalMemoryBytes: LLMMemory.physicalMemoryBytes)
-        }
-
         return LoadedLLM(
             modelID: entry?.id ?? fallbackName,
             displayName: entry?.displayName ?? fallbackName,
             edition: edition,
             weightPath: resolvedPath,
             fileSizeBytes: fileSizeBytes,
-            ramFit: fit,
             llm: llm
         )
     }

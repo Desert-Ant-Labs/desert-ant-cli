@@ -1499,17 +1499,12 @@ final class ServeEngine: @unchecked Sendable {
         )
         let newSession = try LLMRuntime.openSession(llm, context: context, backend: backend)
         Self.warmUp(llm, session: newSession)
-        let fit = LLMRamFit.classify(
-            estimatedBytes: target.defaultEstimatedMemoryBytes,
-            totalMemoryBytes: ProcessInfo.processInfo.physicalMemory
-        )
         self.loaded = LoadedLLM(
             modelID: target.id,
             displayName: target.displayName,
             edition: local.edition,
             weightPath: local.weightPath,
             fileSizeBytes: local.fileSizeBytes,
-            ramFit: fit,
             llm: llm
         )
         self.session = newSession

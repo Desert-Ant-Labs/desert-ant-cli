@@ -36,10 +36,6 @@ enum ModelPicker {
         cachedIDs: Set<String>? = nil,
         extraDir: String? = nil
     ) -> [RankedLLM] {
-        let totalRAM = capabilities.totalMemoryBytes > 0
-            ? capabilities.totalMemoryBytes
-            : LLMMemory.physicalMemoryBytes
-
         struct Candidate {
             let entry: CuratedLLM
             let fit: LLMRamFit
@@ -68,12 +64,13 @@ enum ModelPicker {
 
             let activeDesc = entry.descriptor(for: entry.defaultEdition)
             let estMem = activeDesc?.estimatedMemoryBytes ?? entry.defaultEstimatedMemoryBytes
-            let fit = LLMCatalog.ramFit(for: entry, local: local, totalMemoryBytes: totalRAM)
+            let coreFit = LLMCatalog.fit(for: entry, edition: entry.defaultEdition, capabilities: capabilities)
+            let fit = coreFit.label
             let compat = activeDesc?.checkCompatibility(on: capabilities, alreadyDownloaded: true)
             let compatible = compat?.isSupported ?? true
             let reason: String? = {
                 if case .unsupported(let r) = compat { return r }
-                return nil
+                return coreFit.reason
             }()
             let orderRank = catalogOrder.firstIndex(of: entry.id) ?? catalogOrder.count
             return Candidate(

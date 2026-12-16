@@ -3815,7 +3815,7 @@ What every command writes to stdout under `--json`. Keys are stable within a maj
     "cacheUsedBytes": 1175608980, "freeDiskBytes": 412316860416
   },
   "llmReadiness": {
-    "total": 8, "fits": 7, "tight": 1, "tooLarge": 0, "unavailable": 0,
+    "total": 8, "fits": 8, "tight": 0, "tooLarge": 0, "unavailable": 0,
     "downloaded": ["qwen3.5-4b"], "recommended": ["qwen3.5-9b"]
   },
   "downloaded": ["clear", "clips", "emo", "gist", "redact", "voz"],
@@ -4147,7 +4147,7 @@ Clips come back best first. `file` is left out under `--select-only`. `transcrip
 }
 ```
 
-`edition` is the edition the card describes: `Desert Ant Silver`, or `Desert Ant` with `--standard` or `--edition standard`. `localPath`, `approximateDownloadBytes`, `downloadable`, `diskFit`, and `swiftSnippet` describe that edition. `editions` lists the editions on disk, and `tokenizerPath` appears when the tokenizer sits beside the weights. `ramFit` is `fits`, `tight`, or `too large`. `diskFit` is `downloaded`, `ok` when the download fits on disk, `insufficient` when it doesn't, or `unknown`. `compatibilityReason` says why the model can't run on this machine, and is left out when it can.
+`edition` is the edition the card describes: `Desert Ant Silver`, or `Desert Ant` with `--standard` or `--edition standard`. `localPath`, `approximateDownloadBytes`, `downloadable`, `diskFit`, and `swiftSnippet` describe that edition. `editions` lists the editions on disk, and `tokenizerPath` appears when the tokenizer sits beside the weights. `ramFit` comes from the check desert-ant-core runs when it loads the model: `fits`, `tight` when the model fits a discrete GPU only at a smaller context than the default, or `too large`. `diskFit` is `downloaded`, `ok` when the download fits on disk, `insufficient` when it doesn't, or `unknown`. `compatibilityReason` says why the model can't run on this machine, or why it runs at a smaller context, and is left out when it fits.
 
 In `desertant models --json`, a language model's row has `group` set to `llm` and adds `edition`, `editions`, `sizeBytes`, `localPath`, `silverPath`, `standardPath`, `ramFit`, `compatibility`, and `downloadable`. The paths are left out for editions that aren't on disk. `downloadable` is true when `desertant pull` can download the model with no edition named.
 

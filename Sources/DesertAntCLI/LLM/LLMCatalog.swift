@@ -7,6 +7,8 @@ enum LLMRamFit: String, Sendable, Equatable, Encodable {
     case tight = "tight"
     case tooLarge = "too large"
 
+    /// A guess from the file size against total RAM, only for a file the catalog doesn't know, which desert-ant-core
+    /// has no public check for. Curated models take their label from `LLMCatalog.fit`, core's own check.
     static func classify(estimatedBytes: UInt64, totalMemoryBytes: UInt64) -> LLMRamFit {
         guard totalMemoryBytes > 0, estimatedBytes > 0 else { return .fits }
         let ratio = Double(estimatedBytes) / Double(totalMemoryBytes)
@@ -14,6 +16,12 @@ enum LLMRamFit: String, Sendable, Equatable, Encodable {
         if ratio <= 0.88 { return .tight }
         return .tooLarge
     }
+}
+
+/// A model's fit label and core's reason for it: why it doesn't fit, or why it fits only at a smaller context.
+struct LLMFit: Sendable, Equatable {
+    let label: LLMRamFit
+    let reason: String?
 }
 
 enum LLMEdition: String, Sendable, Equatable, Encodable {
@@ -656,64 +664,47 @@ enum LLMCatalog {
         return nil
     }
 
-    static let discreteVRAMFitFloorBytes: UInt64 = 4 * gib
-
-    /// Selects the memory pool that governs whether an LLM fits on GPU:
-    /// dedicated discrete VRAM when non-unified and at least 4GiB, otherwise host RAM.
-    static func effectiveFitPoolBytes(
-        totalMemoryBytes: UInt64,
-        gpuMemoryBytes: UInt64? = nil,
-        unifiedMemory: Bool = false
-    ) -> UInt64 {
-        if !unifiedMemory, let vram = gpuMemoryBytes, vram >= discreteVRAMFitFloorBytes {
-            return vram
-        }
-        return totalMemoryBytes
-    }
-
-    static func hostFitPoolBytes(
-        capabilities: LLMDeviceCapabilities? = nil,
-        specs: LLMSystemSpecs? = nil
-    ) -> UInt64 {
-        let resolved = specs ?? LLMSystemSpecs.current(capabilities: capabilities ?? .current())
-        let total = resolved.totalMemoryBytes > 0 ? resolved.totalMemoryBytes : LLMMemory.physicalMemoryBytes
-        return effectiveFitPoolBytes(
-            totalMemoryBytes: total,
-            gpuMemoryBytes: resolved.gpuMemoryBytes,
-            unifiedMemory: resolved.unifiedMemory
-        )
-    }
-
-    static func ramFit(
+    /// How the curated model fits this machine, from desert-ant-core's own check, the one `LLM.load` runs:
+    /// `checkCompatibility` at `.auto`, the way `da` loads it. Too large when core refuses it, or when `.auto` would
+    /// leave the GPU for the CPU because the GPU can't hold it, with core's reason. Tight when core fits it on a
+    /// discrete GPU only at a smaller context than the default. Fits otherwise.
+    static func fit(
         for entry: CuratedLLM,
-        local: ResolvedLLMFile?,
-        totalMemoryBytes: UInt64? = nil,
-        gpuMemoryBytes: UInt64? = nil,
-        unifiedMemory: Bool = false
-    ) -> LLMRamFit {
-        let poolBytes: UInt64
-        if let totalMemoryBytes {
-            poolBytes = effectiveFitPoolBytes(
-                totalMemoryBytes: totalMemoryBytes,
-                gpuMemoryBytes: gpuMemoryBytes,
-                unifiedMemory: unifiedMemory
+        edition: LLMEditionPreference? = nil,
+        capabilities: LLMDeviceCapabilities
+    ) -> LLMFit {
+        guard let descriptor = entry.descriptor(for: edition) else { return LLMFit(label: .fits, reason: nil) }
+        return fit(of: descriptor, on: capabilities)
+    }
+
+    static func fit(for entry: CuratedLLM, local: ResolvedLLMFile?, capabilities: LLMDeviceCapabilities) -> LLMFit {
+        fit(for: entry, edition: local.map { $0.edition == .desertAntSilver ? .silver : .standard }, capabilities: capabilities)
+    }
+
+    static func fit(of descriptor: LLMDescriptor, on capabilities: LLMDeviceCapabilities) -> LLMFit {
+        switch descriptor.checkCompatibility(on: capabilities, alreadyDownloaded: true) {
+        case .unsupported(let reason):
+            return LLMFit(label: .tooLarge, reason: reason)
+        case .supported(.cpu):
+            let autoUsesGPU = capabilities.hasMetal || capabilities.hasCUDA
+                || (capabilities.hasVulkan && !capabilities.autoSkipsVulkan)
+            if autoUsesGPU,
+               case .unsupported(let reason) = descriptor.checkCompatibility(
+                   on: capabilities, preferredBackend: .gpu, alreadyDownloaded: true) {
+                return LLMFit(label: .tooLarge, reason: reason)
+            }
+            return LLMFit(label: .fits, reason: nil)
+        case .supported(let backend):
+            let cap = descriptor.maxPositions > 0 ? descriptor.maxPositions : Int.max
+            let defaultContext = min(
+                LLM.recommendedDefaultContext(for: descriptor.family, maxPositions: cap, capabilities: capabilities), cap)
+            let context = descriptor.loadContext(on: capabilities, backend: backend)
+            guard context < defaultContext else { return LLMFit(label: .fits, reason: nil) }
+            return LLMFit(
+                label: .tight,
+                reason: "Runs at a context of \(context) tokens, not the default \(defaultContext), to fit this \(backend.displayName) GPU's memory"
             )
-        } else if gpuMemoryBytes != nil {
-            poolBytes = effectiveFitPoolBytes(
-                totalMemoryBytes: LLMMemory.physicalMemoryBytes,
-                gpuMemoryBytes: gpuMemoryBytes,
-                unifiedMemory: unifiedMemory
-            )
-        } else {
-            poolBytes = hostFitPoolBytes()
         }
-        let needed: UInt64
-        if let local, local.fileSizeBytes > 0 {
-            needed = UInt64(Double(local.fileSizeBytes) * 1.15) + 512 * 1_048_576
-        } else {
-            needed = entry.defaultEstimatedMemoryBytes
-        }
-        return LLMRamFit.classify(estimatedBytes: needed, totalMemoryBytes: poolBytes)
     }
 
     static func defaultLocalModel(

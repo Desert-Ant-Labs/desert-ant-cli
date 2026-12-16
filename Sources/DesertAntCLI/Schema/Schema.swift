@@ -1,4 +1,5 @@
 import ArgumentParser
+import LLM
 
 struct Schema: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -78,10 +79,10 @@ struct Schema: ParsableCommand {
             )
         }
 
-        let totalRAM = LLMMemory.physicalMemoryBytes
+        let capabilities = LLMDeviceCapabilities.current(cacheRoot: CacheLocation.cacheRootOverride)
         let llmEntries = LLMCatalog.all.map { item -> LLMEntry in
             let local = LLMCatalog.findLocal(for: item)
-            let fit = LLMCatalog.ramFit(for: item, local: local, totalMemoryBytes: totalRAM)
+            let fit = LLMCatalog.fit(for: item, local: local, capabilities: capabilities).label
             return LLMEntry(
                 id: item.id,
                 name: item.displayName,

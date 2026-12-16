@@ -164,7 +164,7 @@ final class MCPProtocolHandler: @unchecked Sendable {
         let caps = LLMDeviceCapabilities.current(cacheRoot: CacheLocation.cacheRootOverride)
         let llms: [[String: Any]] = LLMCatalog.all.map { entry in
             let local = LLMCatalog.findLocalEditions(for: entry, extraDir: modelDir)
-            let fit = LLMRamFit.classify(estimatedBytes: entry.defaultEstimatedMemoryBytes, totalMemoryBytes: caps.totalMemoryBytes)
+            let fit = LLMCatalog.fit(for: entry, local: local.preferred, capabilities: caps).label
             return [
                 "id": entry.id,
                 "name": entry.displayName,

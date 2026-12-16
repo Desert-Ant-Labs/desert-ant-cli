@@ -70,27 +70,17 @@ struct Models: ParsableCommand {
         let out = Output(options: options)
         let specialists = selectedSpecialists()
         let showLLMs = includeLLMs()
-        let totalRAM = LLMMemory.physicalMemoryBytes
         let caps = showLLMs ? LLMDeviceCapabilities.current() : nil
-        let specs = caps.map { LLMSystemSpecs.current(capabilities: $0) }
-        let hostMem = (specs?.totalMemoryBytes ?? 0) > 0 ? (specs?.totalMemoryBytes ?? totalRAM) : totalRAM
 
-        let llmItems: [(entry: CuratedLLM, avail: LocalModelAvailability, fit: LLMRamFit, compat: LLMCompatibility?)] = showLLMs
-            ? LLMCatalog.all.map { entry in
-                let avail = LLMCatalog.findLocalEditions(for: entry, extraDir: modelDir)
-                let fit = LLMCatalog.ramFit(
-                    for: entry,
-                    local: avail.preferred,
-                    totalMemoryBytes: hostMem,
-                    gpuMemoryBytes: specs?.gpuMemoryBytes,
-                    unifiedMemory: specs?.unifiedMemory ?? false
-                )
-                let compat = caps.flatMap { c in
-                    entry.descriptor(for: nil)?.checkCompatibility(on: c, alreadyDownloaded: true)
+        let llmItems: [(entry: CuratedLLM, avail: LocalModelAvailability, fit: LLMFit, compat: LLMCompatibility?)] =
+            caps.map { caps in
+                LLMCatalog.all.map { entry in
+                    let avail = LLMCatalog.findLocalEditions(for: entry, extraDir: modelDir)
+                    let fit = LLMCatalog.fit(for: entry, local: avail.preferred, capabilities: caps)
+                    let compat = entry.descriptor(for: nil)?.checkCompatibility(on: caps, alreadyDownloaded: true)
+                    return (entry, avail, fit, compat)
                 }
-                return (entry, avail, fit, compat)
-            }
-            : []
+            } ?? []
 
         if out.isJSON {
             var rows = specialists.map { m in
@@ -122,14 +112,14 @@ struct Models: ParsableCommand {
                     runtime: ["antkernels"],
                     platforms: ["apple", "linux", "windows"],
                     ships: true,
-                    runnableHere: preferred != nil && item.fit != .tooLarge && compatSupported,
+                    runnableHere: preferred != nil && item.fit.label != .tooLarge && compatSupported,
                     edition: preferred?.edition.rawValue,
                     editions: item.avail.availableEditions.map(\.rawValue),
                     sizeBytes: preferred?.fileSizeBytes,
                     localPath: preferred?.weightPath,
                     silverPath: item.avail.silver?.weightPath,
                     standardPath: item.avail.standard?.weightPath,
-                    ramFit: item.fit.rawValue,
+                    ramFit: item.fit.label.rawValue,
                     compatibility: compatLabel,
                     downloadable: item.entry.canDownload
                 ))
@@ -178,7 +168,7 @@ struct Models: ParsableCommand {
 
             for item in llmItems {
                 let compatSupported = item.compat?.isSupported ?? true
-                let available = item.avail.isAnyLocal && item.fit != .tooLarge && compatSupported
+                let available = item.avail.isAnyLocal && item.fit.label != .tooLarge && compatSupported
                 let idPlain = padRight(item.entry.id, to: idCol)
                 let idCell = available ? p.model(idPlain) : p.dim(idPlain)
 
@@ -194,17 +184,11 @@ struct Models: ParsableCommand {
                 let sizeCell = p.dim(padLeft(sizePlain, to: sizeCol))
 
                 let fitCell: String
-                if !compatSupported {
-                    let isMemory = item.compat?.reason?.lowercased().contains("memory") ?? true
-                    let label = isMemory ? "too large" : "unavail"
-                    fitCell = p.err(padRight(label, to: fitCol))
-                } else {
-                    let fitPlain = padRight(item.fit.rawValue, to: fitCol)
-                    switch item.fit {
-                    case .fits: fitCell = p.ok(fitPlain)
-                    case .tight: fitCell = p.warn(fitPlain)
-                    case .tooLarge: fitCell = p.err(fitPlain)
-                    }
+                let fitPlain = padRight(item.fit.label.rawValue, to: fitCol)
+                switch item.fit.label {
+                case .fits: fitCell = p.ok(fitPlain)
+                case .tight: fitCell = p.warn(fitPlain)
+                case .tooLarge: fitCell = p.err(fitPlain)
                 }
 
                 let descPlain = truncate(item.entry.summary, to: descBudget)
@@ -212,7 +196,7 @@ struct Models: ParsableCommand {
 
                 out.line([idCell, edCell, sizeCell, fitCell, descCell].joined(separator: "  "))
 
-                if let reason = item.compat?.reason {
+                if let reason = item.fit.reason {
                     let indent = String(repeating: " ", count: idCol + 2)
                     out.line("\(indent)\(p.faint(reason))")
                 }

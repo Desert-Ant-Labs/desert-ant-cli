@@ -136,6 +136,65 @@ final class LLMTests: XCTestCase {
         XCTAssertEqual(LLMRamFit.classify(estimatedBytes: 18 * gib, totalMemoryBytes: 16 * gib), .tooLarge)
     }
 
+    /// A 32GB Mac with the M4's measured Metal working set, as core's LLMMetalBudgetTests mock it.
+    private static let mac32GB = LLMDeviceCapabilities(
+        totalMemoryBytes: 32 * 1_073_741_824,
+        freeDiskBytes: 200 * 1_073_741_824,
+        hasMetal: true,
+        gpuMemoryBytes: 26_800_603_136,
+        gpuDeviceName: "Apple Test GPU",
+        isConstrainedMobileOS: false
+    )
+
+    /// 1.0.2 called Qwen4 Silver (20.6GB) tight on a 32GB Mac from a share of RAM, though core loads it there.
+    func testQwen4SilverFitsA32GBMacByCoresCheck() throws {
+        let entry = try XCTUnwrap(LLMCatalog.resolve("qwen4-35b-a3b"))
+        let fit = LLMCatalog.fit(for: entry, edition: .silver, capabilities: Self.mac32GB)
+        XCTAssertEqual(fit, LLMFit(label: .fits, reason: nil))
+        XCTAssertEqual(LLMDescriptor.qwen4_35B_A3BSilver.checkCompatibility(on: Self.mac32GB, alreadyDownloaded: true),
+                       .supported(backend: .metal))
+
+        // `da info`, `da init` and `da doctor` read the same label.
+        let card = Info.buildLLMCard(for: entry, edition: .silver, capabilities: Self.mac32GB, freeDiskBytes: nil).card
+        XCTAssertEqual(card.ramFit, "fits")
+        XCTAssertNil(card.compatibilityReason)
+        let ranked = ModelPicker.rankLLMs(capabilities: Self.mac32GB, cachedIDs: [])
+        XCTAssertEqual(ranked.first { $0.id == "qwen4-35b-a3b" }?.fit, .fits)
+        let report = Doctor.buildReport(capabilities: Self.mac32GB, downloadedLLMs: [], latest: nil)
+        XCTAssertEqual(report.llmReadiness.tight, 0)
+    }
+
+    /// Qwen4 Standard (27.4GB) is past the 32GB Mac's working set: `.auto` would run it on the CPU, so it is too large,
+    /// with the reason core gives when the GPU is asked for.
+    func testAModelPastTheMetalWorkingSetIsTooLargeWithCoresReason() throws {
+        let entry = try XCTUnwrap(LLMCatalog.resolve("qwen4-35b-a3b"))
+        let fit = LLMCatalog.fit(for: entry, edition: .standard, capabilities: Self.mac32GB)
+        guard case .unsupported(let coreReason) = LLMDescriptor.qwen4_35B_A3BStandard.checkCompatibility(
+            on: Self.mac32GB, preferredBackend: .metal, alreadyDownloaded: true) else {
+            return XCTFail("core fits Qwen4 Standard in a 26.8GB working set")
+        }
+        XCTAssertEqual(fit, LLMFit(label: .tooLarge, reason: coreReason))
+        XCTAssertTrue(coreReason.contains("Metal working set"), coreReason)
+
+        let card = Info.buildLLMCard(for: entry, edition: .standard, capabilities: Self.mac32GB, freeDiskBytes: nil).card
+        XCTAssertEqual(card.ramFit, "too large")
+        XCTAssertEqual(card.compatibilityReason, coreReason)
+        XCTAssertFalse(card.runnableHere)
+    }
+
+    /// On a discrete GPU, core loads a model at a smaller context when the caches at the default don't fit: tight.
+    func testAModelThatFitsADiscreteGPUOnlyAtASmallerContextIsTight() throws {
+        let entry = try XCTUnwrap(LLMCatalog.resolve("qwen3.5-9b"))
+        let descriptor = try XCTUnwrap(entry.descriptor(for: .silver))
+        let gpu = LLMDeviceCapabilities(
+            totalMemoryBytes: 64 * 1_073_741_824, hasCUDA: true,
+            gpuMemoryBytes: descriptor.estimatedMemoryBytes(on: .cuda, context: 4096), isConstrainedMobileOS: false)
+        let fit = LLMCatalog.fit(for: entry, edition: .silver, capabilities: gpu)
+        XCTAssertEqual(fit.label, .tight)
+        XCTAssertEqual(descriptor.loadContext(on: gpu, backend: .cuda), 4096)
+        XCTAssertTrue(fit.reason?.contains("context of 4096 tokens") == true, fit.reason ?? "no reason")
+    }
+
     func testByteFormattingPutsUnitAgainstNumber() {
         XCTAssertEqual(LLMMemory.formatBytes(32 * 1_073_741_824), "32GB")
         XCTAssertEqual(LLMMemory.formatBytes(UInt64(3.4 * 1_073_741_824)), "3.4GB")
@@ -1407,7 +1466,7 @@ final class LLMTests: XCTestCase {
         let denseLLM = try LLM.load(path: densePath, chatTemplate: simpleTemplate, context: 64, threads: 2, backend: .cpu, checkHardware: false)
         let denseLoaded = LoadedLLM(
             modelID: "tiny-dense", displayName: "Tiny Dense", edition: .desertAnt,
-            weightPath: densePath, fileSizeBytes: 1024, ramFit: .fits, llm: denseLLM
+            weightPath: densePath, fileSizeBytes: 1024, llm: denseLLM
         )
         let denseEngine = try ServeEngine(loaded: denseLoaded, context: 64, noSpec: true, backend: .cpu)
         XCTAssertTrue(denseEngine.session.supportsRewind)
@@ -1456,7 +1515,7 @@ final class LLMTests: XCTestCase {
         let qwenLLM = try LLM.load(path: qwenPath, chatTemplate: simpleTemplate, context: 64, threads: 2, backend: .cpu, checkHardware: false)
         let qwenLoaded = LoadedLLM(
             modelID: "tiny-qwen35", displayName: "Tiny Qwen3.5", edition: .desertAnt,
-            weightPath: qwenPath, fileSizeBytes: 1024, ramFit: .fits, llm: qwenLLM
+            weightPath: qwenPath, fileSizeBytes: 1024, llm: qwenLLM
         )
         let qwenEngine = try ServeEngine(loaded: qwenLoaded, context: 64, noSpec: true, backend: .cpu)
         XCTAssertFalse(qwenEngine.session.supportsRewind)

@@ -291,7 +291,7 @@ struct Info: ParsableCommand {
         let avail = LLMCatalog.findLocalEditions(for: entry, extraDir: extraDir)
         let local = avail.resolved(for: wanted)
         let totalRAM = capabilities.totalMemoryBytes > 0 ? capabilities.totalMemoryBytes : LLMMemory.physicalMemoryBytes
-        let fit = LLMCatalog.ramFit(for: entry, local: local, totalMemoryBytes: totalRAM)
+        let fit = LLMCatalog.fit(for: entry, edition: wanted, capabilities: capabilities)
         let activeDesc = entry.descriptor(for: wanted)
         let compat = activeDesc?.checkCompatibility(on: capabilities, alreadyDownloaded: true)
         let compatSupported = compat?.isSupported ?? true
@@ -317,7 +317,7 @@ struct Info: ParsableCommand {
                 path: s.weightPath,
                 tokenizerPath: s.tokenizerPath,
                 sizeBytes: s.fileSizeBytes,
-                ramFit: LLMCatalog.ramFit(for: entry, local: s, totalMemoryBytes: totalRAM).rawValue
+                ramFit: LLMCatalog.fit(for: entry, local: s, capabilities: capabilities).label.rawValue
             ))
         }
         if let std = avail.standard {
@@ -326,7 +326,7 @@ struct Info: ParsableCommand {
                 path: std.weightPath,
                 tokenizerPath: std.tokenizerPath,
                 sizeBytes: std.fileSizeBytes,
-                ramFit: LLMCatalog.ramFit(for: entry, local: std, totalMemoryBytes: totalRAM).rawValue
+                ramFit: LLMCatalog.fit(for: entry, local: std, capabilities: capabilities).label.rawValue
             ))
         }
 
@@ -344,13 +344,13 @@ struct Info: ParsableCommand {
             approximateDownloadBytes: approxDownload,
             estimatedMemoryBytes: estMemory,
             downloadable: downloadable,
-            ramFit: fit.rawValue,
+            ramFit: fit.label.rawValue,
             backend: compat?.backend?.displayName,
-            compatibilityReason: compat?.reason,
+            compatibilityReason: compat?.reason ?? fit.reason,
             machineMemoryBytes: totalRAM,
             freeDiskBytes: resolvedFreeDisk,
             diskFit: diskFit,
-            runnableHere: (local != nil || (downloadable && diskFit != "insufficient")) && fit != .tooLarge && compatSupported,
+            runnableHere: (local != nil || (downloadable && diskFit != "insufficient")) && fit.label != .tooLarge && compatSupported,
             swiftSnippet: swiftSnippet(forLLM: entry, edition: wanted)
         )
         return (card, avail, compat)
@@ -412,6 +412,9 @@ struct Info: ParsableCommand {
             switch compat {
             case .supported(let backend):
                 lines.append(field("Machine fit", "\(LLMMemory.hardwareSummary(backend: backend.displayName))  (\(styleFit(fit)))"))
+                if let reason = card.compatibilityReason {
+                    lines.append(field("Reason", fit == .tooLarge ? p.err(reason) : p.warn(reason)))
+                }
             case .unsupported(let reason):
                 lines.append(field("Machine fit", "\(LLMMemory.hardwareSummary())  (\(p.err("unsupported")))"))
                 lines.append(field("Reason", p.err(reason)))
@@ -437,13 +440,14 @@ struct Info: ParsableCommand {
             }
         }
 
+        func editionFit(_ edition: LLMEdition) -> LLMRamFit {
+            card.editions.first { $0.edition == edition.rawValue }.flatMap { LLMRamFit(rawValue: $0.ramFit) } ?? fit
+        }
         if let s = avail.silver {
-            let sFit = LLMCatalog.ramFit(for: entry, local: s, totalMemoryBytes: card.machineMemoryBytes)
-            lines.append(field("Silver", "\(LLMMemory.formatBytes(s.fileSizeBytes))  ·  \(styleFit(sFit))  ·  \(p.faint(s.weightPath))"))
+            lines.append(field("Silver", "\(LLMMemory.formatBytes(s.fileSizeBytes))  ·  \(styleFit(editionFit(.desertAntSilver)))  ·  \(p.faint(s.weightPath))"))
         }
         if let std = avail.standard {
-            let stdFit = LLMCatalog.ramFit(for: entry, local: std, totalMemoryBytes: card.machineMemoryBytes)
-            lines.append(field("Standard", "\(LLMMemory.formatBytes(std.fileSizeBytes))  ·  \(styleFit(stdFit))  ·  \(p.faint(std.weightPath))"))
+            lines.append(field("Standard", "\(LLMMemory.formatBytes(std.fileSizeBytes))  ·  \(styleFit(editionFit(.desertAnt)))  ·  \(p.faint(std.weightPath))"))
         }
         // `--standard` on every command when the card describes Standard; Silver needs no flag.
         let flag = isSilver ? "" : " --standard"
@@ -579,7 +583,7 @@ struct Info: ParsableCommand {
                 edition: detectedEdition,
                 fileSizeBytes: fileSize
             )
-            let fit = LLMCatalog.ramFit(for: entry, local: localFile, totalMemoryBytes: totalRAM)
+            let fit = LLMCatalog.fit(for: entry, local: localFile, capabilities: capabilities)
             let activeDesc = entry.descriptor(for: detectedEdition == .desertAntSilver ? .silver : .standard)
             let compat = activeDesc?.checkCompatibility(on: capabilities, alreadyDownloaded: true)
             let compatSupported = compat?.isSupported ?? true
@@ -595,7 +599,7 @@ struct Info: ParsableCommand {
                     path: resolvedPath,
                     tokenizerPath: tokenizerPath,
                     sizeBytes: fileSize,
-                    ramFit: fit.rawValue
+                    ramFit: fit.label.rawValue
                 )
             ]
             let otherAvail = LLMCatalog.findLocalEditions(for: entry, extraDir: parentDir)
@@ -607,7 +611,7 @@ struct Info: ParsableCommand {
                     path: std.weightPath,
                     tokenizerPath: std.tokenizerPath,
                     sizeBytes: std.fileSizeBytes,
-                    ramFit: LLMCatalog.ramFit(for: entry, local: std, totalMemoryBytes: totalRAM).rawValue
+                    ramFit: LLMCatalog.fit(for: entry, local: std, capabilities: capabilities).label.rawValue
                 ))
             } else if detectedEdition == .desertAnt,
                       let sil = otherAvail.silver,
@@ -617,7 +621,7 @@ struct Info: ParsableCommand {
                     path: sil.weightPath,
                     tokenizerPath: sil.tokenizerPath,
                     sizeBytes: sil.fileSizeBytes,
-                    ramFit: LLMCatalog.ramFit(for: entry, local: sil, totalMemoryBytes: totalRAM).rawValue
+                    ramFit: LLMCatalog.fit(for: entry, local: sil, capabilities: capabilities).label.rawValue
                 ))
             }
 
@@ -635,13 +639,13 @@ struct Info: ParsableCommand {
                 approximateDownloadBytes: fileSize > 0 ? fileSize : entry.approximateDownloadBytes,
                 estimatedMemoryBytes: estMemory,
                 downloadable: entry.downloadableDescriptor(for: nil) != nil,
-                ramFit: fit.rawValue,
+                ramFit: fit.label.rawValue,
                 backend: backend,
-                compatibilityReason: compat?.reason,
+                compatibilityReason: compat?.reason ?? fit.reason,
                 machineMemoryBytes: totalRAM,
                 freeDiskBytes: resolvedFreeDisk,
                 diskFit: "downloaded",
-                runnableHere: fit != .tooLarge && compatSupported,
+                runnableHere: fit.label != .tooLarge && compatSupported,
                 swiftSnippet: swiftSnippet(forLocalPath: resolvedPath, isDiffusion: isDiffusion)
             )
             return LocalLLMInspection(
@@ -771,6 +775,9 @@ struct Info: ParsableCommand {
             switch compat {
             case .supported(let backend):
                 lines.append(field("Machine fit", "\(LLMMemory.hardwareSummary(backend: backend.displayName))  (\(styleFit(fit)))"))
+                if let reason = card.compatibilityReason {
+                    lines.append(field("Reason", fit == .tooLarge ? p.err(reason) : p.warn(reason)))
+                }
             case .unsupported(let reason):
                 lines.append(field("Machine fit", "\(LLMMemory.hardwareSummary())  (\(p.err("unsupported")))"))
                 lines.append(field("Reason", p.err(reason)))

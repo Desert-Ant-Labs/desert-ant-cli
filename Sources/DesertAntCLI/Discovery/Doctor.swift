@@ -117,7 +117,6 @@ struct Doctor: AsyncParsableCommand {
         var tooLargeCount = 0
         var unavailableCount = 0
         var recommended: [String] = []
-        let totalMem = resolvedSpecs.totalMemoryBytes > 0 ? resolvedSpecs.totalMemoryBytes : capabilities.totalMemoryBytes
 
         for entry in LLMCatalog.all {
             let local = LLMCatalog.findLocal(for: entry)
@@ -125,21 +124,10 @@ struct Doctor: AsyncParsableCommand {
                 unavailableCount += 1
                 continue
             }
-            let ramFit = LLMCatalog.ramFit(
-                for: entry,
-                local: local,
-                totalMemoryBytes: totalMem,
-                gpuMemoryBytes: resolvedSpecs.gpuMemoryBytes,
-                unifiedMemory: resolvedSpecs.unifiedMemory
-            )
-            let compat = entry.descriptor(for: nil)?.checkCompatibility(on: capabilities, alreadyDownloaded: true)
-            let compatSupported = compat?.isSupported ?? true
-
-            if !compatSupported || ramFit == .tooLarge {
-                tooLargeCount += 1
-            } else if ramFit == .tight {
-                tightCount += 1
-            } else {
+            switch LLMCatalog.fit(for: entry, local: local, capabilities: capabilities).label {
+            case .tooLarge: tooLargeCount += 1
+            case .tight: tightCount += 1
+            case .fits:
                 fitsCount += 1
                 recommended.append(entry.id)
             }
