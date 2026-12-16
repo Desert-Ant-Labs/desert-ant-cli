@@ -29,7 +29,7 @@ $ da init
 Open the offline web chat and Benchmark view in your browser, or chat directly in your terminal:
 
 ```console
-$ da serve qwen3.5-4b --open
+$ da serve qwen3.5-4b
 $ da chat qwen3.5-4b
 $ da bench qwen3.5-4b --ui
 ```
@@ -228,14 +228,14 @@ For `diffusion-gemma-26b`, `da chat` and `da run` show a live multi-line denoisi
 
 `da serve` starts an OpenAI- and Anthropic-compatible local server (`POST /v1/chat/completions`, `POST /v1/messages`, `GET /v1/models`, `GET /api/tags`, `POST /api/pull`) with tool calling, cached model auto-swap, local audio transcription (`POST /v1/audio/transcriptions`), and specialist routes (`POST /v1/specialists/<id>`).
 
-Pass `--open` to open the offline web chat in your browser, or `--no-ui` to run an API-only server without the browser app. If you set a working folder during `da init` (or click the folder pill in the composer), local chat can read and save notes, drafts, and transcripts inside that single folder. You can also override it per session with `--dir <folder>`, `--read-only`, or `--no-dir`:
+When you start it at your desk, `da serve` opens the offline web chat in your browser. Over SSH, in CI, on a tailnet, or on Linux without a display it leaves the browser closed; `--open` opens it anyway, and `--no-open` or `DESERTANT_NO_OPEN=1` keeps it closed. `--no-ui` runs an API-only server without the browser app. If you set a working folder during `da init` (or click the folder pill in the composer), local chat can read and save notes, drafts, and transcripts inside that single folder. You can also override it per session with `--dir <folder>`, `--read-only`, or `--no-dir`:
 
 ```sh
-da serve qwen3.5-4b --open
-da serve qwen3.5-4b --open --dir ~/DesertAnt
-da serve qwen3.5-4b --open --dir ./notes --read-only
+da serve qwen3.5-4b
+da serve qwen3.5-4b --dir ~/DesertAnt
+da serve qwen3.5-4b --dir ./notes --read-only
 da serve qwen3.5-4b --no-ui
-da serve diffusion-gemma-26b --open
+da serve diffusion-gemma-26b
 ```
 
 The web chat runs with zero external network requests and includes streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images (with a lightbox), an optional single working folder with live read/write controls, live tok/s and TTFT readouts, tool calling with per-tool enable/disable controls, DiffusionGemma live canvas streaming, the built-in Benchmark view, and Share Cards. Click Share on any reply or Record in the top bar to export PNG share cards (1200x630, 16:9, 1:1, or 9:16 in light or dark mode) or record 1.0x real-time speed videos directly in the browser as MP4 or WebM.

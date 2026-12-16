@@ -90,14 +90,14 @@ struct Home: AsyncParsableCommand {
 
         if cachedLLMs.isEmpty {
             out.line("  \(p.ok("→")) \(p.ink("New here? Run")) \(p.model("\(me) init")) \(p.ink("to pick a model for this machine, or try:"))")
-            out.line("    \(p.dim(me)) \(p.model("serve --open"))  \(p.faint("·"))  \(p.dim(me)) \(p.model("chat"))  \(p.faint("·"))  \(p.dim(me)) \(p.model("bench --ui"))")
+            out.line("    \(p.dim(me)) \(p.model("serve"))  \(p.faint("·"))  \(p.dim(me)) \(p.model("chat"))  \(p.faint("·"))  \(p.dim(me)) \(p.model("bench --ui"))")
             out.line()
         }
 
         out.line(p.heading("Language models"))
         let llmCmdCol = 26
         let llmRows: [(cmd: String, arg: String, desc: String)] = [
-            ("serve", "[model] --open", "Open local web chat, Benchmark, and OpenAI/Anthropic API"),
+            ("serve", "[model]", "Open local web chat, Benchmark, and OpenAI/Anthropic API"),
             ("chat", "[model]", "Interactive terminal chat with history, files, and tools"),
             ("bench", "[model | --ui]", "Measure tok/s, first token, and memory on this machine"),
             ("run", "<model> [prompt]", "Run a prompt or pipe text through a local model"),

@@ -467,7 +467,7 @@ struct InitCommand: AsyncParsableCommand {
         let me = Invocation.name
         let exampleModel = fitting.first ?? tight.first ?? "gemma-4-e4b"
         var steps = [
-            "\(me) serve \(exampleModel) --open",
+            "\(me) serve \(exampleModel)",
             "\(me) chat \(exampleModel)",
             "\(me) bench \(exampleModel) --ui",
             "\(me) models",
@@ -840,7 +840,7 @@ struct InitCommand: AsyncParsableCommand {
     }
 
     private static func printQuickReference(out: Output, palette p: Palette, me: String) {
-        out.line("  \(p.dim("Anytime:"))  \(p.model("\(me) serve --open"))  \(p.faint("·"))  \(p.model("\(me) chat"))  \(p.faint("·"))  \(p.model("\(me) bench --ui"))  \(p.faint("·"))  \(p.model("\(me) init"))")
+        out.line("  \(p.dim("Anytime:"))  \(p.model("\(me) serve"))  \(p.faint("·"))  \(p.model("\(me) chat"))  \(p.faint("·"))  \(p.model("\(me) bench --ui"))  \(p.faint("·"))  \(p.model("\(me) init"))")
         out.line()
     }
 

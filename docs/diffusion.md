@@ -5,7 +5,7 @@ Chat with and run DiffusionGemma 26B, a language model that writes each reply in
 ```sh
 da chat diffusion-gemma-26b
 da run diffusion-gemma-26b "Write quicksort in Swift"
-da serve diffusion-gemma-26b --open
+da serve diffusion-gemma-26b
 ```
 
 The model id is `diffusion-gemma-26b`. Silver downloads 11.37GB and needs 16GB of memory; Standard (`--standard`) downloads 14.23GB and needs 24GB. DiffusionGemma uses the Apache-2.0 license.

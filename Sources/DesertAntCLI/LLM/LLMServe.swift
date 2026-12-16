@@ -1862,8 +1862,11 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .customLong("no-ui"), help: "Disable the local web chat and browser Benchmark UI (API-only mode).")
     var noUI = false
 
-    @Flag(name: .long, help: "Open the web chat in your default browser once the server is ready.")
+    @Flag(name: .long, help: "Open the web chat in your default browser once the server is ready, even over SSH, in CI, or on a tailnet.")
     var open = false
+
+    @Flag(name: .customLong("no-open"), help: "Leave the browser closed. Set DESERTANT_NO_OPEN=1 to keep it closed every time.")
+    var noOpen = false
 
     @Flag(name: .customLong("configure-pi"), help: "Write or update the local desert-ant provider in ~/.pi/agent/models.json for Pi.")
     var configurePi = false
@@ -1933,6 +1936,9 @@ struct Serve: AsyncParsableCommand {
         }
         if open && noUI {
             throw RunError("Cannot combine --open with --no-ui.")
+        }
+        if open && noOpen {
+            throw RunError("Cannot combine --open with --no-open.")
         }
         let out = Output(options: global)
         let stderrPalette = Palette(
@@ -2044,6 +2050,16 @@ struct Serve: AsyncParsableCommand {
             )
         }
 
+        let openDecision = ServeBrowserOpen.decide(
+            open: open,
+            noOpen: noOpen,
+            uiEnabled: !noUI,
+            isExposed: isExposed,
+            stdinIsTTY: Terminal.isTTY(STDIN_FILENO),
+            stderrIsTTY: Terminal.isTTY(STDERR_FILENO),
+            environment: ProcessInfo.processInfo.environment
+        )
+
         LLMRuntime.warnIfBackendFallback(engine.session, palette: stderrPalette, quiet: out.options.quiet)
         let serveLog = ServeLog(palette: stderrPalette, quiet: out.options.quiet)
         if !out.options.quiet {
@@ -2055,11 +2071,12 @@ struct Serve: AsyncParsableCommand {
                 tailscaleNote: tailscaleNote,
                 workspace: workspaceBox.current,
                 uiEnabled: !noUI,
+                autoOpened: openDecision == .auto,
                 piConfigPath: piConfigPath,
                 palette: stderrPalette
             )
         }
-        if open && !noUI {
+        if openDecision != .none {
             let launchURL = initialView.map { "\(baseURL)/?view=\($0)" } ?? baseURL
             Self.openInBrowser(launchURL)
         }
@@ -2194,6 +2211,7 @@ struct Serve: AsyncParsableCommand {
         tailscaleNote: String?,
         workspace: WorkspaceScope?,
         uiEnabled: Bool,
+        autoOpened: Bool,
         piConfigPath: String?,
         palette p: Palette
     ) {
@@ -2221,6 +2239,9 @@ struct Serve: AsyncParsableCommand {
         let addrLabel = uiEnabled ? "Web chat" : (tailscaleNote != nil ? "Tailscale" : "Address")
         let tsSuffix = tailscaleNote.map { "  \(p.faint("(\($0))"))" } ?? ""
         Terminal.writeError("  \(p.dim(addrLabel.padding(toLength: 14, withPad: " ", startingAt: 0)))\(clickableURL)\(tsSuffix)\n")
+        if autoOpened {
+            Terminal.writeError("  \(String(repeating: " ", count: 14))\(p.faint("Opened in your browser. Pass --no-open to stop this."))\n")
+        }
         if let ws = workspace {
             let mode = ws.writable ? "read & write" : "read-only"
             Terminal.writeError("  \(p.dim("Folder".padding(toLength: 14, withPad: " ", startingAt: 0)))\(p.ink(ws.shortPath))  \(p.faint("(\(mode))"))\n")
