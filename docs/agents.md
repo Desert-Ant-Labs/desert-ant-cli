@@ -55,7 +55,7 @@ The exit code is `0` on success, `1` on a runtime error (the message on stderr s
 
 ## First runs
 
-The first call to a model downloads its weights (once, into a shared cache) and the first load on a machine prepares the model for the Neural Engine. Both show progress on stderr and both happen once; the second call is fast. `desertant pull <id>` does the download ahead of time, and `desertant doctor --json` reports what is downloaded and runnable.
+The first call to a model downloads its weights (once, into a shared cache) and the first load on a machine prepares the model for the Neural Engine. Both show progress on stderr and both happen once; the second call is fast. `desertant pull <id>` does the download ahead of time, `desertant rm <id> --force` deletes it again, and `desertant doctor --json` reports what is downloaded and runnable.
 
 ## Files
 

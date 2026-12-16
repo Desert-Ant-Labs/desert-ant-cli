@@ -36,6 +36,9 @@ releases each keep their copy.
 - `desertant cache` shows the path, its size, and what is downloaded; `--path` prints
   only the directory.
 - `desertant pull <id>` fetches a model before you need it, for an offline session.
+- `desertant rm <id>` deletes one model's files and prints the space freed. A file
+  another model or edition still uses stays. For a language model, `--standard` or
+  `--silver` deletes only that edition.
 - `desertant cache --clean --force` deletes every downloaded model, including the
   other apps' copies; they download again on their next run.
 

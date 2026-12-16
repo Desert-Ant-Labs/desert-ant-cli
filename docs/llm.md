@@ -37,7 +37,7 @@ da chat qwen3.5-4b:standard
 
 `chat`, `run`, `serve`, `bench`, `pull`, `info`, and `code` take the same flags.
 
-`da cache` prints the cache folder. `da cache --clean` deletes every downloaded model.
+`da cache` prints the cache folder. `da rm <model>` deletes one model's files, every edition unless you pass `--standard` or `--silver`. `da cache --clean` deletes every downloaded model.
 
 ## Commands
 
@@ -46,6 +46,7 @@ da chat qwen3.5-4b:standard
 - `da serve <model>`: start an OpenAI- and Anthropic-compatible server and open the web chat in your browser. The browser stays closed over SSH, in CI, with `--tailscale`, `--tailscale-https`, or a `--host` other than loopback, and on Linux without `DISPLAY` or `WAYLAND_DISPLAY`. `--open` opens it anyway, and `--no-open` or `DESERTANT_NO_OPEN=1` keeps it closed.
 - `da bench <model>`: measure speed and memory. `da bench --all` measures every downloaded model.
 - `da pull <model>`: download a model.
+- `da rm <model>`: delete a downloaded model. `--standard` or `--silver` deletes only that edition.
 - `da code <model>`: print code that runs the model from your app, such as `.qwen35_4B` for the Swift SDK, or `.qwen35_4BStandard` with `--standard`.
 
 To run a local `.antk` file, pass its path instead of an id, or set `DAL_LLM_DIR` to a folder of `.antk` files.

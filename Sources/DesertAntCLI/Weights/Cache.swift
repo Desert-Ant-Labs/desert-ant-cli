@@ -62,7 +62,7 @@ struct Cache: ParsableCommand {
                     throw RunError("Refusing to delete \(root) without --force. Run again with --clean --force to confirm.")
                 }
                 out.warn("This deletes every downloaded model under \(root), a directory other Desert Ant apps share.")
-                out.warn("Run again with --clean --force to confirm.")
+                out.warn("Run again with --clean --force to confirm, or `\(Invocation.name) rm <model>` to delete one model.")
                 throw ExitCode.failure
             }
             if FileManager.default.fileExists(atPath: root) {

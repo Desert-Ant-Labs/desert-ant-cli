@@ -3167,7 +3167,7 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 - Windows: `irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex`
 - Windows with Scoop: `scoop bucket add desert-ant https://github.com/Desert-Ant-Labs/scoop-bucket`, then `scoop install desertant`
 
-`desertant update` brings any of those to the latest release, and `desertant uninstall` removes the CLI, saved settings, and downloaded models (`--keep-cache` keeps cached weights).
+`desertant update` brings any of those to the latest release, and `desertant uninstall` removes the CLI, saved settings, and downloaded models (`--keep-cache` keeps cached weights). `desertant rm <id>` deletes one model's downloaded files.
 
 ## Source
 
@@ -3234,7 +3234,7 @@ The exit code is `0` on success, `1` on a runtime error (the message on stderr s
 
 ## First runs
 
-The first call to a model downloads its weights (once, into a shared cache) and the first load on a machine prepares the model for the Neural Engine. Both show progress on stderr and both happen once; the second call is fast. `desertant pull <id>` does the download ahead of time, and `desertant doctor --json` reports what is downloaded and runnable.
+The first call to a model downloads its weights (once, into a shared cache) and the first load on a machine prepares the model for the Neural Engine. Both show progress on stderr and both happen once; the second call is fast. `desertant pull <id>` does the download ahead of time, `desertant rm <id> --force` deletes it again, and `desertant doctor --json` reports what is downloaded and runnable.
 
 ## Files
 
@@ -3535,6 +3535,9 @@ releases each keep their copy.
 - `desertant cache` shows the path, its size, and what is downloaded; `--path` prints
   only the directory.
 - `desertant pull <id>` fetches a model before you need it, for an offline session.
+- `desertant rm <id>` deletes one model's files and prints the space freed. A file
+  another model or edition still uses stays. For a language model, `--standard` or
+  `--silver` deletes only that edition.
 - `desertant cache --clean --force` deletes every downloaded model, including the
   other apps' copies; they download again on their next run.
 
@@ -3845,6 +3848,22 @@ What every command writes to stdout under `--json`. Keys are stable within a maj
 `desertant pull <id> --json` prints `{"model": "emo", "downloaded": true}`.
 
 `desertant cache --json` prints `{"path", "sizeBytes", "size", "downloaded": [ids]}`; `--clean --force --json` returns `{"cleaned": true}`.
+
+`desertant rm <id> --force --json` prints what it deleted. `files` lists each path relative to `cachePath` with its size, and a path ending in `/` is a folder deleted whole. `editions` is left out for a specialist. A model with no files in the cache prints `"removed": false` and an empty `files`. Without `--force`, `--json` refuses and exits 1.
+
+```json
+{
+  "model": "gemma-4-e2b", "editions": ["silver"], "removed": true,
+  "files": [
+    {"path": "desert-ant-labs/gemma4-e2b/v0.2.1/ant/gemma4-e2b-silver.antk", "sizeBytes": 3752525824},
+    {"path": "desert-ant-labs/gemma4-e2b/v0.2.1/tokenizer.json", "sizeBytes": 32155733},
+    {"path": "desert-ant-labs/gemma4-e2b/v0.2.1/.dal-meta/manifest", "sizeBytes": 246},
+    {"path": "desert-ant-labs/gemma4-e2b/v0.2.1/.dal-meta/stamps", "sizeBytes": 257}
+  ],
+  "freedBytes": 3784682060, "freed": "3.5GB",
+  "cachePath": "/Users/you/Library/Caches/desert-ant-models"
+}
+```
 
 `desertant update --check --json` prints `{"current", "latest", "updateAvailable", "installedVia", "updateCommand"}`.
 
@@ -4274,7 +4293,7 @@ da chat qwen3.5-4b:standard
 
 `chat`, `run`, `serve`, `bench`, `pull`, `info`, and `code` take the same flags.
 
-`da cache` prints the cache folder. `da cache --clean` deletes every downloaded model.
+`da cache` prints the cache folder. `da rm <model>` deletes one model's files, every edition unless you pass `--standard` or `--silver`. `da cache --clean` deletes every downloaded model.
 
 ## Commands
 
@@ -4283,6 +4302,7 @@ da chat qwen3.5-4b:standard
 - `da serve <model>`: start an OpenAI- and Anthropic-compatible server and open the web chat in your browser. The browser stays closed over SSH, in CI, with `--tailscale`, `--tailscale-https`, or a `--host` other than loopback, and on Linux without `DISPLAY` or `WAYLAND_DISPLAY`. `--open` opens it anyway, and `--no-open` or `DESERTANT_NO_OPEN=1` keeps it closed.
 - `da bench <model>`: measure speed and memory. `da bench --all` measures every downloaded model.
 - `da pull <model>`: download a model.
+- `da rm <model>`: delete a downloaded model. `--standard` or `--silver` deletes only that edition.
 - `da code <model>`: print code that runs the model from your app, such as `.qwen35_4B` for the Swift SDK, or `.qwen35_4BStandard` with `--standard`.
 
 To run a local `.antk` file, pass its path instead of an id, or set `DAL_LLM_DIR` to a folder of `.antk` files.

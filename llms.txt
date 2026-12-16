@@ -29,7 +29,7 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 - Windows: `irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex`
 - Windows with Scoop: `scoop bucket add desert-ant https://github.com/Desert-Ant-Labs/scoop-bucket`, then `scoop install desertant`
 
-`desertant update` brings any of those to the latest release, and `desertant uninstall` removes the CLI, saved settings, and downloaded models (`--keep-cache` keeps cached weights).
+`desertant update` brings any of those to the latest release, and `desertant uninstall` removes the CLI, saved settings, and downloaded models (`--keep-cache` keeps cached weights). `desertant rm <id>` deletes one model's downloaded files.
 
 ## Source
 

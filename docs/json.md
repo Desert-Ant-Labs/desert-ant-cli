@@ -120,6 +120,22 @@ What every command writes to stdout under `--json`. Keys are stable within a maj
 
 `desertant cache --json` prints `{"path", "sizeBytes", "size", "downloaded": [ids]}`; `--clean --force --json` returns `{"cleaned": true}`.
 
+`desertant rm <id> --force --json` prints what it deleted. `files` lists each path relative to `cachePath` with its size, and a path ending in `/` is a folder deleted whole. `editions` is left out for a specialist. A model with no files in the cache prints `"removed": false` and an empty `files`. Without `--force`, `--json` refuses and exits 1.
+
+```json
+{
+  "model": "gemma-4-e2b", "editions": ["silver"], "removed": true,
+  "files": [
+    {"path": "desert-ant-labs/gemma4-e2b/v0.2.1/ant/gemma4-e2b-silver.antk", "sizeBytes": 3752525824},
+    {"path": "desert-ant-labs/gemma4-e2b/v0.2.1/tokenizer.json", "sizeBytes": 32155733},
+    {"path": "desert-ant-labs/gemma4-e2b/v0.2.1/.dal-meta/manifest", "sizeBytes": 246},
+    {"path": "desert-ant-labs/gemma4-e2b/v0.2.1/.dal-meta/stamps", "sizeBytes": 257}
+  ],
+  "freedBytes": 3784682060, "freed": "3.5GB",
+  "cachePath": "/Users/you/Library/Caches/desert-ant-models"
+}
+```
+
 `desertant update --check --json` prints `{"current", "latest", "updateAvailable", "installedVia", "updateCommand"}`.
 
 ## Models
