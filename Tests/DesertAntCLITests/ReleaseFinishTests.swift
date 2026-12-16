@@ -116,6 +116,18 @@ final class ReleaseCommandTests: XCTestCase {
         XCTAssertEqual(Uninstall.detectInstallMethod(executablePath: #"D:\Tools\apps\desertant\current\desertant.exe"#), .scoop)
         XCTAssertEqual(Uninstall.externalCommand(for: .scoop), "scoop uninstall desertant")
         XCTAssertFalse(Release.isScoop(#"C:/Users/someone/AppData/Local/Programs/desertant/desertant.exe"#))
+        XCTAssertFalse(Release.isScoop("/srv/apps/desertant/current/desertant"))
+    }
+
+    func testScoopVersionFolderUnderAnyRoot() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let exe = dir.appendingPathComponent("desertant.exe").path
+        XCTAssertFalse(Release.isScoop(exe))
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("install.json"))
+        try Data("{}".utf8).write(to: dir.appendingPathComponent("manifest.json"))
+        XCTAssertTrue(Release.isScoop(exe))
     }
 }
 
