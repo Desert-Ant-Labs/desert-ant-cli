@@ -18,7 +18,7 @@ On Windows, from PowerShell:
 irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex
 ```
 
-To install with Homebrew or mise, or for Linux and Windows system requirements, see [Install](#install).
+To install with Homebrew, mise, or Scoop, or for Linux and Windows system requirements, see [Install](#install).
 
 Start with `da init` (launched automatically after running the install script, or on your first interactive `da`) to detect your hardware, pick a model that fits your machine, open the local web chat and Benchmark view, chat in your terminal, connect coding agents, or copy SDK snippets:
 
@@ -133,7 +133,14 @@ On Windows, install it from PowerShell. desertant needs the Microsoft Visual C++
 irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex
 ```
 
-Update with `da update`, `brew upgrade desertant`, or `mise upgrade`. After installing, run `da init` to pick a model for your machine, start chatting, benchmark your hardware, or copy SDK setup snippets.
+Or install it with Scoop. Scoop suggests `extras/vcredist2022` for the redistributable:
+
+```powershell
+scoop bucket add desert-ant https://github.com/Desert-Ant-Labs/scoop-bucket
+scoop install desertant
+```
+
+Update with `da update`, `brew upgrade desertant`, `mise upgrade`, or `scoop update desertant`. After installing, run `da init` to pick a model for your machine, start chatting, benchmark your hardware, or copy SDK setup snippets.
 
 On Linux, desertant needs glibc 2.35 or later, such as Ubuntu 22.04, Debian 12, or Fedora 41, and libcurl. ffmpeg reads compressed audio, video, and images, and libheif reads HEIC photos:
 
@@ -156,7 +163,7 @@ da uninstall
 da uninstall --keep-cache   # keep downloaded models for other Desert Ant apps
 ```
 
-If you installed with Homebrew, run `da uninstall` to clear local settings and cached models, then remove the formula with `brew uninstall desertant`. `da uninstall` never deletes your files in `~/DesertAnt`.
+If you installed with Homebrew, run `da uninstall` to clear local settings and cached models, then remove the formula with `brew uninstall desertant`. With Scoop, run `da uninstall`, then `scoop uninstall desertant`. `da uninstall` never deletes your files in `~/DesertAnt`.
 
 ## API key
 

@@ -3164,6 +3164,8 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 - `curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh`
 - `brew install desert-ant-labs/tap/desertant`
 - `mise use -g "ubi:Desert-Ant-Labs/desert-ant-cli[extract_all=true]"`
+- Windows: `irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex`
+- Windows with Scoop: `scoop bucket add desert-ant https://github.com/Desert-Ant-Labs/scoop-bucket`, then `scoop install desertant`
 
 `desertant update` brings any of those to the latest release, and `desertant uninstall` removes the CLI, saved settings, and downloaded models (`--keep-cache` keeps cached weights).
 
@@ -3547,9 +3549,12 @@ binary needs beside it, and symlinks `desertant` and `da` into `~/.local/bin`.
 `DESERTANT_VERSION=v0.2.0` pins a release. The script checks every download against
 the release's checksums.
 
-`desertant update` runs the script again. A copy installed with Homebrew or mise
-belongs to that tool, so `update` names the command to run instead:
-`brew upgrade desertant` or `mise upgrade`. `desertant update --check` only reports
+On Windows, Scoop keeps the release in `~\scoop\apps\desertant` and puts
+`desertant` and `da` shims in `~\scoop\shims`.
+
+`desertant update` runs the script again. A copy installed with Homebrew, mise, or
+Scoop belongs to that tool, so `update` names the command to run instead:
+`brew upgrade desertant`, `mise upgrade`, or `scoop update desertant`. `desertant update --check` only reports
 whether a newer release exists.
 """###),
         (name: "flows", markdown: ###"""

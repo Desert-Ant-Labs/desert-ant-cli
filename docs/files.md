@@ -50,7 +50,10 @@ binary needs beside it, and symlinks `desertant` and `da` into `~/.local/bin`.
 `DESERTANT_VERSION=v0.2.0` pins a release. The script checks every download against
 the release's checksums.
 
-`desertant update` runs the script again. A copy installed with Homebrew or mise
-belongs to that tool, so `update` names the command to run instead:
-`brew upgrade desertant` or `mise upgrade`. `desertant update --check` only reports
+On Windows, Scoop keeps the release in `~\scoop\apps\desertant` and puts
+`desertant` and `da` shims in `~\scoop\shims`.
+
+`desertant update` runs the script again. A copy installed with Homebrew, mise, or
+Scoop belongs to that tool, so `update` names the command to run instead:
+`brew upgrade desertant`, `mise upgrade`, or `scoop update desertant`. `desertant update --check` only reports
 whether a newer release exists.

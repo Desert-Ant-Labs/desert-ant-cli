@@ -7,11 +7,12 @@ $EDITOR release-notes/0.2.0.md
 Tools/release 0.2.0
 git push --follow-tags
 Tools/publish-formula      # once the release workflow is green
+Tools/publish-scoop        # the same, for the Scoop bucket
 ```
 
 `release-notes/<version>.md` is the GitHub release body, and `Tools/release` refuses to tag without it. The first line names the desert-ant-core version the release follows, since the CLI keeps its own version numbers. Then list what changed for someone running the CLI, one line each, and end with how to update. Follow `brand/VOICE.md`.
 
-`Tools/release` syncs the manifest from the sibling `desert-ant-core` checkout, writes the version to `VERSION` and the formula, re-embeds, runs `Tools/check` (build, tests, manifest in sync, voice), commits, and tags `v0.2.0`. The push triggers `.github/workflows/release.yml`, which builds `desertant` for macOS arm64, Linux x86_64 and arm64, and Windows x64, installs each archive into clean systems and runs `Tools/smoke` against it (`verify.yml`), and only then attaches the archives and a `checksums.txt` to the GitHub release and renders `Formula/desertant.rb` with the real checksums.
+`Tools/release` syncs the manifest from the sibling `desert-ant-core` checkout, writes the version to `VERSION` and the formula, re-embeds, runs `Tools/check` (build, tests, manifest in sync, voice), commits, and tags `v0.2.0`. The push triggers `.github/workflows/release.yml`, which builds `desertant` for macOS arm64, Linux x86_64 and arm64, and Windows x64, installs each archive into clean systems and runs `Tools/smoke` against it (`verify.yml`), and only then attaches the archives and a `checksums.txt` to the GitHub release, with `Formula/desertant.rb` and the Scoop manifest `desertant.json` rendered with the real checksums.
 
 ## How people install and update
 
@@ -20,6 +21,7 @@ Every path below pulls the same release assets, so there's one thing to publish.
 - The script: `curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh`. Updates with `desertant update`, which runs the script again.
 - On Windows, the PowerShell script: `irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex`. `desertant update` downloads the script and runs it again.
 - Homebrew: `brew install desert-ant-labs/tap/desertant`, updates with `brew upgrade`. The formula lives in `Desert-Ant-Labs/homebrew-tap`, beside the Clipper cask. After the release workflow is green, `Tools/publish-formula` downloads the rendered formula from the release and pushes it to the tap from your machine, the way the cask is published.
+- Scoop, on Windows: `scoop bucket add desert-ant https://github.com/Desert-Ant-Labs/scoop-bucket`, then `scoop install desertant`; updates with `scoop update desertant`. `Tools/render-scoop` writes the manifest from `checksums.txt`, and the release attaches it as `desertant.json`. After the release workflow is green, `Tools/publish-scoop` downloads it and pushes it to `bucket/desertant.json` in `Desert-Ant-Labs/scoop-bucket`. The zip has no top-level folder, so Scoop keeps the DLLs and resource bundles beside `desertant.exe`, and the manifest's `bin` alias adds the `da` shim. The manifest suggests `extras/vcredist2022` for the Visual C++ Redistributable and notes the `winget` command. `verify.yml` installs the zip with Scoop on the Windows runner, runs `Tools/smoke` through the shim, checks `da --version`, and uninstalls.
 - mise: `mise use -g "ubi:Desert-Ant-Labs/desert-ant-cli[extract_all=true]"`, updates with `mise upgrade`. `extract_all` keeps the whole tarball together; without it mise installs the executable alone, and Tongue, Title, and every Linux model stop working.
 
 `desertant update --check` and `desertant doctor` report a newer release whichever way the CLI was installed, and `desertant update` knows which command applies.
