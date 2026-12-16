@@ -667,7 +667,8 @@ enum LLMCatalog {
     /// How the curated model fits this machine, from desert-ant-core's own check, the one `LLM.load` runs:
     /// `checkCompatibility` at `.auto`, the way `da` loads it. Too large when core refuses it, or when `.auto` would
     /// leave the GPU for the CPU because the GPU can't hold it, with core's reason. Tight when core fits it on a
-    /// discrete GPU only at a smaller context than the default. Fits otherwise.
+    /// discrete GPU only at a smaller context than the default. Fits otherwise, saying so when part of the model stays
+    /// in memory the GPU shares with the system.
     static func fit(
         for entry: CuratedLLM,
         edition: LLMEditionPreference? = nil,
@@ -699,7 +700,15 @@ enum LLMCatalog {
             let defaultContext = min(
                 LLM.recommendedDefaultContext(for: descriptor.family, maxPositions: cap, capabilities: capabilities), cap)
             let context = descriptor.loadContext(on: capabilities, backend: backend)
-            guard context < defaultContext else { return LLMFit(label: .fits, reason: nil) }
+            guard context < defaultContext else {
+                if let host = descriptor.hostMemoryBytes(on: capabilities, backend: backend, context: context), host > 0 {
+                    return LLMFit(
+                        label: .fits,
+                        reason: "Runs on the \(backend.displayName) GPU, with \(LLMMemory.formatBytes(host)) of its experts in host memory on the CPU"
+                    )
+                }
+                return LLMFit(label: .fits, reason: nil)
+            }
             return LLMFit(
                 label: .tight,
                 reason: "Runs at a context of \(context) tokens, not the default \(defaultContext), to fit this \(backend.displayName) GPU's memory"

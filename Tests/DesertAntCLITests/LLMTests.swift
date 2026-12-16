@@ -195,6 +195,39 @@ final class LLMTests: XCTestCase {
         XCTAssertTrue(fit.reason?.contains("context of 4096 tokens") == true, fit.reason ?? "no reason")
     }
 
+    /// A 32GB Linux machine with a Radeon 780M, whose GPU shares the system memory, as core reads it.
+    private static let radeon780M = LLMDeviceCapabilities(
+        totalMemoryBytes: 31_127_068 * 1024,
+        freeDiskBytes: 200 * 1_073_741_824,
+        hasVulkan: true,
+        vulkanSharesSystemMemory: true,
+        gpuMemoryBytes: 17_010_798_592,
+        gpuDeviceName: "AMD Radeon 780M Graphics (RADV PHOENIX)",
+        isConstrainedMobileOS: false
+    )
+
+    /// 1.0.3 called Qwen4 Silver too large on a 32GB machine with a Radeon 780M, which runs it on the GPU. Inkling
+    /// Standard runs there with part of its experts in host memory, and says so.
+    func testAModelPartlyInHostMemoryOnASharedGPUFits() throws {
+        let qwen4 = try XCTUnwrap(LLMCatalog.resolve("qwen4-35b-a3b"))
+        let silver = LLMCatalog.fit(for: qwen4, edition: .silver, capabilities: Self.radeon780M)
+        XCTAssertEqual(silver.label, .tight)
+        XCTAssertTrue(silver.reason?.contains("context of 16384 tokens") == true, silver.reason ?? "no reason")
+
+        let inkling = try XCTUnwrap(LLMCatalog.resolve("inkling-2-mini"))
+        let standard = LLMCatalog.fit(for: inkling, edition: .standard, capabilities: Self.radeon780M)
+        XCTAssertEqual(standard.label, .fits)
+        XCTAssertTrue(standard.reason?.hasPrefix("Runs on the Vulkan GPU, with ") == true, standard.reason ?? "no reason")
+        XCTAssertTrue(standard.reason?.hasSuffix(" of its experts in host memory on the CPU") == true)
+
+        #if os(Linux)
+        // The GPU has no video memory of its own to show.
+        let specs = LLMSystemSpecs.current(capabilities: Self.radeon780M, software: "test")
+        XCTAssertNil(specs.gpuMemoryBytes)
+        XCTAssertEqual(specs.memorySummary, "29.7GB RAM")
+        #endif
+    }
+
     func testByteFormattingPutsUnitAgainstNumber() {
         XCTAssertEqual(LLMMemory.formatBytes(32 * 1_073_741_824), "32GB")
         XCTAssertEqual(LLMMemory.formatBytes(UInt64(3.4 * 1_073_741_824)), "3.4GB")
