@@ -280,9 +280,11 @@ enum LLMRuntime {
         quiet: Bool = false,
         palette: Palette = Palette(enabled: false)
     ) async throws -> (file: ResolvedLLMFile, alreadyDownloaded: Bool) {
+        // With no edition named, Silver runs: a cached Standard file never stands in for it.
+        let wanted = editionPreference ?? entry.defaultEdition
         let avail = LLMCatalog.findLocalEditions(for: entry, extraDir: modelDir)
-        if let local = avail.resolved(for: editionPreference) {
-            if let desc = entry.descriptor(for: editionPreference) {
+        if let local = avail.resolved(for: wanted) {
+            if let desc = entry.descriptor(for: wanted) {
                 let check = try preflight(
                     descriptor: desc,
                     backend: backend,
@@ -294,17 +296,23 @@ enum LLMRuntime {
             return (local, true)
         }
 
-        guard let descriptor = entry.downloadableDescriptor(for: editionPreference),
+        guard let descriptor = entry.downloadableDescriptor(for: wanted),
               let repo = descriptor.repo,
               let revision = descriptor.revision,
               let file = descriptor.file else {
-            if editionPreference == .silver, entry.downloadableDescriptor(for: .standard) != nil {
+            if wanted == .silver, avail.standard != nil {
+                throw RunError(
+                    "Desert Ant Silver weights for \(entry.id) are not published for automatic download yet. " +
+                    "The Standard edition is on disk: pass --standard to run it."
+                )
+            }
+            if wanted == .silver, entry.downloadableDescriptor(for: .standard) != nil {
                 throw RunError(
                     "Desert Ant Silver weights for \(entry.id) are not published for automatic download yet. " +
                     "Run `\(Invocation.name) pull \(entry.id) --standard` for the standard edition, or pass --model-path <file.antk>."
                 )
             }
-            if editionPreference == .standard, entry.downloadableDescriptor(for: .silver) != nil {
+            if wanted == .standard, entry.downloadableDescriptor(for: .silver) != nil {
                 throw RunError(
                     "Standard weights for \(entry.id) are not published for automatic download yet. " +
                     "Run `\(Invocation.name) pull \(entry.id)` for Desert Ant Silver, or pass --model-path <file.antk>."
@@ -355,7 +363,12 @@ enum LLMRuntime {
                 }
             }
         } catch {
-            throw formatDownloadError(error, entry: entry, descriptor: descriptor)
+            let failure = formatDownloadError(error, entry: entry, descriptor: descriptor)
+            // The other edition on disk is named, never run in place of the one asked for.
+            if wanted == .silver, avail.standard != nil {
+                throw RunError("\(failure.description) The Standard edition is on disk: pass --standard to run it.")
+            }
+            throw failure
         }
 
         let resolvedTok = tokenizerPath ?? LLMCatalog.findTokenizer(
@@ -363,12 +376,10 @@ enum LLMRuntime {
             entry: entry,
             searchDirs: LLMCatalog.searchDirectories(extraDir: modelDir)
         )
-        let edition: LLMEdition = (editionPreference ?? entry.defaultEdition) == .silver
-            ? .desertAntSilver : LLMEdition.detect(fromPath: weightPath)
         let resolved = ResolvedLLMFile(
             weightPath: weightPath,
             tokenizerPath: resolvedTok,
-            edition: edition,
+            edition: wanted.edition,
             fileSizeBytes: LLMCatalog.fileSize(weightPath)
         )
         return (resolved, cachedInStore)

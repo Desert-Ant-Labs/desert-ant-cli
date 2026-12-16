@@ -413,7 +413,7 @@ enum LLMBenchShare {
         if report.tokensPerForward != nil {
             return "Block diffusion"
         }
-        return report.speculative ? "Speculative (exact)" : "Standard greedy"
+        return report.speculative ? "Speculative" : "Standard greedy"
     }
 
     static func memoryArchitectureLabel(for specs: LLMSystemSpecs) -> String {

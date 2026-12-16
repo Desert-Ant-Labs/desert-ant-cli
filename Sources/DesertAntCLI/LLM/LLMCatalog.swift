@@ -119,17 +119,15 @@ struct CuratedLLM: Sendable, Equatable, Identifiable {
         self.upstreamRevision = upstreamRevision
     }
 
-    /// The edition a command downloads when the user names none: Standard while it can download, Silver for a
-    /// model published only in Silver, such as Qwen3.5 9B on desert-ant-core 7.0.0.
-    var defaultEdition: LLMEditionPreference {
-        descriptor?.hasDownloadCoordinates != true && silverDescriptor?.hasDownloadCoordinates == true
-            ? .silver : .standard
-    }
+    /// The edition every command runs and downloads when the user names none. `--standard`, `--edition standard`
+    /// or a `:standard` suffix picks the Standard file instead.
+    var defaultEdition: LLMEditionPreference { .silver }
 
+    /// The descriptor of one edition, with no stand-in: a model without a Silver descriptor has none for `.silver`.
     func descriptor(for edition: LLMEditionPreference?) -> LLMDescriptor? {
         switch edition ?? defaultEdition {
         case .silver:
-            return silverDescriptor ?? descriptor
+            return silverDescriptor
         case .standard:
             return descriptor
         }
@@ -196,7 +194,8 @@ enum LLMCatalog {
             summary: "35B flagship model (3B active per word).",
             chatFormat: .qwen4,
             defaultEstimatedMemoryBytes: 21 * gib,
-            descriptor: .qwen4_35B_A3B,
+            descriptor: .qwen4_35B_A3BStandard,
+            silverDescriptor: .qwen4_35B_A3BSilver,
             swiftDescriptorSymbol: ".qwen4_35B_A3B",
             silverFileNames: [
                 "qwen4-35b-a3b-silver.antk",
@@ -229,7 +228,7 @@ enum LLMCatalog {
             summary: "26B diffusion model (4B active, parallel decode).",
             chatFormat: .gemma4,
             defaultEstimatedMemoryBytes: 15_100_000_000,
-            descriptor: .diffusionGemma26B,
+            descriptor: .diffusionGemma26BStandard,
             silverDescriptor: .diffusionGemma26BSilver,
             swiftDescriptorSymbol: ".diffusionGemma26B",
             silverFileNames: [
@@ -260,7 +259,8 @@ enum LLMCatalog {
             summary: "22B model built for code and math.",
             chatFormat: .inkling,
             defaultEstimatedMemoryBytes: 12 * gib,
-            descriptor: .inkling2Mini,
+            descriptor: .inkling2MiniStandard,
+            silverDescriptor: .inkling2MiniSilver,
             swiftDescriptorSymbol: ".inkling2Mini",
             silverFileNames: [
                 "inkling-2-mini-silver.antk",
@@ -282,7 +282,7 @@ enum LLMCatalog {
             summary: "9B all-purpose model for writing and code.",
             chatFormat: .chatML,
             defaultEstimatedMemoryBytes: 6_200_000_000,
-            descriptor: nil,
+            descriptor: .qwen35_9BStandard,
             silverDescriptor: .qwen35_9BSilver,
             swiftDescriptorSymbol: ".qwen35_9B",
             silverFileNames: [
@@ -308,7 +308,8 @@ enum LLMCatalog {
             summary: "Compact 4B model for daily local chat.",
             chatFormat: .gemma4,
             defaultEstimatedMemoryBytes: 5_500_000_000,
-            descriptor: .gemma4E4B,
+            descriptor: .gemma4E4BStandard,
+            silverDescriptor: .gemma4E4BSilver,
             swiftDescriptorSymbol: ".gemma4E4B",
             silverFileNames: [
                 "gemma-4-e4b-silver.antk",
@@ -332,7 +333,8 @@ enum LLMCatalog {
             summary: "Fast 4B model for quick answers and code.",
             chatFormat: .chatML,
             defaultEstimatedMemoryBytes: 2_900_000_000,
-            descriptor: .qwen35_4B,
+            descriptor: .qwen35_4BStandard,
+            silverDescriptor: .qwen35_4BSilver,
             swiftDescriptorSymbol: ".qwen35_4B",
             silverFileNames: [
                 "qwen3.5-4b-silver.antk",
@@ -356,7 +358,8 @@ enum LLMCatalog {
             summary: "Fast 3B model for low-latency text tasks.",
             chatFormat: .mistral,
             defaultEstimatedMemoryBytes: 2_400_000_000,
-            descriptor: .ministral3_3B,
+            descriptor: .ministral3_3BStandard,
+            silverDescriptor: .ministral3_3BSilver,
             swiftDescriptorSymbol: ".ministral3_3B",
             silverFileNames: [
                 "ministral-3-3b-silver.antk",
@@ -380,7 +383,8 @@ enum LLMCatalog {
             summary: "Smallest edge model for instant replies.",
             chatFormat: .gemma4,
             defaultEstimatedMemoryBytes: 4_000_000_000,
-            descriptor: .gemma4E2B,
+            descriptor: .gemma4E2BStandard,
+            silverDescriptor: .gemma4E2BSilver,
             swiftDescriptorSymbol: ".gemma4E2B",
             silverFileNames: [
                 "gemma-4-e2b-silver.antk",

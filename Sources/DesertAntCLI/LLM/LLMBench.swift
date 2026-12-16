@@ -219,8 +219,14 @@ struct Bench: AsyncParsableCommand {
     }
 
     private func runAllCached(out: Output) async throws {
-        let cached = LLMCatalog.cachedModels(extraDir: modelDir)
+        // Each model on disk in the edition being benchmarked, Silver unless `--standard`, so `--all` downloads nothing.
+        let wanted = edition ?? (standard ? .standard : .silver)
+        let onDisk = LLMCatalog.cachedModels(extraDir: modelDir)
+        let cached = onDisk.filter { $0.availability.resolved(for: wanted) != nil }
         guard !cached.isEmpty else {
+            if wanted == .silver, !onDisk.isEmpty {
+                throw RunError("No language models cached in Desert Ant Silver. Pull one with `da pull`, or pass --standard to benchmark the Standard files on disk.")
+            }
             throw RunError("No local language models cached yet. Pull one with `da pull` or run `da init`.")
         }
 
@@ -233,7 +239,7 @@ struct Bench: AsyncParsableCommand {
             reports.append(report)
         }
 
-        let reproduceCmd = "da bench --all --share"
+        let reproduceCmd = wanted == .standard ? "da bench --all --standard --share" : "da bench --all --share"
         var savedPath: String? = nil
         if share || save != nil {
             let saved = try LLMBenchShare.saveMulti(
@@ -356,8 +362,8 @@ struct Bench: AsyncParsableCommand {
         }
 
         let ppPromptIDs = Self.makeBenchmarkPrompt(tokenizer: tokenizer, count: promptTokens)
-        // Measure tg128 after a short chat prompt (32 tokens at most), as llama-bench does, so KV decode
-        // and lossless MTP speculative decode both run at steady-state speed.
+        // Measure tg128 after a short chat prompt (32 tokens at most), as llama-bench does, so plain decoding
+        // and drafting, when the model file has a draft head, both run at steady-state speed.
         let tgPromptIDs = Self.makeDecodePrompt(tokenizer: tokenizer, chatFormat: loaded.llm.chatFormat)
 
         let diffOpts = try LLMRuntime.makeDiffusionOptions(

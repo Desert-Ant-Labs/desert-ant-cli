@@ -51,8 +51,9 @@ enum ModelPicker {
             let orderRank: Int
         }
 
-        // A model is offered when its file is on disk or its default edition can download; one that is neither
-        // would only fail at `serve` with nothing to fetch.
+        // A model is offered when its default edition, Silver, is on disk or can download; one that is neither
+        // would only fail at `serve` with nothing to fetch. A cached Standard file doesn't count, since `serve` and
+        // `chat` with no edition named run Silver.
         let candidates: [Candidate] = entries.compactMap { entry in
             let isCached: Bool
             let local: ResolvedLLMFile?
@@ -60,14 +61,12 @@ enum ModelPicker {
                 isCached = cachedIDs.contains(entry.id)
                 local = nil
             } else {
-                let avail = LLMCatalog.findLocalEditions(for: entry, extraDir: extraDir)
-                isCached = avail.isAnyLocal
-                local = avail.preferred
+                local = LLMCatalog.findLocal(for: entry, edition: entry.defaultEdition, extraDir: extraDir)
+                isCached = local != nil
             }
             guard isCached || entry.canDownload else { return nil }
 
-            // The edition on disk, or the one a download would fetch.
-            let activeDesc = entry.descriptor(for: local.map { $0.edition == .desertAntSilver ? .silver : .standard })
+            let activeDesc = entry.descriptor(for: entry.defaultEdition)
             let estMem = activeDesc?.estimatedMemoryBytes ?? entry.defaultEstimatedMemoryBytes
             let fit = LLMCatalog.ramFit(for: entry, local: local, totalMemoryBytes: totalRAM)
             let compat = activeDesc?.checkCompatibility(on: capabilities, alreadyDownloaded: true)

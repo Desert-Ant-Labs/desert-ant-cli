@@ -940,6 +940,18 @@ enum LLMRun {
             printHeader()
         }
 
+        // The decoding a temperature selects. Whether a reply drafted shows only after it runs, so this names
+        // drafting only where the setting rules it out: greedy with --no-spec.
+        func temperatureMode(_ value: Float) -> String {
+            if value > 0 { return "sampled" }
+            return req.noSpec ? "greedy, drafting off" : "greedy"
+        }
+
+        // `/model` keeps Standard once the session runs it; otherwise the next model runs Silver.
+        func sessionEdition() -> LLMEditionPreference? {
+            loaded.edition == .desertAnt ? .standard : nil
+        }
+
         func switchModel(query: String, editionPref: LLMEditionPreference?) async {
             let progress = Progress(palette: p, quiet: out.options.quiet)
             do {
@@ -1771,7 +1783,7 @@ enum LLMRun {
 
                 case "/temp":
                     if arg.isEmpty {
-                        let mode = temperature <= 0 ? "greedy + spec" : "sampling"
+                        let mode = temperatureMode(temperature)
                         Terminal.writeError(p.dim(String(format: "Temperature: %.2f (%@). Use `/temp <0.0..2.0>`.", temperature, mode)) + "\n\n")
                         continue
                     }
@@ -1780,8 +1792,7 @@ enum LLMRun {
                         continue
                     }
                     temperature = val
-                    let note = val <= 0 ? "greedy + lossless speculative decode" : "sampling (speculative decode off)"
-                    Terminal.writeError(p.dim(String(format: "Temperature set to %.2f (%@).", val, note)) + "\n\n")
+                    Terminal.writeError(p.dim(String(format: "Temperature set to %.2f (%@).", val, temperatureMode(val))) + "\n\n")
                     continue
 
                 case "/max-tokens":
@@ -1870,14 +1881,14 @@ enum LLMRun {
                                 palette: p
                             ) {
                                 Terminal.writeError("\n")
-                                await switchModel(query: picked.id, editionPref: nil)
+                                await switchModel(query: picked.id, editionPref: sessionEdition())
                             }
                         } else {
                             Terminal.writeError(p.dim("Current model: \(loaded.modelID) (\(loaded.edition.rawValue)). Usage: /model <id>") + "\n\n")
                         }
                         continue
                     }
-                    await switchModel(query: arg, editionPref: nil)
+                    await switchModel(query: arg, editionPref: LLMCatalog.parseModelSpec(arg).edition ?? sessionEdition())
                     continue
 
                 case "/edition":

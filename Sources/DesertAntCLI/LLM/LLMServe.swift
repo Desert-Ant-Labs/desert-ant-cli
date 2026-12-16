@@ -1470,7 +1470,13 @@ final class ServeEngine: @unchecked Sendable {
         if target.id == loaded.modelID {
             return
         }
-        guard let local = LLMCatalog.findLocal(for: target, edition: editionPreference, extraDir: modelDir) else {
+        // A swap loads the edition the server was started with, Silver unless `--standard`, and only from disk. The
+        // other edition on disk doesn't stand in for it.
+        guard let local = LLMCatalog.findLocal(
+            for: target,
+            edition: editionPreference ?? target.defaultEdition,
+            extraDir: modelDir
+        ) else {
             return
         }
         let started = Date()

@@ -203,7 +203,7 @@ An agent with a shell can also use desertant without setup: every command return
 
 ## Language models
 
-desertant runs eight curated open-weight models on device with Metal, CUDA, Vulkan, and CPU kernels: `qwen4-35b-a3b`, `diffusion-gemma-26b`, `inkling-2-mini`, `qwen3.5-9b`, `gemma-4-e4b`, `qwen3.5-4b`, `ministral-3-3b`, and `gemma-4-e2b`. Each model runs in Desert Ant Silver by default; pass `--standard` or `:standard` for the standard 4-bit edition. On Linux with an NVIDIA driver, the install script adds the CUDA library beside the binary; `desertant doctor` shows whether it loaded, and [docs/llm.md](docs/llm.md) lists which runs use it.
+desertant runs eight curated open-weight models on device with Metal, CUDA, Vulkan, and CPU kernels: `qwen4-35b-a3b`, `diffusion-gemma-26b`, `inkling-2-mini`, `qwen3.5-9b`, `gemma-4-e4b`, `qwen3.5-4b`, `ministral-3-3b`, and `gemma-4-e2b`. `chat`, `run`, `serve`, `bench`, `pull`, `info`, and `code` use Desert Ant Silver, the edition that fits in less memory. Pass `--standard`, `--edition standard`, or a `:standard` suffix for the Standard 4-bit edition.. On Linux with an NVIDIA driver, the install script adds the CUDA library beside the binary; `desertant doctor` shows whether it loaded. [docs/llm.md](docs/llm.md) lists the backends.
 
 Pass a local `.antk` file or folder directly to `da chat`, `da run`, `da serve`, or `da bench`, or set `DAL_LLM_DIR` to a folder of local weights:
 
@@ -259,8 +259,11 @@ da bench --all --share
 
 Print copy-pasteable Swift, Kotlin, TypeScript, Python, or cURL SDK code for any language model or specialist model (including `LLMDiffusionOptions` for DiffusionGemma), or run a guided live showcase:
 
+`da code` prints the desert-ant-core preset for Silver, such as `.qwen35_4B`, and the `Standard` preset with `--standard`, such as `.qwen35_4BStandard`.
+
 ```sh
 da code diffusion-gemma --lang swift --copy
+da code qwen3.5-4b --standard
 da code redact --lang js
 da demo diffusion
 da demo agent

@@ -491,6 +491,24 @@ final class LLMUXAndHarnessTests: XCTestCase {
         let pyDiff = SDKCodeGenerator.generateForLLM(entry: diff, language: .python)
         XCTAssertTrue(pyDiff.code.contains("include_diffusion_steps"))
 
+        // desert-ant-core 7.0.1: the plain preset loads Silver, `<name>Standard` the Standard file.
+        XCTAssertTrue(swiftDiff.code.contains("LLM.load(.diffusionGemma26B)"))
+        for entry in LLMCatalog.all {
+            let symbol = try XCTUnwrap(entry.swiftDescriptorSymbol, entry.id)
+            let silver = SDKCodeGenerator.generateForLLM(entry: entry, language: .swift)
+            XCTAssertTrue(silver.code.contains("LLM.load(\(symbol))"), entry.id)
+            let standard = SDKCodeGenerator.generateForLLM(entry: entry, edition: .desertAnt, language: .swift)
+            XCTAssertTrue(standard.code.contains("LLM.load(\(symbol)Standard)"), entry.id)
+            let curl = SDKCodeGenerator.generateForLLM(entry: entry, edition: .desertAnt, language: .curl)
+            XCTAssertTrue(curl.install.contains("da serve \(entry.id) --standard"), entry.id)
+        }
+        let code = try XCTUnwrap(DesertAnt.parseAsRoot(["code", "qwen3.5-4b", "--standard"]) as? CodeCommand)
+        XCTAssertTrue(code.standard)
+        let codeEdition = try XCTUnwrap(DesertAnt.parseAsRoot(["code", "qwen3.5-4b", "--edition", "standard"]) as? CodeCommand)
+        XCTAssertEqual(codeEdition.edition, .standard)
+        let info = try XCTUnwrap(DesertAnt.parseAsRoot(["info", "qwen3.5-4b", "--standard"]) as? Info)
+        XCTAssertTrue(info.standard)
+
         let redact = try XCTUnwrap(Manifest.shared.model("redact"))
         let swiftRedact = SDKCodeGenerator.generateForSpecialist(meta: redact, language: .swift)
         XCTAssertTrue(swiftRedact.code.contains("Redact"))

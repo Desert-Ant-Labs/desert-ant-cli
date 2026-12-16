@@ -51,14 +51,14 @@ enum SDKCodeGenerator {
     ) -> GeneratedSDKSnippet {
         let sdkVer = Manifest.shared.sdkVersion
         let safePrompt = escapeDoubleQuoted(samplePrompt)
+        let serveTarget = edition == .desertAnt ? "\(entry.id) --standard" : entry.id
 
         switch language {
         case .swift:
             let rawSymbol = entry.swiftDescriptorSymbol ?? ".qwen35_4B"
             let symbol = rawSymbol.hasPrefix(".") ? String(rawSymbol.dropFirst()) : rawSymbol
-            let modelRef = entry.silverDescriptor != nil && (edition == .desertAntSilver || entry.descriptor == nil)
-                ? ".\(symbol)Silver"
-                : ".\(symbol)"
+            // desert-ant-core 7.0.1 presets: the plain name loads Silver, `<name>Standard` the Standard file.
+            let modelRef = edition == .desertAnt ? ".\(symbol)Standard" : ".\(symbol)"
             let install = """
             // Package.swift
             .package(url: "https://github.com/Desert-Ant-Labs/desert-ant-core", from: "\(sdkVer)")
@@ -110,7 +110,7 @@ enum SDKCodeGenerator {
             return GeneratedSDKSnippet(modelID: entry.id, language: language.rawValue, sdkVersion: sdkVer, install: install, code: code)
 
         case .python:
-            let install = "pip install openai   # start local server: da serve \(entry.id)"
+            let install = "pip install openai   # start local server: da serve \(serveTarget)"
             let sysLine = systemPrompt.map { "        {\"role\": \"system\", \"content\": \"\(escapeDoubleQuoted($0))\"},\n" } ?? ""
             let extra = entry.isDiffusion ? ",\n    extra_body={\"include_diffusion_steps\": True}" : ""
             let code = """
@@ -132,7 +132,7 @@ enum SDKCodeGenerator {
             return GeneratedSDKSnippet(modelID: entry.id, language: language.rawValue, sdkVersion: sdkVer, install: install, code: code)
 
         case .js:
-            let install = "npm i openai   # start local server: da serve \(entry.id)"
+            let install = "npm i openai   # start local server: da serve \(serveTarget)"
             let sysLine = systemPrompt.map { "    { role: \"system\", content: \"\(escapeDoubleQuoted($0))\" },\n" } ?? ""
             let code = """
             import OpenAI from "openai";
@@ -168,7 +168,7 @@ enum SDKCodeGenerator {
             return GeneratedSDKSnippet(modelID: entry.id, language: language.rawValue, sdkVersion: sdkVer, install: install, code: code)
 
         case .curl:
-            let install = "# Start local server: da serve \(entry.id)"
+            let install = "# Start local server: da serve \(serveTarget)"
             let diffField = entry.isDiffusion ? ",\n    \"include_diffusion_steps\": true" : ""
             let code = """
             curl http://127.0.0.1:8080/v1/chat/completions \\
@@ -244,6 +244,12 @@ struct CodeCommand: ParsableCommand {
     @Option(name: [.short, .long], help: "Target language: swift (default), kotlin, js (or ts), python, or curl.")
     var lang: CodeLanguage = .swift
 
+    @Option(name: .long, help: "Edition of a language model: silver (default) or standard.")
+    var edition: LLMEditionPreference?
+
+    @Flag(name: .long, help: "Print code for the standard Desert Ant edition instead of Desert Ant Silver.")
+    var standard = false
+
     @Flag(name: .long, help: "Copy the generated snippet to the clipboard.")
     var copy = false
 
@@ -267,7 +273,9 @@ struct CodeCommand: ParsableCommand {
 
         let snippet: GeneratedSDKSnippet
         if let entry = LLMCatalog.resolve(query!) {
-            snippet = SDKCodeGenerator.generateForLLM(entry: entry, language: lang)
+            let suffixEdition = LLMCatalog.parseModelSpec(query!).edition
+            let chosen = edition ?? (standard ? .standard : nil) ?? suffixEdition ?? entry.defaultEdition
+            snippet = SDKCodeGenerator.generateForLLM(entry: entry, edition: chosen.edition, language: lang)
         } else if let specialist = Manifest.shared.model(query!.lowercased()) {
             snippet = SDKCodeGenerator.generateForSpecialist(meta: specialist, language: lang)
         } else {

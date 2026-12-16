@@ -8,8 +8,8 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 
 ## Docs
 
-- [Open-weight LLMs](docs/llm.md): running open-weight language models on device with the Swift SDK and CLI, hardware checks, backends, and sessions.
-- [DiffusionGemma](docs/diffusion.md): block-autoregressive diffusion with DiffusionGemma 26B, parallel canvases, Entropy-Bound sampling, and live progress.
+- [Open-weight LLMs](docs/llm.md): the eight language models, Silver and Standard editions, the commands that run them, and backends.
+- [DiffusionGemma](docs/diffusion.md): DiffusionGemma 26B, its settings, and the chat presets.
 - [Using desertant from an agent](docs/agents.md): the machine surface, what to call, what to expect on stdout and stderr, and what never to do.
 - [JSON contracts](docs/json.md): the exact shape every command emits under --json, with real examples.
 - [Files and the cache](docs/files.md): outputs never replace files, where the weights live, and what is shared with other Desert Ant apps.

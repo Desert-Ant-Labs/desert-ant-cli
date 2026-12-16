@@ -248,34 +248,106 @@ final class LLMTests: XCTestCase {
                 let sha = try XCTUnwrap(d.pinnedSHA256, "\(name): no checksum to verify the download")
                 XCTAssertEqual(sha.count, 64, name)
                 let file = try XCTUnwrap(d.file, name)
-                let names = resolved.defaultEdition == .silver ? resolved.silverFileNames : resolved.standardFileNames
-                XCTAssertTrue(names.contains((file as NSString).lastPathComponent),
+                XCTAssertEqual(resolved.defaultEdition, .silver, name)
+                XCTAssertTrue(resolved.silverFileNames.contains((file as NSString).lastPathComponent),
                               "\(name) would download \(file) and then not find it")
                 XCTAssertEqual(resolved.descriptor(for: nil), d, name)
             }
         }
         let nine = try XCTUnwrap(LLMCatalog.resolve("qwen3.5-9b"))
-        XCTAssertEqual(nine.defaultEdition, .silver)
         XCTAssertEqual(nine.downloadableDescriptor(for: nil), .qwen35_9BSilver)
-        XCTAssertEqual(nine.downloadableDescriptor(for: .silver), .qwen35_9BSilver)
-        XCTAssertNil(nine.downloadableDescriptor(for: .standard))
+        XCTAssertEqual(nine.downloadableDescriptor(for: .standard), .qwen35_9BStandard)
         XCTAssertEqual(nine.approximateDownloadBytes, LLMDescriptor.qwen35_9BSilver.approximateBytes)
-        // Models with a downloadable Standard file keep Standard as the default download.
-        XCTAssertEqual(LLMCatalog.resolve("qwen3.5-4b")?.defaultEdition, .standard)
     }
 
-    func testNamingStandardForASilverOnlyModelPointsToSilver() async throws {
-        let nine = try XCTUnwrap(LLMCatalog.resolve("qwen3.5-9b"))
-        try XCTSkipIf(LLMCatalog.findLocalEditions(for: nine).standard != nil, "a Standard 9B file is on disk")
+    /// desert-ant-core 7.0.1 points the plain presets at Silver, so Standard has to come from the `Standard` presets,
+    /// or `--standard` would load Silver.
+    func testEveryModelMapsEachEditionToItsOwnFile() throws {
+        for entry in LLMCatalog.all {
+            let silver = try XCTUnwrap(entry.descriptor(for: .silver), entry.id)
+            let standard = try XCTUnwrap(entry.descriptor(for: .standard), entry.id)
+            XCTAssertNotEqual(silver, standard, entry.id)
+            XCTAssertTrue(LLMDescriptor.silver.contains(silver), "\(entry.id): \(silver.id) is not a Silver preset")
+            XCTAssertTrue(LLMDescriptor.standard.contains(standard), "\(entry.id): \(standard.id) is not a Standard preset")
+            XCTAssertTrue(entry.silverFileNames.contains((silver.file! as NSString).lastPathComponent),
+                          "\(entry.id) would not find its downloaded Silver file")
+            XCTAssertTrue(entry.standardFileNames.contains((standard.file! as NSString).lastPathComponent),
+                          "\(entry.id) would not find its downloaded Standard file")
+            XCTAssertEqual(LLMEdition.detect(fromPath: silver.file!), .desertAntSilver, entry.id)
+            XCTAssertEqual(LLMEdition.detect(fromPath: standard.file!), .desertAnt, entry.id)
+            XCTAssertNotNil(entry.downloadableDescriptor(for: .standard)?.pinnedSHA256, entry.id)
+        }
+        // The plain preset `da code` prints is the Silver one.
+        let gemma = try XCTUnwrap(LLMCatalog.resolve("gemma-4-e2b"))
+        XCTAssertEqual(gemma.descriptor(for: .silver), LLMDescriptor.gemma4E2B)
+        XCTAssertEqual(gemma.descriptor(for: .standard), LLMDescriptor.gemma4E2BStandard)
+    }
+
+    /// A Gemma-family model outside the catalog, with file names no cache holds and no edition published unless
+    /// `silver` is given, so these tests never download and never pick up a real cached file.
+    private func testModel(silver: LLMDescriptor? = nil, hasSilver: Bool = true, hasStandard: Bool = true) -> CuratedLLM {
+        func bare(_ id: String) -> LLMDescriptor {
+            LLMDescriptor(id: id, family: .gemma4, upstreamModel: "google/gemma-4-E2B-it", upstreamLicense: "Apache-2.0")
+        }
+        return CuratedLLM(
+            id: "edition-test", displayName: "Edition Test", aliases: [], summary: "A model for edition tests.",
+            chatFormat: .gemma4, defaultEstimatedMemoryBytes: 1_000_000,
+            descriptor: hasStandard ? bare("edition-test-nl4") : nil,
+            silverDescriptor: silver ?? (hasSilver ? bare("edition-test-silver") : nil),
+            silverFileNames: ["edition-test-silver.antk"], standardFileNames: ["edition-test-nl4.antk"],
+            subdirs: [], tokenizerNames: []
+        )
+    }
+
+    func testNamingNoEditionRunsSilverAndNeverACachedStandardFile() async throws {
+        let entry = testModel()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let standardFile = dir.appendingPathComponent("edition-test-nl4.antk")
+        try Data([0]).write(to: standardFile)
+
+        // Only Standard is on disk and Silver can't download: the error names the Standard file and the flag.
+        do {
+            _ = try await LLMRuntime.ensureDownloaded(entry: entry, modelDir: dir.path, checkHardware: false, quiet: true)
+            XCTFail("ran the Standard file with no edition named")
+        } catch let error as RunError {
+            XCTAssertTrue(error.description.contains("Desert Ant Silver weights for edition-test"), error.description)
+            XCTAssertTrue(error.description.contains("pass --standard to run it"), error.description)
+        }
+
+        // `--standard` runs it.
+        let (std, _) = try await LLMRuntime.ensureDownloaded(
+            entry: entry, editionPreference: .standard, modelDir: dir.path, checkHardware: false, quiet: true
+        )
+        XCTAssertEqual(std.edition, .desertAnt)
+        XCTAssertEqual(URL(fileURLWithPath: std.weightPath).lastPathComponent, standardFile.lastPathComponent)
+
+        // With both on disk, no edition named runs Silver.
+        let silverFile = dir.appendingPathComponent("edition-test-silver.antk")
+        try Data([0]).write(to: silverFile)
+        let (silver, cached) = try await LLMRuntime.ensureDownloaded(
+            entry: entry, modelDir: dir.path, checkHardware: false, quiet: true
+        )
+        XCTAssertTrue(cached)
+        XCTAssertEqual(silver.edition, .desertAntSilver)
+        XCTAssertEqual(URL(fileURLWithPath: silver.weightPath).lastPathComponent, silverFile.lastPathComponent)
+    }
+
+    func testNamingAnEditionWithNoDownloadPointsToTheOther() async throws {
+        let silverOnly = testModel(silver: .gemma4E2BSilver)
         do {
             _ = try await LLMRuntime.ensureDownloaded(
-                entry: nine, editionPreference: .standard, checkHardware: false, quiet: true
+                entry: silverOnly, editionPreference: .standard, checkHardware: false, quiet: true
             )
-            XCTFail("Qwen3.5 9B has no Standard download")
+            XCTFail("Standard has no download")
         } catch let error as RunError {
-            XCTAssertTrue(error.description.contains("Standard weights for qwen3.5-9b"), error.description)
-            XCTAssertTrue(error.description.contains("pull qwen3.5-9b` for Desert Ant Silver"), error.description)
+            XCTAssertTrue(error.description.contains("Standard weights for edition-test"), error.description)
+            XCTAssertTrue(error.description.contains("pull edition-test` for Desert Ant Silver"), error.description)
         }
+        // A model with no Silver descriptor has none: Standard never stands in for it.
+        XCTAssertNil(testModel(hasSilver: false).descriptor(for: .silver))
+        XCTAssertNil(testModel(hasStandard: false).descriptor(for: .standard))
     }
 
     func testOpenAIRequestParsingAndFormatting() throws {
@@ -895,10 +967,10 @@ final class LLMTests: XCTestCase {
             hasMetal: true
         )
 
-        // Insufficient RAM fails before download.
+        // Insufficient RAM fails before download. Gemma 4 E2B Standard needs 6GB, Silver 4GB.
         XCTAssertThrowsError(
             try LLMRuntime.preflight(
-                descriptor: .gemma4E2B,
+                descriptor: .gemma4E2BStandard,
                 capabilities: tinyHost,
                 backend: .auto,
                 alreadyDownloaded: false,
@@ -912,7 +984,7 @@ final class LLMTests: XCTestCase {
 
         // --no-hardware-check downgrades RAM failure to a warning when disk space is sufficient.
         let overridden = try LLMRuntime.preflight(
-            descriptor: .gemma4E2B,
+            descriptor: .gemma4E2BStandard,
             capabilities: tinyHost,
             backend: .auto,
             alreadyDownloaded: false,
@@ -973,6 +1045,13 @@ final class LLMTests: XCTestCase {
             XCTAssertNil(ed)
         } else {
             XCTFail("Expected LLM target for gemma-4-e2b")
+        }
+
+        let editionTarget = try Pull.resolveTarget("qwen4", edition: .standard)
+        if case .llm(_, let ed) = editionTarget {
+            XCTAssertEqual(ed, .standard)
+        } else {
+            XCTFail("Expected Standard LLM target for qwen4 --edition standard")
         }
 
         let silverTarget = try Pull.resolveTarget("qwen4", silver: true, standard: false)
@@ -1104,6 +1183,28 @@ final class LLMTests: XCTestCase {
         XCTAssertFalse(rendered.contains("—"))
         XCTAssertFalse(rendered.contains("–"))
 
+        // The card describes Silver unless Standard is asked for, and then every line agrees on Standard.
+        XCTAssertEqual(card.edition, "Desert Ant Silver")
+        XCTAssertTrue(rendered.contains("Desert Ant Silver (default), Standard"))
+        XCTAssertFalse(rendered.contains("--standard"))
+        let isLocal = card.localPath != nil
+        if !isLocal {
+            XCTAssertEqual(card.approximateDownloadBytes, LLMDescriptor.gemma4E2BSilver.approximateBytes)
+        }
+        let (stdCard, stdAvail, stdCompat) = Info.buildLLMCard(
+            for: gemma, edition: .standard, capabilities: caps, freeDiskBytes: 64 * gib
+        )
+        XCTAssertEqual(stdCard.edition, "Desert Ant")
+        XCTAssertTrue(stdCard.swiftSnippet.contains("LLM.load(.gemma4E2BStandard)"))
+        if stdCard.localPath == nil {
+            XCTAssertEqual(stdCard.approximateDownloadBytes, LLMDescriptor.gemma4E2BStandard.approximateBytes)
+        }
+        let stdRendered = Info.renderLLMLines(
+            for: gemma, card: stdCard, avail: stdAvail, compat: stdCompat, palette: Palette(enabled: false)
+        ).joined(separator: "\n")
+        XCTAssertTrue(stdRendered.contains("bench gemma-4-e2b --standard --share"))
+        XCTAssertTrue(stdRendered.contains("serve gemma-4-e2b --standard"))
+
         // Specialist runtime labels must never mention LiteRT.
         let labels = Info.cleanRuntimeLabels([.coreml, .litert])
         XCTAssertEqual(labels, ["Core ML", "Ant Kernels"])
@@ -1116,11 +1217,11 @@ final class LLMTests: XCTestCase {
     func testEmbeddedDocsIncludeLLMAndDiffusionPages() throws {
         let llmDoc = try XCTUnwrap(Embedded.docs.first { $0.name == "llm" })
         XCTAssertEqual(Docs.title(of: llmDoc.markdown), "Open-weight LLMs")
-        XCTAssertTrue(llmDoc.markdown.contains("import LLM"))
+        XCTAssertTrue(llmDoc.markdown.contains("da chat qwen3.5-4b --standard"))
 
         let diffDoc = try XCTUnwrap(Embedded.docs.first { $0.name == "diffusion" })
         XCTAssertEqual(Docs.title(of: diffDoc.markdown), "DiffusionGemma")
-        XCTAssertTrue(diffDoc.markdown.contains("LLMDiffusionOptions"))
+        XCTAssertTrue(diffDoc.markdown.contains("--canvas-length"))
     }
 
     func testCommandsInheritSmartDefaultContextAndCatalogChatFormats() throws {

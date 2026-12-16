@@ -238,10 +238,13 @@ struct Pull: AsyncParsableCommand {
     @Argument(help: "The model id or alias, such as emo, voz, gemma-4-e2b, or qwen3.5-4b. Omit to pick interactively.")
     var model: String?
 
-    @Flag(name: .long, help: "Download the Desert Ant Silver edition of a language model.")
+    @Option(name: .long, help: "Edition of a language model to download: silver (default) or standard.")
+    var edition: LLMEditionPreference?
+
+    @Flag(name: .long, help: "Download the Desert Ant Silver edition of a language model, the default.")
     var silver = false
 
-    @Flag(name: .long, help: "Download the standard Desert Ant edition of a language model.")
+    @Flag(name: .long, help: "Download the standard Desert Ant edition of a language model instead of Desert Ant Silver.")
     var standard = false
 
     @Flag(name: .customLong("no-hardware-check"), help: "Skip memory and hardware preflight checks before downloading a language model.")
@@ -268,6 +271,7 @@ struct Pull: AsyncParsableCommand {
 
     static func resolveTarget(
         _ rawModel: String,
+        edition: LLMEditionPreference? = nil,
         silver: Bool = false,
         standard: Bool = false
     ) throws -> Target {
@@ -275,7 +279,7 @@ struct Pull: AsyncParsableCommand {
             throw ValidationError("Pass either --silver or --standard, not both.")
         }
         let (query, suffixEdition) = LLMCatalog.parseModelSpec(rawModel)
-        let explicitEdition: LLMEditionPreference? = silver ? .silver : (standard ? .standard : suffixEdition)
+        let explicitEdition: LLMEditionPreference? = edition ?? (silver ? .silver : (standard ? .standard : suffixEdition))
         if let llm = LLMCatalog.resolve(query) {
             return .llm(entry: llm, edition: explicitEdition)
         }
@@ -308,7 +312,7 @@ struct Pull: AsyncParsableCommand {
         } else {
             throw ValidationError("Pass a model id to download, or run `\(Invocation.name) pull` in an interactive terminal.")
         }
-        let target = try Self.resolveTarget(resolvedModel, silver: silver, standard: standard)
+        let target = try Self.resolveTarget(resolvedModel, edition: edition, silver: silver, standard: standard)
 
         switch target {
         case .llm(let entry, let editionPreference):

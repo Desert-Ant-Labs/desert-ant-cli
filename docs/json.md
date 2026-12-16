@@ -418,7 +418,7 @@ Clips come back best first. `file` is left out under `--select-only`. `transcrip
     { "edition": "Desert Ant Silver", "path": "/Users/you/Library/Caches/desert-ant-models/qwen3.5-4b-silver.antk", "sizeBytes": 2147483648, "ramFit": "fits" }
   ],
   "aliases": ["qwen35-4b", "qwen35"],
-  "approximateDownloadBytes": 2376581120, "estimatedMemoryBytes": 2900000000,
+  "approximateDownloadBytes": 2161426432, "estimatedMemoryBytes": 2600000000,
   "downloadable": true, "ramFit": "fits", "backend": "Metal",
   "machineMemoryBytes": 68719476736, "freeDiskBytes": 412316860416,
   "diskFit": "downloaded", "runnableHere": true,
@@ -426,7 +426,7 @@ Clips come back best first. `file` is left out under `--select-only`. `transcrip
 }
 ```
 
-`editions` lists the editions on disk, and `tokenizerPath` appears when the tokenizer sits beside the weights. `ramFit` is `fits`, `tight`, or `too large`. `diskFit` is `downloaded`, `ok` when the download fits on disk, `insufficient` when it doesn't, or `unknown`. `compatibilityReason` says why the model can't run on this machine, and is left out when it can.
+`edition` is the edition the card describes: `Desert Ant Silver`, or `Desert Ant` with `--standard` or `--edition standard`. `localPath`, `approximateDownloadBytes`, `downloadable`, `diskFit`, and `swiftSnippet` describe that edition. `editions` lists the editions on disk, and `tokenizerPath` appears when the tokenizer sits beside the weights. `ramFit` is `fits`, `tight`, or `too large`. `diskFit` is `downloaded`, `ok` when the download fits on disk, `insufficient` when it doesn't, or `unknown`. `compatibilityReason` says why the model can't run on this machine, and is left out when it can.
 
 In `desertant models --json`, a language model's row has `group` set to `llm` and adds `edition`, `editions`, `sizeBytes`, `localPath`, `silverPath`, `standardPath`, `ramFit`, `compatibility`, and `downloadable`. The paths are left out for editions that aren't on disk. `downloadable` is true when `desertant pull` can download the model with no edition named.
 

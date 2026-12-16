@@ -11,6 +11,12 @@ struct Info: ParsableCommand {
     @Argument(help: "The model id or local .antk path, such as emo, gemma-4-e2b, or ./model.antk.")
     var model: String
 
+    @Option(name: .long, help: "Edition of a language model to describe: silver (default) or standard.")
+    var edition: LLMEditionPreference?
+
+    @Flag(name: .long, help: "Describe the standard Desert Ant edition instead of Desert Ant Silver.")
+    var standard = false
+
     @OptionGroup var options: GlobalOptions
 
     struct Card: Encodable {
@@ -67,11 +73,11 @@ struct Info: ParsableCommand {
         let swiftSnippet: String
     }
 
-    static func swiftSnippet(forLLM entry: CuratedLLM) -> String {
-        // The descriptor of the edition a download gets by default: `.<model>Silver` for a model published only in
-        // Silver.
-        let sym = entry.swiftDescriptorSymbol.map { entry.defaultEdition == .silver ? "\($0)Silver" : $0 }
-        let downloadable = entry.canDownload
+    static func swiftSnippet(forLLM entry: CuratedLLM, edition: LLMEditionPreference? = nil) -> String {
+        // desert-ant-core 7.0.1 presets: the plain name loads Silver, `<name>Standard` the Standard file.
+        let wanted = edition ?? entry.defaultEdition
+        let sym = entry.swiftDescriptorSymbol.map { wanted == .standard ? "\($0)Standard" : $0 }
+        let downloadable = entry.downloadableDescriptor(for: wanted) != nil
         if entry.isDiffusion {
             if let sym, downloadable {
                 return """
@@ -272,27 +278,30 @@ struct Info: ParsableCommand {
         }
     }
 
+    /// The card describes one edition, the one `run`, `chat` and `pull` use with the same flags: Silver unless
+    /// `edition` is `.standard`.
     static func buildLLMCard(
         for entry: CuratedLLM,
+        edition requested: LLMEditionPreference? = nil,
         capabilities: LLMDeviceCapabilities = .current(cacheRoot: CacheLocation.cacheRootOverride),
         freeDiskBytes: UInt64? = CacheLocation.freeDiskBytes,
         extraDir: String? = nil
     ) -> (card: LLMCard, avail: LocalModelAvailability, compat: LLMCompatibility?) {
+        let wanted = requested ?? entry.defaultEdition
         let avail = LLMCatalog.findLocalEditions(for: entry, extraDir: extraDir)
-        let preferred = avail.preferred
+        let local = avail.resolved(for: wanted)
         let totalRAM = capabilities.totalMemoryBytes > 0 ? capabilities.totalMemoryBytes : LLMMemory.physicalMemoryBytes
-        let fit = LLMCatalog.ramFit(for: entry, local: preferred, totalMemoryBytes: totalRAM)
-        let edition = preferred?.edition ?? entry.defaultEdition.edition
-        let activeDesc = entry.descriptor(for: preferred.map { $0.edition == .desertAntSilver ? .silver : .standard })
+        let fit = LLMCatalog.ramFit(for: entry, local: local, totalMemoryBytes: totalRAM)
+        let activeDesc = entry.descriptor(for: wanted)
         let compat = activeDesc?.checkCompatibility(on: capabilities, alreadyDownloaded: true)
         let compatSupported = compat?.isSupported ?? true
-        let downloadable = entry.downloadableDescriptor(for: nil) != nil
-        let approxDownload = entry.approximateDownloadBytes
+        let downloadable = entry.downloadableDescriptor(for: wanted) != nil
+        let approxDownload = activeDesc.map(\.approximateBytes).flatMap { $0 > 0 ? $0 : nil }
         let estMemory = activeDesc?.estimatedMemoryBytes ?? entry.defaultEstimatedMemoryBytes
 
         let resolvedFreeDisk = freeDiskBytes ?? capabilities.freeDiskBytes
         let diskFit: String
-        if avail.isAnyLocal {
+        if local != nil {
             diskFit = "downloaded"
         } else if let approx = approxDownload, let free = resolvedFreeDisk {
             let needed = approx + DiskSpaceCheck.defaultHeadroomBytes
@@ -327,11 +336,11 @@ struct Info: ParsableCommand {
             summary: entry.summary,
             category: entry.isDiffusion ? "diffusion-language-model" : "language-model",
             group: Group.llm.rawValue,
-            edition: edition.rawValue,
+            edition: wanted.edition.rawValue,
             editions: editionInfos,
             aliases: entry.aliases,
-            localPath: preferred?.weightPath,
-            tokenizerPath: preferred?.tokenizerPath,
+            localPath: local?.weightPath,
+            tokenizerPath: local?.tokenizerPath,
             approximateDownloadBytes: approxDownload,
             estimatedMemoryBytes: estMemory,
             downloadable: downloadable,
@@ -341,8 +350,8 @@ struct Info: ParsableCommand {
             machineMemoryBytes: totalRAM,
             freeDiskBytes: resolvedFreeDisk,
             diskFit: diskFit,
-            runnableHere: (avail.isAnyLocal || (downloadable && diskFit != "insufficient")) && fit != .tooLarge && compatSupported,
-            swiftSnippet: swiftSnippet(forLLM: entry)
+            runnableHere: (local != nil || (downloadable && diskFit != "insufficient")) && fit != .tooLarge && compatSupported,
+            swiftSnippet: swiftSnippet(forLLM: entry, edition: wanted)
         )
         return (card, avail, compat)
     }
@@ -357,7 +366,8 @@ struct Info: ParsableCommand {
     ) -> [String] {
         var lines: [String] = []
         let ruleWidth = min(max(60, width), 84)
-        let badge = avail.silver != nil ? "  \(p.silverBadge())" : ""
+        let isSilver = card.edition == LLMEdition.desertAntSilver.rawValue
+        let badge = isSilver ? "  \(p.silverBadge())" : "  \(p.dim("Standard"))"
         lines.append("\(p.model(entry.id))  \(p.dim(entry.displayName))\(badge)")
         lines.append(p.rule(ruleWidth))
         lines.append(contentsOf: wrap(entry.summary, width: ruleWidth))
@@ -384,11 +394,12 @@ struct Info: ParsableCommand {
             lines.append(field("Upstream", pinned))
         }
 
-        let editionsLabel = entry.descriptor == nil && avail.standard == nil
-            ? "Desert Ant Silver"
-            : entry.silverDescriptor != nil || avail.silver != nil
-            ? "Desert Ant Silver, Standard"
-            : "Standard (Desert Ant Silver when installed)"
+        let editionsLabel: String
+        switch (entry.silverDescriptor != nil, entry.descriptor != nil) {
+        case (true, true): editionsLabel = "Desert Ant Silver (default), Standard"
+        case (true, false): editionsLabel = "Desert Ant Silver"
+        case (false, _): editionsLabel = "Standard"
+        }
         lines.append(field("Editions", editionsLabel))
 
         if let approx = card.approximateDownloadBytes {
@@ -409,9 +420,10 @@ struct Info: ParsableCommand {
             lines.append(field("Machine fit", "\(LLMMemory.hardwareSummary())  (\(styleFit(fit)))"))
         }
 
+        let isLocal = card.localPath != nil
         if let free = card.freeDiskBytes {
             let freeStr = LLMMemory.formatBytes(free)
-            if avail.isAnyLocal {
+            if isLocal {
                 lines.append(field("Disk space", "\(freeStr) free  (\(p.ok("already downloaded")))"))
             } else if let approx = card.approximateDownloadBytes {
                 let needed = approx + DiskSpaceCheck.defaultHeadroomBytes
@@ -433,9 +445,11 @@ struct Info: ParsableCommand {
             let stdFit = LLMCatalog.ramFit(for: entry, local: std, totalMemoryBytes: card.machineMemoryBytes)
             lines.append(field("Standard", "\(LLMMemory.formatBytes(std.fileSizeBytes))  ·  \(styleFit(stdFit))  ·  \(p.faint(std.weightPath))"))
         }
-        if !avail.isAnyLocal {
+        // `--standard` on every command when the card describes Standard; Silver needs no flag.
+        let flag = isSilver ? "" : " --standard"
+        if !isLocal {
             if card.downloadable {
-                lines.append(field("Status", p.dim("not downloaded yet, auto-downloads on first run or `\(Invocation.name) pull \(entry.id)`")))
+                lines.append(field("Status", p.dim("not downloaded yet, auto-downloads on first run or `\(Invocation.name) pull \(entry.id)\(flag)`")))
             } else {
                 lines.append(field("Status", p.faint("not published for auto-download yet, pass --model-path or set DAL_LLM_DIR")))
             }
@@ -444,16 +458,16 @@ struct Info: ParsableCommand {
         let me = Invocation.name
         lines.append("")
         lines.append(p.heading("CLI quickstart"))
-        if card.downloadable && !avail.isAnyLocal {
-            lines.append(field("Pull", "\(me) pull \(entry.id)"))
+        if card.downloadable && !isLocal {
+            lines.append(field("Pull", "\(me) pull \(entry.id)\(flag)"))
         }
         if entry.isDiffusion {
-            lines.append(field("Run", "\(me) run \(entry.id) --live-canvas \"Write quicksort in Swift\""))
+            lines.append(field("Run", "\(me) run \(entry.id)\(flag) --live-canvas \"Write quicksort in Swift\""))
         } else {
-            lines.append(field("Run", "\(me) run \(entry.id) \"Summarize these notes in 3 bullets\""))
+            lines.append(field("Run", "\(me) run \(entry.id)\(flag) \"Summarize these notes in 3 bullets\""))
         }
-        lines.append(field("Bench", "\(me) bench \(entry.id) --share"))
-        lines.append(field("Serve", "\(me) serve \(entry.id)"))
+        lines.append(field("Bench", "\(me) bench \(entry.id)\(flag) --share"))
+        lines.append(field("Serve", "\(me) serve \(entry.id)\(flag)"))
 
         lines.append("")
         lines.append(p.heading("Swift SDK"))
@@ -795,7 +809,8 @@ struct Info: ParsableCommand {
         let out = Output(options: options)
         if !Self.looksLikeLocalPath(model) {
             if let llm = LLMCatalog.resolve(model) {
-                emitLLMInfo(llm, out: out)
+                let suffixEdition = LLMCatalog.parseModelSpec(model).edition
+                emitLLMInfo(llm, edition: edition ?? (standard ? .standard : nil) ?? suffixEdition, out: out)
                 return
             }
             if let m = Manifest.shared.model(model) {
@@ -901,8 +916,8 @@ struct Info: ParsableCommand {
         return out
     }
 
-    private func emitLLMInfo(_ entry: CuratedLLM, out: Output) {
-        let (card, avail, compat) = Self.buildLLMCard(for: entry)
+    private func emitLLMInfo(_ entry: CuratedLLM, edition: LLMEditionPreference?, out: Output) {
+        let (card, avail, compat) = Self.buildLLMCard(for: entry, edition: edition)
 
         if out.isJSON {
             out.emit(card)
