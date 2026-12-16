@@ -217,7 +217,7 @@ final class LLMTests: XCTestCase {
         let inkling = try XCTUnwrap(LLMCatalog.resolve("inkling-2-mini"))
         let standard = LLMCatalog.fit(for: inkling, edition: .standard, capabilities: Self.radeon780M)
         XCTAssertEqual(standard.label, .fits)
-        XCTAssertTrue(standard.reason?.hasPrefix("Runs on the Vulkan GPU, with ") == true, standard.reason ?? "no reason")
+        XCTAssertTrue(standard.reason?.hasPrefix("Runs on the Vulkan GPU, with about ") == true, standard.reason ?? "no reason")
         XCTAssertTrue(standard.reason?.hasSuffix(" of its experts in host memory on the CPU") == true)
 
         #if os(Linux)

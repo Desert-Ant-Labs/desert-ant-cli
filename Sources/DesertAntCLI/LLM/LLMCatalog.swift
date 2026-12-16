@@ -704,7 +704,7 @@ enum LLMCatalog {
                 if let host = descriptor.hostMemoryBytes(on: capabilities, backend: backend, context: context), host > 0 {
                     return LLMFit(
                         label: .fits,
-                        reason: "Runs on the \(backend.displayName) GPU, with \(LLMMemory.formatBytes(host)) of its experts in host memory on the CPU"
+                        reason: "Runs on the \(backend.displayName) GPU, with about \(LLMMemory.formatBytes(host)) of its experts in host memory on the CPU"
                     )
                 }
                 return LLMFit(label: .fits, reason: nil)
