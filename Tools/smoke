@@ -68,7 +68,7 @@ check "info" 0 "redact" "$da" info redact
 check "unknown model" 1 "no model named nope" "$da" run nope --input hi
 
 if [[ "$os" == Linux || "$os" == Windows ]]; then
-  for id in redact emo gist tongue toxic ear clear moderator who voz eye face uhm; do
+  for id in redact emo gist tongue toxic ear clear moderator who voz eye face uhm groove; do
     check "runs $id here" 0 "\"$id\"" "$da" doctor --json
   done
 fi
@@ -95,6 +95,7 @@ check "who on wav" 0 '"speakerCount" : [1-9]' "$da" who talk.wav --json
 check "who writes rttm" 0 "^SPEAKER talk 1 " "$da" who talk.wav --format rttm
 check "who labels a transcript" 0 '"lines" : \[' "$da" who talk.wav --transcript talk.srt --json
 check "uhm on wav" 0 '"fillers" : \[' "$da" uhm talk.wav --json
+check "groove on wav" 0 '"tempo" : ' "$da" groove talk.wav --json
 check "voz on wav" 0 '"words" : \[' "$da" voz talk.wav --json
 check "voz with speakers" 0 '"speaker" : 0' "$da" voz talk.wav --speakers --json
 check "no file" 1 "no file at missing.wav" "$da" ear missing.wav

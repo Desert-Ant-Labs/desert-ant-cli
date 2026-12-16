@@ -205,6 +205,14 @@ struct Info: ParsableCommand {
             let detection = try await ear.identify(samples: samples, sampleRate: 16_000)
             print(detection.language ?? "unknown")
             """
+        case "groove":
+            return """
+            import Groove
+
+            let groove = Groove()
+            let song = try await groove.analyze(path: "song.mp3")
+            print(song.tempo, song.beatsPerBar)
+            """
         case "voz":
             return """
             import Voz

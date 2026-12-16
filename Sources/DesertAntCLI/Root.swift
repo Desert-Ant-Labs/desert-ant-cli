@@ -50,6 +50,7 @@ struct DesertAnt: AsyncParsableCommand {
             WhoVerb.self,
             VozVerb.self,
             UhmVerb.self,
+            GrooveVerb.self,
             ClipsVerb.self,
             ToxicVerb.self,
             ModeratorVerb.self,

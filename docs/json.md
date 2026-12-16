@@ -262,7 +262,7 @@ With several photos or a folder, the questions return their own shapes:
 - `--people`: `{"photos": 120, "faces": 310, "people": [{"person": 1, "photos": ["/work/IMG_0412.jpg"], "faces": [{"input": "/work/IMG_0412.jpg", "box": {...}, "confidence": 0.76}]}]}`, the most photographed person first. A person is listed once they are in two photos or more.
 - `--find <photo>`: an array of `{"input", "score"}`, the photos of the person in that photo, most alike first. `score` is the cosine similarity, and a photo counts at 0.41, or at 0.51 under `--strict`.
 
-`voz`, `uhm`, `ear`, `who`, `clear`, `clips`, `moderator`, `eye`, and `face` take several paths, or a folder, and `--recursive` looks inside its folders. One path returns the document below. Several paths or a folder return an array of those documents, in the order the files ran, each with its `input`. A file the model does not read is skipped, with a note on stderr. A file that fails is left out, with its message on stderr, and the exit code is 1 once the rest have run. `--output`, `--transcript`, and `--format` name one file's document, so a batch refuses them. desertant writes each output beside its input, and a second run of `clear` on the same folder also enhances the `talk_clear.mp4` files the first run wrote.
+`voz`, `uhm`, `ear`, `groove`, `who`, `clear`, `clips`, `moderator`, `eye`, and `face` take several paths, or a folder, and `--recursive` looks inside its folders. One path returns the document below. Several paths or a folder return an array of those documents, in the order the files ran, each with its `input`. A file the model does not read is skipped, with a note on stderr. A file that fails is left out, with its message on stderr, and the exit code is 1 once the rest have run. `--output`, `--transcript`, and `--format` name one file's document, so a batch refuses them. desertant writes each output beside its input, and a second run of `clear` on the same folder also enhances the `talk_clear.mp4` files the first run wrote.
 
 `desertant voz <file> --json` prints the transcript document. `clips --transcript` reads this file as is.
 
@@ -310,6 +310,41 @@ With `--speakers`, each sentence carries `speaker`, numbered from 0 in the order
 ```
 
 `language` is an ISO code, or null when there was nothing to listen to. Candidates under 0.01 are left out.
+
+`desertant groove <file> --json` prints the beats, bars, tempo, sections, drum hits, and energy of a song.
+
+```json
+{
+  "input": "/work/song.mp3",
+  "durationSec": 149.966,
+  "processingSec": 0.9,
+  "tempo": 116.01,
+  "beatsPerBar": 4,
+  "timeSignature": "4/4",
+  "barCount": 72,
+  "beatCount": 290,
+  "sections": [{"start": 0.0, "end": 82.766, "label": "A", "group": 0, "energy": 0.521, "change": 1.0}],
+  "drums": {
+    "kick": {"count": 358, "perBar": 4.8, "onBeats": [1, 2, 3, 4]},
+    "snare": {"count": 196, "perBar": 2.6, "onBeats": [2, 4]},
+    "hihat": {"count": 693, "perBar": 9.4, "onBeats": [1, 2, 3, 4]}
+  },
+  "energy": {"mean": 0.52, "peakSec": 131.2, "rate": 1, "overall": [0.41, 0.48], "low": [0.5, 0.52], "mid": [0.38, 0.44], "high": [0.3, 0.35]},
+  "bars": [1.042, 3.113],
+  "beats": [{"time": 1.042, "bar": 1, "beat": 1, "strength": 1.0}],
+  "hits": [{"time": 1.04, "kind": "kick", "strength": 0.97}]
+}
+```
+
+`tempo` is in beats per minute. `timeSignature` is `beatsPerBar` over 4: Groove counts beats, not note values. `bars` holds the time of each bar's first beat, and `barCount` counts them. A beat in bar 0 comes before the first downbeat. A bar can be shorter or longer where Groove realigns the bars after a missed or extra beat. Every time is in seconds from the start of the file.
+
+`sections` cover the whole song, in order. Groove doesn't name a section verse or chorus. Sections that sound like the same part of the song share a `label` (A, B, C) and a `group`. `change` is how much the music changes where the section starts, from 0 to 1, and `energy` is the section's mean loudness, from 0 to 1.
+
+`drums` counts each drum's hits: `perBar` is the hits per bar, and `onBeats` lists the beats of the bar the drum hits in at least half the bars. `hits` lists every kick, snare, and hi-hat hit in time order, with `kind` set to `kick`, `snare`, or `hihat`.
+
+`energy` holds four loudness curves, each scaled from 0 to 1 over the song: `overall`, `low` (bass and kick, under 250Hz), `mid` (250Hz to 4kHz), and `high` (cymbals and brightness, over 4kHz). `rate` is the values per second in each curve, 1 by default; `--energy-rate 50` gives every frame Groove measures. `peakSec` is the time of the loudest moment.
+
+`--tempo 120` and `--beats-per-bar 3` pass what you already know about the song. Groove halves or doubles the beats it finds to match the tempo, and decodes bars of that length.
 
 `desertant who <file> --json` prints who spoke when.
 

@@ -36,6 +36,7 @@ let package = Package(
                 .product(name: "Transcript", package: core),
                 .product(name: "Voz", package: core, condition: .when(platforms: [.macOS, .linux, .windows])),
                 .product(name: "Uhm", package: core),
+                .product(name: "Groove", package: core),
                 .product(name: "Moderator", package: core),
                 .product(name: "Eye", package: core),
                 .product(name: "Face", package: core),

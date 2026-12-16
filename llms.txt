@@ -1,6 +1,6 @@
 # desertant
 
-> desertant runs Desert Ant Labs on-device models from the terminal: transcribe a recording, cut short clips from a talk, clean up the audio, find filler words, name the spoken language, label who said what, redact personal data, suggest emoji, tag a text's topic, name the language of a short text, flag nudity in an image, find, rank, and crop photos, pick a video's thumbnail, and write a title. Weights download once and cache; nothing leaves the device when a model runs. Every command takes --json, reads stdin, and exits 0, 1, or 64.
+> desertant runs Desert Ant Labs on-device models from the terminal: transcribe a recording, cut short clips from a talk, clean up the audio, find filler words, name the spoken language, label who said what, find the beats, tempo, and sections of a song, redact personal data, suggest emoji, tag a text's topic, name the language of a short text, flag nudity in an image, find, rank, and crop photos, pick a video's thumbnail, and write a title. Weights download once and cache; nothing leaves the device when a model runs. Every command takes --json, reads stdin, and exits 0, 1, or 64.
 
 A flow file chains several models into one command, for example to clean up a recording, transcribe it, and cut captioned clips. `desertant flow templates` lists ready-made flows, and `flowSteps` in the schema lists every step a flow file can use.
 

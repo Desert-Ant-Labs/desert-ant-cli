@@ -246,6 +246,32 @@ struct UhmVerb: AsyncParsableCommand {
     }
 }
 
+struct GrooveVerb: AsyncParsableCommand {
+    static let configuration = CommandConfiguration(
+        commandName: "groove", abstract: Manifest.summary("groove"),
+        discussion: """
+        Prints the tempo and meter, the sections, how often the kick, snare, and hi-hat hit, and how the \
+        energy moves through the song. Sections with the same letter sound like the same part of the song. \
+        --json adds the time of every beat, bar, and drum hit, and the energy curves.
+        """)
+    @Argument(help: "The music files, or a folder of them.") var files: [String]
+    @Option(help: "The tempo in BPM, if you know it. Groove halves or doubles the beats it finds to match.") var tempo: Double?
+    @Option(name: .customLong("beats-per-bar"), help: "Beats in a bar, from 2 to 16, if you know it. By default, Groove picks 3 or 4.")
+    var beatsPerBar: Int?
+    @Option(name: .customLong("energy-rate"), help: "Energy values per second in the JSON, from 1 to 50. Default 1.")
+    var energyRate: Double?
+    @Flag(help: "Also include the files in subfolders.") var recursive = false
+    @OptionGroup var global: GlobalOptions
+
+    func run() async throws {
+        var args = RunArguments()
+        args.set("tempo", tempo)
+        args.set("beats-per-bar", beatsPerBar)
+        args.set("energy-rate", energyRate)
+        try await Execute.run(id: "groove", rawInputs: files, recursive: recursive, arguments: args, out: Output(options: global))
+    }
+}
+
 struct EarVerb: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "ear", abstract: Manifest.summary("ear"))

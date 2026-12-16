@@ -754,6 +754,7 @@ const TOOL_SHORT_DESCRIPTIONS = {
   desertant_voz: "Transcribe speech audio on device",
   desertant_clear: "Clean up and level speech audio",
   desertant_uhm: "Remove filler words from speech",
+  desertant_groove: "Find the beats, tempo, and sections of a song",
   desertant_clips: "Pick the highest-scoring clips",
   desertant_title: "Generate concise clip titles",
   desertant_who: "Diarize speakers in audio",

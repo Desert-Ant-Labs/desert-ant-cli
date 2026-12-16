@@ -22,6 +22,7 @@ To run a model, call its command. Every command takes `--json` and reads stdin w
 - `desertant clear <file> --json` gives a recording studio sound and reports the output path. A video keeps its picture.
 - `desertant uhm <file> --json` finds the filler words.
 - `desertant ear <file> --json` names the language spoken.
+- `desertant groove <file> --json` finds the tempo, time signature, sections, drum hits, and energy of a song, with every beat and bar time.
 - `desertant clips <file> --json` cuts the moments worth sharing into clips and reports each clip's start, end, text, and file. `--count 5` sets how many, `--select-only` gives timestamps only, and `--transcript <file>` skips transcribing.
 - `desertant clips <file> --captions burn --json` draws the captions into each clip. Set the look with `--caption-style shadow|outline|box`, `--caption-position bottom|center|top`, `--caption-align left|center|right`, `--caption-color`, `--caption-weight`, `--caption-size`, and `--caption-font`. The captions follow the clip's shape, one short line on a vertical clip and up to two lines on a square or wide one, and `--caption-lines` and `--caption-words` override that. `--quality high|medium|low` sets the compression; high is the default, and every level keeps the source's size and frame rate. `--captions srt` writes an `.srt` beside each clip instead.
 - `desertant moderator <image> --json` scores an image for nudity and says whether the score crosses the threshold.

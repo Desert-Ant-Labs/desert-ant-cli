@@ -23,6 +23,7 @@ enum Runners {
         WhoRunner(),
         ClipsRunner(),
         UhmRunner(),
+        GrooveRunner(),
     ]
 
     private static let platformGated: [any ModelRunner] = {
@@ -39,7 +40,6 @@ enum Runners {
     static let excluded: [String: String] = [
         "shapes": "takes stroke points, a job for the SDK",
         "align": "refines Apple SpeechAnalyzer timestamps; voz already times every word",
-        "groove": "not in the CLI yet, runs from the SDK",
     ]
 
     static let unavailable: [String: String] = [:]

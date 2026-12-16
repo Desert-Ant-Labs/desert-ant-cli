@@ -308,7 +308,7 @@ enum SpecialistToolRegistry {
         }
     }
 
-    private static func encodeCaptured(_ items: [AnyEncodable], maxChars: Int) -> String {
+    static func encodeCaptured(_ items: [AnyEncodable], maxChars: Int) -> String {
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let rawData: Data?
@@ -325,10 +325,19 @@ enum SpecialistToolRegistry {
         // Keep top-level scalar fields (like transcript `text` and `durationSec`) if giant word arrays blow the budget.
         if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
             var slim = obj
-            for heavyKey in ["words", "captions", "sentences"] {
+            for heavyKey in ["words", "captions", "sentences", "beats", "bars", "hits"] {
                 if let arr = slim[heavyKey] as? [Any], arr.count > 40 {
                     slim[heavyKey] = Array(arr.prefix(20))
                     slim["\(heavyKey)_truncated_total"] = arr.count
+                }
+            }
+            // Groove's energy curves: the mean, the peak, and each section's energy stay.
+            if var energy = slim["energy"] as? [String: Any] {
+                let curves = ["overall", "low", "mid", "high"].filter { ((energy[$0] as? [Any])?.count ?? 0) > 40 }
+                if !curves.isEmpty {
+                    for curve in curves { energy.removeValue(forKey: curve) }
+                    slim["energy"] = energy
+                    slim["energy_curves_omitted"] = curves
                 }
             }
             if let slimData = try? JSONSerialization.data(withJSONObject: slim, options: [.sortedKeys]),
@@ -340,7 +349,7 @@ enum SpecialistToolRegistry {
         return String(str.prefix(maxChars)) + "…"
     }
 
-    private static func summarize(specialistID: String, json: String) -> String {
+    static func summarize(specialistID: String, json: String) -> String {
         guard let data = json.data(using: .utf8),
               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
             return "ok"
@@ -352,6 +361,11 @@ enum SpecialistToolRegistry {
                 return String(format: "%d words · %.1fs audio", words, dur)
             }
             return "\(words) words"
+        case "groove":
+            if let tempo = obj["tempo"] as? Double, let meter = obj["timeSignature"] as? String {
+                let sections = (obj["sections"] as? [Any])?.count ?? 0
+                return "\(Int(tempo.rounded())) BPM · \(meter) · \(sections) \(sections == 1 ? "section" : "sections")"
+            }
         case "redact":
             let count = (obj["items"] as? [Any])?.count ?? 0
             return count == 0 ? "no PII found" : "\(count) \(count == 1 ? "span" : "spans") hidden"

@@ -285,6 +285,8 @@ Each model has a page on [desertant.com](https://desertant.com/models/) with its
   Find every "uh", "um", and "hmm", with the exact span to cut.
 - **[Ear](https://desertant.com/models/ear/)** `da ear talk.mp4`  
   Name the language being spoken, from 102.
+- **[Groove](https://desertant.com/models/groove/)** `da groove song.mp3`  
+  Find the beats, bars, tempo, sections, and drum hits of a song.
 - **[Redact](https://desertant.com/models/redact/)** `da redact "<text>"`  
   Replace names, emails, and phone numbers in a text with labels.
 - **[Emo](https://desertant.com/models/emo/)** `da emo "<text>"`  

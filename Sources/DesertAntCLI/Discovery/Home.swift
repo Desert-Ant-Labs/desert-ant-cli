@@ -37,6 +37,7 @@ struct Home: AsyncParsableCommand {
         SpecialistSpec(id: "who", arg: "<file>", oneLiner: "Label who spoke and for how long"),
         SpecialistSpec(id: "uhm", arg: "<file>", oneLiner: "Find every uh, um, and hmm with exact cuts"),
         SpecialistSpec(id: "ear", arg: "<file>", oneLiner: "Name the language spoken, from 102"),
+        SpecialistSpec(id: "groove", arg: "<file>", oneLiner: "Find the beats, tempo, and sections of a song"),
     ]
 
     private static let textSpecs: [SpecialistSpec] = [
