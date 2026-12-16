@@ -63,6 +63,20 @@ To run a local `.antk` file, pass its path instead of an id, or set `DAL_LLM_DIR
 
 desertant checks memory and disk before a download and stops if the model doesn't fit. `--no-hardware-check` skips the check.
 
+## Downloads in the web chat
+
+The model picker in the web chat lists the models you can download below the downloaded ones, each with its download size. A model too large for this machine shows the reason instead of a Download button. Click Download to fetch a model, and the chat switches to the model when the download finishes.
+
+The server takes the same downloads at `POST /api/pull`, in Ollama's pull format, so an Ollama client can pull through it too:
+
+```sh
+curl -N -X POST localhost:8080/api/pull -d '{"model":"gemma-4-e2b"}'
+```
+
+Each line of the reply is one JSON object. While the file downloads, a line reads `{"status":"pulling 3f1c...","digest":"sha256:...","total":N,"completed":M}`, and the last line is `{"status":"success"}`. A failure ends the stream with `{"error":"..."}`. Send `"stream":false` to get one reply when the download ends. A pull runs the same download as `da pull`: Desert Ant Silver unless the server runs Standard or the name ends in `:standard`, with the same memory and disk check.
+
+Downloads work only while the server listens on this machine, at 127.0.0.1 by default. With `--tailscale`, `--tailscale-https`, or a `--host` other than loopback, the picker hides Download and `/api/pull` answers 403. A page from another website can't start a download in your browser. A second pull of a model that is still downloading gets a 409. If the client disconnects, the download still finishes in the server.
+
 ## SDK
 
 To run these models from your own app, see the [LLM guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.1/docs/llm.md).

@@ -58,6 +58,9 @@ const state = {
   activeModel: BOOT.model,
   loadedModel: BOOT.model,  // The model the server has in memory
   loadingModel: null,       // The model a preload is bringing in, if any
+  catalog: [],              // Models this machine can download, from /v1/catalog
+  canDownload: false,       // False when the server is reachable from other machines
+  pulls: {},                // Downloads in progress: { [id]: { completed, total, error } }
   isDiffusion: Boolean(BOOT.isDiffusion),
   messages: [],        // OpenAI chat history sent to /v1/chat/completions
   attachments: [],     // Pending composer uploads: [{ url, path, name, mime }]
@@ -510,10 +513,68 @@ async function fetchModels() {
     }));
     renderModelOptions();
   } catch {}
+  fetchCatalog();
+}
+
+// The models this machine can download, and any download already running, such as one started before a reload.
+async function fetchCatalog() {
+  try {
+    const resp = await fetch("/v1/catalog");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    state.canDownload = Boolean(data.can_download);
+    state.catalog = Array.isArray(data.models) ? data.models : [];
+    let running = false;
+    for (const m of state.catalog) {
+      if (m.downloading && !state.pulls[m.id]?.streaming) {
+        state.pulls[m.id] = { completed: m.downloading.completed, total: m.downloading.total, polled: true };
+        running = true;
+      } else if (!m.downloading && state.pulls[m.id]?.polled) {
+        delete state.pulls[m.id];
+      }
+    }
+    renderModelOptions();
+    if (running) setTimeout(fetchModels, 1000);
+  } catch {}
+}
+
+function formatGB(bytes) {
+  return `${(Math.max(0, bytes) / 1073741824).toFixed(1)}GB`;
+}
+
+function downloadRowHTML(m) {
+  const pull = state.pulls[m.id];
+  const tooLarge = m.fit === "too large";
+  const size = m.download_bytes ? formatGB(m.download_bytes) : "";
+  const attrs = `class="app-option chat-pull-row" data-pull-id="${escapeHTML(m.id)}"` +
+    (tooLarge ? ` aria-disabled="true" title="${escapeHTML(m.reason || "")}"` : "");
+  let body;
+  if (pull && !pull.error) {
+    const pct = pull.total > 0 ? Math.min(100, Math.floor((pull.completed / pull.total) * 100)) : 0;
+    const amount = pull.total > 0 ? `${formatGB(pull.completed).replace("GB", "")}/${formatGB(pull.total)}` : "Starting";
+    body = `<div class="chat-pull-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Downloading ${escapeHTML(m.display_name)}">` +
+      `<span class="chat-pull-bar" style="width:${pct}%"></span></div>` +
+      `<div class="chat-pull-meta"><span>${pct}%</span><span>${amount}</span></div>`;
+  } else if (tooLarge) {
+    body = `<div class="chat-pull-note">${escapeHTML(m.reason || "Too large for this machine")}</div>`;
+  } else {
+    body = pull?.error ? `<div class="chat-pull-note chat-pull-note--error">${escapeHTML(pull.error)}</div>` : "";
+  }
+  const action = pull && !pull.error
+    ? ""
+    : tooLarge
+      ? `<span class="app-option-hint">Too large</span>`
+      : `<button type="button" class="app-btn app-btn--outline chat-pull-btn" data-pull-model="${escapeHTML(m.id)}">${pull?.error ? "Retry" : "Download"}${size ? ` <span class="chat-pull-size">${size}</span>` : ""}</button>`;
+  return `<li ${attrs}>` +
+    `<div class="chat-pull-head"><span class="app-option-label">${escapeHTML(m.display_name)}</span>${action}</div>` +
+    body +
+  `</li>`;
 }
 
 function renderModelOptions() {
   const list = el("model-options");
+  const downloaded = new Set(state.models.map((m) => m.id));
+  const available = state.canDownload ? state.catalog.filter((m) => !m.downloaded && !downloaded.has(m.id)) : [];
   list.innerHTML = state.models.map((m) => {
     const selected = m.id === state.activeModel;
     return `<li role="option" class="app-option" aria-selected="${selected}" data-model-id="${escapeHTML(m.id)}">` +
@@ -521,23 +582,99 @@ function renderModelOptions() {
       `<span class="app-option-label">${escapeHTML(m.displayName)}</span>` +
       (m.edition ? `<span class="app-option-hint">${escapeHTML(m.edition)}</span>` : "") +
     `</li>`;
-  }).join("");
+  }).join("") + (available.length
+    ? `<li class="chat-pull-heading" role="presentation">Available to download</li>` + available.map(downloadRowHTML).join("")
+    : "");
 
   list.onclick = (e) => {
+    const pullBtn = e.target.closest("[data-pull-model]");
+    if (pullBtn) {
+      e.stopPropagation();
+      pullModel(pullBtn.dataset.pullModel);
+      return;
+    }
+    if (e.target.closest("[data-pull-id], .chat-pull-heading")) {
+      e.stopPropagation();
+      return;
+    }
     const row = e.target.closest("[data-model-id]");
     if (!row) return;
-    const id = row.dataset.modelId;
-    const found = state.models.find((m) => m.id === id);
-    state.activeModel = id;
-    el("model-label").textContent = found?.displayName || id;
-    if (found?.edition) el("edition-badge").textContent = found.edition;
-    el("input").placeholder = `Message ${found?.displayName || id}...`;
     list.hidden = true;
     el("model-btn").setAttribute("aria-expanded", "false");
-    renderModelOptions();
-    syncDiffusionBar();
-    if (id !== state.loadedModel) preloadModel(id);
+    selectModel(row.dataset.modelId);
   };
+}
+
+function selectModel(id) {
+  const found = state.models.find((m) => m.id === id);
+  state.activeModel = id;
+  el("model-label").textContent = found?.displayName || id;
+  if (found?.edition) el("edition-badge").textContent = found.edition;
+  el("input").placeholder = `Message ${found?.displayName || id}...`;
+  renderModelOptions();
+  syncDiffusionBar();
+  if (id !== state.loadedModel) preloadModel(id);
+}
+
+// Download a model through POST /api/pull, which streams Ollama's pull progress one JSON object per line,
+// then switch the chat to it.
+async function pullModel(id) {
+  const entry = state.catalog.find((m) => m.id === id);
+  const name = entry?.display_name || id;
+  state.pulls[id] = { completed: 0, total: 0, streaming: true };
+  renderModelOptions();
+  el("model-options").querySelector(`[data-pull-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+  let failure = null;
+  let succeeded = false;
+  try {
+    const resp = await fetch("/api/pull", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ model: id }),
+    });
+    if (!resp.ok || !resp.body) {
+      const body = await resp.json().catch(() => null);
+      failure = body?.error || `Could not download ${name}.`;
+    } else {
+      const reader = resp.body.getReader();
+      const decoder = new TextDecoder();
+      let buffer = "";
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        buffer += decoder.decode(value, { stream: true });
+        let nl;
+        while ((nl = buffer.indexOf("\n")) >= 0) {
+          const text = buffer.slice(0, nl).trim();
+          buffer = buffer.slice(nl + 1);
+          if (!text) continue;
+          let event;
+          try { event = JSON.parse(text); } catch { continue; }
+          if (event.error) {
+            failure = event.error;
+          } else if (event.status === "success") {
+            succeeded = true;
+          } else if (typeof event.total === "number" && event.total > 0) {
+            state.pulls[id] = { completed: event.completed || 0, total: event.total, streaming: true };
+            renderModelOptions();
+          }
+        }
+      }
+      if (!succeeded && !failure) failure = `The download of ${name} stopped. Try again.`;
+    }
+  } catch {
+    failure = `Could not reach the server to download ${name}.`;
+  }
+  if (failure) {
+    state.pulls[id] = { error: failure };
+    renderModelOptions();
+    showToast(`Could not download ${name}`);
+    return;
+  }
+  delete state.pulls[id];
+  await fetchModels();
+  showToast(`${name} is downloaded`);
+  selectModel(id);
 }
 
 function modelDisplayName(id) {

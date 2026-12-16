@@ -258,7 +258,7 @@ body.app.chat-shell::before {
   right: auto;
   top: calc(100% + 10px);
   min-width: 18rem;
-  max-height: 21rem;
+  max-height: min(32rem, calc(100vh - 6rem));
   padding: 6px;
   overflow-y: auto;
   background: var(--chat-glass-bg-strong);
@@ -278,6 +278,94 @@ body.app.chat-shell::before {
 .chat-model-dropdown .app-option:hover,
 .chat-model-dropdown .app-option[aria-selected="true"] {
   background: var(--chat-fill);
+}
+
+/* Models to download, under the downloaded ones in the model picker. */
+.chat-model-dropdown .chat-pull-heading {
+  padding: 10px 10px 4px 31px;
+  color: var(--chat-ink-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  list-style: none;
+}
+
+.chat-model-dropdown .chat-pull-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  height: auto;
+  padding: 4px 10px 4px 31px;
+  cursor: default;
+}
+
+.chat-model-dropdown .chat-pull-row:hover {
+  background: transparent;
+}
+
+.chat-model-dropdown .chat-pull-row[aria-disabled="true"] .app-option-label {
+  color: var(--chat-ink-faint);
+}
+
+.chat-pull-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.chat-header .chat-pull-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: 1px solid var(--chat-border-strong);
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+  font-size: 0.72rem;
+  gap: 6px;
+}
+
+.chat-header .chat-pull-btn:hover {
+  background: var(--chat-fill-hover);
+}
+
+.chat-pull-size {
+  font-family: var(--chat-font-mono);
+  color: var(--chat-ink-muted);
+}
+
+.chat-pull-progress {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: var(--chat-fill-hover);
+}
+
+.chat-pull-bar {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  background: var(--chat-info);
+  transition: width 240ms ease;
+}
+
+.chat-pull-meta {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--chat-font-mono);
+  font-size: 0.68rem;
+  color: var(--chat-ink-muted);
+}
+
+.chat-pull-note {
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--chat-ink-muted);
+  white-space: normal;
+}
+
+.chat-pull-note--error {
+  color: var(--chat-err);
 }
 
 .chat-hw-badge {

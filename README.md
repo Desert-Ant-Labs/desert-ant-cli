@@ -226,7 +226,7 @@ For `diffusion-gemma-26b`, `da chat` and `da run` show a live multi-line denoisi
 
 ### Local server, web chat, and Tailscale
 
-`da serve` starts an OpenAI- and Anthropic-compatible local server (`POST /v1/chat/completions`, `POST /v1/messages`, `GET /v1/models`, `GET /api/tags`) with tool calling, cached model auto-swap, local audio transcription (`POST /v1/audio/transcriptions`), and specialist routes (`POST /v1/specialists/<id>`).
+`da serve` starts an OpenAI- and Anthropic-compatible local server (`POST /v1/chat/completions`, `POST /v1/messages`, `GET /v1/models`, `GET /api/tags`, `POST /api/pull`) with tool calling, cached model auto-swap, local audio transcription (`POST /v1/audio/transcriptions`), and specialist routes (`POST /v1/specialists/<id>`).
 
 Pass `--open` to open the offline web chat in your browser, or `--no-ui` to run an API-only server without the browser app. If you set a working folder during `da init` (or click the folder pill in the composer), local chat can read and save notes, drafts, and transcripts inside that single folder. You can also override it per session with `--dir <folder>`, `--read-only`, or `--no-dir`:
 
