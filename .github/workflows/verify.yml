@@ -1,7 +1,8 @@
 # Install the packaged archives from the calling run the way a person would, and run
 # Tools/smoke against them: on Linux in clean images of the common distributions
 # (Tools/linux-matrix), on macOS from the extracted tarball, and on Windows with
-# install.ps1 on a runner with no Swift toolchain, so a DLL the zip lacks fails here.
+# install.ps1 and with Scoop on a runner with no Swift toolchain, so a DLL the zip
+# lacks fails here.
 # ci.yml and release.yml both call this, so a pull request and a release pass the same
 # checks.
 name: verify
@@ -92,9 +93,45 @@ jobs:
           restore-keys: models-windows-x86_64-
       - name: Smoke, without ffmpeg
         run: Tools/smoke "$RUNNER_TEMP/da/desertant.exe"
+      # The Scoop manifest the release publishes, rendered from the zip this run built.
+      - name: Scoop manifest
+        run: |
+          Tools/render-scoop dist/checksums.txt "file:///$(cygpath -m "$PWD/dist")" > "$RUNNER_TEMP/desertant.json"
+          cat "$RUNNER_TEMP/desertant.json"
+          echo "$USERPROFILE\\scoop\\shims" >> "$GITHUB_PATH"
+      # Windows PowerShell 5.1 again, for the file:// URL. The runner's user is an
+      # administrator, which the Scoop installer refuses without -RunAsAdmin.
+      - name: Install with Scoop
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          foreach ($try in 1..3) {
+            try { Invoke-RestMethod https://get.scoop.sh -OutFile "$env:RUNNER_TEMP\install-scoop.ps1"; break }
+            catch { if ($try -eq 3) { throw }; Start-Sleep 10 }
+          }
+          & "$env:RUNNER_TEMP\install-scoop.ps1" -RunAsAdmin
+          $env:Path = "$env:USERPROFILE\scoop\shims;$env:Path"
+          scoop install "$env:RUNNER_TEMP\desertant.json"
+          if (-not (Test-Path "$env:USERPROFILE\scoop\apps\desertant\current\desertant.exe")) { throw 'Scoop did not install desertant.exe.' }
+      - name: Scoop shims
+        run: |
+          version="$(da --version)"
+          echo "$version"
+          [[ "$version" == *desert-ant-core* ]]
+          desertant update --check --json | tee "$RUNNER_TEMP/update.json"
+          jq -e '.installedVia == "scoop"' "$RUNNER_TEMP/update.json"
       - name: ffmpeg
         run: choco install ffmpeg --no-progress -y
-      - name: Smoke, with ffmpeg
+      # Through Scoop's shim this time: the same zip as install.ps1's copy, run the way a
+      # Scoop user runs it.
+      - name: Smoke, with ffmpeg, through Scoop
         run: |
           export PATH="/c/ProgramData/chocolatey/bin:$PATH"
-          Tools/smoke "$RUNNER_TEMP/da/desertant.exe"
+          Tools/smoke "$(cygpath -u "$USERPROFILE")/scoop/shims/desertant.exe"
+      - name: Uninstall with Scoop
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          scoop uninstall desertant
+          if (Test-Path "$env:USERPROFILE\scoop\apps\desertant") { throw 'scoop uninstall left the app folder.' }
+          if (Test-Path "$env:USERPROFILE\scoop\shims\da.exe") { throw 'scoop uninstall left the da shim.' }
