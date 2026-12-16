@@ -102,10 +102,16 @@ enum Release {
         #endif
     }
 
-    /// Scoop runs the binary from `<root>/apps/desertant/current/` through a shim, where
-    /// `current` is a junction to the version folder; the root moves with `SCOOP`.
-    static func isScoop(_ path: String) -> Bool {
-        let lower = path.lowercased()
-        return lower.contains("/scoop/apps/") || lower.contains("/apps/desertant/current/")
+    /// Scoop runs `desertant.exe` from `<root>/apps/desertant/current/` through a shim, where
+    /// `current` is a junction to the version folder; the root moves with `SCOOP`. Every version
+    /// folder also holds Scoop's `install.json` and `manifest.json`, which covers any root.
+    static func isScoop(_ path: String, fileManager: FileManager = .default) -> Bool {
+        let lower = path.lowercased().replacingOccurrences(of: "\\", with: "/")
+        guard lower.hasSuffix(".exe") else { return false }
+        if lower.contains("/scoop/apps/") || lower.contains("/apps/desertant/current/") { return true }
+        let dir = (path as NSString).deletingLastPathComponent
+        return ["install.json", "manifest.json"].allSatisfy {
+            fileManager.fileExists(atPath: (dir as NSString).appendingPathComponent($0))
+        }
     }
 }

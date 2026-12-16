@@ -17,7 +17,7 @@ asset="desertant-windows-x86_64.zip"
 base="${2:-$repo/releases/download/v$version}"
 
 # sha256sum marks a file it read in binary mode with a star before the name.
-hash="$(grep -E "^[0-9a-fA-F]{64} [ *]$asset\$" "$checksums" | cut -c1-64 | tr 'A-F' 'a-f')"
+hash="$(tr -d '\r' < "$checksums" | grep -E "^[0-9a-fA-F]{64} [ *]$asset\$" | cut -c1-64 | tr 'A-F' 'a-f')"
 [[ -n "$hash" ]] || { echo "$checksums has no line for $asset." >&2; exit 1; }
 
 jq -n \
@@ -32,7 +32,7 @@ jq -n \
     homepage: $repo,
     license: "MIT",
     notes: [
-      "desertant needs the Microsoft Visual C++ Redistributable. Install it with `scoop install extras/vcredist2022` or `winget install Microsoft.VCRedist.2015+.x64`.",
+      "desertant needs the Microsoft Visual C++ Redistributable. Install it with `scoop bucket add extras`, then `scoop install extras/vcredist2022`, or `winget install Microsoft.VCRedist.2015+.x64`.",
       "Run `da init` to pick a model for this machine."
     ],
     suggest: {

@@ -23,7 +23,13 @@ git -C "$bucket" pull -q --ff-only
 mkdir -p "$bucket/bucket"
 gh release download "v$version" -R Desert-Ant-Labs/desert-ant-cli -p desertant.json -O "$bucket/bucket/desertant.json" --clobber
 if git -C "$bucket" diff --quiet -- bucket/desertant.json && git -C "$bucket" ls-files --error-unmatch bucket/desertant.json >/dev/null 2>&1; then
-  echo "The bucket already has desertant $version."
+  # A commit left from a push that failed still has to go out.
+  if [[ -n "$(git -C "$bucket" rev-list "@{u}..")" ]]; then
+    git -C "$bucket" push -q
+    echo "Published desertant $version to the Scoop bucket."
+  else
+    echo "The bucket already has desertant $version."
+  fi
   exit 0
 fi
 git -C "$bucket" add bucket/desertant.json
