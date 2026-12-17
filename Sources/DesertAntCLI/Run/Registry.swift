@@ -39,7 +39,7 @@ enum Runners {
 
     static let excluded: [String: String] = [
         "shapes": "takes stroke points, a job for the SDK",
-        "align": "refines Apple SpeechAnalyzer timestamps; voz already times every word",
+        "align": "a flow step, on the words voz gives",
     ]
 
     static let unavailable: [String: String] = [:]

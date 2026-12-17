@@ -91,7 +91,7 @@ struct FlowRunCommand: AsyncParsableCommand {
         options.sets = try Self.settings(sets, in: parsed)
         let bindings = try self.bindings(parsed, sets: options.sets, out: out)
 
-        for model in Self.models(parsed) {
+        for model in Self.models(parsed) where Runners.excluded[model] == nil {
             try await Execute.ensureDownloaded(Execute.resolveRunner(model), out: out)
         }
 

@@ -1,9 +1,14 @@
+import Align
 import Clear
 import Ear
 import Emo
 import Foundation
 import Gist
+import Groove
 import Redact
+#if TITLE
+import Title
+#endif
 import Tongue
 import Transcript
 import Uhm
@@ -11,9 +16,12 @@ import Who
 
 enum ModelSteps {
     static var all: [StepDef] {
-        var steps = [who, clear, ear, tongue, redact, gist, emo, toxic, uhm, captions, clips]
+        var steps = [who, clear, ear, tongue, redact, gist, emo, toxic, uhm, captions, clips, align, groove]
         #if canImport(Voz)
         steps.insert(voz, at: 0)
+        #endif
+        #if TITLE
+        steps.append(title)
         #endif
         return steps
     }
@@ -257,6 +265,75 @@ enum ModelSteps {
             "count": .number(Double(result.fillers.count)),
         ]
     }
+
+    static let align = StepDef(
+        type: "align", summary: "Moves the word times from voz onto the audio, so captions and cuts land on the word.",
+        category: .model, model: "align",
+        inputs: [Port(id: "audio", type: .audio), Port(id: "words", type: .any, list: true), Port(id: "language", type: .text, optional: true)],
+        outputs: [Port(id: "words", type: .any), Port(id: "refined", type: .any)],
+        defaults: ["language": "en"]
+    ) { run in
+        let media = try audio(run)
+        let words = timedWords(run.inputs["words"])
+        guard !words.isEmpty else { throw StepError("align needs words with times, as voz gives them.") }
+        let wired = run.inputs["language"].asText
+        let language = wired.isEmpty ? run.params["language"]?.string ?? "en" : wired
+        let model = await run.context.run.models.model("align") { Align() }
+        if !model.isDownloaded() {
+            try await model.download { run.context.progress("downloading align", $0) }
+        }
+        run.context.progress("reading audio")
+        let samples = try await Media.decodeMono(media, sampleRate: 16_000)
+        run.context.progress("aligning")
+        let refined = try await model.refine(words.map { WordTiming(text: $0.text.trimmingCharacters(in: .whitespaces), start: $0.start, end: $0.end) },
+                                             audio: samples, sampleRate: 16_000, languageCode: language)
+        return [
+            "words": .list(refined.map { .record([("text", .text($0.text)), ("start", .number($0.start)), ("end", .number($0.end))]) }),
+            "refined": .number(Double(refined.count { $0.refined })),
+        ]
+    }
+
+    static let groove = StepDef(
+        type: "groove", summary: "Finds the tempo, beats, drum hits, and sections of a song.", category: .model, model: "groove",
+        inputs: [Port(id: "audio", type: .audio)],
+        outputs: [Port(id: "tempo", type: .any), Port(id: "beatsPerBar", type: .any), Port(id: "sections", type: .any, each: true),
+                  Port(id: "beats", type: .any), Port(id: "hits", type: .any)]
+    ) { run in
+        let media = try audio(run)
+        let model = await run.context.run.models.model("groove") { Groove() }
+        run.context.progress("reading audio")
+        let samples = try await Media.decodeMono(media, sampleRate: GrooveReport.sampleRate)
+        guard !samples.isEmpty else { throw StepError("\((media as NSString).lastPathComponent) has no audio.") }
+        run.context.progress("analyzing")
+        let song = try await model.analyze(samples: samples, sampleRate: GrooveReport.sampleRate)
+        return [
+            "tempo": .number((song.tempo * 10).rounded() / 10),
+            "beatsPerBar": .number(Double(song.beatsPerBar)),
+            "sections": .list(song.sections.map {
+                .record([("start", .number($0.start)), ("end", .number($0.end)), ("group", .number(Double($0.group))), ("energy", .number($0.energy))])
+            }),
+            "beats": .list(song.beats.map { .record([("time", .number($0.time)), ("bar", .number(Double($0.bar))), ("beat", .number(Double($0.beat)))]) }),
+            "hits": .list(song.hits.map { .record([("time", .number($0.time)), ("kind", .text($0.kind.rawValue)), ("strength", .number($0.strength))]) }),
+        ]
+    }
+
+    #if TITLE
+    static let title = StepDef(
+        type: "title", summary: "Writes a short title and a one- or two-sentence description for a text.", category: .model, model: "title",
+        inputs: [Port(id: "text", type: .text)],
+        outputs: [Port(id: "title", type: .text), Port(id: "description", type: .text)]
+    ) { run in
+        let loading = await run.context.run.models.model("title") {
+            Task {
+                let stored = try await TitleModel.resolve { _ in }
+                return try await Titles(directory: URL(fileURLWithPath: stored.rootPath))
+            }
+        }
+        run.context.progress("writing")
+        let card = try await loading.value.describe(run.inputs["text"].asText)
+        return ["title": .text(card.title), "description": .text(card.description)]
+    }
+    #endif
 
     static let captions = StepDef(
         type: "captions", summary: "Writes captions as SRT and WebVTT from words with times. With turns from who, names each speaker.",
