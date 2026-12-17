@@ -34,14 +34,32 @@ final class ReasoningStreamSplitterTests: XCTestCase {
 }
 
 final class InklingNoThinkTests: XCTestCase {
-    func testNoThinkPrefillsAnEmptyThinkingTurn() {
+    /// Without tools, --no-think asks for effort 0 and prefills nothing: the model reasons briefly, then answers, and
+    /// the reasoning is hidden. Opening the answer channel early made it answer first and reason after the answer.
+    func testNoThinkAsksForEffortZeroWithoutPrefill() {
         let messages = [LLMMessage(role: .user, content: "What is 6 * 7?")]
         let off = ServeToolCodec.renderInklingPrompt(messages: messages, thinking: false)
         XCTAssertTrue(off.contains("Thinking effort level: 0<"), off)
-        XCTAssertTrue(off.hasSuffix("<|message_model|><|content_text|>")
-            || off.hasSuffix("<|message_model|><|content_thinking|><|end_message|>"), off)
+        XCTAssertTrue(off.hasSuffix("<|message_user|><|content_text|>What is 6 * 7?<|end_message|>"), off)
+        XCTAssertFalse(off.contains("<|message_model|>"), off)
         let on = ServeToolCodec.renderInklingPrompt(messages: messages, thinking: true)
         XCTAssertTrue(on.contains("Thinking effort level: 0.9"), on)
+    }
+
+    func testNoThinkWithToolsStillClosesAnEmptyThinkingBlock() {
+        let messages = [LLMMessage(role: .user, content: "What time is it?")]
+        let tool = ServeToolDefinition(name: "clock", description: "Current time", parameters: nil)
+        let off = ServeToolCodec.renderInklingPrompt(messages: messages, tools: [tool], toolChoice: "auto", thinking: false)
+        XCTAssertTrue(off.hasSuffix("<|message_model|><|content_thinking|><|end_message|>"), off)
+    }
+
+    /// The --no-think stream hides the reasoning Inkling writes before its answer.
+    func testNoThinkStreamShowsOnlyTheAnswer() {
+        var filter = ThinkStreamFilter(hideThink: true, palette: Palette(enabled: false))
+        let chunks = ["<|message_model|><|content_thinking|>", "6 * 7 = 42.", "<|end_message|>",
+                      "<|message_model|><|content_text|>", "42", "<|end_message|>"]
+        let out = chunks.map { filter.push($0) }.joined() + filter.finish()
+        XCTAssertEqual(out, "42")
     }
 }
 
