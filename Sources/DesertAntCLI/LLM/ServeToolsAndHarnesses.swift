@@ -237,12 +237,11 @@ enum ServeToolCodec {
         if !effortEmitted {
             out += effortMsg
         }
-        if thinking == false {
-            // Prefill an empty closed thinking block (or open content block when no tools are active)
-            // so Inkling skips reasoning deterministically when --no-think is requested.
-            out += includeTools
-                ? "<|message_model|><|content_thinking|><|end_message|>"
-                : "<|message_model|><|content_text|>"
+        if thinking == false && includeTools {
+            // An empty closed thinking block, so a tool call comes first. Without tools nothing is prefilled: Inkling
+            // reasons at effort 0 and its reasoning is hidden, since opening the answer channel early made it answer
+            // before reasoning and then reason after the answer.
+            out += "<|message_model|><|content_thinking|><|end_message|>"
         }
         return out
     }

@@ -705,10 +705,8 @@ enum LLMRuntime {
             if llm.chatFormat == .inkling && formatted.hasSuffix("<|end_message|>\n") {
                 formatted.removeLast()
             }
-            if llm.chatFormat == .inkling && effectiveThinking == false {
-                formatted += tools.isEmpty
-                    ? "<|message_model|><|content_text|>"
-                    : "<|message_model|><|content_thinking|><|end_message|>"
+            if llm.chatFormat == .inkling && effectiveThinking == false && !tools.isEmpty {
+                formatted += "<|message_model|><|content_thinking|><|end_message|>"
             }
         } else {
             formatted = try renderFull(messages)
