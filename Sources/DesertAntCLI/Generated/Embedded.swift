@@ -3681,13 +3681,16 @@ An `if` step sends each item down `yes` or `no` and leaves a gap on the other si
 | `clear` | Studio sound: noise and echo out, the voice leveled. | `loudness`: podcast, spotify, youtube, broadcast, or off |
 | `clips` | Cuts the moments worth sharing into clips. | `count`, `captions`, and the caption settings below |
 | `captions` | SRT and WebVTT from voz's words, with speaker names from who's turns. | |
+| `align` | Voz's word times moved onto the audio, so captions and cuts land on the word. | `language`: en, es, fr, it, pt, de, ja, ko, or zh; a wired language wins |
 | `uhm` | The uh, um, and hmm in a recording, with times. | |
 | `ear` | The language spoken in a recording. | |
+| `groove` | The tempo, beats, drum hits, and sections of a song. | |
 | `redact` | Personal data replaced with placeholders. | `confidence` |
 | `gist` | The topics of a text, from 36. | `limit` |
 | `emo` | Emoji that fit a text. | `limit` |
 | `tongue` | The language of a short text. | |
 | `toxic` | Whether a text is hateful, abusive, or threatening, and the group a hateful text targets. | |
+| `title` | A short title and a one- or two-sentence description for a text. | |
 | `eye` | What a photo shows, its kind, quality, faces, and framing. | |
 | `moderator` | Whether a photo is safe to show. | `threshold` |
 | `duplicates` | The photos to keep from sets of near-duplicates, and the rest. | |

@@ -169,6 +169,8 @@ final class InitTests: XCTestCase {
             includeGlobalSkills: false,
             apiKeyFile: apiKey,
             updateCacheFile: updateCache,
+            onboardingFile: tmp.appendingPathComponent("onboarded"),
+            workspaceConfigFile: tmp.appendingPathComponent("workspace.json"),
             modelCacheRoot: modelCache.path,
             skillPaths: [
                 ("Claude Code skill", claudeSkill.path, false),
@@ -193,6 +195,8 @@ final class InitTests: XCTestCase {
             includeGlobalSkills: false,
             apiKeyFile: apiKey,
             updateCacheFile: updateCache,
+            onboardingFile: tmp.appendingPathComponent("onboarded"),
+            workspaceConfigFile: tmp.appendingPathComponent("workspace.json"),
             modelCacheRoot: modelCache.path,
             skillPaths: [
                 ("Claude Code skill", claudeSkill.path, false),
