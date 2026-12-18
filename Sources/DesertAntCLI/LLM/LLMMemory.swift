@@ -136,12 +136,18 @@ struct LLMSystemSpecs: Encodable, Sendable, Equatable {
         }
         #endif
 
+        // An integrated GPU on Vulkan has no video memory of its own: the figure core plans against is system memory.
+        let sharedGPU = capabilities.vulkanSharesSystemMemory && !capabilities.hasCUDA
+        if sharedGPU {
+            gpuMem = nil
+        }
+
         if !unified && !capabilities.hasMetal {
             if let existing = gpuName, !existing.isEmpty {
                 gpuName = LLMMemory.compactGPUName(existing)
             }
             let needsName = gpuName == nil || gpuName?.isEmpty == true
-            let needsVRAM = gpuMem == nil || gpuMem == 0
+            let needsVRAM = !sharedGPU && (gpuMem == nil || gpuMem == 0)
             if needsName || needsVRAM {
                 let probed = LLMMemory.probedDiscreteGPU()
                 if needsName, let pName = probed.name, !pName.isEmpty {
