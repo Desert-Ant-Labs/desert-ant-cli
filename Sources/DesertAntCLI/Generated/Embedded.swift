@@ -7,7 +7,7 @@ enum Embedded {
     static let manifest = ###"""
 {
   "schemaVersion": 1,
-  "sdkVersion": "7.0.1",
+  "sdkVersion": "7.0.2",
   "org": {
     "name": "Desert Ant Labs",
     "site": "https://desertant.com",
@@ -27,7 +27,7 @@ enum Embedded {
       "by": "Unicode, Inc. and others",
       "license": "Unicode-3.0",
       "source": "https://github.com/unicode-org/icu",
-      "copyright": "Copyright \u00a9 2016 and later Unicode, Inc. and others",
+      "copyright": "Copyright © 2016 and later Unicode, Inc. and others",
       "note": "Statically linked with Foundation, through swift-foundation-icu, into the Linux Node packages and the WebAssembly builds."
     },
     {
@@ -62,7 +62,7 @@ enum Embedded {
       "by": "WebAssembly contributors",
       "license": "MIT",
       "source": "https://github.com/WebAssembly/wasi-libc",
-      "copyright": "Copyright \u00a9 2005-2020 Rich Felker, et al.",
+      "copyright": "Copyright © 2005-2020 Rich Felker, et al.",
       "note": "Statically linked into the WebAssembly builds. It includes musl."
     },
     {
@@ -95,10 +95,10 @@ enum Embedded {
     {
       "kind": "library",
       "name": "koffi",
-      "by": "Niels Martign\u00e8ne",
+      "by": "Niels Martignène",
       "license": "MIT",
       "source": "https://github.com/Koromix/koffi",
-      "copyright": "Copyright 2023 Niels Martign\u00e8ne",
+      "copyright": "Copyright 2023 Niels Martignène",
       "note": "Loads the native core in Node."
     },
     {
@@ -201,7 +201,7 @@ enum Embedded {
           "multilingual"
         ],
         "pipelineTag": "automatic-speech-recognition",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": {
         "count": 9,
@@ -325,10 +325,10 @@ enum Embedded {
         {
           "kind": "model",
           "name": "DeepFilterNet 3",
-          "by": "Hendrik Schr\u00f6ter",
+          "by": "Hendrik Schröter",
           "license": "MIT",
           "source": "https://github.com/Rikorose/DeepFilterNet",
-          "copyright": "Copyright (c) 2022 Hendrik Schr\u00f6ter",
+          "copyright": "Copyright (c) 2022 Hendrik Schröter",
           "note": "Both variants are fine-tuned from it."
         }
       ],
@@ -386,7 +386,7 @@ enum Embedded {
           "multilingual"
         ],
         "pipelineTag": "text-ranking",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": {
         "count": null,
@@ -471,7 +471,7 @@ enum Embedded {
           "multilingual"
         ],
         "pipelineTag": "audio-classification",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": {
         "count": 102,
@@ -651,7 +651,7 @@ enum Embedded {
           "multilingual"
         ],
         "pipelineTag": "text-classification",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": {
         "count": 22,
@@ -772,7 +772,7 @@ enum Embedded {
           "core-ml"
         ],
         "pipelineTag": "image-classification",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": null,
       "notices": [
@@ -927,7 +927,8 @@ enum Embedded {
           "core-ml",
           "multilingual"
         ],
-        "pipelineTag": "text-classification"
+        "pipelineTag": "text-classification",
+        "libraryName": "desert-ant"
       },
       "languages": {
         "count": 101,
@@ -1030,7 +1031,7 @@ enum Embedded {
           "android"
         ],
         "pipelineTag": "audio-classification",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": null,
       "notices": [],
@@ -1093,7 +1094,7 @@ enum Embedded {
           "core-ml"
         ],
         "pipelineTag": "image-classification",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": null,
       "notices": [
@@ -1188,7 +1189,7 @@ enum Embedded {
           "multilingual"
         ],
         "pipelineTag": "token-classification",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": {
         "count": 27,
@@ -1254,7 +1255,7 @@ enum Embedded {
           "by": "Ai4Privacy / Ai Suisse SA",
           "license": "CC-BY-4.0",
           "source": "https://huggingface.co/datasets/ai4privacy/pii-masking-openpii-1.5m",
-          "copyright": "Copyright \u00a9 Ai Suisse SA"
+          "copyright": "Copyright © Ai Suisse SA"
         },
         {
           "kind": "data",
@@ -1414,7 +1415,7 @@ enum Embedded {
           "pencilkit"
         ],
         "pipelineTag": "image-classification",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": null,
       "notices": [
@@ -1490,7 +1491,7 @@ enum Embedded {
           "multilingual"
         ],
         "pipelineTag": "text-generation",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": {
         "count": null,
@@ -1671,7 +1672,7 @@ enum Embedded {
           "by": "Tatoeba contributors",
           "license": "CC-BY-2.0-FR",
           "source": "https://tatoeba.org",
-          "copyright": "\u00a9 Tatoeba contributors"
+          "copyright": "© Tatoeba contributors"
         },
         {
           "kind": "data",
@@ -1800,7 +1801,7 @@ enum Embedded {
           "multilingual"
         ],
         "pipelineTag": "text-classification",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": {
         "count": 35,
@@ -1888,7 +1889,7 @@ enum Embedded {
         {
           "kind": "data",
           "name": "OffensEval 2020",
-          "by": "Marcos Zampieri, Preslav Nakov, Sara Rosenthal, Pepa Atanasova, Georgi Karadzhov, Hamdy Mubarak, Leon Derczynski, Zeses Pitenis and \u00c7a\u011fr\u0131 \u00c7\u00f6ltekin",
+          "by": "Marcos Zampieri, Preslav Nakov, Sara Rosenthal, Pepa Atanasova, Georgi Karadzhov, Hamdy Mubarak, Leon Derczynski, Zeses Pitenis and Çağrı Çöltekin",
           "license": [
             "CC-BY-4.0",
             "CC-BY-2.0"
@@ -1913,7 +1914,7 @@ enum Embedded {
         {
           "kind": "data",
           "name": "HOCON34k",
-          "by": "Max-Emanuel Keller, Maximilian Auch, Alexander D\u00f6schl, Fabian Vlk, Julian Quernheim, Mike Hartmann, Peter Mandl, Alexander Kaul and Markus Franz",
+          "by": "Max-Emanuel Keller, Maximilian Auch, Alexander Döschl, Fabian Vlk, Julian Quernheim, Mike Hartmann, Peter Mandl, Alexander Kaul and Markus Franz",
           "license": "CC-BY-4.0",
           "source": "https://zenodo.org/records/12665948"
         },
@@ -2018,7 +2019,7 @@ enum Embedded {
         {
           "kind": "data",
           "name": "HatemojiBuild",
-          "by": "Hannah Rose Kirk, Bertie Vidgen, Paul R\u00f6ttger, Tristan Thrush and Scott A. Hale",
+          "by": "Hannah Rose Kirk, Bertie Vidgen, Paul Röttger, Tristan Thrush and Scott A. Hale",
           "license": "CC-BY-4.0",
           "source": "https://github.com/HannahKirk/Hatemoji"
         },
@@ -2032,7 +2033,7 @@ enum Embedded {
         {
           "kind": "data",
           "name": "GAHD",
-          "by": "Janis Goldzycher, Paul R\u00f6ttger and Gerold Schneider",
+          "by": "Janis Goldzycher, Paul Röttger and Gerold Schneider",
           "license": "CC-BY-4.0",
           "source": "https://github.com/jagol/gahd"
         },
@@ -2096,14 +2097,14 @@ enum Embedded {
         {
           "kind": "data",
           "name": "ALIA-es discriminative hate speech",
-          "by": "SINAI research group, Universidad de Ja\u00e9n",
+          "by": "SINAI research group, Universidad de Jaén",
           "license": "CC-BY-4.0",
           "source": "https://huggingface.co/datasets/SINAI/ALIA-es-discriminative-hate-speech"
         },
         {
           "kind": "data",
           "name": "Portuguese toxicity annotations",
-          "by": "Nicholas Kluge Corr\u00eaa, Aniket Sen, Shiza Fatimah, Sophia Falk, Lennard Landgraf, Julia Kastner and Lucie Flek",
+          "by": "Nicholas Kluge Corrêa, Aniket Sen, Shiza Fatimah, Sophia Falk, Lennard Landgraf, Julia Kastner and Lucie Flek",
           "license": "Apache-2.0",
           "source": "https://huggingface.co/datasets/Polygl0t/portuguese-toxicity-qwen-annotations",
           "note": "The labels; the texts keep their sources' licenses."
@@ -2282,7 +2283,7 @@ enum Embedded {
           "multilingual"
         ],
         "pipelineTag": "automatic-speech-recognition",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": {
         "count": 25,
@@ -2514,7 +2515,21 @@ enum Embedded {
           "desert-ant",
           "on-device",
           "llm",
+          "text-generation",
+          "conversational",
+          "quantized",
+          "apple-silicon",
+          "metal",
+          "cuda",
+          "vulkan",
+          "gemma",
+          "gemma4",
+          "mixture-of-experts",
           "diffusion"
+        ],
+        "language": [
+          "en",
+          "multilingual"
         ],
         "pipelineTag": "text-generation",
         "libraryName": "desert-ant"
@@ -2535,6 +2550,7 @@ enum Embedded {
       "variants": [
         {
           "id": "silver",
+          "descriptorId": "diffusion-gemma-26b-silver",
           "default": false,
           "file": "ant/diffusiongemma-26b-a4b-silver.antk",
           "sha256": "aed8f686199ff7dbd66a0c0b060ddde58548bb4c1e46debac4357151d0d96021",
@@ -2564,7 +2580,11 @@ enum Embedded {
           ]
         },
         "kotlin": {
-          "status": "none"
+          "status": "live",
+          "package": "ai.desertant:llm",
+          "platforms": [
+            "android"
+          ]
         },
         "js": {
           "status": "none"
@@ -2589,7 +2609,21 @@ enum Embedded {
         "tags": [
           "desert-ant",
           "on-device",
-          "llm"
+          "llm",
+          "text-generation",
+          "conversational",
+          "quantized",
+          "apple-silicon",
+          "metal",
+          "cuda",
+          "vulkan",
+          "gemma",
+          "gemma4",
+          "speculative-decoding"
+        ],
+        "language": [
+          "en",
+          "multilingual"
         ],
         "pipelineTag": "text-generation",
         "libraryName": "desert-ant"
@@ -2618,6 +2652,7 @@ enum Embedded {
       "variants": [
         {
           "id": "silver",
+          "descriptorId": "gemma4-e2b-silver",
           "default": false,
           "file": "ant/gemma4-e2b-silver.antk",
           "sha256": "54eaa160878d47b4ff5ac43208f8c53c507da8ab27bea0b92164d203b64392dc",
@@ -2661,7 +2696,11 @@ enum Embedded {
           ]
         },
         "kotlin": {
-          "status": "none"
+          "status": "live",
+          "package": "ai.desertant:llm",
+          "platforms": [
+            "android"
+          ]
         },
         "js": {
           "status": "none"
@@ -2686,7 +2725,21 @@ enum Embedded {
         "tags": [
           "desert-ant",
           "on-device",
-          "llm"
+          "llm",
+          "text-generation",
+          "conversational",
+          "quantized",
+          "apple-silicon",
+          "metal",
+          "cuda",
+          "vulkan",
+          "gemma",
+          "gemma4",
+          "speculative-decoding"
+        ],
+        "language": [
+          "en",
+          "multilingual"
         ],
         "pipelineTag": "text-generation",
         "libraryName": "desert-ant"
@@ -2715,6 +2768,7 @@ enum Embedded {
       "variants": [
         {
           "id": "silver",
+          "descriptorId": "gemma4-e4b-silver",
           "default": false,
           "file": "ant/gemma4-e4b-silver.antk",
           "sha256": "04a0c00201666955f39dcfdcab00432a28930ce87937e134a16c8fde987a1d80",
@@ -2773,16 +2827,30 @@ enum Embedded {
         "source": "hub",
         "repo": "desert-ant-labs/inkling-2-mini",
         "url": "https://huggingface.co/desert-ant-labs/inkling-2-mini",
-        "revision": "v0.2.1",
+        "revision": "v0.2.2",
         "file": "ant/inkling2-mini-nv4-nl4.antk",
-        "sha256": "17bbf54b73653e56b0aa0205734237b0a29a1b452c1fccedf6bd0aac384d44d9",
+        "sha256": "d11a6e57a735b7d268609a51cb6b0b239fefb6908198f3650ebf11e87bf40f5f",
         "license": "Apache-2.0"
       },
       "hub": {
         "tags": [
           "desert-ant",
           "on-device",
-          "llm"
+          "llm",
+          "text-generation",
+          "conversational",
+          "quantized",
+          "apple-silicon",
+          "metal",
+          "cuda",
+          "vulkan",
+          "inkling",
+          "mixture-of-experts",
+          "speculative-decoding"
+        ],
+        "language": [
+          "en",
+          "multilingual"
         ],
         "pipelineTag": "text-generation",
         "libraryName": "desert-ant"
@@ -2803,11 +2871,12 @@ enum Embedded {
       "variants": [
         {
           "id": "silver",
+          "descriptorId": "inkling-2-mini-silver",
           "default": false,
           "file": "ant/inkling-2-mini-silver.antk",
-          "sha256": "c7d4a1d32c61a272b1e5f0fb7ee92d35959063da7ec515103223ec34d011c77b",
+          "sha256": "1f345876575f8a3cab7d49eaf4a12cccbd924fa5d6fe77974932c5afd220361b",
           "note": "Desert Ant Silver edition (10.67GB).",
-          "revision": "v0.2.1"
+          "revision": "v0.2.2"
         }
       ]
     },
@@ -2832,7 +2901,11 @@ enum Embedded {
           ]
         },
         "kotlin": {
-          "status": "none"
+          "status": "live",
+          "package": "ai.desertant:llm",
+          "platforms": [
+            "android"
+          ]
         },
         "js": {
           "status": "none"
@@ -2857,7 +2930,31 @@ enum Embedded {
         "tags": [
           "desert-ant",
           "on-device",
-          "llm"
+          "llm",
+          "text-generation",
+          "conversational",
+          "quantized",
+          "apple-silicon",
+          "metal",
+          "cuda",
+          "vulkan",
+          "mistral",
+          "ministral",
+          "speculative-decoding"
+        ],
+        "language": [
+          "en",
+          "fr",
+          "es",
+          "de",
+          "it",
+          "pt",
+          "nl",
+          "zh",
+          "ja",
+          "ko",
+          "ar",
+          "multilingual"
         ],
         "pipelineTag": "text-generation",
         "libraryName": "desert-ant"
@@ -2878,6 +2975,7 @@ enum Embedded {
       "variants": [
         {
           "id": "silver",
+          "descriptorId": "ministral3-3b-silver",
           "default": false,
           "file": "ant/ministral-3-3b-silver.antk",
           "sha256": "8b28a5bc7740a0748f2ea10c7b275186594b854db485d3f7d110eb801a162894",
@@ -2913,7 +3011,11 @@ enum Embedded {
           ]
         },
         "kotlin": {
-          "status": "none"
+          "status": "live",
+          "package": "ai.desertant:llm",
+          "platforms": [
+            "android"
+          ]
         },
         "js": {
           "status": "none"
@@ -2938,7 +3040,21 @@ enum Embedded {
         "tags": [
           "desert-ant",
           "on-device",
-          "llm"
+          "llm",
+          "text-generation",
+          "conversational",
+          "quantized",
+          "apple-silicon",
+          "metal",
+          "cuda",
+          "vulkan",
+          "qwen",
+          "qwen3.5",
+          "speculative-decoding"
+        ],
+        "language": [
+          "en",
+          "multilingual"
         ],
         "pipelineTag": "text-generation",
         "libraryName": "desert-ant"
@@ -2959,6 +3075,7 @@ enum Embedded {
       "variants": [
         {
           "id": "silver",
+          "descriptorId": "qwen35-4b-silver",
           "default": false,
           "file": "ant/qwen35-4b-silver.antk",
           "sha256": "8e2278343faf6f6a8847d64b6fa6a6da6eac0f0a0db64e8a8c45e9294fc2a54e",
@@ -2988,7 +3105,11 @@ enum Embedded {
           ]
         },
         "kotlin": {
-          "status": "none"
+          "status": "live",
+          "package": "ai.desertant:llm",
+          "platforms": [
+            "android"
+          ]
         },
         "js": {
           "status": "none"
@@ -3013,7 +3134,21 @@ enum Embedded {
         "tags": [
           "desert-ant",
           "on-device",
-          "llm"
+          "llm",
+          "text-generation",
+          "conversational",
+          "quantized",
+          "apple-silicon",
+          "metal",
+          "cuda",
+          "vulkan",
+          "qwen",
+          "qwen3.5",
+          "speculative-decoding"
+        ],
+        "language": [
+          "en",
+          "multilingual"
         ],
         "pipelineTag": "text-generation",
         "libraryName": "desert-ant"
@@ -3034,6 +3169,7 @@ enum Embedded {
       "variants": [
         {
           "id": "standard",
+          "descriptorId": "qwen35-9b-nl4",
           "default": false,
           "file": "ant/qwen35-9b-nl4.antk",
           "sha256": "4abdb3faf22db93ac7d40a46d26a545200e9f69464928b7c01e7183b7ebcb8a5",
@@ -3078,16 +3214,30 @@ enum Embedded {
         "source": "hub",
         "repo": "desert-ant-labs/qwen4-35b-a3b",
         "url": "https://huggingface.co/desert-ant-labs/qwen4-35b-a3b",
-        "revision": "v0.2.1",
+        "revision": "v0.2.2",
         "file": "ant/qwen4-m3.antk",
-        "sha256": "23db5ca2f694146baed613eeb12e8eda65abfc6a0e016131bb7ab5f738552581",
+        "sha256": "e97348a1f18eda254a35d5d82643e89691f4a997e901ccc152ccf9383dda0abc",
         "license": "Apache-2.0"
       },
       "hub": {
         "tags": [
           "desert-ant",
           "on-device",
-          "llm"
+          "llm",
+          "text-generation",
+          "conversational",
+          "quantized",
+          "apple-silicon",
+          "metal",
+          "cuda",
+          "vulkan",
+          "qwen",
+          "qwen4",
+          "mixture-of-experts",
+          "speculative-decoding"
+        ],
+        "language": [
+          "en"
         ],
         "pipelineTag": "text-generation",
         "libraryName": "desert-ant"
@@ -3108,23 +3258,24 @@ enum Embedded {
       "variants": [
         {
           "id": "silver",
+          "descriptorId": "qwen4-35b-a3b-silver",
           "default": false,
           "file": "ant/qwen4-35b-a3b-silver.antk",
-          "sha256": "3fd0097bfa015c43070230772a5e42c26033d42b4988023762b7a88e88a32259",
+          "sha256": "c65f0f1533e2ec2f9eb7898b8e16f0c52b68684f31d6a296d8a3040981e0a4bd",
           "note": "Desert Ant Silver edition (20.62GB)."
         },
         {
           "id": "m3",
           "default": true,
           "file": "ant/qwen4-m3.antk",
-          "sha256": "23db5ca2f694146baed613eeb12e8eda65abfc6a0e016131bb7ab5f738552581",
+          "sha256": "e97348a1f18eda254a35d5d82643e89691f4a997e901ccc152ccf9383dda0abc",
           "note": "Default MXFP4/NL4 mixed-precision profile (27.40GB)."
         },
         {
           "id": "x",
           "default": false,
           "file": "ant/qwen4-x.antk",
-          "sha256": "3608500ae3316242999e6495d4f3c67ede00d44cfa32f87899309dd7518ca430",
+          "sha256": "fd3a638e31823c60eec1e001fbcaff6a70c8932fa039b4ef79127f3a6aad57e2",
           "note": "Compact 32 GB Mac profile (23 GiB)."
         }
       ]
@@ -3363,7 +3514,7 @@ On a terminal, `da chat` and `da run` show each block as it fills in. `--no-live
 
 ## SDK
 
-To run DiffusionGemma from your own app, see the [DiffusionGemma guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.1/docs/diffusion.md).
+To run DiffusionGemma from your own app, see the [DiffusionGemma guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.2/docs/diffusion.md).
 """###),
         (name: "eye", markdown: ###"""
 # Photos and video
@@ -4339,7 +4490,7 @@ Downloads work only while the server listens on this machine, at 127.0.0.1 by de
 
 ## SDK
 
-To run these models from your own app, see the [LLM guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.1/docs/llm.md).
+To run these models from your own app, see the [LLM guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.2/docs/llm.md).
 """###),
         (name: "performance", markdown: ###"""
 # Performance
