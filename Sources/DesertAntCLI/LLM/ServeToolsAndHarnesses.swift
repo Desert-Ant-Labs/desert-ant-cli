@@ -328,22 +328,40 @@ enum ServeToolCodec {
             let ns = remainder as NSString
             let matches = regex.matches(in: remainder, range: NSRange(location: 0, length: ns.length))
             if !matches.isEmpty {
+                var matchedRanges: [NSRange] = []
                 for m in matches {
                     let body = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    var found = decodeCalls(fromJSON: body, allowed: allowedToolNames, idPrefix: idPrefix, baseIndex: calls.count)
+                    var found = decodeCalls(
+                        fromJSON: body,
+                        allowed: allowedToolNames,
+                        idPrefix: idPrefix,
+                        baseIndex: calls.count,
+                        allowFlatArguments: true
+                    )
                     // Qwen4 can close a JSON call with tags from its own XML format, such as
                     // `</parameter></function>`, which fails the decode: read the leading object.
                     if found.isEmpty, body.first == "{",
                        let end = findBalancedJSONObjectEnd(in: body, from: body.startIndex) {
-                        found = decodeCalls(fromJSON: String(body[...end]), allowed: allowedToolNames, idPrefix: idPrefix, baseIndex: calls.count)
+                        found = decodeCalls(
+                            fromJSON: String(body[...end]),
+                            allowed: allowedToolNames,
+                            idPrefix: idPrefix,
+                            baseIndex: calls.count,
+                            allowFlatArguments: true
+                        )
                     }
-                    calls.append(contentsOf: found)
+                    if !found.isEmpty {
+                        calls.append(contentsOf: found)
+                        matchedRanges.append(m.range)
+                    }
                 }
-                remainder = regex.stringByReplacingMatches(
-                    in: remainder,
-                    range: NSRange(location: 0, length: ns.length),
-                    withTemplate: ""
-                ).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !matchedRanges.isEmpty {
+                    let mutable = NSMutableString(string: remainder)
+                    for r in matchedRanges.reversed() {
+                        mutable.replaceCharacters(in: r, with: "")
+                    }
+                    remainder = String(mutable).trimmingCharacters(in: .whitespacesAndNewlines)
+                }
             }
         }
 
@@ -356,41 +374,31 @@ enum ServeToolCodec {
             }
         }
 
-        // 3. Gemma 4 native `<|tool_call>call:name{k:v}<tool_call|>`
-        if calls.isEmpty {
-            let gemmaPattern = #"<\|tool_call>call:([a-zA-Z0-9_.-]+)\{([\s\S]*?)\}<tool_call\|>"#
-            if let regex = try? NSRegularExpression(pattern: gemmaPattern, options: []) {
-                let ns = remainder as NSString
-                let matches = regex.matches(in: remainder, range: NSRange(location: 0, length: ns.length))
-                if !matches.isEmpty {
-                    for (offset, m) in matches.enumerated() {
-                        let fnName = ns.substring(with: m.range(at: 1))
-                        if let allowed = allowedToolNames, !allowed.isEmpty, !allowed.contains(fnName) { continue }
-                        let rawInside = "{" + ns.substring(with: m.range(at: 2)) + "}"
-                        let quotedJSON = rawInside.replacingOccurrences(
-                            of: #"([\{,]\s*)([a-zA-Z_][a-zA-Z0-9_]*)\s*:"#,
-                            with: "$1\"$2\":",
-                            options: .regularExpression
-                        )
-                        let argsVal = (quotedJSON.data(using: .utf8).flatMap { try? JSONDecoder().decode(ToolJSONValue.self, from: $0) }) ?? .object([:])
-                        let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
-                        calls.append(ParsedToolCall(id: "\(idPrefix)\(uid)_\(offset)", name: fnName, arguments: argsVal))
-                    }
-                    if !calls.isEmpty {
-                        remainder = regex.stringByReplacingMatches(
-                            in: remainder,
-                            range: NSRange(location: 0, length: ns.length),
-                            withTemplate: ""
-                        ).trimmingCharacters(in: .whitespacesAndNewlines)
-                    }
-                }
+        // 3. Gemma 4 native `<|tool_call>call:name{k:<|"|>v<|"|>}<tool_call|>` (also runs alongside
+        // `<tool_call>` blocks when Gemma 4 mixes formats in a parallel call)
+        if remainder.contains(gemma4ToolCallOpen) {
+            let extracted = extractGemma4Calls(
+                from: remainder,
+                allowed: allowedToolNames,
+                idPrefix: idPrefix,
+                baseIndex: calls.count
+            )
+            if !extracted.calls.isEmpty {
+                calls.append(contentsOf: extracted.calls)
+                remainder = extracted.remainder
             }
         }
 
         // 4. Mistral `[TOOL_CALLS] [...]` native format
         if calls.isEmpty, let range = remainder.range(of: "[TOOL_CALLS]") {
             let after = String(remainder[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let parsed = decodeCalls(fromJSON: after, allowed: allowedToolNames, idPrefix: idPrefix, baseIndex: 0)
+            let parsed = decodeCalls(
+                fromJSON: after,
+                allowed: allowedToolNames,
+                idPrefix: idPrefix,
+                baseIndex: 0,
+                allowFlatArguments: true
+            )
             if !parsed.isEmpty {
                 calls.append(contentsOf: parsed)
                 remainder = String(remainder[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -461,6 +469,9 @@ enum ServeToolCodec {
         "<|end|>",
         "<|return|>",
         "<|call|>",
+        "<|tool_response>",
+        "<tool_response|>",
+        "<tool_call|>",
     ]
 
     static func stripFramingTokens(from text: String) -> String {
@@ -472,6 +483,254 @@ enum ServeToolCodec {
     }
 
     private static let inklingInvokeMarker = "<|content_invoke_tool_json|>"
+    private static let gemma4ToolCallOpen = "<|tool_call>"
+    private static let gemma4ToolCallClose = "<tool_call|>"
+    private static let gemma4StringDelimiter = "<|\"|>"
+
+    /// Scans Gemma 4 native calls (`<|tool_call>call:name{k:<|"|>v<|"|>}<tool_call|>`), allowing
+    /// nested objects, whitespace before `{`, standard or `<|"|>` string delimiters, and an omitted
+    /// closing `<tool_call|>` when the turn ends right after `}`.
+    private static func extractGemma4Calls(
+        from text: String,
+        allowed: Set<String>?,
+        idPrefix: String,
+        baseIndex: Int = 0
+    ) -> (remainder: String, calls: [ParsedToolCall]) {
+        var calls: [ParsedToolCall] = []
+        var removals: [Range<String.Index>] = []
+        var searchFrom = text.startIndex
+        while let open = text.range(of: gemma4ToolCallOpen, range: searchFrom..<text.endIndex) {
+            var cursor = open.upperBound
+            while cursor < text.endIndex, text[cursor].isWhitespace {
+                cursor = text.index(after: cursor)
+            }
+            var strippedCallUnderscore = false
+            if text[cursor...].hasPrefix("call:") {
+                cursor = text.index(cursor, offsetBy: 5)
+            } else if text[cursor...].hasPrefix("call_") {
+                strippedCallUnderscore = true
+                cursor = text.index(cursor, offsetBy: 5)
+            } else {
+                searchFrom = open.upperBound
+                continue
+            }
+            let nameStart = cursor
+            while cursor < text.endIndex {
+                let ch = text[cursor]
+                guard ch.isLetter || ch.isNumber || ch == "_" || ch == "." || ch == "-" else { break }
+                cursor = text.index(after: cursor)
+            }
+            var fnName = String(text[nameStart..<cursor])
+            if strippedCallUnderscore, let allowed, !allowed.isEmpty,
+               !allowed.contains(fnName), allowed.contains("call_" + fnName) {
+                fnName = "call_" + fnName
+            }
+            guard !fnName.isEmpty else {
+                searchFrom = open.upperBound
+                continue
+            }
+            while cursor < text.endIndex, text[cursor].isWhitespace || text[cursor] == "," {
+                cursor = text.index(after: cursor)
+            }
+            guard cursor < text.endIndex, text[cursor] == "{",
+                  let objEnd = findBalancedGemma4ObjectEnd(in: text, from: cursor) else {
+                searchFrom = open.upperBound
+                continue
+            }
+            var afterObj = text.index(after: objEnd)
+            var trimCursor = afterObj
+            while trimCursor < text.endIndex, text[trimCursor].isWhitespace {
+                trimCursor = text.index(after: trimCursor)
+            }
+            if text[trimCursor...].hasPrefix(gemma4ToolCallClose) {
+                afterObj = text.index(trimCursor, offsetBy: gemma4ToolCallClose.count)
+            }
+            searchFrom = afterObj
+
+            if let allowed, !allowed.isEmpty, !allowed.contains(fnName) {
+                continue
+            }
+            let rawObj = String(text[cursor...objEnd])
+            guard let argsVal = decodeGemma4Arguments(rawObj) else {
+                continue
+            }
+            let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+            calls.append(ParsedToolCall(
+                id: "\(idPrefix)\(uid)_\(baseIndex + calls.count)",
+                name: fnName,
+                arguments: argsVal
+            ))
+            removals.append(open.lowerBound..<afterObj)
+        }
+        guard !calls.isEmpty else { return (text, []) }
+        var rebuilt = text
+        for r in removals.reversed() {
+            rebuilt.removeSubrange(r)
+        }
+        return (rebuilt.trimmingCharacters(in: .whitespacesAndNewlines), calls)
+    }
+
+    private static func findBalancedGemma4ObjectEnd(in text: String, from start: String.Index) -> String.Index? {
+        var depth = 0
+        var inStdString = false
+        var inGemmaString = false
+        var escaped = false
+        var i = start
+        while i < text.endIndex {
+            if inGemmaString {
+                if text[i...].hasPrefix(gemma4StringDelimiter) {
+                    inGemmaString = false
+                    i = text.index(i, offsetBy: gemma4StringDelimiter.count)
+                    continue
+                }
+                i = text.index(after: i)
+                continue
+            }
+            if inStdString {
+                let ch = text[i]
+                if escaped {
+                    escaped = false
+                } else if ch == "\\" {
+                    escaped = true
+                } else if ch == "\"" {
+                    inStdString = false
+                }
+                i = text.index(after: i)
+                continue
+            }
+            if text[i...].hasPrefix(gemma4StringDelimiter) {
+                inGemmaString = true
+                i = text.index(i, offsetBy: gemma4StringDelimiter.count)
+                continue
+            }
+            let ch = text[i]
+            if ch == "\"" {
+                inStdString = true
+            } else if ch == "{" {
+                depth += 1
+            } else if ch == "}" {
+                depth -= 1
+                if depth == 0 { return i }
+            }
+            i = text.index(after: i)
+        }
+        return nil
+    }
+
+    /// Converts Gemma 4's unquoted-key, `<|"|>`-delimited object literal into strict JSON and decodes it.
+    static func decodeGemma4Arguments(_ raw: String) -> ToolJSONValue? {
+        var json = ""
+        json.reserveCapacity(raw.count + 32)
+        var i = raw.startIndex
+        var expectKey = false
+        var containers: [Character] = []
+
+        func isKeyStart(_ c: Character) -> Bool {
+            c.isLetter || c == "_"
+        }
+        func isKeyBody(_ c: Character) -> Bool {
+            c.isLetter || c.isNumber || c == "_" || c == "." || c == "-"
+        }
+        func appendJSONString(_ s: Substring) {
+            json.append("\"")
+            for ch in s {
+                switch ch {
+                case "\"": json.append("\\\"")
+                case "\\": json.append("\\\\")
+                case "\n": json.append("\\n")
+                case "\r": json.append("\\r")
+                case "\t": json.append("\\t")
+                default:
+                    if let scalar = ch.unicodeScalars.first, ch.unicodeScalars.count == 1, scalar.value < 0x20 {
+                        json.append(String(format: "\\u%04x", scalar.value))
+                    } else {
+                        json.append(ch)
+                    }
+                }
+            }
+            json.append("\"")
+        }
+
+        while i < raw.endIndex {
+            if raw[i...].hasPrefix(gemma4StringDelimiter) {
+                let contentStart = raw.index(i, offsetBy: gemma4StringDelimiter.count)
+                guard let close = raw.range(of: gemma4StringDelimiter, range: contentStart..<raw.endIndex) else {
+                    return nil
+                }
+                appendJSONString(raw[contentStart..<close.lowerBound])
+                i = close.upperBound
+                expectKey = false
+                continue
+            }
+            let ch = raw[i]
+            if ch == "\"" {
+                json.append(ch)
+                i = raw.index(after: i)
+                var escaped = false
+                while i < raw.endIndex {
+                    let sc = raw[i]
+                    json.append(sc)
+                    i = raw.index(after: i)
+                    if escaped {
+                        escaped = false
+                    } else if sc == "\\" {
+                        escaped = true
+                    } else if sc == "\"" {
+                        break
+                    }
+                }
+                expectKey = false
+                continue
+            }
+            if expectKey && isKeyStart(ch) {
+                let keyStart = i
+                var k = i
+                while k < raw.endIndex, isKeyBody(raw[k]) {
+                    k = raw.index(after: k)
+                }
+                var afterKey = k
+                while afterKey < raw.endIndex, raw[afterKey].isWhitespace {
+                    afterKey = raw.index(after: afterKey)
+                }
+                if afterKey < raw.endIndex, raw[afterKey] == ":" {
+                    appendJSONString(raw[keyStart..<k])
+                    i = k
+                    expectKey = false
+                    continue
+                }
+            }
+            json.append(ch)
+            switch ch {
+            case "{":
+                containers.append("{")
+                expectKey = true
+            case "[":
+                containers.append("[")
+                expectKey = false
+            case "}":
+                if containers.last == "{" { containers.removeLast() }
+                expectKey = false
+            case "]":
+                if containers.last == "[" { containers.removeLast() }
+                expectKey = false
+            case ",":
+                expectKey = (containers.last == "{")
+            case ":":
+                expectKey = false
+            default:
+                if !ch.isWhitespace {
+                    expectKey = false
+                }
+            }
+            i = raw.index(after: i)
+        }
+
+        guard let data = json.data(using: .utf8),
+              let val = try? JSONDecoder().decode(ToolJSONValue.self, from: data) else {
+            return nil
+        }
+        return val
+    }
 
     /// stripThinkBlocks has already dropped Inkling's `<|message_model|>` and `<|end_message|>`, so its
     /// calls arrive back to back as `name<|content_invoke_tool_json|>{...}name<|content_invoke_tool_json|>{...}`.
@@ -585,7 +844,8 @@ enum ServeToolCodec {
         fromJSON raw: String,
         allowed: Set<String>?,
         idPrefix: String,
-        baseIndex: Int
+        baseIndex: Int,
+        allowFlatArguments: Bool = false
     ) -> [ParsedToolCall] {
         guard let data = raw.data(using: .utf8),
               let val = try? JSONDecoder().decode(ToolJSONValue.self, from: data) else {
@@ -609,7 +869,7 @@ enum ServeToolCodec {
                 continue
             }
             let argsVal: ToolJSONValue
-            if let rawArgs = obj["arguments"] ?? obj["args"] ?? obj["input"] {
+            if let rawArgs = obj["arguments"] ?? obj["args"] ?? obj["input"] ?? obj["parameters"] {
                 if case .string(let argStr) = rawArgs,
                    let argData = argStr.data(using: .utf8),
                    let parsedObj = try? JSONDecoder().decode(ToolJSONValue.self, from: argData) {
@@ -617,8 +877,18 @@ enum ServeToolCodec {
                 } else {
                     argsVal = rawArgs
                 }
-            } else {
+            } else if allowFlatArguments {
+                let isEnvelope = (obj["type"] == .string("function"))
+                let extraKeys = obj.filter { key, _ in
+                    if key == "name" { return false }
+                    if isEnvelope && (key == "id" || key == "type") { return false }
+                    return true
+                }
+                argsVal = .object(extraKeys)
+            } else if obj.count == 1 {
                 argsVal = .object([:])
+            } else {
+                continue
             }
             let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
             out.append(ParsedToolCall(
@@ -783,6 +1053,7 @@ struct ToolCallStreamGate {
 
             case .toolStart:
                 suppressedForToolCall = true
+                heldJSON = buffer
                 buffer = ""
                 return false
 
