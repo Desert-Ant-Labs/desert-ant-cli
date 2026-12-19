@@ -610,20 +610,8 @@ enum LLMRuntime {
                 seed: seed,
                 stopTokens: stopTokens,
                 diffusion: diffusion,
-                thinking: thinking
-            )
-        }
-        if noSpec {
-            // topK: 1 selects the exact greedy token while bypassing speculative decode.
-            return LLMOptions(
-                maxTokens: maxTokens,
-                temperature: 1.0,
-                topP: 1.0,
-                topK: 1,
-                seed: seed,
-                stopTokens: stopTokens,
-                diffusion: diffusion,
-                thinking: thinking
+                thinking: thinking,
+                speculative: !noSpec
             )
         }
         return LLMOptions(
@@ -632,7 +620,8 @@ enum LLMRuntime {
             seed: seed,
             stopTokens: stopTokens,
             diffusion: diffusion,
-            thinking: thinking
+            thinking: thinking,
+            speculative: !noSpec
         )
     }
 

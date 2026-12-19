@@ -597,4 +597,91 @@ final class LLMUXAndHarnessTests: XCTestCase {
         let serveTSHTTPS = try XCTUnwrap(try DesertAnt.parseAsRoot(["serve", "qwen4", "--tailscale-https"]) as? Serve)
         XCTAssertTrue(serveTSHTTPS.tailscaleHTTPS)
     }
+
+    func testUnclosedThinkingAndToolCallReasoning() throws {
+        // Non-streamed reply cut off mid-thinking still returns reasoning_content.
+        let cutOff = "<|message_model|><|content_thinking|>Let me work through step 1 and step 2"
+        let split = OpenAIFormat.splitReasoningAndAnswer(cutOff)
+        XCTAssertEqual(split.reasoning, "Let me work through step 1 and step 2")
+        XCTAssertEqual(split.answer, "")
+
+        let cutOffThinkTag = "<think>Still thinking when max_tokens hit"
+        let splitThink = OpenAIFormat.splitReasoningAndAnswer(cutOffThinkTag)
+        XCTAssertEqual(splitThink.reasoning, "Still thinking when max_tokens hit")
+        XCTAssertEqual(splitThink.answer, "")
+    }
+
+    func testInklingToolCallPrefixRecoveryAndLeakStripping() throws {
+        // Inkling sometimes emits the offered tool name before the marker and an arg name in JSON "name".
+        let raw = #"<|message_model|><|content_thinking|>Need missions.<|end_message|><|message_model|>game_missions_list<|content_invoke_tool_json|>{"name":"game","args":{"game":"Fortnite"}}<|end_message|>"#
+        let parsed = ServeToolCodec.parseToolCalls(from: raw, allowedToolNames: ["game_missions_list"])
+        XCTAssertEqual(parsed.toolCalls.count, 1)
+        XCTAssertEqual(parsed.toolCalls[0].name, "game_missions_list")
+        XCTAssertEqual(parsed.toolCalls[0].argumentsJSONString, #"{"game":"Fortnite"}"#)
+        XCTAssertEqual(parsed.content, "")
+
+        // Doubled prefix name such as get_current_dateget_current_date recovers cleanly.
+        let doubled = #"Checking date.get_current_dateget_current_date<|content_invoke_tool_json|>{"name":"get_current_date","args":{}}"#
+        let parsedDoubled = ServeToolCodec.parseToolCalls(from: doubled, allowedToolNames: ["get_current_date"])
+        XCTAssertEqual(parsedDoubled.toolCalls.count, 1)
+        XCTAssertEqual(parsedDoubled.toolCalls[0].name, "get_current_date")
+        XCTAssertEqual(parsedDoubled.content, "Checking date.")
+
+        // Rejected unoffered native tool call strips the raw control token instead of leaking it into prose.
+        let unoffered = #"todo_list<|content_invoke_tool_json|>{"name":"todo_list","args":{}}"#
+        let parsedUnoffered = ServeToolCodec.parseToolCalls(from: unoffered, allowedToolNames: ["get_weather"])
+        XCTAssertTrue(parsedUnoffered.toolCalls.isEmpty)
+        XCTAssertFalse(parsedUnoffered.content.contains("<|content_invoke_tool_json|>"))
+    }
+
+    func testReasoningEffortParsingAndInklingRender() throws {
+        let lowReq = try OpenAIFormat.parseChatRequest(Data(#"{"messages":[{"role":"user","content":"Hi"}],"reasoning_effort":"low"}"#.utf8))
+        XCTAssertEqual(lowReq.reasoningEffort, "0.2")
+        let renderedLow = ServeToolCodec.renderInklingPrompt(messages: [.user("Hi")], reasoningEffort: lowReq.reasoningEffort)
+        XCTAssertTrue(renderedLow.contains("Thinking effort level: 0.2<|end_message|>"))
+
+        let numReq = try OpenAIFormat.parseChatRequest(Data(#"{"messages":[{"role":"user","content":"Hi"}],"reasoning_effort":0.5}"#.utf8))
+        XCTAssertEqual(numReq.reasoningEffort, "0.5")
+
+        let zeroReq = try OpenAIFormat.parseChatRequest(Data(#"{"messages":[{"role":"user","content":"Hi"}],"reasoning_effort":0.0}"#.utf8))
+        XCTAssertEqual(zeroReq.reasoningEffort, "0")
+
+        XCTAssertThrowsError(try OpenAIFormat.parseChatRequest(Data(#"{"messages":[{"role":"user","content":"Hi"}],"reasoning_effort":"bogus"}"#.utf8)))
+        XCTAssertThrowsError(try OpenAIFormat.parseChatRequest(Data(#"{"messages":[{"role":"user","content":"Hi"}],"reasoning_effort":1.5}"#.utf8)))
+    }
+
+    func testToolSchemaPreservesFloatLiterals() throws {
+        let payload = """
+        {
+          "messages": [{"role": "user", "content": "Hi"}],
+          "tools": [{
+            "type": "function",
+            "function": {
+              "name": "scale",
+              "description": "Scale a value",
+              "parameters": {
+                "type": "object",
+                "properties": {
+                  "factor": {"type": "number", "default": 1.0, "minimum": 0.0, "maxItems": 3}
+                }
+              }
+            }
+          }]
+        }
+        """.data(using: .utf8)!
+        let req = try OpenAIFormat.parseChatRequest(payload)
+        let defs = try XCTUnwrap(req.tools).map {
+            ServeToolDefinition(name: $0.function.name, description: $0.function.description, parameters: $0.function.parameters)
+        }
+        let prompt = ServeToolCodec.renderInklingPrompt(messages: [.user("Hi")], tools: defs)
+        XCTAssertTrue(prompt.contains(#""default":1.0"#), "expected 1.0 preserved in \(prompt)")
+        XCTAssertTrue(prompt.contains(#""minimum":0.0"#), "expected 0.0 preserved in \(prompt)")
+        XCTAssertTrue(prompt.contains(#""maxItems":3"#), "expected integer 3 preserved in \(prompt)")
+    }
+
+    func testNoSpecSetsSpeculativeFalseOnGreedyOptions() {
+        let opts = LLMRuntime.makeOptions(maxTokens: 128, temperature: 0, seed: 0, noSpec: true, stopTokens: nil)
+        XCTAssertFalse(opts.speculative)
+        XCTAssertEqual(opts.sampling, .greedy)
+    }
 }

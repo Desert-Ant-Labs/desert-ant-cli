@@ -6,6 +6,7 @@ import LLM
 enum ToolJSONValue: Codable, Equatable, Sendable {
     case string(String)
     case number(Double)
+    case rawNumber(String)
     case bool(Bool)
     case object([String: ToolJSONValue])
     case array([ToolJSONValue])
@@ -40,6 +41,12 @@ enum ToolJSONValue: Codable, Equatable, Sendable {
             } else {
                 try c.encode(n)
             }
+        case .rawNumber(let s):
+            if let d = Double(s) {
+                try c.encode(d)
+            } else {
+                try c.encode(s)
+            }
         case .bool(let b): try c.encode(b)
         case .object(let o): try c.encode(o)
         case .array(let a): try c.encode(a)
@@ -48,13 +55,167 @@ enum ToolJSONValue: Codable, Equatable, Sendable {
     }
 
     func toCompactJSONString() -> String {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
-        guard let data = try? enc.encode(self),
-              let str = String(data: data, encoding: .utf8) else {
-            return "{}"
+        switch self {
+        case .null:
+            return "null"
+        case .bool(let b):
+            return b ? "true" : "false"
+        case .rawNumber(let s):
+            return s
+        case .number(let n):
+            if n.isFinite && n.rounded() == n && abs(n) < 9e15 {
+                return String(Int64(n))
+            }
+            return String(n)
+        case .string(let s):
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.withoutEscapingSlashes]
+            guard let data = try? enc.encode(s), let out = String(data: data, encoding: .utf8) else {
+                return "\"\""
+            }
+            return out
+        case .array(let arr):
+            return "[" + arr.map { $0.toCompactJSONString() }.joined(separator: ",") + "]"
+        case .object(let dict):
+            let pairs = dict.keys.sorted().map { k -> String in
+                ToolJSONValue.string(k).toCompactJSONString() + ":" + dict[k]!.toCompactJSONString()
+            }
+            return "{" + pairs.joined(separator: ",") + "}"
         }
-        return str
+    }
+
+    /// Parses raw JSON bytes while preserving exact float lexemes such as `1.0` so tool schemas
+    /// serialize identically to upstream templates.
+    static func parsePreservingNumbers(_ data: Data) -> ToolJSONValue? {
+        var parser = RawJSONParser(Array(data))
+        guard let value = parser.parseValue() else { return nil }
+        parser.skipWS()
+        return parser.atEnd ? value : nil
+    }
+}
+
+private struct RawJSONParser {
+    private let bytes: [UInt8]
+    private var i: Int = 0
+
+    init(_ bytes: [UInt8]) { self.bytes = bytes }
+    var atEnd: Bool { i >= bytes.count }
+
+    mutating func skipWS() {
+        while i < bytes.count {
+            let b = bytes[i]
+            if b == 0x20 || b == 0x09 || b == 0x0A || b == 0x0D { i += 1 } else { break }
+        }
+    }
+
+    mutating func parseValue() -> ToolJSONValue? {
+        skipWS()
+        guard i < bytes.count else { return nil }
+        switch bytes[i] {
+        case 0x7B: return parseObject()
+        case 0x5B: return parseArray()
+        case 0x22: return parseString().map { .string($0) }
+        case 0x74: return consume("true") ? .bool(true) : nil
+        case 0x66: return consume("false") ? .bool(false) : nil
+        case 0x6E: return consume("null") ? .null : nil
+        default: return parseNumber()
+        }
+    }
+
+    private mutating func consume(_ lit: StaticString) -> Bool {
+        let target = Array(lit.description.utf8)
+        guard i + target.count <= bytes.count else { return false }
+        for k in 0..<target.count where bytes[i + k] != target[k] { return false }
+        i += target.count
+        return true
+    }
+
+    private mutating func parseString() -> String? {
+        guard i < bytes.count, bytes[i] == 0x22 else { return nil }
+        let start = i
+        i += 1
+        while i < bytes.count {
+            let b = bytes[i]
+            if b == 0x5C {
+                i += 2
+            } else if b == 0x22 {
+                i += 1
+                let slice = Data(bytes[start..<i])
+                return try? JSONDecoder().decode(String.self, from: slice)
+            } else {
+                i += 1
+            }
+        }
+        return nil
+    }
+
+    private mutating func parseNumber() -> ToolJSONValue? {
+        let start = i
+        if i < bytes.count && bytes[i] == 0x2D { i += 1 }
+        let digStart = i
+        while i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
+        guard i > digStart else { return nil }
+        var isFloat = false
+        if i < bytes.count && bytes[i] == 0x2E {
+            isFloat = true
+            i += 1
+            let fracStart = i
+            while i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
+            guard i > fracStart else { return nil }
+        }
+        if i < bytes.count && (bytes[i] == 0x65 || bytes[i] == 0x45) {
+            isFloat = true
+            i += 1
+            if i < bytes.count && (bytes[i] == 0x2B || bytes[i] == 0x2D) { i += 1 }
+            let expStart = i
+            while i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
+            guard i > expStart else { return nil }
+        }
+        guard let lex = String(bytes: bytes[start..<i], encoding: .utf8),
+              let d = Double(lex) else { return nil }
+        if isFloat {
+            return .rawNumber(lex)
+        }
+        return .number(d)
+    }
+
+    private mutating func parseArray() -> ToolJSONValue? {
+        i += 1 // [
+        skipWS()
+        var out: [ToolJSONValue] = []
+        if i < bytes.count && bytes[i] == 0x5D { i += 1; return .array(out) }
+        while i < bytes.count {
+            guard let v = parseValue() else { return nil }
+            out.append(v)
+            skipWS()
+            guard i < bytes.count else { return nil }
+            if bytes[i] == 0x5D { i += 1; return .array(out) }
+            guard bytes[i] == 0x2C else { return nil }
+            i += 1
+        }
+        return nil
+    }
+
+    private mutating func parseObject() -> ToolJSONValue? {
+        i += 1 // {
+        skipWS()
+        var out: [String: ToolJSONValue] = [:]
+        if i < bytes.count && bytes[i] == 0x7D { i += 1; return .object(out) }
+        while i < bytes.count {
+            skipWS()
+            guard let key = parseString() else { return nil }
+            skipWS()
+            guard i < bytes.count && bytes[i] == 0x3A else { return nil }
+            i += 1
+            guard let val = parseValue() else { return nil }
+            out[key] = val
+            skipWS()
+            guard i < bytes.count else { return nil }
+            if bytes[i] == 0x7D { i += 1; return .object(out) }
+            guard bytes[i] == 0x2C else { return nil }
+            i += 1
+        }
+        return nil
     }
 }
 
@@ -132,6 +293,7 @@ enum ServeToolCodec {
         tools: [ServeToolDefinition] = [],
         toolChoice: String? = nil,
         thinking: Bool? = nil,
+        reasoningEffort: String? = nil,
         systemPrefixOnly: Bool = false
     ) -> String {
         var out = ""
@@ -179,7 +341,7 @@ enum ServeToolCodec {
             return out
         }
 
-        let effortText = (thinking == false) ? "0" : "0.9"
+        let effortText = reasoningEffort ?? ((thinking == false) ? "0" : "0.9")
         let effortMsg = "<|message_system|><|content_text|>Thinking effort level: \(effortText)<|end_message|>"
         var effortEmitted = false
         var callIdToName: [String: String] = [:]
@@ -277,6 +439,7 @@ enum ServeToolCodec {
 
     static func extractThinkingText(from text: String) -> String {
         var chunks: [String] = []
+        var remainder = text
         let patterns = [
             #"<think>\s*([\s\S]*?)\s*</think>"#,
             #"<\|content_thinking\|>\s*([\s\S]*?)\s*<\|end_message\|>"#,
@@ -284,10 +447,26 @@ enum ServeToolCodec {
         ]
         for pat in patterns {
             guard let regex = try? NSRegularExpression(pattern: pat, options: []) else { continue }
-            let ns = text as NSString
-            for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
+            let ns = remainder as NSString
+            let matches = regex.matches(in: remainder, range: NSRange(location: 0, length: ns.length))
+            for m in matches {
                 let inner = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !inner.isEmpty { chunks.append(inner) }
+            }
+            if !matches.isEmpty {
+                remainder = regex.stringByReplacingMatches(
+                    in: remainder,
+                    range: NSRange(location: 0, length: ns.length),
+                    withTemplate: ""
+                )
+            }
+        }
+        // Preserve unclosed thinking text when generation hits max_tokens mid-thought.
+        for openTag in ["<|content_thinking|>", "<think>", "<|channel>thought"] {
+            if let openRange = remainder.range(of: openTag) {
+                let tail = String(remainder[openRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !tail.isEmpty { chunks.append(tail) }
+                break
             }
         }
         return chunks.joined(separator: "\n\n")
@@ -350,10 +529,8 @@ enum ServeToolCodec {
         // 2. Inkling native `<|message_model|><fn><|content_invoke_tool_json|>{...}<|end_message|>`
         if calls.isEmpty, remainder.contains(inklingInvokeMarker) {
             let extracted = extractInklingCalls(from: remainder, allowed: allowedToolNames, idPrefix: idPrefix)
-            if !extracted.calls.isEmpty {
-                calls.append(contentsOf: extracted.calls)
-                remainder = extracted.remainder
-            }
+            calls.append(contentsOf: extracted.calls)
+            remainder = extracted.remainder
         }
 
         // 3. Gemma 4 native `<|tool_call>call:name{k:v}<tool_call|>`
@@ -486,29 +663,57 @@ enum ServeToolCodec {
         var removals: [Range<String.Index>] = []
         var searchFrom = text.startIndex
         while let marker = text.range(of: inklingInvokeMarker, range: searchFrom..<text.endIndex) {
+            let allowDot = allowed?.contains(where: { $0.contains(".") }) ?? false
             var nameStart = marker.lowerBound
             while nameStart > text.startIndex {
                 let prev = text[text.index(before: nameStart)]
-                guard prev.isLetter || prev.isNumber || prev == "_" || prev == "-" else { break }
+                guard prev.isLetter || prev.isNumber || prev == "_" || prev == "-" || (allowDot && prev == ".") else { break }
                 nameStart = text.index(before: nameStart)
             }
+            let prefixName = String(text[nameStart..<marker.lowerBound])
             var jsonStart = marker.upperBound
             while jsonStart < text.endIndex, text[jsonStart].isWhitespace {
                 jsonStart = text.index(after: jsonStart)
             }
             guard jsonStart < text.endIndex, text[jsonStart] == "{",
                   let end = findBalancedJSONObjectEnd(in: text, from: jsonStart) else {
+                removals.append(nameStart..<marker.upperBound)
                 searchFrom = marker.upperBound
                 continue
             }
-            let found = decodeCalls(fromJSON: String(text[jsonStart...end]), allowed: allowed, idPrefix: idPrefix, baseIndex: calls.count)
+            let rawJSON = String(text[jsonStart...end])
+            var found = decodeCalls(fromJSON: rawJSON, allowed: allowed, idPrefix: idPrefix, baseIndex: calls.count)
+            // Inkling sometimes puts the offered tool name before `<|content_invoke_tool_json|>` and repeats
+            // the first parameter name in JSON `"name"`. Recover the prefix name when it matches an offered tool.
+            if found.isEmpty, let allowed, !allowed.isEmpty, !prefixName.isEmpty {
+                let recoveredName: String? = allowed.contains(prefixName)
+                    ? prefixName
+                    : allowed.filter { prefixName.hasSuffix($0) }.max(by: { $0.count < $1.count })
+                if let recoveredName {
+                    let unfiltered = decodeCalls(fromJSON: rawJSON, allowed: nil, idPrefix: idPrefix, baseIndex: calls.count)
+                    found = unfiltered.map {
+                        ParsedToolCall(id: $0.id, name: recoveredName, arguments: $0.arguments)
+                    }
+                }
+            }
+            var removeStart = nameStart
+            if let callName = found.first?.name, !callName.isEmpty, prefixName.hasSuffix(callName) {
+                // Only trim the tool name (including accidental repeats like `fnfn`) and preserve any prose before it.
+                var trimmed = prefixName
+                while trimmed.hasSuffix(callName) {
+                    trimmed.removeLast(callName.count)
+                }
+                removeStart = text.index(nameStart, offsetBy: trimmed.count)
+            }
             if !found.isEmpty {
                 calls.append(contentsOf: found)
-                removals.append(nameStart..<text.index(after: end))
             }
+            // Remove the native invocation span even when an unoffered tool is rejected so raw
+            // `<|content_invoke_tool_json|>` markers never leak into assistant prose.
+            removals.append(removeStart..<text.index(after: end))
             searchFrom = text.index(after: end)
         }
-        guard !calls.isEmpty else { return (text, []) }
+        guard !removals.isEmpty else { return (text, []) }
         var rebuilt = text
         for r in removals.reversed() {
             rebuilt.removeSubrange(r)
