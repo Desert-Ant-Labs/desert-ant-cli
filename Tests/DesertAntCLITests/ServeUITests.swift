@@ -419,6 +419,39 @@ final class ServeUITests: XCTestCase {
         let parsedGemma = ServeToolCodec.parseToolCalls(from: gemmaNative, allowedToolNames: ["workspace_read_file"])
         XCTAssertEqual(parsedGemma.toolCalls.count, 1)
         XCTAssertEqual(parsedGemma.toolCalls.first?.name, "workspace_read_file")
+        XCTAssertEqual(parsedGemma.toolCalls.first?.argumentsJSONString, "{\"path\":\"inbox/note.md\"}")
+
+        // Gemma 4 native `<|"|>` string delimiters, nested objects, parallel calls, newline before `{`, and missing close tag.
+        let gemmaDelimited = #"<|tool_call>call:identify_bird{color:<|"|>vibrant "blue" {bird}<|"|>,habitat:<|"|>forest<|"|>,meta:{count:2,tags:[<|"|>song<|"|>]}}<tool_call|><|tool_call>call:Movies_3_FindMovies"# + "\n" + #"{"genre":"Fantasy"}"#
+        let parsedGemmaDelimited = ServeToolCodec.parseToolCalls(
+            from: gemmaDelimited,
+            allowedToolNames: ["identify_bird", "Movies_3_FindMovies"]
+        )
+        XCTAssertEqual(parsedGemmaDelimited.content, "")
+        XCTAssertEqual(parsedGemmaDelimited.toolCalls.count, 2)
+        XCTAssertEqual(parsedGemmaDelimited.toolCalls[0].name, "identify_bird")
+        XCTAssertEqual(
+            parsedGemmaDelimited.toolCalls[0].argumentsJSONString,
+            #"{"color":"vibrant \"blue\" {bird}","habitat":"forest","meta":{"count":2,"tags":["song"]}}"#
+        )
+        XCTAssertEqual(parsedGemmaDelimited.toolCalls[1].name, "Movies_3_FindMovies")
+        XCTAssertEqual(parsedGemmaDelimited.toolCalls[1].argumentsJSONString, #"{"genre":"Fantasy"}"#)
+
+        // Nameless <tool_call> stays in content instead of disappearing into an empty reply.
+        let nameless = #"<tool_call>{"a":3,"b":-11,"c":-4}</tool_call>"#
+        let parsedNameless = ServeToolCodec.parseToolCalls(from: nameless, allowedToolNames: ["solve_quadratic"])
+        XCTAssertTrue(parsedNameless.toolCalls.isEmpty)
+        XCTAssertEqual(parsedNameless.content, nameless)
+
+        // Flat top-level JSON arguments alongside "name" and "parameters" alias.
+        let flatArgs = #"<tool_call>{"name":"calculate_tax","purchase_amount":999,"state":"CA"}</tool_call>"#
+        let parsedFlat = ServeToolCodec.parseToolCalls(from: flatArgs, allowedToolNames: ["calculate_tax"])
+        XCTAssertEqual(parsedFlat.toolCalls.count, 1)
+        XCTAssertEqual(parsedFlat.toolCalls[0].argumentsJSONString, #"{"purchase_amount":999,"state":"CA"}"#)
+        let paramsAlias = #"<tool_call>{"name":"calculate_tax","parameters":{"state":"NY"}}</tool_call>"#
+        let parsedParams = ServeToolCodec.parseToolCalls(from: paramsAlias, allowedToolNames: ["calculate_tax"])
+        XCTAssertEqual(parsedParams.toolCalls.count, 1)
+        XCTAssertEqual(parsedParams.toolCalls[0].argumentsJSONString, #"{"state":"NY"}"#)
 
         // 5. A thinking milestone comes only from completed clauses, never a half-written fragment.
         let milestone = ChatChrome.extractThinkingMilestone(
@@ -493,5 +526,28 @@ final class ServeUITests: XCTestCase {
         XCTAssertLessThanOrEqual(fitted.tokens.count, 60)
         XCTAssertEqual(fitted.messages.first?.role, .system)
         XCTAssertEqual(fitted.messages.last?.content, "Final question 31")
+
+        // 9. Gemma 4 parser adversarial edge cases: streaming unparsed holdback, prose JSON isolation,
+        // mixed native + XML parallel calls, and Gemma 4 framing token stripping.
+        var streamGate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: true)
+        let streamedPrefix = streamGate.push("<tool_call>{\"a\":3}</tool_call>")
+        XCTAssertEqual(streamedPrefix, "")
+        XCTAssertEqual(streamGate.finish(suppressFlush: false), "<tool_call>{\"a\":3}</tool_call>")
+
+        let proseJSON = """
+        {"name": "calculate_tax", "description": "Example schema in prose"}
+        """
+        let proseParsed = ServeToolCodec.parseToolCalls(from: proseJSON, allowedToolNames: ["calculate_tax"])
+        XCTAssertTrue(proseParsed.toolCalls.isEmpty)
+
+        let mixedParallel = """
+        <|tool_call>call:get_weather{city:<|"|>Paris<|"|>}<tool_call|>
+        <tool_call>
+        {"name": "get_weather", "arguments": {"city": "Tokyo"}}
+        </tool_call><|tool_response>
+        """
+        let mixedParsed = ServeToolCodec.parseToolCalls(from: mixedParallel, allowedToolNames: ["get_weather"])
+        XCTAssertEqual(mixedParsed.toolCalls.count, 2)
+        XCTAssertEqual(mixedParsed.content, "")
     }
 }
