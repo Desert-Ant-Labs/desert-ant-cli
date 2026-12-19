@@ -15,12 +15,12 @@ enum OpenAIFormat {
     struct ToolFunction: Decodable, Equatable {
         let name: String
         let description: String?
-        let parameters: ToolJSONValue?
+        var parameters: ToolJSONValue?
     }
 
     struct ToolParam: Decodable, Equatable {
         let type: String?
-        let function: ToolFunction
+        var function: ToolFunction
     }
 
     struct ToolCallPayload: Codable, Equatable {
@@ -116,8 +116,9 @@ enum OpenAIFormat {
         let temperature: Float?
         let seed: UInt64?
         let stop: [String]?
-        let tools: [ToolParam]?
+        var tools: [ToolParam]?
         let toolChoice: String?
+        let reasoningEffort: String?
         let responseFormat: ResponseFormat?
         let includeDiffusionSteps: Bool?
         let diffusion: DiffusionParams?
@@ -127,6 +128,7 @@ enum OpenAIFormat {
             case maxTokens = "max_tokens"
             case maxCompletionTokens = "max_completion_tokens"
             case toolChoice = "tool_choice"
+            case reasoningEffort = "reasoning_effort"
             case responseFormat = "response_format"
             case includeDiffusionSteps = "include_diffusion_steps"
         }
@@ -136,6 +138,16 @@ enum OpenAIFormat {
             let type: String?
             let function: Fn?
         }
+
+        private static let effortMap: [String: String] = [
+            "none": "0",
+            "minimal": "0.1",
+            "low": "0.2",
+            "medium": "0.7",
+            "high": "0.9",
+            "xhigh": "0.99",
+            "max": "0.99",
+        ]
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -150,6 +162,36 @@ enum OpenAIFormat {
             responseFormat = try c.decodeIfPresent(ResponseFormat.self, forKey: .responseFormat)
             includeDiffusionSteps = try c.decodeIfPresent(Bool.self, forKey: .includeDiffusionSteps)
             diffusion = try c.decodeIfPresent(DiffusionParams.self, forKey: .diffusion)
+            if c.contains(.reasoningEffort), !(try c.decodeNil(forKey: .reasoningEffort)) {
+                if let effStr = try? c.decode(String.self, forKey: .reasoningEffort) {
+                    let key = effStr.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    guard let mapped = Self.effortMap[key] else {
+                        throw DecodingError.dataCorruptedError(
+                            forKey: .reasoningEffort,
+                            in: c,
+                            debugDescription: "Unknown reasoning_effort: \(effStr)"
+                        )
+                    }
+                    reasoningEffort = mapped
+                } else if let effNum = try? c.decode(Double.self, forKey: .reasoningEffort) {
+                    guard effNum >= 0.0 && effNum <= 0.99 else {
+                        throw DecodingError.dataCorruptedError(
+                            forKey: .reasoningEffort,
+                            in: c,
+                            debugDescription: "reasoning_effort must be in [0.0, 0.99]"
+                        )
+                    }
+                    reasoningEffort = effNum == 0.0 ? "0" : String(effNum)
+                } else {
+                    throw DecodingError.dataCorruptedError(
+                        forKey: .reasoningEffort,
+                        in: c,
+                        debugDescription: "reasoning_effort must be a string or number in [0.0, 0.99]"
+                    )
+                }
+            } else {
+                reasoningEffort = nil
+            }
             if let single = try? c.decodeIfPresent(String.self, forKey: .stop) {
                 stop = [single]
             } else {
@@ -282,7 +324,22 @@ enum OpenAIFormat {
     }
 
     static func parseChatRequest(_ data: Data) throws -> ChatCompletionRequest {
-        try JSONDecoder().decode(ChatCompletionRequest.self, from: data)
+        var req = try JSONDecoder().decode(ChatCompletionRequest.self, from: data)
+        // Preserve raw float lexemes such as 1.0 in tool parameter schemas, which JSONDecoder collapses to Int64.
+        if var decodedTools = req.tools,
+           case .object(let root) = ToolJSONValue.parsePreservingNumbers(data),
+           case .array(let rawTools) = root["tools"],
+           rawTools.count == decodedTools.count {
+            for idx in 0..<decodedTools.count {
+                if case .object(let tObj) = rawTools[idx],
+                   case .object(let fnObj) = tObj["function"],
+                   let params = fnObj["parameters"] {
+                    decodedTools[idx].function.parameters = params
+                }
+            }
+            req.tools = decodedTools
+        }
+        return req
     }
 
     static func toLLMMessages(
@@ -1532,6 +1589,7 @@ final class ServeEngine: @unchecked Sendable {
         extraStops: [String],
         tools: [ServeToolDefinition] = [],
         toolChoice: String? = nil,
+        reasoningEffort: String? = nil,
         diffusionOptions: LLMDiffusionOptions? = nil,
         onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = nil,
         onChunk: @escaping (String) -> Bool
@@ -1572,12 +1630,14 @@ final class ServeEngine: @unchecked Sendable {
         guard let tokenizer = loaded.llm.tokenizer else {
             throw RunError("Model has no tokenizer loaded.")
         }
+        let requestedThinking: Bool? = reasoningEffort == "0" ? false : nil
         let preOpts = LLMRuntime.makeOptions(
             maxTokens: max(1, maxTokens ?? LLMRuntime.defaultMaxTokensCap),
             temperature: temperature,
             seed: seed,
             noSpec: noSpec,
-            stopTokens: stops
+            stopTokens: stops,
+            thinking: requestedThinking
         )
         let renderForMessages: ([LLMMessage]) throws -> String = { msgs in
             var s: String
@@ -1586,7 +1646,8 @@ final class ServeEngine: @unchecked Sendable {
                     messages: msgs,
                     tools: tools,
                     toolChoice: toolChoice,
-                    thinking: preOpts.thinking
+                    thinking: preOpts.thinking,
+                    reasoningEffort: reasoningEffort
                 )
             } else {
                 do {
@@ -1635,7 +1696,8 @@ final class ServeEngine: @unchecked Sendable {
             temperature: temperature,
             seed: seed,
             noSpec: noSpec,
-            stopTokens: stops
+            stopTokens: stops,
+            thinking: requestedThinking
         )
 
         let lcp = zip(cachedTokens, fullTokens).prefix(while: ==).count
@@ -3131,6 +3193,7 @@ struct Serve: AsyncParsableCommand {
                     extraStops: extraStops,
                     tools: isInkling ? toolDefs : [],
                     toolChoice: chatReq.toolChoice,
+                    reasoningEffort: chatReq.reasoningEffort,
                     diffusionOptions: diffusionOpts,
                     onDiffusionStep: onStep
                 ) { chunk in
@@ -3228,19 +3291,20 @@ struct Serve: AsyncParsableCommand {
                 extraStops: extraStops,
                 tools: isInkling ? toolDefs : [],
                 toolChoice: chatReq.toolChoice,
+                reasoningEffort: chatReq.reasoningEffort,
                 diffusionOptions: diffusionOpts
             ) { [clientStillConnected = ServeSocket.keepAliveCheck(fd)] _ in clientStillConnected() }
 
+            let rawSplit = OpenAIFormat.splitReasoningAndAnswer(result.text)
             let parsed: (content: String, toolCalls: [ParsedToolCall]) = hasTools
                 ? ServeToolCodec.parseToolCalls(from: result.text, allowedToolNames: allowedTools, idPrefix: "call_")
-                : (result.text, [])
-            let split = OpenAIFormat.splitReasoningAndAnswer(parsed.content)
+                : (rawSplit.answer, [])
             let body = OpenAIFormat.encodeCompletion(
                 id: completionID,
                 created: created,
                 model: modelName,
-                content: split.answer,
-                reasoningContent: split.reasoning,
+                content: hasTools ? parsed.content : rawSplit.answer,
+                reasoningContent: rawSplit.reasoning,
                 metrics: result.metrics,
                 toolCalls: parsed.toolCalls
             )

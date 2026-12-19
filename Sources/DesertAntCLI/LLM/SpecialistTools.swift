@@ -114,6 +114,7 @@ enum SpecialistToolRegistry {
                 switch v {
                 case .string(let s): runArgs.set(k, s)
                 case .number(let n): runArgs.set(k, n.rounded() == n ? String(Int64(n)) : String(n))
+                case .rawNumber(let s): runArgs.set(k, s)
                 case .bool(let b): runArgs.set(k, b ? "true" : "false")
                 default: break
                 }
