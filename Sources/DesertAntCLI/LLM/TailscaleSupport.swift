@@ -14,6 +14,7 @@ final class TailscaleHTTPSProxy: @unchecked Sendable {
     let binaryPath: String
     let httpsPort: UInt16
     let publicURL: String
+    private let lock = NSLock()
     private var active = true
 
     init(binaryPath: String, httpsPort: UInt16, publicURL: String) {
@@ -23,8 +24,13 @@ final class TailscaleHTTPSProxy: @unchecked Sendable {
     }
 
     func stop() {
-        guard active else { return }
+        lock.lock()
+        guard active else {
+            lock.unlock()
+            return
+        }
         active = false
+        lock.unlock()
         _ = TailscaleSupport.runProcess(
             binaryPath,
             arguments: ["serve", "--https=\(httpsPort)", "off"]
@@ -129,10 +135,18 @@ enum TailscaleSupport {
         proc.standardError = errPipe
         do {
             try proc.run()
+            final class Box: @unchecked Sendable { var data = Data() }
+            let errBox = Box()
+            let group = DispatchGroup()
+            group.enter()
+            DispatchQueue.global(qos: .utility).async {
+                errBox.data = errPipe.fileHandleForReading.readDataToEndOfFile()
+                group.leave()
+            }
             let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-            let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+            group.wait()
             proc.waitUntilExit()
-            return (proc.terminationStatus, outData, errData)
+            return (proc.terminationStatus, outData, errBox.data)
         } catch {
             return (-1, Data(), Data("\(error)".utf8))
         }

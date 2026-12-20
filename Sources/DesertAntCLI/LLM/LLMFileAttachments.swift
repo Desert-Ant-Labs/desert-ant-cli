@@ -1,7 +1,5 @@
 import Foundation
 
-/// Loads local text and code files attached with `-f`/`--file` or `/file` and formats them
-/// as prompt context blocks for LLM runs and chat sessions.
 enum LLMFileAttachments {
     struct LoadedFile: Equatable {
         let displayPath: String
@@ -17,7 +15,7 @@ enum LLMFileAttachments {
         var results: [LoadedFile] = []
         let fm = FileManager.default
         for raw in paths {
-            let expanded = NSString(string: raw).expandingTildeInPath
+            let expanded = WorkspaceConfig.expandPath(raw)
             var isDir: ObjCBool = false
             guard fm.fileExists(atPath: expanded, isDirectory: &isDir) else {
                 throw RunError("Attached file not found: \(raw)")
@@ -25,21 +23,25 @@ enum LLMFileAttachments {
             if isDir.boolValue {
                 throw RunError("\(raw) is a directory. Pass a specific file path with -f <file>.")
             }
-            let data: Data
+            let url = URL(fileURLWithPath: expanded)
+            let totalBytes = (try? (fm.attributesOfItem(atPath: expanded)[.size] as? NSNumber)?.intValue)
+            let rawChunk: Data
             do {
-                data = try Data(contentsOf: URL(fileURLWithPath: expanded))
+                let handle = try FileHandle(forReadingFrom: url)
+                defer { try? handle.close() }
+                rawChunk = (try handle.read(upToCount: maxBytes + 1)) ?? Data()
             } catch {
                 throw RunError("Could not read \(raw): \(error.localizedDescription)")
             }
-            let truncated = data.count > maxBytes
-            let slice = truncated ? data.prefix(maxBytes) : data
+            let truncated = rawChunk.count > maxBytes
+            let slice = truncated ? WorkspaceScope.trimIncompleteUTF8Tail(rawChunk.prefix(maxBytes)) : rawChunk
             guard let text = String(data: slice, encoding: .utf8) ?? String(data: slice, encoding: .isoLatin1) else {
                 throw RunError("\(raw) does not appear to be readable text.")
             }
             results.append(LoadedFile(
                 displayPath: raw,
                 content: text,
-                byteCount: data.count,
+                byteCount: totalBytes ?? rawChunk.count,
                 truncated: truncated
             ))
         }

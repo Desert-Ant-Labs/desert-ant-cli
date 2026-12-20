@@ -62,7 +62,7 @@ struct Skills: ParsableCommand {
 
     static func withSection(_ text: String, body: String) -> String {
         let section = "\(markerStart)\n\(body.trimmingCharacters(in: .newlines))\n\(markerEnd)\n"
-        if let start = text.range(of: markerStart), let end = text.range(of: markerEnd) {
+        if let start = text.range(of: markerStart), let end = text.range(of: markerEnd), start.lowerBound < end.upperBound {
             return text.replacingCharacters(in: start.lowerBound..<end.upperBound, with: section.trimmingCharacters(in: .newlines))
         }
         let base = text.isEmpty ? "" : text.trimmingCharacters(in: .newlines) + "\n\n"

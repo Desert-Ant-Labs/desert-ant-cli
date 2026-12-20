@@ -295,17 +295,20 @@ struct Bench: AsyncParsableCommand {
         out.line(p.rule(cardWidth))
 
         let maxTG = max(1.0, reports.map(\.tgTokPerSec).max() ?? 1.0)
+        let topTG = reports.map(\.tgTokPerSec).max() ?? 0
         let nameCol = max(20, (reports.map(\.displayName.count).max() ?? 20))
         let barWidth = 18
 
-        for (idx, r) in reports.enumerated() {
+        for r in reports {
+            let isTop = topTG > 0 && r.tgTokPerSec == topTG
             let name = r.displayName.padding(toLength: nameCol, withPad: " ", startingAt: 0)
-            let bar = p.bar(r.tgTokPerSec / maxTG, width: barWidth, color: idx == 0 ? nil : .muted)
+            let bar = p.bar(r.tgTokPerSec / maxTG, width: barWidth, color: isTop ? nil : .muted)
             let tg = String(format: "%6.1f tok/s", r.tgTokPerSec)
             let pp = String(format: "%6.0f pp", r.ppTokPerSec)
-            let ram = LLMMemory.formatBytes(r.peakDirtyMemoryBytes).padding(toLength: 7, withPad: " ", startingAt: 0)
-            let nameStyled = idx == 0 ? p.model(name) : name
-            let tgStyled = idx == 0 ? p.bold(p.ok(tg)) : p.heading(tg)
+            let ram = (r.peakDirtyMemoryBytes > 0 ? LLMMemory.formatBytes(r.peakDirtyMemoryBytes) : "-")
+                .padding(toLength: 7, withPad: " ", startingAt: 0)
+            let nameStyled = isTop ? p.model(name) : name
+            let tgStyled = isTop ? p.bold(p.ok(tg)) : p.heading(tg)
             out.line("  \(nameStyled)  \(bar)  \(tgStyled)  \(p.dim(pp))  \(p.dim(ram))")
         }
         out.line(p.rule(cardWidth))
@@ -358,6 +361,7 @@ struct Bench: AsyncParsableCommand {
         }
         LLMRuntime.warnIfBackendFallback(session, palette: out.palette, quiet: out.options.quiet)
         guard let tokenizer = loaded.llm.tokenizer else {
+            progress.finish()
             throw RunError("Model has no tokenizer loaded.")
         }
 
@@ -461,8 +465,8 @@ struct Bench: AsyncParsableCommand {
             system: systemSpecs,
             weightPath: loaded.weightPath,
             weightFileBytes: loaded.fileSizeBytes,
-            promptTokens: promptTokens,
-            genTokens: genTokens,
+            promptTokens: clampedPPIDs.count,
+            genTokens: clampedGenTokens,
             runs: runs,
             speculative: !noSpec && !loaded.llm.info.isDiffusion,
             ppTokPerSec: meanPP,
@@ -565,21 +569,6 @@ struct Bench: AsyncParsableCommand {
         )
         let ids = tokenizer.encode(formatted)
         return ids.isEmpty ? [1] : Array(ids.prefix(32))
-    }
-
-    static func findExecutable(named names: [String]) -> String? {
-        let envPath = ProcessInfo.processInfo.environment["PATH"] ?? "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin"
-        let dirs = envPath.split(separator: ":").map(String.init)
-        let fm = FileManager.default
-        for name in names {
-            for dir in dirs {
-                let candidate = (dir as NSString).appendingPathComponent(name)
-                if fm.isExecutableFile(atPath: candidate) {
-                    return candidate
-                }
-            }
-        }
-        return nil
     }
 
     static func formatTable(headers: [String], rows: [[String]]) -> [String] {

@@ -34,7 +34,6 @@ enum ServeUI {
         let versions: String
     }
 
-    /// Largest single media upload, 50MB. Text and code uploads stop at 512KB.
     static let maxUploadBytes = 50 * 1024 * 1024
     static let maxTextUploadBytes = 512 * 1024
 
@@ -81,7 +80,6 @@ enum ServeUI {
             .replacingOccurrences(of: "__BOOT_JSON__", with: bootJSON)
     }
 
-    /// Resolves a relative path under `/assets/` against the embedded `web/` bundle.
     static func asset(at relativePath: String) -> Asset? {
         let clean = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !clean.isEmpty, !clean.contains(".."), !clean.contains("\\") else {
@@ -114,11 +112,15 @@ enum ServeUI {
         return asset(at: "icons/apple-touch-icon.png")
     }
 
-    /// Stores an uploaded image, audio, video, or text/code file in the session upload sandbox.
     static func saveUpload(data: Data, contentType: String, originalName: String?) throws -> UploadInfo {
-        guard !data.isEmpty, data.count <= maxUploadBytes else {
+        guard !data.isEmpty else {
+            throw NSError(domain: "ServeUI", code: 400, userInfo: [
+                NSLocalizedDescriptionKey: "Upload body cannot be empty."
+            ])
+        }
+        guard data.count <= maxUploadBytes else {
             throw NSError(domain: "ServeUI", code: 413, userInfo: [
-                NSLocalizedDescriptionKey: "Upload must be between 1 byte and 50 MB."
+                NSLocalizedDescriptionKey: "Upload exceeds the 50 MB limit."
             ])
         }
         let ext = safeExtension(contentType: contentType, originalName: originalName)
@@ -142,7 +144,7 @@ enum ServeUI {
         var truncated = false
         if kind == "text" {
             truncated = data.count > LLMFileAttachments.maxBytesPerFile
-            let slice = truncated ? data.prefix(LLMFileAttachments.maxBytesPerFile) : data
+            let slice = truncated ? WorkspaceScope.trimIncompleteUTF8Tail(data.prefix(LLMFileAttachments.maxBytesPerFile)) : data
             textContent = String(data: slice, encoding: .utf8) ?? String(data: slice, encoding: .isoLatin1)
         }
         let cleanDisplay = originalName.map { URL(fileURLWithPath: $0).lastPathComponent }.flatMap { $0.isEmpty ? nil : $0 } ?? filename
@@ -161,7 +163,6 @@ enum ServeUI {
         )
     }
 
-    /// Reads a previously uploaded local file by filename.
     static func loadUpload(named filename: String) -> Asset? {
         let clean = filename.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !clean.isEmpty,
@@ -221,6 +222,7 @@ enum ServeUI {
         if lowerType.contains("gif") { return "gif" }
         if lowerType.contains("wav") { return "wav" }
         if lowerType.contains("mpeg") || lowerType.contains("mp3") { return "mp3" }
+        if lowerType.contains("video/mp4") { return "mp4" }
         if lowerType.contains("mp4") || lowerType.contains("m4a") { return "m4a" }
         if lowerType.contains("json") { return "json" }
         if lowerType.contains("markdown") { return "md" }

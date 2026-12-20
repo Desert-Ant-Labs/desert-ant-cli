@@ -21,17 +21,31 @@ struct Search: ParsableCommand {
     func run() throws {
         let out = Output(options: options)
         let needle = query.lowercased()
-        let hits = Manifest.shared.byID.filter { $0.searchHaystack.contains(needle) }
+        let specialistHits = Manifest.shared.byID
+            .filter { $0.searchHaystack.contains(needle) }
+            .map { Hit(id: $0.id, name: $0.name, tagline: $0.tagline, summary: $0.summary) }
+        let llmHits = LLMCatalog.all
+            .filter { entry in
+                let haystack = ([entry.id, entry.displayName, entry.summary, "llm", "language model"]
+                    + entry.aliases
+                    + (entry.isDiffusion ? ["diffusion"] : []))
+                    .joined(separator: " ")
+                    .lowercased()
+                return haystack.contains(needle)
+            }
+            .map { Hit(id: $0.id, name: $0.displayName, tagline: $0.summary, summary: $0.summary) }
+        let hits = llmHits + specialistHits
+        let total = LLMCatalog.all.count + Manifest.shared.models.count
 
         if out.isJSON {
-            out.emit(hits.map { Hit(id: $0.id, name: $0.name, tagline: $0.tagline, summary: $0.summary) })
+            out.emit(hits)
             return
         }
 
         let p = out.palette
         guard !hits.isEmpty else {
             out.line("No model matches \(p.bold(query)).")
-            out.note("`desertant models --all` lists the whole catalog.")
+            out.note("`\(Invocation.name) models --all` lists the whole catalog.")
             return
         }
         out.line()
@@ -39,6 +53,6 @@ struct Search: ParsableCommand {
             out.line(p.model(m.id))
             out.line("  \(m.tagline)")
         }
-        out.note("\(hits.count) of \(Manifest.shared.models.count) models match.")
+        out.note("\(hits.count) of \(total) models match.")
     }
 }

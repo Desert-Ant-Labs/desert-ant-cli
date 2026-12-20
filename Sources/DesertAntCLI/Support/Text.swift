@@ -5,7 +5,9 @@ extension String {
 }
 
 func truncate(_ s: String, to width: Int) -> String {
+    guard width > 0 else { return "" }
     guard s.count > width else { return s }
+    guard width > 1 else { return "\u{2026}" }
     let cut = s.prefix(width - 1)
     if let space = cut.lastIndex(of: " ") {
         return cut[..<space] + "\u{2026}"

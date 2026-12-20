@@ -74,7 +74,6 @@ struct Info: ParsableCommand {
     }
 
     static func swiftSnippet(forLLM entry: CuratedLLM, edition: LLMEditionPreference? = nil) -> String {
-        // desert-ant-core 7.0.1 presets: the plain name loads Silver, `<name>Standard` the Standard file.
         let wanted = edition ?? entry.defaultEdition
         let sym = entry.swiftDescriptorSymbol.map { wanted == .standard ? "\($0)Standard" : $0 }
         let downloadable = entry.downloadableDescriptor(for: wanted) != nil
@@ -828,7 +827,7 @@ struct Info: ParsableCommand {
                 emitLLMInfo(llm, edition: edition ?? (standard ? .standard : nil) ?? suffixEdition, out: out)
                 return
             }
-            if let m = Manifest.shared.model(model) {
+            if let m = Manifest.shared.model(model.lowercased()) {
                 emitSpecialistInfo(m, out: out)
                 return
             }
@@ -837,7 +836,7 @@ struct Info: ParsableCommand {
             emitLocalLLMInfo(atPath: localAntkPath, out: out)
             return
         }
-        throw ValidationError("No model named \(model). Try `desertant models`.")
+        throw ValidationError("No model named \(model). Try `\(Invocation.name) models`.")
     }
 
     private func emitSpecialistInfo(_ m: Model, out: Output) {

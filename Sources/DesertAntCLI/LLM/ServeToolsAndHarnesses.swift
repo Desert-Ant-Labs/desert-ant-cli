@@ -710,6 +710,7 @@ enum ServeToolCodec {
         var effortEmitted = false
         var callIdToName: [String: String] = [:]
         var lastInvokedNames: [String] = []
+        var nextInvokedIndex = 0
 
         for m in effectiveMessages {
             if !effortEmitted && m.role != .system {
@@ -723,13 +724,14 @@ enum ServeToolCodec {
             case .user:
                 let toolResponses = parseToolResponses(from: m.content)
                 if !toolResponses.isEmpty {
-                    for (idx, tr) in toolResponses.enumerated() {
+                    for tr in toolResponses {
                         let resolvedName: String = {
                             if let n = tr.name, !n.isEmpty { return n }
                             if let id = tr.id, let mapped = callIdToName[id], !mapped.isEmpty { return mapped }
-                            if idx < lastInvokedNames.count { return lastInvokedNames[idx] }
+                            if nextInvokedIndex < lastInvokedNames.count { return lastInvokedNames[nextInvokedIndex] }
                             return ""
                         }()
+                        nextInvokedIndex += 1
                         out += "<|message_tool|>\(resolvedName)<|content_text|>\(tr.body)<|end_message|>"
                     }
                 } else {
@@ -738,12 +740,12 @@ enum ServeToolCodec {
 
             case .assistant:
                 let thought = extractThinkingText(from: m.content)
-                let idPairs = extractToolCallIDMap(from: m.content)
-                for (cid, cname) in idPairs {
-                    callIdToName[cid] = cname
-                }
-                let parsed = parseToolCalls(from: m.content)
+                let parsed = parseToolCalls(from: m.content, preserveExplicitIDs: true)
                 lastInvokedNames = parsed.toolCalls.map(\.name)
+                nextInvokedIndex = 0
+                for tc in parsed.toolCalls where !tc.id.isEmpty {
+                    callIdToName[tc.id] = tc.name
+                }
 
                 if !thought.isEmpty {
                     out += "<|message_model|><|content_thinking|>\(thought)<|end_message|>"
@@ -846,24 +848,6 @@ enum ServeToolCodec {
             }
         }
         return chunks.joined(separator: "\n\n")
-    }
-
-    private static func extractToolCallIDMap(from text: String) -> [(String, String)] {
-        let pattern = #"<tool_call>\s*([\s\S]*?)\s*</tool_call>"#
-        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return [] }
-        let ns = text as NSString
-        var out: [(String, String)] = []
-        for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-            let raw = ns.substring(with: m.range(at: 1))
-            guard let data = raw.data(using: .utf8),
-                  let val = try? JSONDecoder().decode(ToolJSONValue.self, from: data),
-                  case .object(let obj) = val,
-                  case .string(let id) = obj["id"],
-                  case .string(let name) = obj["name"],
-                  !id.isEmpty, !name.isEmpty else { continue }
-            out.append((id, name))
-        }
-        return out
     }
 
     /// Extracts tool calls from assistant text in each model's native format, then from JSON fences and
@@ -2008,7 +1992,6 @@ struct ToolCallStreamGate {
         return drain(isFinal: false)
     }
 
-    /// Pass `suppressFlush: true` when the response held a tool call, and false otherwise.
     mutating func finish(suppressFlush: Bool = false) -> String {
         defer { heldJSON = nil }
         if suppressFlush {
@@ -2027,7 +2010,6 @@ struct ToolCallStreamGate {
     private mutating func drain(isFinal: Bool) -> String {
         var out = ""
         while !buffer.isEmpty && !suppressedForToolCall {
-            // 1. Inside an open thinking block: stream straight through until its close tag.
             if let closeTag = activeThinkClose {
                 if let r = buffer.range(of: closeTag) {
                     let body = String(buffer[..<r.lowerBound])
@@ -2095,7 +2077,6 @@ struct ToolCallStreamGate {
                 }
             }
 
-            // 2. Strip any complete framing tokens or emit ready text; break if waiting for more chunks.
             guard let advanced = stripEarliestFramingOrAdvance(&out, isFinal: isFinal), advanced else {
                 return out
             }
@@ -2104,7 +2085,6 @@ struct ToolCallStreamGate {
     }
 
     private mutating func stripEarliestFramingOrAdvance(_ out: inout String, isFinal: Bool) -> Bool? {
-        // Find earliest occurrence among: think open tags, tool markers, framing tokens, ```json, or bare `{"name"`
         enum Event {
             case thinkOpen(Range<String.Index>, close: String, rawOpen: String)
             case toolStart(Range<String.Index>)
@@ -2177,22 +2157,28 @@ struct ToolCallStreamGate {
                 return true
 
             case .maybeFence:
-                // Inspect text after ```json: if it looks like `{"name"` or `[{"name"`, hold as tool call.
-                let after = buffer.dropFirst("```json".count).drop(while: \.isWhitespace)
+                var after = buffer.dropFirst("```json".count).drop(while: \.isWhitespace)
                 if after.isEmpty && !isFinal {
-                    return nil // wait for more tokens
-                }
-                let sample = String(after.prefix(24))
-                if sample.hasPrefix("{\"name\"") || sample.hasPrefix("[{\"name\"") || sample.hasPrefix("{\n  \"name\"") {
-                    suppressedForToolCall = true
-                    heldJSON = buffer
-                    buffer = ""
-                    return false
-                }
-                if !isFinal && ("{\"name\"".hasPrefix(sample) || "[{\"name\"".hasPrefix(sample)) {
                     return nil
                 }
-                // Normal JSON code block, emit ```json and continue
+                if after.first == "[" {
+                    after = after.dropFirst().drop(while: \.isWhitespace)
+                    if after.isEmpty && !isFinal { return nil }
+                }
+                if after.first == "{" {
+                    after = after.dropFirst().drop(while: \.isWhitespace)
+                    if after.isEmpty && !isFinal { return nil }
+                    let sample = String(after.prefix(12))
+                    if sample.hasPrefix("\"name\"") {
+                        suppressedForToolCall = true
+                        heldJSON = buffer
+                        buffer = ""
+                        return false
+                    }
+                    if !isFinal && "\"name\"".hasPrefix(sample) {
+                        return nil
+                    }
+                }
                 let idx = buffer.index(buffer.startIndex, offsetBy: "```json".count)
                 out += String(buffer[..<idx])
                 buffer.removeSubrange(..<idx)
@@ -2220,7 +2206,6 @@ struct ToolCallStreamGate {
             }
         }
 
-        // No complete marker yet; hold back any partial suffix of think/tool/framing/```json or trailing `{`
         var keep = 0
         if !isFinal {
             var allTags = Self.thinkPairs.map(\.open) + ServeToolCodec.framingTokens

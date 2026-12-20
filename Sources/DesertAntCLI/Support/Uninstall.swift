@@ -139,7 +139,12 @@ struct Uninstall: ParsableCommand {
 
         let normCandidate = normalize(trimmed)
         let lowerCandidate = normCandidate.lowercased()
-        if normCandidate == "/" || lowerCandidate == "c:" || lowerCandidate == "c:/" {
+        let isWindowsDriveRoot: Bool = {
+            let chars = Array(lowerCandidate)
+            return (chars.count == 2 && chars[0] >= "a" && chars[0] <= "z" && chars[1] == ":")
+                || (chars.count == 3 && chars[0] >= "a" && chars[0] <= "z" && chars[1] == ":" && chars[2] == "/")
+        }()
+        if normCandidate == "/" || isWindowsDriveRoot {
             return true
         }
 
@@ -313,7 +318,7 @@ struct Uninstall: ParsableCommand {
             #if os(Windows)
             let winHome = scriptInstallDir
                 ?? env["DESERTANT_HOME"].flatMap { $0.isEmpty ? nil : WorkspaceConfig.expandPath($0) }
-                ?? (env["LOCALAPPDATA"].map { ($0 as NSString).appendingPathComponent("Programs\\desertant") }
+                ?? (env["LOCALAPPDATA"].flatMap { $0.isEmpty ? nil : ($0 as NSString).appendingPathComponent("Programs\\desertant") }
                     ?? (homeDir as NSString).appendingPathComponent("AppData\\Local\\Programs\\desertant"))
             addTarget(kind: .installDir, label: "Installed CLI files", path: winHome)
             #else

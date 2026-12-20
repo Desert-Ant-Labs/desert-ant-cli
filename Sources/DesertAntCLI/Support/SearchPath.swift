@@ -7,12 +7,18 @@ enum SearchPath {
         let fm = FileManager.default
         #if os(Windows)
         // A name with a PATHEXT extension runs, as cmd.exe decides it; npm installs .cmd files.
-        let suffixes = (variable("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(separator: ";").map { String($0).lowercased() }
-        let runs = { fm.fileExists(atPath: $0) }
+        let suffixes = [""] + (variable("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(separator: ";").map { String($0).lowercased() }
+        let runs: (String) -> Bool = { candidate in
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: candidate, isDirectory: &isDir) && !isDir.boolValue
+        }
         let separator: Character = ";"
         #else
         let suffixes = [""]
-        let runs = { fm.isExecutableFile(atPath: $0) }
+        let runs: (String) -> Bool = { candidate in
+            var isDir: ObjCBool = false
+            return fm.fileExists(atPath: candidate, isDirectory: &isDir) && !isDir.boolValue && fm.isExecutableFile(atPath: candidate)
+        }
         let separator: Character = ":"
         #endif
         return path.split(separator: separator).lazy

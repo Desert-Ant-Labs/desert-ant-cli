@@ -38,7 +38,7 @@ final class MCPProtocolHandler: @unchecked Sendable {
     let defaultModel: String?
     let modelDir: String?
     let backend: LLMBackendPreference
-    private var cachedEngine: (id: String, engine: ServeEngine)?
+    private var cachedEngine: (key: String, engine: ServeEngine)?
 
     init(defaultModel: String? = nil, modelDir: String? = nil, backend: LLMBackendPreference = .auto) {
         self.defaultModel = defaultModel
@@ -96,10 +96,10 @@ final class MCPProtocolHandler: @unchecked Sendable {
         }
 
         let id = req["id"]
-        if method.hasPrefix("notifications/") {
+        if method.hasPrefix("notifications/") || id == nil {
             return nil
         }
-        let responseID = id ?? NSNull()
+        let responseID = id!
 
         switch method {
         case "initialize":
@@ -199,17 +199,24 @@ final class MCPProtocolHandler: @unchecked Sendable {
               let prompt = obj["prompt"] as? String, !prompt.isEmpty else {
             return ["content": [["type": "text", "text": #"{"error":"Missing required 'prompt' argument."}"#]], "isError": true]
         }
-        let requestedModel = (obj["model"] as? String) ?? defaultModel ?? LLMCatalog.cachedModels(extraDir: modelDir).first?.entry.id
+        let rawModel = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let requestedModel = (rawModel?.isEmpty == false ? rawModel : nil)
+            ?? defaultModel
+            ?? LLMCatalog.cachedModels(extraDir: modelDir).first?.entry.id
         guard let modelQuery = requestedModel else {
-            return ["content": [["type": "text", "text": #"{"error":"No local LLM cached yet. Pass a model id (for example qwen3.5-4b) or run da pull."}"#]], "isError": true]
+            return ["content": [["type": "text", "text": encodeErrorJSON("No local LLM cached yet. Pass a model id (for example qwen3.5-4b) or run \(Invocation.name) pull.")]], "isError": true]
         }
         let system = obj["system"] as? String
         let maxTokens = obj["max_tokens"] as? Int
 
         do {
             let engine: ServeEngine
-            let resolvedID = LLMCatalog.resolve(modelQuery)?.id ?? modelQuery
-            if let cached = cachedEngine, cached.id == resolvedID {
+            let parsedQuery = LLMCatalog.parseModelSpec(modelQuery)
+            let resolvedEntry = LLMCatalog.resolve(parsedQuery.query)
+            let resolvedID = resolvedEntry?.id ?? parsedQuery.query
+            let resolvedEdition = (parsedQuery.edition ?? resolvedEntry?.defaultEdition ?? .silver).edition.rawValue
+            let cacheKey = "\(resolvedID):\(resolvedEdition)"
+            if let cached = cachedEngine, cached.key == cacheKey {
                 engine = cached.engine
             } else {
                 let quietPalette = Palette(enabled: false)
@@ -227,7 +234,7 @@ final class MCPProtocolHandler: @unchecked Sendable {
                     palette: quietPalette
                 )
                 engine = try ServeEngine(loaded: loaded, context: nil, noSpec: false, backend: backend, modelDir: modelDir)
-                cachedEngine = (loaded.modelID, engine)
+                cachedEngine = ("\(loaded.modelID):\(loaded.edition.rawValue)", engine)
             }
 
             var messages: [LLMMessage] = []
@@ -253,8 +260,16 @@ final class MCPProtocolHandler: @unchecked Sendable {
             let text = String(data: data, encoding: .utf8) ?? "{}"
             return ["content": [["type": "text", "text": text]], "isError": false]
         } catch {
-            return ["content": [["type": "text", "text": #"{"error":"\#(error)"}"#]], "isError": true]
+            return ["content": [["type": "text", "text": encodeErrorJSON(error.localizedDescription)]], "isError": true]
         }
+    }
+
+    private func encodeErrorJSON(_ message: String) -> String {
+        guard let data = try? JSONSerialization.data(withJSONObject: ["error": message], options: [.sortedKeys]),
+              let text = String(data: data, encoding: .utf8) else {
+            return #"{"error":"Internal error"}"#
+        }
+        return text
     }
 
     private func encodeJSONRPCResult(id: Any, result: [String: Any]) -> String {

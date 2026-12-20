@@ -52,12 +52,18 @@ enum Media {
         default: [AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: channels.count,
                   AVLinearPCMBitDepthKey: 16, AVLinearPCMIsBigEndianKey: ext == "aiff" || ext == "aif", AVLinearPCMIsFloatKey: false]
         }
+        guard !channels.isEmpty else { throw RunError("audio file has no channels.") }
         let frames = channels.first?.count ?? 0
         let file = try AVAudioFile(forWriting: URL(fileURLWithPath: output), settings: settings)
+        guard frames > 0 else { return }
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(frames)),
               let data = buffer.floatChannelData else { throw RunError("could not write \(URL(fileURLWithPath: output).lastPathComponent).") }
         for (c, samples) in channels.enumerated() where c < Int(file.processingFormat.channelCount) {
-            samples.withUnsafeBufferPointer { data[c].update(from: $0.baseAddress!, count: frames) }
+            let count = min(frames, samples.count)
+            samples.withUnsafeBufferPointer { ptr in
+                guard let base = ptr.baseAddress, count > 0 else { return }
+                data[c].update(from: base, count: count)
+            }
         }
         buffer.frameLength = AVAudioFrameCount(frames)
         try file.write(from: buffer)

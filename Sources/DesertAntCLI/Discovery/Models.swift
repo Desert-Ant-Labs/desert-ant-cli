@@ -70,14 +70,15 @@ struct Models: ParsableCommand {
         let out = Output(options: options)
         let specialists = selectedSpecialists()
         let showLLMs = includeLLMs()
-        let caps = showLLMs ? LLMDeviceCapabilities.current() : nil
+        let caps = showLLMs ? LLMDeviceCapabilities.current(cacheRoot: CacheLocation.cacheRootOverride) : nil
 
         let llmItems: [(entry: CuratedLLM, avail: LocalModelAvailability, fit: LLMFit, compat: LLMCompatibility?)] =
             caps.map { caps in
                 LLMCatalog.all.map { entry in
                     let avail = LLMCatalog.findLocalEditions(for: entry, extraDir: modelDir)
                     let fit = LLMCatalog.fit(for: entry, local: avail.preferred, capabilities: caps)
-                    let compat = entry.descriptor(for: nil)?.checkCompatibility(on: caps, alreadyDownloaded: true)
+                    let preferredPref: LLMEditionPreference? = avail.preferred.map { $0.edition == .desertAnt ? .standard : .silver }
+                    let compat = entry.descriptor(for: preferredPref)?.checkCompatibility(on: caps, alreadyDownloaded: avail.preferred != nil)
                     return (entry, avail, fit, compat)
                 }
             } ?? []
@@ -112,7 +113,7 @@ struct Models: ParsableCommand {
                     runtime: ["antkernels"],
                     platforms: ["apple", "linux", "windows"],
                     ships: true,
-                    runnableHere: preferred != nil && item.fit.label != .tooLarge && compatSupported,
+                    runnableHere: (preferred != nil || item.entry.canDownload) && item.fit.label != .tooLarge && compatSupported,
                     edition: preferred?.edition.rawValue,
                     editions: item.avail.availableEditions.map(\.rawValue),
                     sizeBytes: preferred?.fileSizeBytes,

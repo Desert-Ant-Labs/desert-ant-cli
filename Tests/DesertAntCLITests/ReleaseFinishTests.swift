@@ -83,7 +83,7 @@ final class DownloadLockTests: XCTestCase {
         await withTaskGroup(of: Void.self) { group in
             for _ in 0..<4 {
                 group.addTask {
-                    await DownloadLock.withLock(key: "release-qa-lock-test") {
+                    try? await DownloadLock.withLock(key: "release-qa-lock-test") {
                         await counter.enter()
                         try? await Task.sleep(nanoseconds: 20_000_000)
                         await counter.leave()

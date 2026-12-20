@@ -12,7 +12,7 @@ import Glibc
 /// `<|channel>thought...<channel|>`, and the other model-specific pairs in `tagPairs`.
 /// - Suppresses empty thinking blocks completely.
 /// - When `hideThink` is true, drops thinking text and emits only the answer.
-/// - When `hideThink` is false and `styled` is true, renders thinking in `palette.faint`
+/// - When `hideThink` is false and `palette.enabled` is true, renders thinking in `palette.faint`
 ///   with a `thinking` header and a hairline separator before the answer.
 struct ThinkStreamFilter {
     private enum State {
@@ -596,7 +596,9 @@ enum LLMRun {
         if let ws = req.workspace {
             toolDefs = WorkspaceScope.toolDefinitions(for: ws) + toolDefs
         }
-        let allowedToolNames: Set<String>? = toolDefs.isEmpty ? nil : Set(toolDefs.map(\.name) + Runners.all.keys)
+        let allowedToolNames: Set<String>? = toolDefs.isEmpty
+            ? nil
+            : Set(toolDefs.map(\.name) + (req.enableTools ? Array(Runners.all.keys) : []))
         let usesNativeTools = ServeToolCodec.usesNativeToolTemplate(for: loaded.llm.chatFormat)
         if !toolDefs.isEmpty && !usesNativeTools {
             messages = ServeToolCodec.injectTools(into: messages, tools: toolDefs, toolChoice: "auto")
@@ -789,6 +791,7 @@ enum LLMRun {
         }
 
         if out.isJSON {
+            try failIfThinkingAteTheAnswer(result, maxTokens: effectiveMax)
             let m = result.metrics
             let cleanText = schemaJSON ?? (suppressThink
                 ? ThinkStreamFilter.stripThinkBlocks(result.text)
@@ -811,7 +814,6 @@ enum LLMRun {
                 denoisingSteps: m.denoisingSteps,
                 canvasesCompleted: m.canvasesCompleted
             ))
-            try failIfThinkingAteTheAnswer(result, maxTokens: effectiveMax)
             return
         }
 
@@ -837,15 +839,21 @@ enum LLMRun {
         }
     }
 
-    /// A run that hides its thinking (piped, or with --json-schema) can spend the whole
-    /// token budget there and print nothing. Exiting 0 with empty output reads as success.
+    /// A run can spend its whole token budget inside a thinking block and emit no answer.
+    /// Exiting 0 with empty output would read as success.
     static func failIfThinkingAteTheAnswer(_ result: LLMStreamResult, maxTokens: Int) throws {
         let answer = ThinkStreamFilter.stripThinkBlocks(result.text)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard answer.isEmpty, result.metrics.generatedTokens > 0 else { return }
+        let sawThinking = !ServeToolCodec.extractThinkingText(from: result.text).isEmpty
+        if sawThinking {
+            throw RunError(
+                "The model spent \(result.metrics.generatedTokens) tokens thinking and gave no answer. "
+                    + "Raise --max-tokens (it was \(maxTokens)) or pass --no-think."
+            )
+        }
         throw RunError(
-            "The model spent \(result.metrics.generatedTokens) tokens thinking and gave no answer. "
-                + "Raise --max-tokens (it was \(maxTokens)) or pass --no-think."
+            "The model generated \(result.metrics.generatedTokens) tokens but produced no visible answer."
         )
     }
 
@@ -954,8 +962,8 @@ enum LLMRun {
             resumedTurns = 0
         }
 
-        func printStatusStrip() {
-            printHeader()
+        func newSessionID() -> String {
+            String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased()
         }
 
         // The decoding a temperature selects. Whether a reply drafted shows only after it runs, so this names
@@ -997,10 +1005,11 @@ enum LLMRun {
                 LLMRuntime.warnIfBackendFallback(nextSession, palette: p, quiet: out.options.quiet)
                 loaded = next
                 session = nextSession
+                sessionID = newSessionID()
                 turns.removeAll()
                 totalGenerated = 0
                 lastMetrics = nil
-                printStatusStrip()
+                printHeader()
             } catch {
                 progress.finish()
                 Terminal.writeError(p.err("Error: \(LLMRuntime.formatError(error))") + "\n\n")
@@ -1012,28 +1021,12 @@ enum LLMRun {
             if session.supportsRewind {
                 do {
                     try session.rewind(to: last.preTurnPosition)
+                    persistSession()
                     return last
-                } catch {
-                    // The rewind failed: rebuild the session from the remaining turns below.
-                }
+                } catch {}
             }
-            session.reset()
-            if !turns.isEmpty, let tokenizer = loaded.llm.tokenizer {
-                var replay: [LLMMessage] = []
-                if let sys = systemPrompt, !sys.isEmpty {
-                    replay.append(.system(sys))
-                }
-                for t in turns {
-                    replay.append(.user(t.userText))
-                    replay.append(.assistant(t.assistantText))
-                }
-                if let formatted = try? loaded.llm.formatPrompt(messages: replay, addGenerationPrompt: false) {
-                    let ids = tokenizer.encode(formatted)
-                    if !ids.isEmpty {
-                        try? session.prefill(tokens: ids, resetCache: true)
-                    }
-                }
-            }
+            replayHistoryIntoSession()
+            persistSession()
             return last
         }
 
@@ -1044,13 +1037,7 @@ enum LLMRun {
             }
             let promptIDs = Bench.makeBenchmarkPrompt(tokenizer: tokenizer, count: min(512, max(64, session.contextLength / 4)))
             let decodeIDs = Bench.makeDecodePrompt(tokenizer: tokenizer, chatFormat: loaded.llm.chatFormat)
-            let diffOpts = try? LLMRuntime.makeDiffusionOptions(
-                canvasLength: req.canvasLength,
-                entropyBound: req.entropyBound,
-                maxSteps: req.maxSteps,
-                seed: 42,
-                isDiffusionModel: loaded.llm.info.isDiffusion
-            )
+            let diffOpts = activeDiffusionOptions()
             let ppOpts = LLMRuntime.makeOptions(maxTokens: 1, temperature: 0, seed: 0, noSpec: req.noSpec, stopTokens: [], diffusion: diffOpts)
             let tgOpts = LLMRuntime.makeOptions(maxTokens: 128, temperature: 0, seed: 0, noSpec: req.noSpec, stopTokens: [], diffusion: diffOpts)
 
@@ -1063,8 +1050,9 @@ enum LLMRun {
                 let ppTps = ppRes.prefillSeconds > 0 ? Double(ppRes.promptTokens) / ppRes.prefillSeconds : 0
                 let tgTps = tgRes.decodeSeconds > 0 ? Double(tgRes.tokens.count) / tgRes.decodeSeconds : 0
                 let ttftMs = ppRes.prefillSeconds * 1000.0
-                let dirty = LLMMemory.formatBytes(LLMMemory.currentDirtyBytes())
-                let summary = String(format: "pp%d %.0f tok/s  ·  tg128 %.1f tok/s  ·  TTFT %.0fms  ·  %@ dirty RAM", promptIDs.count, ppTps, tgTps, ttftMs, dirty)
+                let dirtyBytes = LLMMemory.currentDirtyBytes()
+                let memSuffix = dirtyBytes > 0 ? "  ·  \(LLMMemory.formatBytes(dirtyBytes)) dirty RAM" : ""
+                let summary = String(format: "pp%d %.0f tok/s  ·  tg128 %.1f tok/s  ·  TTFT %.0fms%@", promptIDs.count, ppTps, tgTps, ttftMs, memSuffix)
                 Terminal.writeError("  \(p.ok("✓")) \(p.ink(summary))\n\n")
             } catch {
                 Terminal.writeError(p.err("Benchmark failed: \(LLMRuntime.formatError(error))") + "\n\n")
@@ -1150,12 +1138,11 @@ enum LLMRun {
                     let usesNativeTools = ServeToolCodec.usesNativeToolTemplate(for: loaded.llm.chatFormat)
                     let turnStartIndex = convo.count
                     convo.append(.user(userText))
+                    let countBeforeInject = convo.count
                     if !usesNativeTools {
                         convo = ServeToolCodec.injectTools(into: convo, tools: toolDefs, toolChoice: "auto")
                     }
-                    let adjustedTurnStart = (!usesNativeTools && convo.first?.role == .system && (systemPrompt?.isEmpty ?? true))
-                        ? turnStartIndex + 1
-                        : turnStartIndex
+                    let adjustedTurnStart = turnStartIndex + (convo.count - countBeforeInject)
 
                     var finalReply = ""
                     var finalResult: LLMStreamResult?
@@ -1177,7 +1164,6 @@ enum LLMRun {
                         var stepSawVisible = false
                         var stepSawThink = false
                         var stepThinkBuf = ""
-                        var stepThinkChunks = 0
                         var lastSpinnerUpdate = 0.0
                         var stepLastChar: Character? = nil
 
@@ -1202,7 +1188,6 @@ enum LLMRun {
                                 let filtered = filter.push(gated)
                                 if stepSawThink && !stepSawVisible && filtered.isEmpty {
                                     stepThinkBuf += gated
-                                    stepThinkChunks += 1
                                     let now = Date().timeIntervalSinceReferenceDate
                                     if now - lastSpinnerUpdate >= 2.4 {
                                         if let milestone = ChatChrome.extractThinkingMilestone(from: stepThinkBuf) {
@@ -1354,7 +1339,6 @@ enum LLMRun {
                 var sawVisibleOutput = false
                 var sawThinkTag = false
                 var liveThinkBuf = ""
-                var liveThinkChunks = 0
                 var lastThinkSpinnerUpdate = 0.0
                 let prefillSpinner = ChatSpinner(label: "Thinking...", palette: p, quiet: out.options.quiet || liveRenderer != nil)
                 prefillSpinner.start()
@@ -1391,7 +1375,6 @@ enum LLMRun {
                         let filtered = filter.push(chunk)
                         if sawThinkTag && !sawVisibleOutput && filtered.isEmpty {
                             liveThinkBuf += chunk
-                            liveThinkChunks += 1
                             let now = Date().timeIntervalSinceReferenceDate
                             if now - lastThinkSpinnerUpdate >= 2.4 {
                                 if let milestone = ChatChrome.extractThinkingMilestone(from: liveThinkBuf) {
@@ -1541,9 +1524,11 @@ enum LLMRun {
                         Terminal.writeError("  \(p.ok("✓")) \(p.dim("Local specialist tools enabled (\(Runners.all.count) models: voz, redact, tongue, emo, gist, eye, ...)."))\n\n")
                     case "off", "false", "disable":
                         toolsEnabled = false
+                        if activeWorkspace == nil { replayHistoryIntoSession() }
                         Terminal.writeError("  \(p.dim(activeWorkspace == nil ? "Local specialist tools disabled." : "Local specialist tools disabled. Working folder tools stay on until /dir off."))\n\n")
                     default:
                         toolsEnabled.toggle()
+                        if !toolsEnabled && activeWorkspace == nil { replayHistoryIntoSession() }
                         let state = toolsEnabled
                             ? "enabled (\(Runners.all.count) local specialists)"
                             : (activeWorkspace == nil ? "disabled" : "disabled. Working folder tools stay on until /dir off")
@@ -1606,6 +1591,8 @@ enum LLMRun {
                             sessionID = picked.id
                             systemPrompt = picked.systemPrompt
                             turns = picked.turns.map { ChatTurnRecord(userText: $0.user, assistantText: $0.assistant, preTurnPosition: 0) }
+                            totalGenerated = 0
+                            lastMetrics = nil
                             replayHistoryIntoSession()
                             Terminal.writeError("\n  \(p.ok("↺")) \(p.dim("Loaded \(turns.count) turns from \"\(picked.title)\"."))\n\n")
                         }
@@ -1677,6 +1664,7 @@ enum LLMRun {
 
                 case "/clear":
                     session.reset()
+                    sessionID = newSessionID()
                     turns.removeAll()
                     pendingFiles.removeAll()
                     totalGenerated = 0
@@ -1693,6 +1681,7 @@ enum LLMRun {
                         }
                     } else if arg.lowercased() == "off" || arg.lowercased() == "clear" {
                         activeWorkspace = nil
+                        if !toolsEnabled { replayHistoryIntoSession() }
                         Terminal.writeError("  \(p.dim("Working folder detached for this session."))\n\n")
                     } else {
                         do {
@@ -1793,6 +1782,7 @@ enum LLMRun {
                         systemPrompt = arg
                     }
                     session.reset()
+                    sessionID = newSessionID()
                     turns.removeAll()
                     totalGenerated = 0
                     lastMetrics = nil

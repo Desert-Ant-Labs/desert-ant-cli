@@ -176,13 +176,13 @@ final class RemoveTests: XCTestCase {
         #endif
         XCTAssertEqual(CacheLocation.root, root)
 
-        var plain = try Remove.parse(["emo"])
+        let plain = try Remove.parse(["emo"])
         XCTAssertThrowsError(try plain.run())
-        var json = try Remove.parse(["emo", "--json"])
+        let json = try Remove.parse(["emo", "--json"])
         XCTAssertThrowsError(try json.run())
         XCTAssertTrue(exists("desert-ant-labs/emo/v0.8.0/emo.antk"))
 
-        var forced = try Remove.parse(["emo", "-y"])
+        let forced = try Remove.parse(["emo", "-y"])
         XCTAssertNoThrow(try forced.run())
         XCTAssertFalse(exists("desert-ant-labs"))
         XCTAssertFalse(exists(".locks"))

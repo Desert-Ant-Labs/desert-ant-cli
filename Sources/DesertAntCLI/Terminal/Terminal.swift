@@ -16,12 +16,26 @@ enum Terminal {
     /// Not FileHandle.standardError, which keeps the handle core's LiteRT log capture closes on Windows.
     static func writeError(_ text: String) {
         let bytes = Array(text.utf8)
+        guard !bytes.isEmpty else { return }
         bytes.withUnsafeBytes { raw in
-            #if os(Windows)
-            _ = _write(2, raw.baseAddress, UInt32(raw.count))
-            #else
-            _ = write(2, raw.baseAddress, raw.count)
-            #endif
+            guard let base = raw.baseAddress else { return }
+            var offset = 0
+            while offset < raw.count {
+                let remaining = raw.count - offset
+                let ptr = base.advanced(by: offset)
+                #if os(Windows)
+                let written = Int(_write(2, ptr, UInt32(min(remaining, Int(Int32.max)))))
+                #else
+                let written = write(2, ptr, remaining)
+                #endif
+                if written > 0 {
+                    offset += written
+                } else if written < 0 && (errno == EINTR || errno == EAGAIN) {
+                    continue
+                } else {
+                    break
+                }
+            }
         }
     }
 
@@ -29,8 +43,14 @@ enum Terminal {
     static func prepareConsole() {
         #if os(Windows)
         savedCodePage = GetConsoleOutputCP()
-        if SetConsoleOutputCP(UINT(CP_UTF8)) {
-            atexit { _ = SetConsoleOutputCP(Terminal.savedCodePage) }
+        savedInputCodePage = GetConsoleCP()
+        let outSet = SetConsoleOutputCP(UINT(CP_UTF8))
+        let inSet = SetConsoleCP(UINT(CP_UTF8))
+        if outSet || inSet {
+            atexit {
+                if Terminal.savedCodePage != 0 { _ = SetConsoleOutputCP(Terminal.savedCodePage) }
+                if Terminal.savedInputCodePage != 0 { _ = SetConsoleCP(Terminal.savedInputCodePage) }
+            }
         }
         for id in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
             let handle = GetStdHandle(id)
@@ -44,6 +64,7 @@ enum Terminal {
 
     #if os(Windows)
     nonisolated(unsafe) private static var savedCodePage: UINT = 0
+    nonisolated(unsafe) private static var savedInputCodePage: UINT = 0
     #endif
 
     static var columns: Int {

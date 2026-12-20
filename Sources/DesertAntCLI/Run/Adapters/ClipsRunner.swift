@@ -48,7 +48,14 @@ struct ClipsRunner: ModelRunner {
     func run(_ input: String, arguments: RunArguments, out: Output) async throws {
         guard FileManager.default.fileExists(atPath: input) else { throw RunError("no file at \(input).") }
         var request = ClipPipeline.Request(media: URL(fileURLWithPath: input))
-        request.transcript = try arguments["transcript"].map(TranscriptFile.url(option:))
+        let transcriptOpt = arguments["transcript"]
+        let transcriptURL = try transcriptOpt.map(TranscriptFile.url(option:))
+        defer {
+            if transcriptOpt == "-", let url = transcriptURL {
+                try? FileManager.default.removeItem(at: url)
+            }
+        }
+        request.transcript = transcriptURL
         request.count = arguments.int("count")
         request.outputDirectory = arguments["output-dir"].map { URL(fileURLWithPath: $0) }
         request.selectOnly = arguments["select-only"] == "true"
@@ -56,6 +63,7 @@ struct ClipsRunner: ModelRunner {
         (request.captions, request.style) = try Self.captions(arguments)
 
         let progress = Progress(palette: out.palette, quiet: out.options.quiet)
+        defer { progress.finish() }
         let verb = request.captions == .burn ? "captioning" : "cutting"
         let started = Date()
         let report = try await pipeline.run(request) { phase in
