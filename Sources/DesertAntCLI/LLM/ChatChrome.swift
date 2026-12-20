@@ -186,6 +186,7 @@ enum ChatChrome {
         toolsEnabled: Bool,
         toolCount: Int,
         workspace: WorkspaceScope? = nil,
+        webEnabled: Bool = false,
         diffusionOptions: LLMDiffusionOptions?,
         resumedTurnCount: Int,
         palette p: Palette
@@ -207,6 +208,9 @@ enum ChatChrome {
         }
         if toolsEnabled {
             pills.append(p.accent("tools: \(toolCount) local"))
+        }
+        if webEnabled {
+            pills.append(p.accent("web: asks first"))
         }
 
         Terminal.writeError("\n")

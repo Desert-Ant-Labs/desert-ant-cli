@@ -76,6 +76,9 @@ struct Chat: AsyncParsableCommand {
     @Flag(name: .long, help: "Equip the local LLM with Desert Ant specialist tools (voz, redact, emo, tongue, eye, ...).")
     var tools = false
 
+    @Flag(name: .long, help: "Let the model read public web pages. It asks before each request.")
+    var web = false
+
     @Option(name: .long, help: "Working folder path for scoped file tools (overrides saved folder).")
     var dir: String?
 
@@ -156,6 +159,7 @@ struct Chat: AsyncParsableCommand {
                 maxSteps: maxSteps,
                 liveCanvas: !noLiveCanvas,
                 enableTools: tools || workspace != nil,
+                enableWeb: web,
                 resumeSession: resume,
                 workspace: workspace,
                 conversational: true

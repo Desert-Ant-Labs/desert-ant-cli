@@ -41,7 +41,7 @@ da chat qwen3.5-4b:standard
 
 ## Commands
 
-- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, and `--tools` lets the model call Desert Ant models such as Voz and Redact.
+- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it read public web pages. Chat asks before each web request; `/web` turns it on or off mid-chat.
 - `da run <model> "<prompt>"`: print one reply. `-f` attaches a file, and `--json-schema schema.json` makes the reply match a JSON schema.
 - `da serve <model>`: start an OpenAI- and Anthropic-compatible server and open the web chat in your browser. The browser stays closed over SSH, in CI, with `--tailscale`, `--tailscale-https`, or a `--host` other than loopback, and on Linux without `DISPLAY` or `WAYLAND_DISPLAY`. `--open` opens it anyway, and `--no-open` or `DESERTANT_NO_OPEN=1` keeps it closed.
 - `da bench <model>`: measure speed and memory. `da bench --all` measures every downloaded model.
