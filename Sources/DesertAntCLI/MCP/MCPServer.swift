@@ -214,7 +214,7 @@ final class MCPProtocolHandler: @unchecked Sendable {
             let parsedQuery = LLMCatalog.parseModelSpec(modelQuery)
             let resolvedEntry = LLMCatalog.resolve(parsedQuery.query)
             let resolvedID = resolvedEntry?.id ?? parsedQuery.query
-            let resolvedEdition = (parsedQuery.edition ?? resolvedEntry?.defaultEdition ?? .silver).rawValue
+            let resolvedEdition = (parsedQuery.edition ?? resolvedEntry?.defaultEdition ?? .silver).edition.rawValue
             let cacheKey = "\(resolvedID):\(resolvedEdition)"
             if let cached = cachedEngine, cached.key == cacheKey {
                 engine = cached.engine

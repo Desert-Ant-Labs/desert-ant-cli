@@ -169,7 +169,12 @@ enum DownloadLock {
                 _ = CloseHandle(handle)
                 throw CancellationError()
             }
-            try await Task.sleep(nanoseconds: 50_000_000)
+            do {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            } catch {
+                _ = CloseHandle(handle)
+                throw error
+            }
         }
         #elseif canImport(Darwin) || canImport(Glibc)
         let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
