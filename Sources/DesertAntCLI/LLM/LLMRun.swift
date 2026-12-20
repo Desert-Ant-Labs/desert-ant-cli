@@ -218,20 +218,31 @@ struct ThinkStreamFilter {
         return 0
     }
 
+    /// Returns the open thinking tag when a rendered generation prompt already ends inside thinking
+    /// (Qwen3.5/Qwen4 `<think>` or Gemma 4 `<|channel>thought`), or nil otherwise.
+    static func prefilledThinkOpenTag(_ formattedPrompt: String) -> String? {
+        let trimmed = formattedPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.hasSuffix("<think>") { return "<think>" }
+        if trimmed.hasSuffix("<|channel>thought") { return "<|channel>thought" }
+        return nil
+    }
+
     /// Returns true when a rendered generation prompt already ends with an open thinking tag
     /// (such as Qwen3.5/Qwen4 `<think>` or Gemma 4 `<|channel>thought`), so generated tokens begin inside thinking.
     static func promptPrefillsThink(_ formattedPrompt: String) -> Bool {
-        let trimmed = formattedPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        return trimmed.hasSuffix("<think>") || trimmed.hasSuffix("<|channel>thought")
+        prefilledThinkOpenTag(formattedPrompt) != nil
     }
 
     /// Strips `<think>...</think>` and model-specific reasoning and framing blocks for plain or JSON text output.
     static func stripThinkBlocks(_ text: String) -> String {
         var normalized = text
-        if let closeRange = normalized.range(of: "</think>") {
-            let hasEarlierOpen = normalized.range(of: "<think>").map { $0.lowerBound < closeRange.lowerBound } ?? false
-            if !hasEarlierOpen {
-                normalized = "<think>" + normalized
+        for (openTag, closeTag) in [("<think>", "</think>"), ("<|channel>thought", "<channel|>")] {
+            if let closeRange = normalized.range(of: closeTag) {
+                let hasEarlierOpen = normalized.range(of: openTag).map { $0.lowerBound < closeRange.lowerBound } ?? false
+                if !hasEarlierOpen {
+                    normalized = openTag + normalized
+                    break
+                }
             }
         }
         var filter = ThinkStreamFilter(hideThink: true, palette: Palette(enabled: false))
@@ -583,8 +594,8 @@ enum LLMRun {
             toolDefs = WorkspaceScope.toolDefinitions(for: ws) + toolDefs
         }
         let allowedToolNames: Set<String>? = toolDefs.isEmpty ? nil : Set(toolDefs.map(\.name) + Runners.all.keys)
-        let isInkling = loaded.llm.chatFormat == .inkling
-        if !toolDefs.isEmpty && !isInkling {
+        let usesNativeTools = ServeToolCodec.usesNativeToolTemplate(for: loaded.llm.chatFormat)
+        if !toolDefs.isEmpty && !usesNativeTools {
             messages = ServeToolCodec.injectTools(into: messages, tools: toolDefs, toolChoice: "auto")
         }
 
@@ -688,7 +699,7 @@ enum LLMRun {
                     options: opts,
                     speculative: speculative,
                     noThink: req.noThink,
-                    tools: isInkling ? toolDefs : [],
+                    tools: usesNativeTools ? toolDefs : [],
                     toolChoice: "auto"
                 ) { chunk in
                     if streamToStdout {
@@ -706,7 +717,11 @@ enum LLMRun {
                     return true
                 }
                 lastTurn = turn
-                let parsed = ServeToolCodec.parseToolCalls(from: turn.text, allowedToolNames: allowedToolNames)
+                let parsed = ServeToolCodec.parseToolCalls(
+                    from: turn.text,
+                    allowedToolNames: allowedToolNames,
+                    toolDefinitions: toolDefs
+                )
                 if parsed.toolCalls.isEmpty || step == 5 {
                     if streamToStdout {
                         let tailGated = gate.finish(suppressFlush: !parsed.toolCalls.isEmpty)
@@ -1129,13 +1144,13 @@ enum LLMRun {
                             convo.append(.assistant(t.assistantText))
                         }
                     }
-                    let isInkling = loaded.llm.chatFormat == .inkling
+                    let usesNativeTools = ServeToolCodec.usesNativeToolTemplate(for: loaded.llm.chatFormat)
                     let turnStartIndex = convo.count
                     convo.append(.user(userText))
-                    if !isInkling {
+                    if !usesNativeTools {
                         convo = ServeToolCodec.injectTools(into: convo, tools: toolDefs, toolChoice: "auto")
                     }
-                    let adjustedTurnStart = (!isInkling && convo.first?.role == .system && (systemPrompt?.isEmpty ?? true))
+                    let adjustedTurnStart = (!usesNativeTools && convo.first?.role == .system && (systemPrompt?.isEmpty ?? true))
                         ? turnStartIndex + 1
                         : turnStartIndex
 
@@ -1172,7 +1187,7 @@ enum LLMRun {
                                 options: opts,
                                 speculative: speculative,
                                 noThink: noThink,
-                                tools: isInkling ? toolDefs : [],
+                                tools: usesNativeTools ? toolDefs : [],
                                 toolChoice: "auto"
                             ) { chunk in
                                 #if !os(Windows)
@@ -1218,7 +1233,11 @@ enum LLMRun {
                         #else
                         let stepInterrupted = false
                         #endif
-                        let parsed = ServeToolCodec.parseToolCalls(from: stepResult.text, allowedToolNames: allowedNames)
+                        let parsed = ServeToolCodec.parseToolCalls(
+                            from: stepResult.text,
+                            allowedToolNames: allowedNames,
+                            toolDefinitions: toolDefs
+                        )
                         // After Ctrl-C, a half-written tool call never runs.
                         if parsed.toolCalls.isEmpty || step == 5 || stepInterrupted {
                             let tailGated = gate.finish(suppressFlush: !parsed.toolCalls.isEmpty)
@@ -1257,7 +1276,7 @@ enum LLMRun {
                         } else if let stepLastChar, stepLastChar != "\n" {
                             writeStdout("\n")
                         }
-                        convo.append(.assistant(isInkling ? stepResult.text : ThinkStreamFilter.stripThinkBlocks(stepResult.text)))
+                        convo.append(.assistant(usesNativeTools ? stepResult.text : ThinkStreamFilter.stripThinkBlocks(stepResult.text)))
                         var responses: [String] = []
                         for call in parsed.toolCalls {
                             let shortID = SpecialistToolRegistry.resolveSpecialistID(from: call.name) ?? call.name

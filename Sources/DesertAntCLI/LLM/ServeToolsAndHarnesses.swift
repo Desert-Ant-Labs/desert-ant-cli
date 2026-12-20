@@ -84,6 +84,27 @@ enum ToolJSONValue: Codable, Equatable, Sendable {
         }
     }
 
+    func toJinjaValue() -> LLMJinjaValue {
+        switch self {
+        case .null: return .null
+        case .bool(let b): return .bool(b)
+        case .number(let n):
+            if n.isFinite && n.rounded() == n && abs(n) < 9e15 {
+                return .int(Int(n))
+            }
+            return .double(n)
+        case .rawNumber(let s):
+            if let d = Double(s) {
+                return .double(d)
+            }
+            return .string(s)
+        case .string(let s): return .string(s)
+        case .array(let arr): return .array(arr.map { $0.toJinjaValue() })
+        case .object(let dict):
+            return .object(dict.keys.sorted().map { ($0, dict[$0]!.toJinjaValue()) })
+        }
+    }
+
     /// Parses raw JSON bytes while preserving exact float lexemes such as `1.0` so tool schemas
     /// serialize identically to upstream templates.
     static func parsePreservingNumbers(_ data: Data) -> ToolJSONValue? {
@@ -285,6 +306,348 @@ enum ServeToolCodec {
         return updated
     }
 
+    static func usesNativeToolTemplate(for chatFormat: LLMChatFormat) -> Bool {
+        switch chatFormat {
+        case .inkling, .gemma4, .qwen4, .chatML:
+            return true
+        case .mistral, .harmony, .phi4, .plain:
+            return false
+        }
+    }
+
+    /// Renders a chat prompt with native tool declarations, multi-turn tool calls, and tool responses
+    /// for families whose upstream Jinja template defines a native tool format (Inkling, Gemma 4 /
+    /// DiffusionGemma, Qwen4, and Qwen3.5).
+    static func renderNativePrompt(
+        chatFormat: LLMChatFormat,
+        template: LLMChatTemplate? = nil,
+        messages: [LLMMessage],
+        tools: [ServeToolDefinition] = [],
+        toolChoice: String? = nil,
+        thinking: Bool? = nil,
+        reasoningEffort: String? = nil,
+        addGenerationPrompt: Bool = true,
+        systemPrefixOnly: Bool = false
+    ) throws -> String {
+        if chatFormat == .inkling {
+            return renderInklingPrompt(
+                messages: messages,
+                tools: tools,
+                toolChoice: toolChoice,
+                thinking: thinking,
+                reasoningEffort: reasoningEffort,
+                systemPrefixOnly: systemPrefixOnly
+            )
+        }
+
+        let includeTools = !tools.isEmpty && toolChoice != "none"
+        let resolvedTemplate = template ?? LLMChatTemplate.bundled(for: chatFormat)
+
+        var effectiveMessages = messages
+        if includeTools, let choice = toolChoice, !choice.isEmpty, choice != "auto" {
+            let directive: String
+            if choice == "required" || choice == "any" {
+                directive = "You MUST call at least one tool in your next response."
+            } else {
+                directive = "You MUST call the tool named \"\(choice)\" in your next response."
+            }
+            if let first = effectiveMessages.first, first.role == .system {
+                let merged = first.content.isEmpty ? directive : "\(first.content)\n\n\(directive)"
+                effectiveMessages[0] = .system(merged)
+            } else {
+                effectiveMessages.insert(.system(directive), at: 0)
+            }
+        }
+
+        let jinjaTools: [LLMJinjaValue]? = includeTools ? tools.map { tool in
+            let normalizedParams: ToolJSONValue?
+            if let params = tool.parameters {
+                if chatFormat == .gemma4 {
+                    normalizedParams = normalizeSchemaForGemma4(params)
+                } else {
+                    normalizedParams = params
+                }
+            } else {
+                normalizedParams = nil
+            }
+            var fnPairs: [(String, LLMJinjaValue)] = [
+                ("description", .string(tool.description ?? "")),
+                ("name", .string(tool.name)),
+            ]
+            if let normalizedParams {
+                if case .object(let d) = normalizedParams, d.isEmpty, chatFormat == .gemma4 {
+                    // Omit empty parameter schemas on Gemma 4 so declaration closes cleanly.
+                } else {
+                    fnPairs.append(("parameters", normalizedParams.toJinjaValue()))
+                }
+            }
+            return .object([
+                ("function", .object(fnPairs)),
+                ("type", .string("function")),
+            ])
+        } : nil
+
+        let (effectiveThinking, effectiveEffort) = resolveTemplateThinking(
+            chatFormat: chatFormat,
+            thinking: thinking,
+            reasoningEffort: reasoningEffort
+        )
+
+        if let resolvedTemplate {
+            if systemPrefixOnly {
+                let leadingSystems = Array(effectiveMessages.prefix(while: { $0.role == .system }))
+                if leadingSystems.isEmpty && !includeTools && chatFormat != .qwen4 {
+                    return ""
+                }
+                if chatFormat == .chatML {
+                    // Qwen3.5's template requires at least one user message; render with a sentinel
+                    // and slice everything before the user turn.
+                    let sentinelMsgs = leadingSystems + [.user("__DAL_PREFIX_SENTINEL__")]
+                    let jinjaMsgs = buildJinjaMessages(from: sentinelMsgs)
+                    if let full = try? resolvedTemplate.jinja.renderChat(
+                        messages: jinjaMsgs,
+                        addGenerationPrompt: false,
+                        bosToken: resolvedTemplate.bosToken,
+                        eosToken: resolvedTemplate.eosToken,
+                        enableThinking: effectiveThinking,
+                        reasoningEffort: effectiveEffort,
+                        tools: jinjaTools
+                    ), let marker = full.range(of: "<|im_start|>user\n") {
+                        return String(full[..<marker.lowerBound])
+                    }
+                    return ""
+                }
+                let jinjaMsgs = buildJinjaMessages(from: leadingSystems)
+                if let prefix = try? resolvedTemplate.jinja.renderChat(
+                    messages: jinjaMsgs,
+                    addGenerationPrompt: false,
+                    bosToken: resolvedTemplate.bosToken,
+                    eosToken: resolvedTemplate.eosToken,
+                    enableThinking: effectiveThinking,
+                    reasoningEffort: effectiveEffort,
+                    tools: jinjaTools
+                ) {
+                    return prefix
+                }
+                return ""
+            }
+
+            let jinjaMsgs = buildJinjaMessages(from: effectiveMessages)
+            if let rendered = try? resolvedTemplate.jinja.renderChat(
+                messages: jinjaMsgs,
+                addGenerationPrompt: addGenerationPrompt,
+                bosToken: resolvedTemplate.bosToken,
+                eosToken: resolvedTemplate.eosToken,
+                enableThinking: effectiveThinking,
+                reasoningEffort: effectiveEffort,
+                tools: jinjaTools
+            ) {
+                return rendered
+            }
+        }
+
+        // Safe fallback if no template is bundled or a custom schema fails Jinja rendering.
+        let fallbackMessages = includeTools
+            ? injectTools(into: messages, tools: tools, toolChoice: toolChoice)
+            : messages
+        if systemPrefixOnly {
+            guard let first = fallbackMessages.first, first.role == .system else { return "" }
+            return chatFormat.format(messages: [first], addGenerationPrompt: false, thinking: effectiveThinking)
+        }
+        return chatFormat.format(messages: fallbackMessages, addGenerationPrompt: addGenerationPrompt, thinking: effectiveThinking)
+    }
+
+    private static func resolveTemplateThinking(
+        chatFormat: LLMChatFormat,
+        thinking: Bool?,
+        reasoningEffort: String?
+    ) -> (enableThinking: Bool?, reasoningEffort: String?) {
+        switch chatFormat {
+        case .qwen4:
+            if thinking == false || reasoningEffort == "0" {
+                return (false, nil)
+            }
+            if let eff = reasoningEffort, let val = Double(eff) {
+                if val <= 0.3 { return (nil, "low") }
+                if val <= 0.9 { return (nil, "high") }
+                return (nil, "xhigh")
+            }
+            return (thinking, nil)
+        case .gemma4:
+            if let thinking { return (thinking, nil) }
+            if let eff = reasoningEffort {
+                return (eff != "0", nil)
+            }
+            return (nil, nil)
+        case .chatML:
+            if let thinking { return (thinking, nil) }
+            if reasoningEffort == "0" { return (false, nil) }
+            return (nil, nil)
+        default:
+            return (thinking, reasoningEffort)
+        }
+    }
+
+    /// Normalizes JSON Schema objects for Gemma 4's bundled template, which uppercases `type`
+    /// strings and closes `,parameters:{...}` inside `if params['type']`.
+    private static func normalizeSchemaForGemma4(_ schema: ToolJSONValue) -> ToolJSONValue {
+        guard case .object(var dict) = schema else { return schema }
+        if dict.isEmpty { return .object([:]) }
+        if dict["type"] == nil {
+            dict["type"] = .string("object")
+        }
+        if case .object(let props) = dict["properties"] {
+            var normalizedProps: [String: ToolJSONValue] = [:]
+            for (k, v) in props {
+                normalizedProps[k] = normalizePropertyForGemma4(v)
+            }
+            dict["properties"] = .object(normalizedProps)
+        }
+        return .object(dict)
+    }
+
+    private static func normalizePropertyForGemma4(_ value: ToolJSONValue) -> ToolJSONValue {
+        guard case .object(var prop) = value else { return value }
+        if case .array(let types) = prop["type"] {
+            var chosen: String?
+            for t in types {
+                if case .string(let s) = t {
+                    if s.lowercased() == "null" {
+                        prop["nullable"] = .bool(true)
+                    } else if chosen == nil {
+                        chosen = s
+                    }
+                }
+            }
+            prop["type"] = .string(chosen ?? "string")
+        } else if prop["type"] == nil {
+            if case .array(let variants) = prop["anyOf"] ?? prop["oneOf"] {
+                var chosenVariant: [String: ToolJSONValue]?
+                for v in variants {
+                    if case .object(let vo) = v {
+                        if case .string(let t) = vo["type"], t.lowercased() == "null" {
+                            prop["nullable"] = .bool(true)
+                        } else if chosenVariant == nil {
+                            chosenVariant = vo
+                        }
+                    }
+                }
+                if let chosen = chosenVariant {
+                    if let t = chosen["type"] { prop["type"] = t }
+                    if prop["properties"] == nil, let p = chosen["properties"] { prop["properties"] = p }
+                    if prop["items"] == nil, let it = chosen["items"] { prop["items"] = it }
+                    if prop["enum"] == nil, let en = chosen["enum"] { prop["enum"] = en }
+                }
+            }
+            if prop["type"] == nil {
+                if prop["properties"] != nil {
+                    prop["type"] = .string("object")
+                } else if prop["items"] != nil {
+                    prop["type"] = .string("array")
+                } else {
+                    prop["type"] = .string("string")
+                }
+            }
+        }
+        if case .object(let nestedProps) = prop["properties"] {
+            var out: [String: ToolJSONValue] = [:]
+            for (k, v) in nestedProps {
+                out[k] = normalizePropertyForGemma4(v)
+            }
+            prop["properties"] = .object(out)
+        }
+        if let items = prop["items"] {
+            prop["items"] = normalizePropertyForGemma4(items)
+        }
+        return .object(prop)
+    }
+
+    /// Converts internal `[LLMMessage]` history (with `<tool_call>` and `<tool_response>` markers)
+    /// into structured OpenAI-style `LLMJinjaValue` messages for upstream Jinja chat templates.
+    private static func buildJinjaMessages(from messages: [LLMMessage]) -> [LLMJinjaValue] {
+        var out: [LLMJinjaValue] = []
+        var callIdToName: [String: String] = [:]
+        var lastInvokedNames: [String] = []
+        var nextInvokedIndex = 0
+
+        for m in messages {
+            switch m.role {
+            case .system:
+                out.append(.object([
+                    ("role", .string("system")),
+                    ("content", .string(m.content)),
+                ]))
+
+            case .user:
+                let toolResponses = parseToolResponses(from: m.content)
+                if !toolResponses.isEmpty {
+                    for tr in toolResponses {
+                        let resolvedName: String = {
+                            if let n = tr.name, !n.isEmpty { return n }
+                            if let id = tr.id, let mapped = callIdToName[id], !mapped.isEmpty { return mapped }
+                            if nextInvokedIndex < lastInvokedNames.count { return lastInvokedNames[nextInvokedIndex] }
+                            return ""
+                        }()
+                        nextInvokedIndex += 1
+                        var pairs: [(String, LLMJinjaValue)] = [
+                            ("role", .string("tool")),
+                            ("content", .string(tr.body)),
+                        ]
+                        if let id = tr.id, !id.isEmpty {
+                            pairs.append(("tool_call_id", .string(id)))
+                        }
+                        if !resolvedName.isEmpty {
+                            pairs.append(("name", .string(resolvedName)))
+                        }
+                        out.append(.object(pairs))
+                    }
+                } else {
+                    out.append(.object([
+                        ("role", .string("user")),
+                        ("content", .string(m.content)),
+                    ]))
+                }
+
+            case .assistant:
+                let thought = extractThinkingText(from: m.content)
+                let parsed = parseToolCalls(from: m.content, preserveExplicitIDs: true)
+                lastInvokedNames = parsed.toolCalls.map(\.name)
+                nextInvokedIndex = 0
+                for tc in parsed.toolCalls where !tc.id.isEmpty {
+                    callIdToName[tc.id] = tc.name
+                }
+                var pairs: [(String, LLMJinjaValue)] = [
+                    ("role", .string("assistant")),
+                    ("content", .string(parsed.content)),
+                ]
+                if !thought.isEmpty {
+                    pairs.append(("reasoning_content", .string(thought)))
+                }
+                if !parsed.toolCalls.isEmpty {
+                    let jinjaCalls: [LLMJinjaValue] = parsed.toolCalls.map { tc in
+                        let argsObj: LLMJinjaValue
+                        if case .object = tc.arguments {
+                            argsObj = tc.arguments.toJinjaValue()
+                        } else {
+                            argsObj = .object([])
+                        }
+                        return .object([
+                            ("id", .string(tc.id)),
+                            ("type", .string("function")),
+                            ("function", .object([
+                                ("name", .string(tc.name)),
+                                ("arguments", argsObj),
+                            ])),
+                        ])
+                    }
+                    pairs.append(("tool_calls", .array(jinjaCalls)))
+                }
+                out.append(.object(pairs))
+            }
+        }
+        return out
+    }
+
     /// Renders Thinking Machines' canonical Inkling-2 chat and tool template with its native special tokens
     /// (`tool_declare<|content_xml|>`, `<|content_thinking|>`, `<|content_invoke_tool_json|>`, `<|message_tool|>`)
     /// without a trailing newline after `<|end_message|>`.
@@ -440,6 +803,17 @@ enum ServeToolCodec {
     static func extractThinkingText(from text: String) -> String {
         var chunks: [String] = []
         var remainder = text
+        // Handle prompt-prefilled thinking where output starts inside a thought and only emits the closing tag.
+        for (openTag, closeTag) in [("<think>", "</think>"), ("<|channel>thought", "<channel|>")] {
+            if let closeRange = remainder.range(of: closeTag) {
+                let hasEarlierOpen = remainder.range(of: openTag).map { $0.lowerBound < closeRange.lowerBound } ?? false
+                if !hasEarlierOpen {
+                    let inner = String(remainder[..<closeRange.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !inner.isEmpty { chunks.append(inner) }
+                    remainder = String(remainder[closeRange.upperBound...])
+                }
+            }
+        }
         let patterns = [
             #"<think>\s*([\s\S]*?)\s*</think>"#,
             #"<\|content_thinking\|>\s*([\s\S]*?)\s*<\|end_message\|>"#,
@@ -495,13 +869,16 @@ enum ServeToolCodec {
     static func parseToolCalls(
         from rawText: String,
         allowedToolNames: Set<String>? = nil,
-        idPrefix: String = "call_"
+        toolDefinitions: [ServeToolDefinition]? = nil,
+        idPrefix: String = "call_",
+        preserveExplicitIDs: Bool = false
     ) -> (content: String, toolCalls: [ParsedToolCall]) {
         let stripped = ThinkStreamFilter.stripThinkBlocks(rawText)
+        let paramTypes = buildParameterTypeMap(from: toolDefinitions)
         var calls: [ParsedToolCall] = []
         var remainder = stripped
 
-        // 1. Standard `<tool_call>...</tool_call>` tags (Qwen, Gemma, Inkling, generic)
+        // 1. Standard `<tool_call>...</tool_call>` tags (Qwen4/Qwen3.5 XML, JSON, Gemma, Inkling, generic)
         let tagPattern = #"<tool_call>\s*([\s\S]*?)\s*</tool_call>"#
         if let regex = try? NSRegularExpression(pattern: tagPattern, options: []) {
             let ns = remainder as NSString
@@ -509,13 +886,15 @@ enum ServeToolCodec {
             if !matches.isEmpty {
                 var matchedRanges: [NSRange] = []
                 for m in matches {
-                    let body = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                    let rawBody = ns.substring(with: m.range(at: 1))
+                    let body = rawBody.trimmingCharacters(in: .whitespacesAndNewlines)
                     var found = decodeCalls(
                         fromJSON: body,
                         allowed: allowedToolNames,
                         idPrefix: idPrefix,
                         baseIndex: calls.count,
-                        allowFlatArguments: true
+                        allowFlatArguments: true,
+                        preserveExplicitIDs: preserveExplicitIDs
                     )
                     // Qwen4 can close a JSON call with tags from its own XML format, such as
                     // `</parameter></function>`, which fails the decode: read the leading object.
@@ -526,7 +905,18 @@ enum ServeToolCodec {
                             allowed: allowedToolNames,
                             idPrefix: idPrefix,
                             baseIndex: calls.count,
-                            allowFlatArguments: true
+                            allowFlatArguments: true,
+                            preserveExplicitIDs: preserveExplicitIDs
+                        )
+                    }
+                    // Qwen4 / Qwen3.5 native XML format: `<function=name><parameter=key>value</parameter></function>`.
+                    if found.isEmpty, rawBody.contains("<function=") {
+                        found = decodeQwenXMLCalls(
+                            from: rawBody,
+                            allowed: allowedToolNames,
+                            parameterTypes: paramTypes,
+                            idPrefix: idPrefix,
+                            baseIndex: calls.count
                         )
                     }
                     if !found.isEmpty {
@@ -541,6 +931,21 @@ enum ServeToolCodec {
                     }
                     remainder = String(mutable).trimmingCharacters(in: .whitespacesAndNewlines)
                 }
+            }
+        }
+
+        // 1b. Unclosed `<tool_call>` or bare Qwen4 / Qwen3.5 XML `<function=name>...</function>` blocks
+        if remainder.contains("<function=") {
+            let extracted = extractQwenXMLCalls(
+                from: remainder,
+                allowed: allowedToolNames,
+                parameterTypes: paramTypes,
+                idPrefix: idPrefix,
+                baseIndex: calls.count
+            )
+            if !extracted.calls.isEmpty {
+                calls.append(contentsOf: extracted.calls)
+                remainder = extracted.remainder
             }
         }
 
@@ -574,7 +979,8 @@ enum ServeToolCodec {
                 allowed: allowedToolNames,
                 idPrefix: idPrefix,
                 baseIndex: 0,
-                allowFlatArguments: true
+                allowFlatArguments: true,
+                preserveExplicitIDs: preserveExplicitIDs
             )
             if !parsed.isEmpty {
                 calls.append(contentsOf: parsed)
@@ -591,7 +997,13 @@ enum ServeToolCodec {
                 var matchedRanges: [NSRange] = []
                 for m in matches {
                     let body = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
-                    let found = decodeCalls(fromJSON: body, allowed: allowed, idPrefix: idPrefix, baseIndex: calls.count)
+                    let found = decodeCalls(
+                        fromJSON: body,
+                        allowed: allowed,
+                        idPrefix: idPrefix,
+                        baseIndex: calls.count,
+                        preserveExplicitIDs: preserveExplicitIDs
+                    )
                     if !found.isEmpty {
                         calls.append(contentsOf: found)
                         matchedRanges.append(m.range)
@@ -609,7 +1021,12 @@ enum ServeToolCodec {
 
         // 6. Fallback: bare top-level JSON object {"name": "<allowed_tool>", "arguments": {...}}
         if calls.isEmpty, let allowed = allowedToolNames, !allowed.isEmpty {
-            let extracted = extractBareJSONCalls(from: remainder, allowed: allowed, idPrefix: idPrefix)
+            let extracted = extractBareJSONCalls(
+                from: remainder,
+                allowed: allowed,
+                idPrefix: idPrefix,
+                preserveExplicitIDs: preserveExplicitIDs
+            )
             if !extracted.calls.isEmpty {
                 calls.append(contentsOf: extracted.calls)
                 remainder = extracted.remainder
@@ -627,6 +1044,198 @@ enum ServeToolCodec {
         }
         remainder = stripFramingTokens(from: remainder).trimmingCharacters(in: .whitespacesAndNewlines)
         return (remainder, calls)
+    }
+
+    private static func buildParameterTypeMap(from definitions: [ServeToolDefinition]?) -> [String: [String: String]] {
+        guard let definitions else { return [:] }
+        var map: [String: [String: String]] = [:]
+        for def in definitions {
+            guard case .object(let params) = def.parameters,
+                  case .object(let props) = params["properties"] else { continue }
+            var propTypes: [String: String] = [:]
+            for (k, v) in props {
+                guard case .object(let propObj) = v else { continue }
+                if case .string(let t) = propObj["type"] {
+                    propTypes[k] = t.lowercased()
+                } else if case .array(let types) = propObj["type"] {
+                    for item in types {
+                        if case .string(let s) = item, s.lowercased() != "null" {
+                            propTypes[k] = s.lowercased()
+                            break
+                        }
+                    }
+                }
+            }
+            if !propTypes.isEmpty {
+                map[def.name] = propTypes
+            }
+        }
+        return map
+    }
+
+    /// Parses one or more Qwen4 / Qwen3.5 `<function=name><parameter=k>v</parameter></function>` blocks.
+    private static func decodeQwenXMLCalls(
+        from text: String,
+        allowed: Set<String>?,
+        parameterTypes: [String: [String: String]],
+        idPrefix: String,
+        baseIndex: Int
+    ) -> [ParsedToolCall] {
+        extractQwenXMLCalls(
+            from: text,
+            allowed: allowed,
+            parameterTypes: parameterTypes,
+            idPrefix: idPrefix,
+            baseIndex: baseIndex
+        ).calls
+    }
+
+    private static func extractQwenXMLCalls(
+        from text: String,
+        allowed: Set<String>?,
+        parameterTypes: [String: [String: String]],
+        idPrefix: String,
+        baseIndex: Int
+    ) -> (remainder: String, calls: [ParsedToolCall]) {
+        let fnPattern = #"<function=([^>\r\n]+)>([\s\S]*?)</function>"#
+        let paramPattern = #"<parameter=([^>\r\n]+)>([\s\S]*?)</parameter>"#
+        guard let fnRegex = try? NSRegularExpression(pattern: fnPattern, options: []),
+              let paramRegex = try? NSRegularExpression(pattern: paramPattern, options: []) else {
+            return (text, [])
+        }
+        let ns = text as NSString
+        let fnMatches = fnRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !fnMatches.isEmpty else { return (text, []) }
+
+        var calls: [ParsedToolCall] = []
+        var matchedRanges: [NSRange] = []
+
+        for fnMatch in fnMatches {
+            let fnName = ns.substring(with: fnMatch.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fnName.isEmpty else { continue }
+            if let allowed, !allowed.isEmpty, !allowed.contains(fnName) {
+                continue
+            }
+            let fnBody = ns.substring(with: fnMatch.range(at: 2))
+            let fnBodyNS = fnBody as NSString
+            let paramMatches = paramRegex.matches(in: fnBody, range: NSRange(location: 0, length: fnBodyNS.length))
+
+            // Reject malformed calls with an unclosed `<parameter=` tag inside `</function>`.
+            let leftover = paramRegex.stringByReplacingMatches(
+                in: fnBody,
+                range: NSRange(location: 0, length: fnBodyNS.length),
+                withTemplate: ""
+            )
+            if leftover.contains("<parameter=") || leftover.contains("</parameter>") {
+                continue
+            }
+
+            var args: [String: ToolJSONValue] = [:]
+            let schemaTypes = parameterTypes[fnName] ?? [:]
+            var validParams = true
+            for pm in paramMatches {
+                let paramName = fnBodyNS.substring(with: pm.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !paramName.isEmpty else {
+                    validParams = false
+                    break
+                }
+                let rawVal = stripSingleEdgeNewlines(fnBodyNS.substring(with: pm.range(at: 2)))
+                args[paramName] = decodeXMLParameterValue(rawVal, expectedType: schemaTypes[paramName])
+            }
+            guard validParams else { continue }
+
+            let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+            calls.append(ParsedToolCall(
+                id: "\(idPrefix)\(uid)_\(baseIndex + calls.count)",
+                name: fnName,
+                arguments: .object(args)
+            ))
+            matchedRanges.append(fnMatch.range)
+        }
+
+        guard !calls.isEmpty else { return (text, []) }
+        let mutable = NSMutableString(string: text)
+        for r in matchedRanges.reversed() {
+            mutable.replaceCharacters(in: r, with: "")
+        }
+        return (String(mutable).trimmingCharacters(in: .whitespacesAndNewlines), calls)
+    }
+
+    /// Strips at most one template newline right after `<parameter=name>` and one right before
+    /// `</parameter>` so multi-line values keep their internal indentation and blank lines.
+    private static func stripSingleEdgeNewlines(_ raw: String) -> String {
+        var s = raw[...]
+        if s.hasPrefix("\r\n") {
+            s = s.dropFirst(2)
+        } else if s.hasPrefix("\n") {
+            s = s.dropFirst(1)
+        }
+        if s.hasSuffix("\r\n") {
+            s = s.dropLast(2)
+        } else if s.hasSuffix("\n") {
+            s = s.dropLast(1)
+        }
+        return String(s)
+    }
+
+    private static func isStrictJSONNumber(_ s: String) -> Bool {
+        guard !s.isEmpty else { return false }
+        let bytes = Array(s.utf8)
+        var i = 0
+        if bytes[i] == 0x2D { // '-'
+            i += 1
+            guard i < bytes.count else { return false }
+        }
+        if bytes[i] == 0x30 { // '0' must not be followed by another digit (preserves zip codes like "02138")
+            i += 1
+            if i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 {
+                return false
+            }
+        } else if bytes[i] >= 0x31 && bytes[i] <= 0x39 {
+            while i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
+        } else {
+            return false
+        }
+        if i < bytes.count && bytes[i] == 0x2E { // '.'
+            i += 1
+            let fracStart = i
+            while i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
+            guard i > fracStart else { return false }
+        }
+        if i < bytes.count && (bytes[i] == 0x65 || bytes[i] == 0x45) { // 'e'/'E'
+            i += 1
+            if i < bytes.count && (bytes[i] == 0x2B || bytes[i] == 0x2D) { i += 1 }
+            let expStart = i
+            while i < bytes.count && bytes[i] >= 0x30 && bytes[i] <= 0x39 { i += 1 }
+            guard i > expStart else { return false }
+        }
+        return i == bytes.count
+    }
+
+    private static func decodeXMLParameterValue(_ raw: String, expectedType: String?) -> ToolJSONValue {
+        if expectedType == "string" {
+            return .string(raw)
+        }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == "true" { return .bool(true) }
+        if trimmed == "false" { return .bool(false) }
+        if expectedType == "boolean" {
+            if trimmed.lowercased() == "true" { return .bool(true) }
+            if trimmed.lowercased() == "false" { return .bool(false) }
+        }
+        if trimmed == "null" { return .null }
+        if (trimmed.hasPrefix("{") && trimmed.hasSuffix("}")) || (trimmed.hasPrefix("[") && trimmed.hasSuffix("]")) {
+            if let data = trimmed.data(using: .utf8),
+               let parsed = ToolJSONValue.parsePreservingNumbers(data) {
+                return parsed
+            }
+        }
+        if isStrictJSONNumber(trimmed),
+           let data = trimmed.data(using: .utf8),
+           let parsed = ToolJSONValue.parsePreservingNumbers(data) {
+            return parsed
+        }
+        return .string(raw)
     }
 
     static let framingTokens: [String] = [
@@ -684,6 +1293,9 @@ enum ServeToolCodec {
             var strippedCallUnderscore = false
             if text[cursor...].hasPrefix("call:") {
                 cursor = text.index(cursor, offsetBy: 5)
+                while cursor < text.endIndex, text[cursor].isWhitespace {
+                    cursor = text.index(after: cursor)
+                }
             } else if text[cursor...].hasPrefix("call_") {
                 strippedCallUnderscore = true
                 cursor = text.index(cursor, offsetBy: 5)
@@ -694,10 +1306,16 @@ enum ServeToolCodec {
             let nameStart = cursor
             while cursor < text.endIndex {
                 let ch = text[cursor]
-                guard ch.isLetter || ch.isNumber || ch == "_" || ch == "." || ch == "-" else { break }
+                guard ch.isLetter || ch.isNumber || ch == "_" || ch == "." || ch == "-" || ch == ":" else { break }
                 cursor = text.index(after: cursor)
             }
             var fnName = String(text[nameStart..<cursor])
+            if fnName.hasPrefix("default_api:") {
+                let unprefixed = String(fnName.dropFirst("default_api:".count))
+                if !unprefixed.isEmpty && (allowed == nil || !(allowed!.contains(fnName))) {
+                    fnName = unprefixed
+                }
+            }
             if strippedCallUnderscore, let allowed, !allowed.isEmpty,
                !allowed.contains(fnName), allowed.contains("call_" + fnName) {
                 fnName = "call_" + fnName
@@ -803,7 +1421,7 @@ enum ServeToolCodec {
         var containers: [Character] = []
 
         func isKeyStart(_ c: Character) -> Bool {
-            c.isLetter || c == "_"
+            c.isLetter || c.isNumber || c == "_"
         }
         func isKeyBody(_ c: Character) -> Bool {
             c.isLetter || c.isNumber || c == "_" || c == "." || c == "-"
@@ -846,14 +1464,24 @@ enum ServeToolCodec {
                 var escaped = false
                 while i < raw.endIndex {
                     let sc = raw[i]
-                    json.append(sc)
                     i = raw.index(after: i)
                     if escaped {
+                        json.append(sc)
                         escaped = false
                     } else if sc == "\\" {
+                        json.append(sc)
                         escaped = true
                     } else if sc == "\"" {
+                        json.append(sc)
                         break
+                    } else if sc == "\n" {
+                        json.append("\\n")
+                    } else if sc == "\r" {
+                        json.append("\\r")
+                    } else if sc == "\t" {
+                        json.append("\\t")
+                    } else {
+                        json.append(sc)
                     }
                 }
                 expectKey = false
@@ -873,6 +1501,17 @@ enum ServeToolCodec {
                     appendJSONString(raw[keyStart..<k])
                     i = k
                     expectKey = false
+                    continue
+                }
+            }
+            // Drop trailing commas right before `}` or `]`.
+            if ch == "," {
+                var look = raw.index(after: i)
+                while look < raw.endIndex, raw[look].isWhitespace {
+                    look = raw.index(after: look)
+                }
+                if look < raw.endIndex, (raw[look] == "}" || raw[look] == "]") {
+                    i = raw.index(after: i)
                     continue
                 }
             }
@@ -903,7 +1542,7 @@ enum ServeToolCodec {
         }
 
         guard let data = json.data(using: .utf8),
-              let val = try? JSONDecoder().decode(ToolJSONValue.self, from: data) else {
+              let val = ToolJSONValue.parsePreservingNumbers(data) ?? (try? JSONDecoder().decode(ToolJSONValue.self, from: data)) else {
             return nil
         }
         return val
@@ -983,7 +1622,8 @@ enum ServeToolCodec {
     private static func extractBareJSONCalls(
         from text: String,
         allowed: Set<String>,
-        idPrefix: String
+        idPrefix: String,
+        preserveExplicitIDs: Bool = false
     ) -> (remainder: String, calls: [ParsedToolCall]) {
         var calls: [ParsedToolCall] = []
         var rangesToRemove: [Range<String.Index>] = []
@@ -996,7 +1636,13 @@ enum ServeToolCodec {
             if let endIdx = findBalancedJSONObjectEnd(in: text, from: idx) {
                 let candidate = String(text[idx...endIdx])
                 if candidate.contains("\"name\"") {
-                    let found = decodeCalls(fromJSON: candidate, allowed: allowed, idPrefix: idPrefix, baseIndex: calls.count)
+                    let found = decodeCalls(
+                        fromJSON: candidate,
+                        allowed: allowed,
+                        idPrefix: idPrefix,
+                        baseIndex: calls.count,
+                        preserveExplicitIDs: preserveExplicitIDs
+                    )
                     if !found.isEmpty {
                         calls.append(contentsOf: found)
                         rangesToRemove.append(idx..<text.index(after: endIdx))
@@ -1050,10 +1696,11 @@ enum ServeToolCodec {
         allowed: Set<String>?,
         idPrefix: String,
         baseIndex: Int,
-        allowFlatArguments: Bool = false
+        allowFlatArguments: Bool = false,
+        preserveExplicitIDs: Bool = false
     ) -> [ParsedToolCall] {
         guard let data = raw.data(using: .utf8),
-              let val = try? JSONDecoder().decode(ToolJSONValue.self, from: data) else {
+              let val = ToolJSONValue.parsePreservingNumbers(data) ?? (try? JSONDecoder().decode(ToolJSONValue.self, from: data)) else {
             return []
         }
         var items: [ToolJSONValue] = []
@@ -1077,7 +1724,7 @@ enum ServeToolCodec {
             if let rawArgs = obj["arguments"] ?? obj["args"] ?? obj["input"] ?? obj["parameters"] {
                 if case .string(let argStr) = rawArgs,
                    let argData = argStr.data(using: .utf8),
-                   let parsedObj = try? JSONDecoder().decode(ToolJSONValue.self, from: argData) {
+                   let parsedObj = ToolJSONValue.parsePreservingNumbers(argData) ?? (try? JSONDecoder().decode(ToolJSONValue.self, from: argData)) {
                     argsVal = parsedObj
                 } else {
                     argsVal = rawArgs
@@ -1095,9 +1742,13 @@ enum ServeToolCodec {
             } else {
                 continue
             }
+            let explicitID: String? = {
+                guard preserveExplicitIDs, case .string(let s) = obj["id"], !s.isEmpty else { return nil }
+                return s
+            }()
             let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
             out.append(ParsedToolCall(
-                id: "\(idPrefix)\(uid)_\(baseIndex + offset)",
+                id: explicitID ?? "\(idPrefix)\(uid)_\(baseIndex + offset)",
                 name: name,
                 arguments: argsVal
             ))
@@ -1125,6 +1776,7 @@ struct ToolCallStreamGate {
 
     private static let toolStartMarkers: [String] = [
         "<tool_call>",
+        "<function=",
         "<|tool_call>",
         "<|content_invoke_tool_json|>",
         "[TOOL_CALLS]",
