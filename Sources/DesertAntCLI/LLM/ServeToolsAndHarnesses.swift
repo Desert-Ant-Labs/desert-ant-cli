@@ -2056,7 +2056,7 @@ struct ToolCallStreamGate {
                     if let msgRange = buffer.range(of: "<|message|>", range: afterEq..<buffer.endIndex) {
                         let recipient = String(buffer[afterEq..<msgRange.lowerBound])
                         let validRecipient = !recipient.isEmpty
-                            && recipient.count <= 96
+                            && recipient.count <= 256
                             && !recipient.contains(where: { $0.isWhitespace || $0 == "<" || $0 == ">" })
                         if validRecipient {
                             if recipient == "self" {
@@ -2084,7 +2084,7 @@ struct ToolCallStreamGate {
                         }
                     } else if !isFinal {
                         let rest = buffer[afterEq...]
-                        let partialHeader = rest.count <= 108
+                        let partialHeader = rest.count <= 268
                             && !rest.contains(where: { $0.isWhitespace })
                         if partialHeader {
                             return out

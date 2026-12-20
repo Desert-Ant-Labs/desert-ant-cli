@@ -9665,7 +9665,7 @@ const STORAGE = {
   settings: "da.webchat.settings",
 };
 
-const MAX_TOOL_ROUNDS = 6;
+const MAX_TOOL_ROUNDS = 16;
 
 const STARTERS = [
   { title: "Summarize architecture trade-offs", sub: "Compare local and cloud inference in a table", prompt: "Compare running small local models on-device vs cloud APIs across latency, privacy, cost, and offline reliability. Present it as a concise Markdown table." },
@@ -11123,14 +11123,21 @@ async function runAssistantResponse() {
   try {
     const tools = activeToolDefinitions();
 
-    for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
+    for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
+      const isFinalSynthesisRound = round === MAX_TOOL_ROUNDS;
       partialAnswer = "";
       const apiMessages = [];
-      const systemContent = buildSessionSystemPrompt(tools);
+      const systemContent = buildSessionSystemPrompt(isFinalSynthesisRound ? [] : tools);
       if (systemContent) {
         apiMessages.push({ role: "system", content: systemContent });
       }
       apiMessages.push(...state.messages);
+      if (isFinalSynthesisRound) {
+        apiMessages.push({
+          role: "user",
+          content: "Tool step limit reached. Answer the user's question directly using the tool results already collected above.",
+        });
+      }
 
       const payload = {
         model: state.activeModel,
@@ -11140,6 +11147,7 @@ async function runAssistantResponse() {
         max_tokens: Number(state.settings.maxTokens),
       };
       if (tools.length) payload.tools = tools;
+      if (isFinalSynthesisRound) payload.tool_choice = "none";
       if (state.isDiffusion) {
         payload.include_diffusion_steps = true;
         payload.diffusion = {
@@ -11365,7 +11373,7 @@ async function runAssistantResponse() {
       }
 
       const roundToolCalls = [...toolCallsByIndex.values()];
-      if (roundToolCalls.length > 0) {
+      if (roundToolCalls.length > 0 && !isFinalSynthesisRound) {
         statusRow.hidden = true;
         toolListEl.hidden = false;
         state.messages.push({

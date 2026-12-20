@@ -73,6 +73,35 @@ struct LLMPreflightResult: Sendable, Equatable {
     let warnings: [String]
 }
 
+/// Tracks cached KV prefix tokens and an optional hybrid-engine system prefix snapshot across
+/// sequential tool rounds and chat turns so `LLMRuntime.streamTurn` reuses the KV cache instead
+/// of resetting and re-prefilling the entire conversation on every step.
+final class SessionPrefixCache {
+    var cachedTokens: [Int] = []
+    var systemSnapshot: (tokens: [Int], snapshot: LLMSession.PrefixSnapshot)? = nil
+    private(set) var lastReusedPrefixTokens: Int = 0
+
+    func reset() {
+        cachedTokens = []
+        systemSnapshot = nil
+        lastReusedPrefixTokens = 0
+    }
+
+    func truncate(to position: Int) {
+        if position <= 0 {
+            cachedTokens = []
+        } else if position < cachedTokens.count {
+            cachedTokens = Array(cachedTokens.prefix(position))
+        }
+        lastReusedPrefixTokens = 0
+    }
+
+    func record(promptTokens: [Int], generatedTokens: [Int], reusedPrefix: Int) {
+        cachedTokens = promptTokens + generatedTokens
+        lastReusedPrefixTokens = reusedPrefix
+    }
+}
+
 enum LLMRuntime {
     /// Default generation ceiling when the caller does not pass `--max-tokens`:
     /// up to 16,384 tokens or the active session's remaining context budget, whichever is smaller.
@@ -660,6 +689,7 @@ enum LLMRuntime {
         tools: [ServeToolDefinition] = [],
         toolChoice: String? = nil,
         reasoningEffort: String? = nil,
+        prefixCache: SessionPrefixCache? = nil,
         onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = nil,
         onChunk: @escaping (String) -> Bool
     ) throws -> LLMStreamResult {
@@ -713,10 +743,11 @@ enum LLMRuntime {
 
         var clampedOptions = options
         var forceFreshGenerate = false
+        var activeMessages = messages
         if !llm.info.isDiffusion, session.contextLength > 0 {
             let usable = usableContextBudget(session.contextLength)
             let maxPromptBudget = max(32, usable - min(64, max(1, usable / 4)))
-            if isFollowUp, session.position == 0 || session.position + promptIDs.count >= usable {
+            if isFollowUp, prefixCache == nil, session.position == 0 || session.position + promptIDs.count >= usable {
                 // The follow-up delta only makes sense on top of the cached conversation. Once the
                 // cache is gone, render the whole history (system prompt and BOS included) instead.
                 session.reset()
@@ -729,13 +760,17 @@ enum LLMRuntime {
                 promptIDs = tokenizer.encode(formatted)
             }
             if promptIDs.count > maxPromptBudget {
-                if !isFollowUp || forceFreshGenerate {
-                    let fitted = fitMessagesToPromptBudget(messages: messages, maxPromptTokens: maxPromptBudget) { candidate in
+                if !isFollowUp || forceFreshGenerate || prefixCache != nil {
+                    let fitted = fitMessagesToPromptBudget(messages: activeMessages, maxPromptTokens: maxPromptBudget) { candidate in
                         guard let str = try? renderFull(candidate) else { return [] }
                         return tokenizer.encode(str)
                     }
                     if !fitted.tokens.isEmpty {
+                        activeMessages = fitted.messages
                         promptIDs = fitted.tokens
+                        if let rerendered = try? renderFull(activeMessages) {
+                            formatted = rerendered
+                        }
                     } else {
                         promptIDs = Array(promptIDs.suffix(maxPromptBudget))
                     }
@@ -743,8 +778,108 @@ enum LLMRuntime {
                     promptIDs = Array(promptIDs.suffix(maxPromptBudget))
                 }
             }
-            let usedBefore = (isFollowUp && !forceFreshGenerate) ? session.position : 0
-            let remaining = max(1, usable - (usedBefore + promptIDs.count))
+        }
+
+        // Reuse the live KV cache via LCP / rewind / hybrid system snapshot when a prefix cache is supplied.
+        var useSend = isFollowUp && !forceFreshGenerate
+        var runTokens = promptIDs
+        var reusedPrefix = 0
+        var systemPrefillSeconds: Double = 0
+        var systemPrefilledTokens: Int = 0
+
+        if let cache = prefixCache, !llm.info.isDiffusion, !isFollowUp {
+            let lcp = zip(cache.cachedTokens, promptIDs).prefix(while: ==).count
+            var resetCache = true
+            var suffix = promptIDs
+
+            if lcp > 0 && lcp < promptIDs.count {
+                if lcp == cache.cachedTokens.count {
+                    resetCache = false
+                    suffix = Array(promptIDs.dropFirst(lcp))
+                    reusedPrefix = lcp
+                } else if session.supportsRewind, (try? session.rewind(to: lcp)) != nil {
+                    resetCache = false
+                    suffix = Array(promptIDs.dropFirst(lcp))
+                    reusedPrefix = lcp
+                } else if let sys = cache.systemSnapshot,
+                          promptIDs.count > sys.tokens.count,
+                          promptIDs.starts(with: sys.tokens),
+                          (try? session.restorePrefixSnapshot(sys.snapshot)) != nil {
+                    resetCache = false
+                    suffix = Array(promptIDs.dropFirst(sys.tokens.count))
+                    reusedPrefix = sys.tokens.count
+                }
+            } else if lcp == promptIDs.count && lcp > 1 && session.supportsRewind,
+                      (try? session.rewind(to: lcp - 1)) != nil {
+                resetCache = false
+                suffix = [promptIDs[lcp - 1]]
+                reusedPrefix = lcp - 1
+            } else if let sys = cache.systemSnapshot,
+                      promptIDs.count > sys.tokens.count,
+                      promptIDs.starts(with: sys.tokens),
+                      (try? session.restorePrefixSnapshot(sys.snapshot)) != nil {
+                resetCache = false
+                suffix = Array(promptIDs.dropFirst(sys.tokens.count))
+                reusedPrefix = sys.tokens.count
+            }
+
+            if resetCache, !session.supportsRewind,
+               (activeMessages.first?.role == .system || (usesNativeTools && !tools.isEmpty)) {
+                let sysRendered: String? = {
+                    if usesNativeTools && (llm.chatFormat == .inkling || !tools.isEmpty || reasoningEffort != nil) {
+                        let p = try? ServeToolCodec.renderNativePrompt(
+                            chatFormat: llm.chatFormat,
+                            template: llm.chatTemplate,
+                            messages: activeMessages,
+                            tools: tools,
+                            toolChoice: toolChoice,
+                            thinking: effectiveThinking,
+                            reasoningEffort: reasoningEffort,
+                            addGenerationPrompt: false,
+                            systemPrefixOnly: true
+                        )
+                        return (p?.isEmpty == false) ? p : nil
+                    }
+                    guard let first = activeMessages.first, first.role == .system else { return nil }
+                    return try? llm.formatPrompt(messages: [first], addGenerationPrompt: false, thinking: effectiveThinking)
+                }()
+                if let sysRendered {
+                    let sysTokens = tokenizer.encode(sysRendered)
+                    if !sysTokens.isEmpty && sysTokens.count < promptIDs.count && promptIDs.starts(with: sysTokens) {
+                        let sysStart = Date().timeIntervalSinceReferenceDate
+                        if (try? session.prefill(tokens: sysTokens, resetCache: true)) != nil,
+                           let snap = session.savePrefixSnapshot() {
+                            systemPrefillSeconds = max(0, Date().timeIntervalSinceReferenceDate - sysStart)
+                            systemPrefilledTokens = sysTokens.count
+                            cache.systemSnapshot = (sysTokens, snap)
+                            resetCache = false
+                            suffix = Array(promptIDs.dropFirst(sysTokens.count))
+                        }
+                    }
+                }
+            }
+
+            if !resetCache && session.contextLength > 0 {
+                let usable = usableContextBudget(session.contextLength)
+                if session.position + suffix.count >= usable {
+                    resetCache = true
+                    suffix = promptIDs
+                    reusedPrefix = 0
+                }
+            }
+
+            if resetCache {
+                cache.systemSnapshot = nil
+            }
+
+            useSend = !resetCache
+            runTokens = suffix
+        }
+
+        if !llm.info.isDiffusion, session.contextLength > 0 {
+            let usable = usableContextBudget(session.contextLength)
+            let usedBefore = useSend ? session.position : 0
+            let remaining = max(1, usable - (usedBefore + runTokens.count))
             clampedOptions.maxTokens = max(1, min(clampedOptions.maxTokens, remaining))
         }
 
@@ -776,13 +911,18 @@ enum LLMRuntime {
 
         let gen = try {
             do {
-                return (isFollowUp && !forceFreshGenerate)
-                    ? try session.send(tokens: promptIDs, options: clampedOptions, onDiffusionStep: onDiffusionStep, onToken: callback)
-                    : try session.generate(prompt: promptIDs, options: clampedOptions, onDiffusionStep: onDiffusionStep, onToken: callback)
+                return useSend
+                    ? try session.send(tokens: runTokens, options: clampedOptions, onDiffusionStep: onDiffusionStep, onToken: callback)
+                    : try session.generate(prompt: runTokens, options: clampedOptions, onDiffusionStep: onDiffusionStep, onToken: callback)
             } catch {
+                prefixCache?.reset()
                 throw formatError(error)
             }
         }()
+
+        if let cache = prefixCache, !llm.info.isDiffusion {
+            cache.record(promptTokens: promptIDs, generatedTokens: gen.tokens, reusedPrefix: reusedPrefix)
+        }
 
         let tail = decoder.flush()
         if !tail.isEmpty {
@@ -792,10 +932,11 @@ enum LLMRuntime {
             _ = onChunk(chunk)
         }
 
-        let ttftSec = gen.prefillSeconds > 0 ? gen.prefillSeconds : (firstTokenSeconds ?? 0)
-        let evalPromptCount = max(gen.promptTokens, promptIDs.count)
-        let promptTps = (gen.prefillSeconds >= 0.001 && evalPromptCount >= 4)
-            ? Double(evalPromptCount) / gen.prefillSeconds
+        let totalPrefillSeconds = gen.prefillSeconds + systemPrefillSeconds
+        let ttftSec = totalPrefillSeconds > 0 ? totalPrefillSeconds : (firstTokenSeconds ?? 0)
+        let evalPromptCount = max(gen.promptTokens, runTokens.count) + systemPrefilledTokens
+        let promptTps = (totalPrefillSeconds >= 0.001 && evalPromptCount >= 4)
+            ? Double(evalPromptCount) / totalPrefillSeconds
             : 0
         let decodeCount = max(0, gen.tokens.count)
         let decodeTps = (gen.decodeSeconds > 0 && decodeCount >= 2) ? Double(decodeCount) / gen.decodeSeconds : 0
@@ -803,9 +944,9 @@ enum LLMRuntime {
         let diff = session.lastDiffusionMetrics
 
         let metrics = LLMGenerationMetrics(
-            promptTokens: gen.promptTokens,
+            promptTokens: prefixCache != nil ? promptIDs.count : gen.promptTokens,
             generatedTokens: decodeCount,
-            prefillSeconds: gen.prefillSeconds,
+            prefillSeconds: totalPrefillSeconds,
             decodeSeconds: gen.decodeSeconds,
             ttftMs: ttftSec * 1000.0,
             promptTokPerSec: promptTps,
