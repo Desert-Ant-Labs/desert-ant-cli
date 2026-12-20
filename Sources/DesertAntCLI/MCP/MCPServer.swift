@@ -1,296 +1,444 @@
-import ArgumentParser
 import Foundation
 import LLM
 
-struct MCPCommand: AsyncParsableCommand {
-    static let configuration = CommandConfiguration(
-        commandName: "mcp",
-        abstract: "Start a local Model Context Protocol (MCP) server over stdio for coding agents."
-    )
+// MARK: - Core MCP Server
 
-    @Option(name: .long, help: "Default language model id for the desertant_llm tool.")
-    var model: String?
+/// Actor-isolated Model Context Protocol server supporting JSON-RPC 2.0 over any `MCPTransport`.
+///
+/// To add new tools, resources, or prompts in the future, implement `MCPToolProvider`,
+/// `MCPResourceProvider`, or `MCPPromptProvider` and register it in `MCPRegistry`.
+actor MCPServer {
+    static let defaultInstructions = """
+    Desert Ant runs open-weight language models and specialist models 100% locally on device. \
+    Use `desertant_models` (or the `desertant://models` resource) to inspect cached models and hardware fit. \
+    Prefer dedicated specialist tools (`desertant_voz`, `desertant_redact`, `desertant_clear`, `desertant_gist`, \
+    `desertant_emo`, `desertant_eye`, etc.) over `desertant_llm` when a specialist matches the task.
+    """
 
-    @Option(name: .customLong("model-dir"), help: "Directory to search for local .antk files.")
-    var modelDir: String?
+    let registry: MCPRegistry
+    let logger: MCPLogger
+    let serverName: String
+    let serverVersion: String
+    let instructions: String
 
-    @Option(name: .long, help: "Compute backend for local LLMs: auto (default), gpu, metal, cuda, vulkan, or cpu.")
-    var backend: LLMBackendPreference = .auto
+    private(set) var negotiatedProtocolVersion: String = MCPProtocolVersion.latest
+    private(set) var isInitialized: Bool = false
 
-    @OptionGroup var global: GlobalOptions
+    init(
+        registry: MCPRegistry,
+        logger: MCPLogger = MCPLogger(),
+        serverName: String = "desert-ant",
+        serverVersion: String = Version.cli,
+        instructions: String = MCPServer.defaultInstructions
+    ) {
+        self.registry = registry
+        self.logger = logger
+        self.serverName = serverName
+        self.serverVersion = serverVersion
+        self.instructions = instructions
+    }
 
-    func run() async throws {
-        let handler = MCPProtocolHandler(defaultModel: model, modelDir: modelDir, backend: backend)
-        while let line = Swift.readLine(strippingNewline: true) {
-            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.isEmpty { continue }
-            if let response = await handler.handle(line: trimmed) {
-                FileHandle.standardOutput.write(Data((response + "\n").utf8))
-                fflush(nil)
+    /// Runs the server loop over `transport` until clean EOF.
+    func run(transport: any MCPTransport) async throws {
+        logger.log(.info, "Starting \(serverName) MCP server v\(serverVersion)")
+        while true {
+            let incoming: Data?
+            do {
+                incoming = try await transport.readMessage()
+            } catch let error as MCPTransportError {
+                logger.log(.error, error.description)
+                let errBytes = Data(encodeJSONRPCError(id: .null, code: JSONRPCErrorCode.invalidRequest, message: error.description).utf8)
+                try await transport.writeMessage(errBytes)
+                continue
+            }
+            guard let data = incoming else {
+                logger.log(.info, "EOF reached; shutting down MCP server")
+                return
+            }
+            if let response = await handleMessage(data) {
+                try await transport.writeMessage(response)
             }
         }
+    }
+
+    /// Processes a single JSON-RPC 2.0 message or batch and returns raw UTF-8 JSON bytes, or `nil` for notifications.
+    func handleMessage(_ data: Data) async -> Data? {
+        guard let parsed = ToolJSONValue.parsePreservingNumbers(data) else {
+            return Data(encodeJSONRPCError(
+                id: .null,
+                code: JSONRPCErrorCode.parseError,
+                message: "Parse error: invalid JSON."
+            ).utf8)
+        }
+
+        switch parsed {
+        case .object(let dict):
+            guard let response = await dispatchSingle(dict) else { return nil }
+            return Data(response.toCompactJSONString().utf8)
+
+        case .array(let batch):
+            guard !batch.isEmpty else {
+                return Data(encodeJSONRPCError(
+                    id: .null,
+                    code: JSONRPCErrorCode.invalidRequest,
+                    message: "Invalid Request: batch array must not be empty."
+                ).utf8)
+            }
+            var responses: [ToolJSONValue] = []
+            for element in batch {
+                if case .object(let dict) = element {
+                    if let resp = await dispatchSingle(dict) {
+                        responses.append(resp)
+                    }
+                } else {
+                    responses.append(makeJSONRPCErrorValue(
+                        id: .null,
+                        code: JSONRPCErrorCode.invalidRequest,
+                        message: "Invalid Request: batch item must be a JSON object."
+                    ))
+                }
+            }
+            guard !responses.isEmpty else { return nil }
+            return Data(ToolJSONValue.array(responses).toCompactJSONString().utf8)
+
+        default:
+            return Data(encodeJSONRPCError(
+                id: .null,
+                code: JSONRPCErrorCode.invalidRequest,
+                message: "Invalid Request: expected a JSON-RPC object or batch array."
+            ).utf8)
+        }
+    }
+
+    /// Convenience UTF-8 string wrapper for tests and embedded harnesses.
+    func handleLine(_ line: String) async -> String? {
+        guard let resp = await handleMessage(Data(line.utf8)) else { return nil }
+        return String(data: resp, encoding: .utf8)
+    }
+
+    // MARK: - Single Message Dispatch
+
+    private func dispatchSingle(_ req: [String: ToolJSONValue]) async -> ToolJSONValue? {
+        // Silently ignore valid JSON-RPC responses sent by a client (e.g. reply to a ping).
+        if req["method"] == nil && (req["result"] != nil || req["error"] != nil) {
+            return nil
+        }
+
+        let rawID = req["id"]
+        let parsedID: JSONRPCID?
+        if let rawID {
+            guard let validID = JSONRPCID.from(rawID) else {
+                return makeJSONRPCErrorValue(
+                    id: .null,
+                    code: JSONRPCErrorCode.invalidRequest,
+                    message: "Invalid Request: 'id' must be a string, integer, or null."
+                )
+            }
+            parsedID = validID
+        } else {
+            parsedID = nil
+        }
+
+        guard req["jsonrpc"]?.stringValue == "2.0" else {
+            return makeJSONRPCErrorValue(
+                id: parsedID ?? .null,
+                code: JSONRPCErrorCode.invalidRequest,
+                message: "Invalid Request: 'jsonrpc' must be \"2.0\"."
+            )
+        }
+
+        guard let method = req["method"]?.stringValue, !method.isEmpty else {
+            return makeJSONRPCErrorValue(
+                id: parsedID ?? .null,
+                code: JSONRPCErrorCode.invalidRequest,
+                message: "Invalid Request: missing string 'method'."
+            )
+        }
+
+        // JSON-RPC notifications have no `id` and must never receive a response.
+        if parsedID == nil {
+            handleNotification(method: method, params: req["params"])
+            return nil
+        }
+        let requestID = parsedID!
+
+        if method.hasPrefix("notifications/") {
+            return makeJSONRPCErrorValue(
+                id: requestID,
+                code: JSONRPCErrorCode.invalidRequest,
+                message: "Invalid Request: notification '\(method)' must not include an 'id'."
+            )
+        }
+
+        let params = req["params"] ?? .object([:])
+        let context = MCPRequestContext(
+            requestID: requestID,
+            protocolVersion: negotiatedProtocolVersion,
+            logger: logger
+        )
+
+        do {
+            let result = try await dispatchMethod(method, params: params, context: context)
+            return makeJSONRPCResultValue(id: requestID, result: result)
+        } catch let protoErr as MCPProtocolError {
+            return makeJSONRPCErrorValue(id: requestID, code: protoErr.code, message: protoErr.message, data: protoErr.data)
+        } catch {
+            logger.log(.error, "Unhandled error in method '\(method)': \(error)")
+            return makeJSONRPCErrorValue(
+                id: requestID,
+                code: JSONRPCErrorCode.internalError,
+                message: "Internal error: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    private func handleNotification(method: String, params: ToolJSONValue?) {
+        switch method {
+        case "notifications/initialized", "initialized":
+            isInitialized = true
+            logger.log(.info, "Client initialized (protocol=\(negotiatedProtocolVersion))")
+        case "notifications/cancelled":
+            let cancelledID = params?.objectValue?["requestId"]?.toCompactJSONString() ?? "unknown"
+            logger.log(.debug, "Received cancellation notice for request \(cancelledID)")
+        default:
+            logger.log(.debug, "Ignored notification '\(method)'")
+        }
+    }
+
+    private func dispatchMethod(_ method: String, params: ToolJSONValue, context: MCPRequestContext) async throws -> ToolJSONValue {
+        switch method {
+        case "initialize":
+            return handleInitialize(params: params)
+
+        case "ping":
+            return .object([:])
+
+        case "logging/setLevel":
+            guard let levelName = params.objectValue?["level"]?.stringValue,
+                  let level = MCPLogLevel(rawValue: levelName.lowercased()) else {
+                throw MCPProtocolError(
+                    code: JSONRPCErrorCode.invalidParams,
+                    message: "Invalid or missing log level. Valid levels: \(MCPLogLevel.allCases.map(\.rawValue).joined(separator: ", "))."
+                )
+            }
+            logger.setLevel(level)
+            return .object([:])
+
+        case "tools/list":
+            let tools = await registry.listTools()
+            return .object([
+                "tools": .array(tools.map { $0.toJSONValue(protocolVersion: negotiatedProtocolVersion) }),
+            ])
+
+        case "tools/call":
+            guard let obj = params.objectValue,
+                  let name = obj["name"]?.stringValue, !name.isEmpty else {
+                throw MCPProtocolError(code: JSONRPCErrorCode.invalidParams, message: "Missing required tool 'name'.")
+            }
+            let args = obj["arguments"] ?? .object([:])
+            guard case .object = args else {
+                throw MCPProtocolError(code: JSONRPCErrorCode.invalidParams, message: "Tool 'arguments' must be a JSON object.")
+            }
+            let result = try await registry.callTool(name: name, arguments: args, context: context)
+            return result.toJSONValue(protocolVersion: negotiatedProtocolVersion)
+
+        case "resources/list":
+            let resources = await registry.listResources()
+            return .object([
+                "resources": .array(resources.map { $0.toJSONValue(protocolVersion: negotiatedProtocolVersion) }),
+            ])
+
+        case "resources/templates/list":
+            return .object(["resourceTemplates": .array([])])
+
+        case "resources/read":
+            guard let obj = params.objectValue,
+                  let uri = obj["uri"]?.stringValue, !uri.isEmpty else {
+                throw MCPProtocolError(code: JSONRPCErrorCode.invalidParams, message: "Missing required resource 'uri'.")
+            }
+            let contents = try await registry.readResource(uri: uri, context: context)
+            return .object([
+                "contents": .array(contents.map { $0.toJSONValue() }),
+            ])
+
+        case "prompts/list":
+            let prompts = await registry.listPrompts()
+            return .object([
+                "prompts": .array(prompts.map { $0.toJSONValue(protocolVersion: negotiatedProtocolVersion) }),
+            ])
+
+        case "prompts/get":
+            guard let obj = params.objectValue,
+                  let name = obj["name"]?.stringValue, !name.isEmpty else {
+                throw MCPProtocolError(code: JSONRPCErrorCode.invalidParams, message: "Missing required prompt 'name'.")
+            }
+            var stringArgs: [String: String] = [:]
+            if let rawArgs = obj["arguments"]?.objectValue {
+                for (k, v) in rawArgs {
+                    if let s = v.stringValue {
+                        stringArgs[k] = s
+                    } else {
+                        stringArgs[k] = v.toCompactJSONString()
+                    }
+                }
+            }
+            let result = try await registry.getPrompt(name: name, arguments: stringArgs, context: context)
+            return result.toJSONValue()
+
+        default:
+            throw MCPProtocolError(code: JSONRPCErrorCode.methodNotFound, message: "Method not found: \(method)")
+        }
+    }
+
+    private func handleInitialize(params: ToolJSONValue) -> ToolJSONValue {
+        let clientRequested = params.objectValue?["protocolVersion"]?.stringValue
+        let version = MCPProtocolVersion.negotiate(clientRequested: clientRequested)
+        negotiatedProtocolVersion = version
+
+        var capabilities: [String: ToolJSONValue] = [
+            "logging": .object([:]),
+        ]
+        if registry.hasTools {
+            capabilities["tools"] = .object(["listChanged": .bool(false)])
+        }
+        if registry.hasResources {
+            capabilities["resources"] = .object([
+                "subscribe": .bool(false),
+                "listChanged": .bool(false),
+            ])
+        }
+        if registry.hasPrompts {
+            capabilities["prompts"] = .object(["listChanged": .bool(false)])
+        }
+
+        var serverInfo: [String: ToolJSONValue] = [
+            "name": .string(serverName),
+            "version": .string(serverVersion),
+        ]
+        if MCPProtocolVersion.supportsTitles(version) {
+            serverInfo["title"] = .string("Desert Ant Local AI")
+        }
+
+        var result: [String: ToolJSONValue] = [
+            "protocolVersion": .string(version),
+            "capabilities": .object(capabilities),
+            "serverInfo": .object(serverInfo),
+        ]
+        if !instructions.isEmpty {
+            result["instructions"] = .string(instructions)
+        }
+        return .object(result)
+    }
+
+    // MARK: - JSON-RPC Encoding Helpers
+
+    private func makeJSONRPCResultValue(id: JSONRPCID, result: ToolJSONValue) -> ToolJSONValue {
+        .object([
+            "jsonrpc": .string("2.0"),
+            "id": id.jsonValue,
+            "result": result,
+        ])
+    }
+
+    private func makeJSONRPCErrorValue(
+        id: JSONRPCID,
+        code: Int,
+        message: String,
+        data: ToolJSONValue? = nil
+    ) -> ToolJSONValue {
+        var errObj: [String: ToolJSONValue] = [
+            "code": .rawNumber(String(code)),
+            "message": .string(message),
+        ]
+        if let data {
+            errObj["data"] = data
+        }
+        return .object([
+            "jsonrpc": .string("2.0"),
+            "id": id.jsonValue,
+            "error": .object(errObj),
+        ])
+    }
+
+    private func encodeJSONRPCError(id: JSONRPCID, code: Int, message: String) -> String {
+        makeJSONRPCErrorValue(id: id, code: code, message: message).toCompactJSONString()
     }
 }
 
-final class MCPProtocolHandler: @unchecked Sendable {
-    static let protocolVersion = "2024-11-05"
+// MARK: - Default Server Factory & Backwards-Compatible Facade
 
-    let defaultModel: String?
-    let modelDir: String?
-    let backend: LLMBackendPreference
-    private var cachedEngine: (key: String, engine: ServeEngine)?
+struct MCPServerConfiguration: Sendable {
+    var defaultModel: String? = nil
+    var modelDir: String? = nil
+    var backend: LLMBackendPreference = .auto
+    var includeTools: [String] = []
+    var excludeTools: [String] = []
+    var includeLLMTool: Bool = true
+    var allowDownload: Bool = true
+    var workspace: WorkspaceScope? = nil
+    var readOnly: Bool = false
+    var logLevel: MCPLogLevel = .warning
 
-    init(defaultModel: String? = nil, modelDir: String? = nil, backend: LLMBackendPreference = .auto) {
-        self.defaultModel = defaultModel
-        self.modelDir = modelDir
-        self.backend = backend
+    func makeServer(logger: MCPLogger? = nil) -> MCPServer {
+        let specialistProvider = MCPSpecialistToolsProvider(
+            workspace: workspace,
+            uploadsDir: workspace?.rootURL,
+            readOnly: readOnly,
+            allowDownload: allowDownload
+        )
+        let llmProvider = MCPLLMToolsProvider(
+            defaultModel: defaultModel,
+            modelDir: modelDir,
+            backend: backend,
+            includeLLMTool: true,
+            allowDownload: allowDownload
+        )
+        let catalogProvider = MCPCatalogResourcesProvider(modelDir: modelDir)
+        var effectiveExclude = excludeTools
+        if !includeLLMTool {
+            effectiveExclude.append(MCPLLMToolsProvider.llmToolName)
+        }
+        let filter = MCPToolFilter(
+            include: includeTools.isEmpty ? nil : includeTools,
+            exclude: effectiveExclude
+        )
+        let registry = MCPRegistry(
+            toolProviders: [specialistProvider, llmProvider],
+            resourceProviders: [catalogProvider],
+            promptProviders: [catalogProvider],
+            toolFilter: filter
+        )
+        return MCPServer(
+            registry: registry,
+            logger: logger ?? MCPLogger(minLevel: logLevel)
+        )
+    }
+}
+
+/// Facade over `MCPServer` for direct line-based callers and existing tests.
+final class MCPProtocolHandler: Sendable {
+    static let protocolVersion = MCPProtocolVersion.latest
+
+    let server: MCPServer
+
+    init(
+        defaultModel: String? = nil,
+        modelDir: String? = nil,
+        backend: LLMBackendPreference = .auto
+    ) {
+        let config = MCPServerConfiguration(
+            defaultModel: defaultModel,
+            modelDir: modelDir,
+            backend: backend
+        )
+        self.server = config.makeServer()
     }
 
-    func toolDescriptors() -> [[String: Any]] {
-        var list: [[String: Any]] = []
-        for def in SpecialistToolRegistry.definitions() {
-            var schemaObj: Any = ["type": "object", "properties": [:]]
-            if let params = def.parameters,
-               let data = params.toCompactJSONString().data(using: .utf8),
-               let parsed = try? JSONSerialization.jsonObject(with: data) {
-                schemaObj = parsed
-            }
-            list.append([
-                "name": def.name,
-                "description": def.description ?? "Run Desert Ant local specialist.",
-                "inputSchema": schemaObj,
-            ])
-        }
-
-        list.append([
-            "name": "desertant_models",
-            "description": "List available local Desert Ant open-weight LLMs and specialist models with hardware fit and download status.",
-            "inputSchema": [
-                "type": "object",
-                "properties": [:],
-            ],
-        ])
-
-        list.append([
-            "name": "desertant_llm",
-            "description": "Generate text locally on device using a Desert Ant open-weight LLM (for example qwen4-35b-a3b, diffusion-gemma-26b, gemma-4-e4b, or qwen3.5-4b).",
-            "inputSchema": [
-                "type": "object",
-                "properties": [
-                    "prompt": ["type": "string", "description": "User prompt to run locally."],
-                    "model": ["type": "string", "description": "Optional model id or alias. Defaults to the best cached fitting model."],
-                    "system": ["type": "string", "description": "Optional system prompt."],
-                    "max_tokens": ["type": "integer", "description": "Optional maximum tokens to generate."],
-                ],
-                "required": ["prompt"],
-            ],
-        ])
-        return list
+    init(server: MCPServer) {
+        self.server = server
     }
 
     func handle(line: String) async -> String? {
-        guard let data = line.data(using: .utf8),
-              let req = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let method = req["method"] as? String else {
-            return encodeJSONRPCError(id: NSNull(), code: -32700, message: "Invalid JSON-RPC request.")
-        }
-
-        let id = req["id"]
-        if method.hasPrefix("notifications/") || id == nil {
-            return nil
-        }
-        let responseID = id!
-
-        switch method {
-        case "initialize":
-            let result: [String: Any] = [
-                "protocolVersion": Self.protocolVersion,
-                "capabilities": ["tools": ["listChanged": false]],
-                "serverInfo": [
-                    "name": "desert-ant",
-                    "version": Version.cli,
-                ],
-            ]
-            return encodeJSONRPCResult(id: responseID, result: result)
-
-        case "ping":
-            return encodeJSONRPCResult(id: responseID, result: [:])
-
-        case "tools/list":
-            return encodeJSONRPCResult(id: responseID, result: ["tools": toolDescriptors()])
-
-        case "tools/call":
-            guard let params = req["params"] as? [String: Any],
-                  let name = params["name"] as? String else {
-                return encodeJSONRPCError(id: responseID, code: -32602, message: "Missing tool name.")
-            }
-            let rawArgs = params["arguments"] ?? [:]
-            let toolResult = await callTool(name: name, rawArguments: rawArgs)
-            return encodeJSONRPCResult(id: responseID, result: toolResult)
-
-        default:
-            return encodeJSONRPCError(id: responseID, code: -32601, message: "Method not found: \(method)")
-        }
-    }
-
-    private func callTool(name: String, rawArguments: Any) async -> [String: Any] {
-        if name == "desertant_models" {
-            return [
-                "content": [["type": "text", "text": buildModelsJSON()]],
-                "isError": false,
-            ]
-        }
-
-        if name == "desertant_llm" {
-            return await runLocalLLMTool(rawArguments: rawArguments)
-        }
-
-        let jsonArgs: ToolJSONValue
-        if let argData = try? JSONSerialization.data(withJSONObject: rawArguments),
-           let decoded = try? JSONDecoder().decode(ToolJSONValue.self, from: argData) {
-            jsonArgs = decoded
-        } else {
-            jsonArgs = .object([:])
-        }
-        let call = ParsedToolCall(id: "mcp_\(UUID().uuidString.prefix(8))", name: name, arguments: jsonArgs)
-        let res = await SpecialistToolRegistry.execute(call: call, maxPayloadChars: 64_000, quiet: true)
-        return [
-            "content": [["type": "text", "text": res.jsonPayload]],
-            "isError": res.isError,
-        ]
-    }
-
-    private func buildModelsJSON() -> String {
-        let caps = LLMDeviceCapabilities.current(cacheRoot: CacheLocation.cacheRootOverride)
-        let llms: [[String: Any]] = LLMCatalog.all.map { entry in
-            let local = LLMCatalog.findLocalEditions(for: entry, extraDir: modelDir)
-            let fit = LLMCatalog.fit(for: entry, local: local.preferred, capabilities: caps).label
-            return [
-                "id": entry.id,
-                "name": entry.displayName,
-                "role": LLMCatalog.roleLabel(for: entry.id),
-                "cached": local.isAnyLocal,
-                "fit": fit.rawValue,
-                "is_diffusion": entry.isDiffusion,
-            ]
-        }
-        let specialists: [[String: Any]] = Runners.all.values.sorted { $0.id < $1.id }.map { runner in
-            [
-                "id": runner.id,
-                "tool": SpecialistToolRegistry.toolName(for: runner.id),
-                "input": runner.inputKind.rawValue,
-                "downloaded": runner.isDownloaded(),
-            ]
-        }
-        let payload: [String: Any] = [
-            "hardware": LLMMemory.hardwareSummary(),
-            "llms": llms,
-            "specialists": specialists,
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys]),
-              let text = String(data: data, encoding: .utf8) else {
-            return "{}"
-        }
-        return text
-    }
-
-    private func runLocalLLMTool(rawArguments: Any) async -> [String: Any] {
-        guard let obj = rawArguments as? [String: Any],
-              let prompt = obj["prompt"] as? String, !prompt.isEmpty else {
-            return ["content": [["type": "text", "text": #"{"error":"Missing required 'prompt' argument."}"#]], "isError": true]
-        }
-        let rawModel = (obj["model"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let requestedModel = (rawModel?.isEmpty == false ? rawModel : nil)
-            ?? defaultModel
-            ?? LLMCatalog.cachedModels(extraDir: modelDir).first?.entry.id
-        guard let modelQuery = requestedModel else {
-            return ["content": [["type": "text", "text": encodeErrorJSON("No local LLM cached yet. Pass a model id (for example qwen3.5-4b) or run \(Invocation.name) pull.")]], "isError": true]
-        }
-        let system = obj["system"] as? String
-        let maxTokens = obj["max_tokens"] as? Int
-
-        do {
-            let engine: ServeEngine
-            let parsedQuery = LLMCatalog.parseModelSpec(modelQuery)
-            let resolvedEntry = LLMCatalog.resolve(parsedQuery.query)
-            let resolvedID = resolvedEntry?.id ?? parsedQuery.query
-            let resolvedEdition = (parsedQuery.edition ?? resolvedEntry?.defaultEdition ?? .silver).edition.rawValue
-            let cacheKey = "\(resolvedID):\(resolvedEdition)"
-            if let cached = cachedEngine, cached.key == cacheKey {
-                engine = cached.engine
-            } else {
-                let quietPalette = Palette(enabled: false)
-                let progress = Progress(palette: quietPalette, quiet: true)
-                let loaded = try await LLMRuntime.load(
-                    modelQuery: modelQuery,
-                    modelPath: nil,
-                    modelDir: modelDir,
-                    editionPreference: nil,
-                    context: nil,
-                    backend: backend,
-                    checkHardware: true,
-                    progress: progress,
-                    quiet: true,
-                    palette: quietPalette
-                )
-                engine = try ServeEngine(loaded: loaded, context: nil, noSpec: false, backend: backend, modelDir: modelDir)
-                cachedEngine = ("\(loaded.modelID):\(loaded.edition.rawValue)", engine)
-            }
-
-            var messages: [LLMMessage] = []
-            if let system, !system.isEmpty { messages.append(.system(system)) }
-            messages.append(.user(prompt))
-
-            let res = try engine.generate(
-                messages: messages,
-                maxTokens: maxTokens,
-                temperature: 0,
-                seed: 0,
-                extraStops: []
-            ) { _ in true }
-
-            let payload: [String: Any] = [
-                "model": engine.loaded.modelID,
-                "edition": engine.loaded.edition.rawValue,
-                "text": ThinkStreamFilter.stripThinkBlocks(res.text),
-                "tok_per_sec": (res.metrics.decodeTokPerSec * 100).rounded() / 100,
-                "ttft_ms": (res.metrics.ttftMs * 100).rounded() / 100,
-            ]
-            let data = try JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
-            let text = String(data: data, encoding: .utf8) ?? "{}"
-            return ["content": [["type": "text", "text": text]], "isError": false]
-        } catch {
-            return ["content": [["type": "text", "text": encodeErrorJSON(error.localizedDescription)]], "isError": true]
-        }
-    }
-
-    private func encodeErrorJSON(_ message: String) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: ["error": message], options: [.sortedKeys]),
-              let text = String(data: data, encoding: .utf8) else {
-            return #"{"error":"Internal error"}"#
-        }
-        return text
-    }
-
-    private func encodeJSONRPCResult(id: Any, result: [String: Any]) -> String {
-        let obj: [String: Any] = ["jsonrpc": "2.0", "id": id, "result": result]
-        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
-              let text = String(data: data, encoding: .utf8) else {
-            return #"{"jsonrpc":"2.0","id":null,"result":{}}"#
-        }
-        return text
-    }
-
-    private func encodeJSONRPCError(id: Any, code: Int, message: String) -> String {
-        let obj: [String: Any] = [
-            "jsonrpc": "2.0",
-            "id": id,
-            "error": ["code": code, "message": message],
-        ]
-        guard let data = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
-              let text = String(data: data, encoding: .utf8) else {
-            return #"{"jsonrpc":"2.0","id":null,"error":{"code":-32603,"message":"Internal error"}}"#
-        }
-        return text
+        await server.handleLine(line)
     }
 }
