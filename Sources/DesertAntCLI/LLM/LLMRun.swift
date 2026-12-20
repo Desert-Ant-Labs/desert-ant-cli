@@ -685,10 +685,13 @@ enum LLMRun {
                 }
             }
         } else {
+            let maxToolRounds = 16
+            let prefixCache = SessionPrefixCache()
             var turnMessages = messages
             var lastTurn: LLMStreamResult?
-            for step in 0..<6 {
-                var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: true)
+            for step in 0...maxToolRounds {
+                let isSynthesisRound = step == maxToolRounds
+                var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: !isSynthesisRound)
                 var filter = ThinkStreamFilter(
                     hideThink: suppressThink,
                     palette: stdoutIsTTY ? out.palette : Palette(enabled: false),
@@ -697,15 +700,19 @@ enum LLMRun {
                 var md = MarkdownStreamRenderer(enabled: stdoutIsTTY && streamToStdout, palette: out.palette)
                 var stepStreamedAny = false
 
+                let stepMessages = isSynthesisRound
+                    ? turnMessages + [.user("Tool step limit reached. Answer the user's question directly using the tool results already collected above.")]
+                    : turnMessages
                 let turn = try LLMRuntime.streamTurn(
                     session: session,
                     llm: loaded.llm,
-                    messages: turnMessages,
+                    messages: stepMessages,
                     options: opts,
                     speculative: speculative,
                     noThink: req.noThink,
                     tools: usesNativeTools ? toolDefs : [],
-                    toolChoice: "auto"
+                    toolChoice: isSynthesisRound ? "none" : "auto",
+                    prefixCache: prefixCache
                 ) { chunk in
                     if streamToStdout {
                         let gated = gate.push(chunk)
@@ -727,7 +734,7 @@ enum LLMRun {
                     allowedToolNames: allowedToolNames,
                     toolDefinitions: toolDefs
                 )
-                if parsed.toolCalls.isEmpty || step == 5 {
+                if parsed.toolCalls.isEmpty || isSynthesisRound {
                     if streamToStdout {
                         let tailGated = gate.finish(suppressFlush: !parsed.toolCalls.isEmpty)
                         let tailFiltered = filter.push(tailGated) + filter.finish()
@@ -773,7 +780,6 @@ enum LLMRun {
                     responses.append("<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(exec.jsonPayload)\n</tool_response>")
                 }
                 turnMessages.append(.user(responses.joined(separator: "\n")))
-                session.reset()
             }
             result = lastTurn!
         }
@@ -876,6 +882,7 @@ enum LLMRun {
         let editor = LineEditor()
         var loaded = initialLoaded
         var session = initialSession
+        let chatPrefixCache = SessionPrefixCache()
         var hideThink = req.hideThink || req.noThink
         var noThink = req.noThink
         var systemPrompt = req.systemPrompt
@@ -916,6 +923,7 @@ enum LLMRun {
 
         func replayHistoryIntoSession() {
             session.reset()
+            chatPrefixCache.reset()
             guard !turns.isEmpty, let tokenizer = loaded.llm.tokenizer else { return }
             var replay: [LLMMessage] = []
             if let sys = systemPrompt, !sys.isEmpty {
@@ -1005,6 +1013,7 @@ enum LLMRun {
                 LLMRuntime.warnIfBackendFallback(nextSession, palette: p, quiet: out.options.quiet)
                 loaded = next
                 session = nextSession
+                chatPrefixCache.reset()
                 sessionID = newSessionID()
                 turns.removeAll()
                 totalGenerated = 0
@@ -1021,6 +1030,7 @@ enum LLMRun {
             if session.supportsRewind {
                 do {
                     try session.rewind(to: last.preTurnPosition)
+                    chatPrefixCache.truncate(to: last.preTurnPosition)
                     persistSession()
                     return last
                 } catch {}
@@ -1144,17 +1154,18 @@ enum LLMRun {
                     }
                     let adjustedTurnStart = turnStartIndex + (convo.count - countBeforeInject)
 
+                    let maxToolRounds = 16
                     var finalReply = ""
                     var finalResult: LLMStreamResult?
-                    for step in 0..<6 {
-                        session.reset()
+                    for step in 0...maxToolRounds {
+                        let isSynthesisRound = step == maxToolRounds
                         let stepSpinner = ChatSpinner(
                             label: step == 0 ? "Thinking..." : "Synthesizing...",
                             palette: p,
                             quiet: out.options.quiet
                         )
                         stepSpinner.start()
-                        var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: true)
+                        var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: !isSynthesisRound)
                         var filter = ThinkStreamFilter(
                             hideThink: hideThink,
                             palette: p,
@@ -1167,17 +1178,21 @@ enum LLMRun {
                         var lastSpinnerUpdate = 0.0
                         var stepLastChar: Character? = nil
 
+                        let stepMessages = isSynthesisRound
+                            ? convo + [.user("Tool step limit reached. Answer the user's question directly using the tool results already collected above.")]
+                            : convo
                         let stepResult: LLMStreamResult
                         do {
                             stepResult = try LLMRuntime.streamTurn(
                                 session: session,
                                 llm: loaded.llm,
-                                messages: convo,
+                                messages: stepMessages,
                                 options: opts,
                                 speculative: speculative,
                                 noThink: noThink,
                                 tools: usesNativeTools ? toolDefs : [],
-                                toolChoice: "auto"
+                                toolChoice: isSynthesisRound ? "none" : "auto",
+                                prefixCache: chatPrefixCache
                             ) { chunk in
                                 #if !os(Windows)
                                 if interrupt.isCancelled { return false }
@@ -1227,7 +1242,7 @@ enum LLMRun {
                             toolDefinitions: toolDefs
                         )
                         // After Ctrl-C, a half-written tool call never runs.
-                        if parsed.toolCalls.isEmpty || step == 5 || stepInterrupted {
+                        if parsed.toolCalls.isEmpty || isSynthesisRound || stepInterrupted {
                             let tailGated = gate.finish(suppressFlush: !parsed.toolCalls.isEmpty)
                             if tailGated.contains("<think>") { stepSawThink = true }
                             let tailFiltered = filter.push(tailGated) + filter.finish()
@@ -1664,6 +1679,7 @@ enum LLMRun {
 
                 case "/clear":
                     session.reset()
+                    chatPrefixCache.reset()
                     sessionID = newSessionID()
                     turns.removeAll()
                     pendingFiles.removeAll()
@@ -1782,6 +1798,7 @@ enum LLMRun {
                         systemPrompt = arg
                     }
                     session.reset()
+                    chatPrefixCache.reset()
                     sessionID = newSessionID()
                     turns.removeAll()
                     totalGenerated = 0

@@ -1219,4 +1219,41 @@ final class LLMUXAndHarnessTests: XCTestCase {
         let notifReply = await handler.handle(line: #"{"jsonrpc":"2.0","method":"initialized"}"#)
         XCTAssertNil(notifReply)
     }
+
+    func testSessionPrefixCacheAndLongRecipientStreamGate() throws {
+        // 1. SessionPrefixCache tracks prompt+generated tokens, truncates on rewind, and resets cleanly.
+        let cache = SessionPrefixCache()
+        cache.record(promptTokens: [1, 2, 3], generatedTokens: [4, 5], reusedPrefix: 0)
+        XCTAssertEqual(cache.cachedTokens, [1, 2, 3, 4, 5])
+        XCTAssertEqual(cache.lastReusedPrefixTokens, 0)
+
+        cache.record(promptTokens: [1, 2, 3, 4, 5, 6, 7], generatedTokens: [8], reusedPrefix: 5)
+        XCTAssertEqual(cache.cachedTokens, [1, 2, 3, 4, 5, 6, 7, 8])
+        XCTAssertEqual(cache.lastReusedPrefixTokens, 5)
+
+        cache.truncate(to: 3)
+        XCTAssertEqual(cache.cachedTokens, [1, 2, 3])
+        cache.reset()
+        XCTAssertTrue(cache.cachedTokens.isEmpty)
+
+        // 2. ToolCallStreamGate holds back long (>96 char) direct `to=<namespace.fn><|message|>` headers.
+        let longName = String(repeating: "a", count: 70) + "." + String(repeating: "b", count: 60)
+        let raw = " to=\(longName)<|message|><atem:function_calls><atem:invoke name=\"\(longName)\"></atem:invoke></atem:function_calls>"
+        var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: true)
+        var visible = ""
+        var pos = raw.startIndex
+        while pos < raw.endIndex {
+            let next = raw.index(pos, offsetBy: 5, limitedBy: raw.endIndex) ?? raw.endIndex
+            visible += gate.push(String(raw[pos..<next]))
+            pos = next
+        }
+        visible += gate.finish(suppressFlush: true)
+        XCTAssertTrue(gate.sawToolCallPrefix)
+        XCTAssertEqual(visible, "")
+
+        // 3. Embedded web chat enforces the raised round cap and final synthesis turn.
+        let appJS = try XCTUnwrap(Embedded.webTextAssets["js/app.js"])
+        XCTAssertTrue(appJS.contains("const MAX_TOOL_ROUNDS = 16;"))
+        XCTAssertTrue(appJS.contains("isFinalSynthesisRound"))
+    }
 }
