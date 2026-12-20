@@ -94,6 +94,9 @@ struct Run: AsyncParsableCommand {
     @Flag(name: .long, help: "Equip the local LLM with Desert Ant specialist tools (voz, redact, emo, tongue, eye, ...).")
     var tools = false
 
+    @Flag(name: .long, help: "Let a language model read public web pages. It asks before each request.")
+    var web = false
+
     @Option(name: .customLong("dir"), help: "Grant scoped folder tools (list, read, search, and write unless --read-only) inside this local folder.")
     var dir: String?
 
@@ -156,6 +159,7 @@ struct Run: AsyncParsableCommand {
             maxSteps: maxSteps,
             liveCanvas: !noLiveCanvas,
             enableTools: tools || workspace != nil,
+            enableWeb: web,
             jsonSchema: jsonSchema,
             workspace: workspace
         )

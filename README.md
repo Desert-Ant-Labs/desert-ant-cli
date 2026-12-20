@@ -227,7 +227,9 @@ da run qwen3.5-4b "Return name and date as JSON" --json-schema schema.json
 
 Pass `--tools` (or run `/tools` inside chat) to let the local language model call Desert Ant specialist models on device during a conversation, such as transcribing a recording with Voz and redacting personal data with Redact in one turn. If you choose a working folder during `da init` (default `~/DesertAnt` on macOS and Linux, `%USERPROFILE%\DesertAnt` on Windows) or pass `--dir <folder>`, chat also gets strictly scoped tools inside that one folder (`workspace_list_files`, `workspace_read_file`, `workspace_search_files`, and `workspace_write_file` with symlinks jailed and secret files such as `.env` and private keys blocked). Pass `--read-only` to disallow writes, or `--no-dir` to disable the saved folder for one session.
 
-Inside chat, slash commands control the session without restarting: `/model`, `/tools`, `/dir [path|off]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, and `/clear`.
+Pass `--web` (or run `/web` inside chat) to let the model read public web pages with `web_fetch`. Chat asks before each request: `y` opens that address, `a` opens any page on that host for the rest of the session, and anything else declines. With no terminal to ask on, such as when input is piped, every request is declined. The fetch sends no cookies, runs no JavaScript, and refuses this machine and the local network, including redirects that point there.
+
+Inside chat, slash commands control the session without restarting: `/model`, `/tools`, `/web`, `/dir [path|off]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, and `/clear`.
 
 For `diffusion-gemma-26b`, `da chat` and `da run` show a live multi-line denoising canvas on a terminal by default (pass `--no-live-canvas` to disable). Inside chat, tune diffusion settings live with `/preset fast|balanced|quality`, `/canvas 64|128|256`, `/entropy 0.10`, and `/steps 48`.
 
