@@ -30,7 +30,7 @@ enum APIKey {
     static var file: URL {
         let env = ProcessInfo.processInfo.environment
         #if os(Windows)
-        let base = env["APPDATA"].map { URL(fileURLWithPath: $0) }
+        let base = env["APPDATA"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
             ?? URL(fileURLWithPath: userHomeDirectory()).appendingPathComponent("AppData/Roaming")
         #else
         let base = env["XDG_CONFIG_HOME"].flatMap { $0.isEmpty ? nil : URL(fileURLWithPath: $0) }
@@ -47,7 +47,17 @@ enum APIKey {
         let fm = FileManager.default
         let dir = file.deletingLastPathComponent()
         try fm.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-        fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        #if !os(Windows)
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        #endif
+        if !fm.fileExists(atPath: file.path) {
+            guard fm.createFile(atPath: file.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
+                throw RunError("could not create \(file.path).")
+            }
+        }
+        #if !os(Windows)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        #endif
         try (key + "\n").write(to: file, atomically: false, encoding: .utf8)
     }
 
@@ -58,7 +68,8 @@ enum APIKey {
     }
 
     static func masked(_ key: String) -> String {
-        String(key.prefix(8)) + "..."
+        guard key.count > 8 else { return "..." }
+        return String(key.prefix(8)) + "..."
     }
 }
 

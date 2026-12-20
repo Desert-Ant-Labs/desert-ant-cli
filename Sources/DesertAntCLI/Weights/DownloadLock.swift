@@ -121,12 +121,16 @@ enum DownloadLock {
         return (locksDir as NSString).appendingPathComponent("\(sanitizedKey).lock")
     }
 
-    /// Acquires both the in-process async gate and the OS advisory file lock for `key`
-    /// while executing `body`.
-    static func withLock<T>(key: String, _ body: () async throws -> T) async rethrows -> T {
+    static func withLock<T>(key: String, _ body: () async throws -> T) async throws -> T {
         let sanitized = sanitizeKey(key)
         await asyncGate.acquire(sanitized)
-        let fileLock = await acquireFileLockAsync(sanitizedKey: sanitized)
+        let fileLock: HeldFileLock?
+        do {
+            fileLock = try await acquireFileLockAsync(sanitizedKey: sanitized)
+        } catch {
+            await asyncGate.release(sanitized)
+            throw error
+        }
         do {
             let value = try await body()
             fileLock?.unlock()
@@ -139,8 +143,6 @@ enum DownloadLock {
         }
     }
 
-    /// Synchronously acquires both an in-process per-key lock and the OS advisory file lock for `key`
-    /// while executing `body`.
     static func withSyncLock<T>(key: String, _ body: () throws -> T) rethrows -> T {
         let sanitized = sanitizeKey(key)
         let mutex = syncGates.lock(for: sanitized)
@@ -153,7 +155,7 @@ enum DownloadLock {
         return try body()
     }
 
-    private static func acquireFileLockAsync(sanitizedKey: String) async -> HeldFileLock? {
+    private static func acquireFileLockAsync(sanitizedKey: String) async throws -> HeldFileLock? {
         let path = lockFilePath(for: sanitizedKey)
         #if os(Windows)
         guard let handle = openWindowsHandle(atPath: path) else { return nil }
@@ -164,14 +166,10 @@ enum DownloadLock {
                 return HeldFileLock(handle: handle)
             }
             if Task.isCancelled {
-                var blockOverlapped = OVERLAPPED()
-                if LockFileEx(handle, DWORD(LOCKFILE_EXCLUSIVE_LOCK), 0, 1, 0, &blockOverlapped) {
-                    return HeldFileLock(handle: handle)
-                }
                 _ = CloseHandle(handle)
-                return nil
+                throw CancellationError()
             }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            try await Task.sleep(nanoseconds: 50_000_000)
         }
         #elseif canImport(Darwin) || canImport(Glibc)
         let fd = open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0o644)
@@ -186,15 +184,15 @@ enum DownloadLock {
                 return nil
             }
             if Task.isCancelled {
-                while flock(fd, LOCK_EX) != 0 {
-                    if errno != EINTR {
-                        _ = close(fd)
-                        return nil
-                    }
-                }
-                return HeldFileLock(fd: fd)
+                _ = close(fd)
+                throw CancellationError()
             }
-            try? await Task.sleep(nanoseconds: 50_000_000)
+            do {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            } catch {
+                _ = close(fd)
+                throw error
+            }
         }
         #else
         return nil

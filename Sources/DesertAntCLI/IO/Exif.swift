@@ -4,9 +4,10 @@ import Foundation
 // decodes with -noautorotate and turns the pixels upright itself, as ImageIO does.
 
 enum Exif {
-    /// Header segments are at most 64KB each.
     static func head(_ path: String) -> [UInt8] {
-        FileHandle(forReadingAtPath: path).map { [UInt8]($0.readData(ofLength: 256 * 1024)) } ?? []
+        guard let handle = FileHandle(forReadingAtPath: path) else { return [] }
+        defer { try? handle.close() }
+        return [UInt8](handle.readData(ofLength: 256 * 1024))
     }
 
     static func orientation(jpeg bytes: [UInt8]) -> Int {
@@ -60,7 +61,6 @@ enum Exif {
             return little ? a | b << 16 : a << 16 | b
         }
 
-        /// TIFF directory entries are 12 bytes.
         private func entry(_ tag: Int, in ifd: Int) -> Int? {
             guard let count = u16(ifd) else { return nil }
             for n in 0..<count {
@@ -83,7 +83,6 @@ enum Exif {
         }
     }
 
-    /// Orientations 5-8 swap width and height.
     static func upright(_ rgb: [UInt8], width: Int, height: Int, orientation: Int)
         -> (width: Int, height: Int, rgb: [UInt8]) {
         guard (2...8).contains(orientation), rgb.count == width * height * 3 else { return (width, height, rgb) }

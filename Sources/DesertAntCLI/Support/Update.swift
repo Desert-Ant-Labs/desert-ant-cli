@@ -33,7 +33,6 @@ struct Update: AsyncParsableCommand {
         if out.isJSON {
             out.emit(Report(current: Version.cli, latest: latest, updateAvailable: newer,
                             installedVia: label(source), updateCommand: source.updateCommand))
-            if !check { out.line(action(for: source, newer: newer)) }
             return
         }
 
@@ -72,10 +71,6 @@ struct Update: AsyncParsableCommand {
         }
     }
 
-    private func action(for source: Release.Source, newer: Bool) -> String {
-        newer ? "Run \(source.updateCommand)." : "Up to date."
-    }
-
     /// macOS and Linux replace a running binary safely; on Windows install.ps1 moves the running files aside.
     private func runInstaller(binDir: String) async throws {
         let process = Process()
@@ -95,8 +90,16 @@ struct Update: AsyncParsableCommand {
         process.arguments = ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", script.path]
         env["DESERTANT_HOME"] = binDir
         #else
+        guard let url = URL(string: Release.installScript),
+              let (data, response) = try? await URLSession.shared.data(from: url),
+              (response as? HTTPURLResponse)?.statusCode == 200 else {
+            throw RunError("could not download \(Release.installScript).")
+        }
+        let script = FileManager.default.temporaryDirectory.appendingPathComponent("desertant-install-\(UUID().uuidString).sh")
+        try data.write(to: script)
+        defer { try? FileManager.default.removeItem(at: script) }
         process.executableURL = URL(fileURLWithPath: "/bin/sh")
-        process.arguments = ["-c", "curl -fsSL \(Release.installScript) | sh"]
+        process.arguments = [script.path]
         env["DESERTANT_BIN"] = binDir
         #endif
         process.environment = env

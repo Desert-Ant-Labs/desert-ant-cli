@@ -7,6 +7,7 @@ final class Progress: @unchecked Sendable {
     private var label = ""
     private var fraction: Double?
     private var ticker: Task<Void, Never>?
+    private var finished = false
     private let started = Date()
 
     init(palette: Palette, quiet: Bool) {
@@ -18,29 +19,35 @@ final class Progress: @unchecked Sendable {
         lock.lock()
         self.label = label
         self.fraction = fraction
-        lock.unlock()
-        guard live else { return }
-        if ticker == nil {
+        self.finished = false
+        if live && ticker == nil {
             ticker = Task.detached(priority: .utility) { [weak self] in
                 while !Task.isCancelled {
-                    self?.draw()
+                    guard let self else { break }
+                    self.draw()
                     try? await Task.sleep(nanoseconds: 80_000_000)
                 }
             }
         }
+        lock.unlock()
     }
 
     func finish() {
-        ticker?.cancel()
+        lock.lock()
+        finished = true
+        let task = ticker
         ticker = nil
-        guard live else { return }
-        Terminal.writeError("\r\u{1B}[2K")
+        if live {
+            Terminal.writeError("\r\u{1B}[2K")
+        }
+        lock.unlock()
+        task?.cancel()
     }
 
     private func draw() {
         lock.lock()
-        let label = label, fraction = fraction
-        lock.unlock()
+        defer { lock.unlock() }
+        guard !finished else { return }
         let loader = Loader().frame(at: Date().timeIntervalSince(started), palette: palette)
         let pct = fraction.map { "  \(Int((max(0, min(1, $0)) * 100).rounded()))%" } ?? ""
         // The trailing space keeps a block cursor off the last letter.

@@ -131,11 +131,11 @@ struct CaptionFrame: Sendable, Equatable {
     init(width: Int, height: Int, style: CaptionStyle) {
         self.width = width
         self.height = height
-        let w = Double(width), h = Double(height)
-        let aspect = h > 0 ? w / h : 16.0 / 9
+        let w = max(1.0, Double(width)), h = max(1.0, Double(height))
+        let aspect = height > 0 ? w / h : 16.0 / 9
         shape = aspect < 0.8 ? .vertical : aspect <= 1.25 ? .square : .landscape
         // Sized to the short side, so a portrait clip gets the size a landscape one does.
-        lineHeight = ((style.size ?? 0.07 * min(w, h) / h) * h).rounded()
+        lineHeight = max(1.0, ((style.size ?? 0.07 * min(w, h) / h) * h).rounded())
         marginX = (w * 0.06).rounded()
         // Social apps put their buttons over the bottom and top of a tall video.
         marginY = (h * (h > w ? 0.16 : 0.08)).rounded()
@@ -462,7 +462,10 @@ final class CaptionWriter: @unchecked Sendable {
 
     private func run() async throws {
         guard writer.startWriting() else { throw writer.error ?? RunError("could not start writing.") }
-        guard reader.startReading() else { throw reader.error ?? RunError("could not read the clip.") }
+        guard reader.startReading() else {
+            writer.cancelWriting()
+            throw reader.error ?? RunError("could not read the clip.")
+        }
         writer.startSession(atSourceTime: .zero)
         async let pictures: Void = pump(videoIn, label: "video") { [self] in
             guard let sample = videoOut.copyNextSampleBuffer() else { return false }
@@ -486,16 +489,29 @@ final class CaptionWriter: @unchecked Sendable {
         }
     }
 
+    private final class PumpBox: @unchecked Sendable {
+        let input: AVAssetWriterInput
+        var completed = false
+        init(_ input: AVAssetWriterInput) { self.input = input }
+    }
+
     /// A failed writer is never ready again, so the pump stops when it sees one rather
     /// than wait for a call that will not come; `run` then throws the writer's error.
     private func pump(_ input: AVAssetWriterInput, label: String, _ next: @escaping @Sendable () -> Bool) async {
+        let box = PumpBox(input)
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
-            input.requestMediaDataWhenReady(on: DispatchQueue(label: "desertant.captions.\(label)")) { [self] in
-                while input.isReadyForMoreMediaData, writer.status == .writing {
-                    if !next() { break }
+            box.input.requestMediaDataWhenReady(on: DispatchQueue(label: "desertant.captions.\(label)")) { [self, box] in
+                guard !box.completed else { return }
+                var exhausted = false
+                while box.input.isReadyForMoreMediaData, writer.status == .writing {
+                    if !next() {
+                        exhausted = true
+                        break
+                    }
                 }
-                guard writer.status != .writing || !input.isReadyForMoreMediaData else { return }
-                if writer.status == .writing { input.markAsFinished() }
+                guard exhausted || writer.status != .writing else { return }
+                box.completed = true
+                if writer.status == .writing { box.input.markAsFinished() }
                 done.resume()
             }
         }

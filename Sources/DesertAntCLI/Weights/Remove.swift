@@ -75,8 +75,14 @@ struct Remove: ParsableCommand {
             if !TerminalPrompt.isInteractive {
                 // The list goes to stdout and the refusal to stderr; keep them in that order through a pipe.
                 fflush(nil)
+                let editionFlag: String
+                if case .llm(_, let editions, let named) = target, named, let only = editions.first {
+                    editionFlag = " --\(only.rawValue)"
+                } else {
+                    editionFlag = ""
+                }
                 out.warn("Refusing to delete without confirmation in a non-interactive terminal.")
-                out.warn("Run again with `\(Invocation.name) rm \(model) --force` to confirm.")
+                out.warn("Run again with `\(Invocation.name) rm \(model)\(editionFlag) --force` to confirm.")
                 throw ExitCode.failure
             }
             let proceed = TerminalPrompt.confirm("Delete these files?", defaultYes: false, palette: p)
