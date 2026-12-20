@@ -1105,6 +1105,10 @@ enum ServeToolCodec {
                 guard let argsTag = text.range(of: "[ARGS]", range: open.upperBound..<text.endIndex) else {
                     break
                 }
+                if let nextOpen = text.range(of: "[TOOL_CALLS]", range: open.upperBound..<argsTag.lowerBound) {
+                    searchFrom = nextOpen.lowerBound
+                    continue
+                }
                 let fnName = String(text[open.upperBound..<argsTag.lowerBound])
                     .trimmingCharacters(in: .whitespacesAndNewlines)
                 var cursor = argsTag.upperBound
@@ -1112,6 +1116,7 @@ enum ServeToolCodec {
                     cursor = text.index(after: cursor)
                 }
                 guard !fnName.isEmpty,
+                      !fnName.contains(where: { $0.isWhitespace || $0 == "[" || $0 == "]" }),
                       cursor < text.endIndex,
                       text[cursor] == "{",
                       let objEnd = findBalancedJSONObjectEnd(in: text, from: cursor) else {
