@@ -184,7 +184,7 @@ da skills
 da skills --mcp
 ```
 
-`da mcp` runs a local Model Context Protocol server over stdio so Claude Code, Pi, Cursor, and Codex can call every local specialist model (`desertant_voz`, `desertant_redact`, `desertant_emo`, `desertant_eye`, and the rest) and local language models (`desertant_llm`, `desertant_models`) without cloud API keys.
+`da mcp` runs a local Model Context Protocol server over stdio so Claude Code, Pi, Cursor, and Codex can call every local specialist model (`desertant_voz`, `desertant_redact`, `desertant_emo`, `desertant_eye`, and the rest), local language models (`desertant_llm`, `desertant_models`), offline doc resources (`desertant://docs/<page>`), and workflow prompts without cloud API keys. Pass `--tools voz,redact --no-llm` to expose a focused tool set, or `--workspace <dir> --read-only --no-download` to confine file access and block on-demand downloads.
 
 To connect a coding agent directly to a local language model server:
 

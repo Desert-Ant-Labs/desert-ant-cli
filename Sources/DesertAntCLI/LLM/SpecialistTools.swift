@@ -64,7 +64,8 @@ enum SpecialistToolRegistry {
     static func execute(
         call: ParsedToolCall,
         maxPayloadChars: Int = 16_000,
-        quiet: Bool = true
+        quiet: Bool = true,
+        allowDownload: Bool = true
     ) async -> ToolExecutionResult {
         let start = Date().timeIntervalSinceReferenceDate
         guard let id = resolveSpecialistID(from: call.name),
@@ -124,6 +125,9 @@ enum SpecialistToolRegistry {
         do {
             try runner.validate(runArgs)
             if !runner.isDownloaded() {
+                guard allowDownload else {
+                    throw RunError("Model '\(runner.id)' is not downloaded yet and auto-download is disabled (--no-download). Run `\(Invocation.name) pull \(runner.id)` first.")
+                }
                 try await DownloadLock.withLock(key: "specialist-\(runner.id)") {
                     if !runner.isDownloaded() {
                         try DiskSpaceCheck.validateSpecialistDownload(
@@ -270,11 +274,12 @@ enum SpecialistToolRegistry {
         workspace: WorkspaceScope?,
         uploadsDir: URL,
         maxPayloadChars: Int = 16_000,
-        quiet: Bool = true
+        quiet: Bool = true,
+        allowDownload: Bool = true
     ) async -> ToolExecutionResult {
         do {
             let confined = try scoped(call: call, workspace: workspace, uploadsDir: uploadsDir)
-            return await execute(call: confined, maxPayloadChars: maxPayloadChars, quiet: quiet)
+            return await execute(call: confined, maxPayloadChars: maxPayloadChars, quiet: quiet, allowDownload: allowDownload)
         } catch {
             let msg = "\(error)"
                 .replacingOccurrences(of: "\\", with: "\\\\")
