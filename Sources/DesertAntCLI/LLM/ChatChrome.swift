@@ -57,24 +57,24 @@ final class ChatSpinner: @unchecked Sendable {
         timer = nil
         let didPaint = painted
         painted = false
-        lock.unlock()
-
-        t?.cancel()
         if didPaint {
             Terminal.writeError("\r\u{1B}[2K")
         }
+        lock.unlock()
+
+        t?.cancel()
         return elapsed
     }
 
     private func tick() {
         lock.lock()
-        guard !stopped else { lock.unlock(); return }
+        defer { lock.unlock() }
+        guard !stopped else { return }
         let frame = Self.frames[frameIndex % Self.frames.count]
         frameIndex += 1
         let elapsed = Date().timeIntervalSinceReferenceDate - startedAt
         let currentLabel = label
         painted = true
-        lock.unlock()
 
         let secs = ChatChrome.formatElapsed(elapsed, final: false)
         let line: String
@@ -109,6 +109,14 @@ enum ChatChrome {
         let raw = rawThinking
             .replacingOccurrences(of: "<think>", with: "")
             .replacingOccurrences(of: "</think>", with: "")
+            .replacingOccurrences(of: "<|channel>thought", with: "")
+            .replacingOccurrences(of: "<channel|>", with: "")
+            .replacingOccurrences(of: "<|message_model|><|content_thinking|>", with: "")
+            .replacingOccurrences(of: "<|content_thinking|>", with: "")
+            .replacingOccurrences(of: "<|end_message|>", with: "")
+            .replacingOccurrences(of: "<|start|>assistant to=self<|message|>", with: "")
+            .replacingOccurrences(of: " to=self<|message|>", with: "")
+            .replacingOccurrences(of: "<|eom|>", with: "")
         guard raw.count >= 16 else { return nil }
 
         let boundarySet = CharacterSet(charactersIn: ".?!\n")
@@ -259,11 +267,10 @@ enum ChatChrome {
         }
     }
 
-    /// Prints a tool call as a compact tree block, in the style of Claude Code and Codex.
-    static func printToolCall(call: ParsedToolCall, result: ToolExecutionResult, palette p: Palette) {
+    static func printToolCall(call: ParsedToolCall? = nil, result: ToolExecutionResult, palette p: Palette) {
         let icon = result.isError ? p.err("✗") : p.ok("●")
         let name = p.model(result.specialistID)
-        let argPreview = formatToolArgs(call.arguments)
+        let argPreview = call.map { formatToolArgs($0.arguments) } ?? ""
         let callSig = argPreview.isEmpty ? name : "\(name)\(p.faint("(\(argPreview))"))"
         let ms = result.elapsedMs >= 1000
             ? String(format: "%.1fs", result.elapsedMs / 1000.0)
@@ -274,14 +281,7 @@ enum ChatChrome {
     }
 
     static func printToolCall(_ result: ToolExecutionResult, palette p: Palette) {
-        let icon = result.isError ? p.err("✗") : p.ok("●")
-        let name = p.model(result.specialistID)
-        let ms = result.elapsedMs >= 1000
-            ? String(format: "%.1fs", result.elapsedMs / 1000.0)
-            : String(format: "%.0fms", result.elapsedMs)
-        let summary = result.isError ? p.err(result.summary) : p.dim(result.summary)
-        Terminal.writeError("  \(icon) \(name)  \(p.faint(ms))\n")
-        Terminal.writeError("    \(p.faint("└")) \(summary)\n")
+        printToolCall(call: nil, result: result, palette: p)
     }
 
     static func printTurnStats(
@@ -291,7 +291,6 @@ enum ChatChrome {
     ) {
         let speed = String(format: "%.1f tok/s", metrics.decodeTokPerSec)
         let ttft = String(format: "%.0fms", metrics.ttftMs)
-        let mem = LLMMemory.formatBytes(metrics.dirtyMemoryBytes)
         let posK = formatCompactCount(session.position)
         let ctxK = formatCompactCount(session.contextLength)
 
@@ -300,8 +299,10 @@ enum ChatChrome {
             p.dim("\(metrics.generatedTokens) tok"),
             p.dim("\(ttft) ttft"),
             p.faint("\(posK)/\(ctxK) ctx"),
-            p.faint(mem),
         ]
+        if metrics.dirtyMemoryBytes > 0 {
+            parts.append(p.faint(LLMMemory.formatBytes(metrics.dirtyMemoryBytes)))
+        }
         if let tpf = metrics.tokensPerForward, let steps = metrics.denoisingSteps {
             parts.insert(p.model(String(format: "%.1f tok/fwd · %d steps", tpf, steps)), at: 1)
         }

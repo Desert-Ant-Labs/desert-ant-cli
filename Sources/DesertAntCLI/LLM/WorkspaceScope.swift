@@ -291,7 +291,7 @@ struct WorkspaceScope: Sendable, Equatable {
         var hops = 0
         while hops < 32, let linkTarget = try? fm.destinationOfSymbolicLink(atPath: existing.path) {
             hops += 1
-            if linkTarget.hasPrefix("/") {
+            if Self.isAbsolute(linkTarget) {
                 existing = URL(fileURLWithPath: linkTarget).standardizedFileURL
             } else {
                 existing = existing.deletingLastPathComponent().appendingPathComponent(linkTarget).standardizedFileURL
@@ -351,7 +351,7 @@ struct WorkspaceScope: Sendable, Equatable {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let expanded = WorkspaceConfig.expandPath(trimmed)
-        if NSString(string: expanded).isAbsolutePath {
+        if Self.isAbsolute(expanded) {
             let candidate = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL
             let uploads = uploadsDir.resolvingSymlinksInPath().standardizedFileURL.path
             if candidate.path.hasPrefix(uploads + "/") {
@@ -619,22 +619,48 @@ struct WorkspaceScope: Sendable, Equatable {
         return entries.sorted { $0.path < $1.path }
     }
 
+    /// Trims an incomplete trailing UTF-8 sequence created by slicing a byte buffer at a fixed cap.
+    static func trimIncompleteUTF8Tail(_ data: Data) -> Data {
+        guard !data.isEmpty else { return data }
+        var end = data.count
+        var continuations = 0
+        while end > 0 && continuations < 3 && (data[data.index(data.startIndex, offsetBy: end - 1)] & 0xC0) == 0x80 {
+            end -= 1
+            continuations += 1
+        }
+        guard end > 0 else { return data }
+        let lead = data[data.index(data.startIndex, offsetBy: end - 1)]
+        let expected: Int
+        if lead < 0x80 { expected = 1 }
+        else if (lead & 0xE0) == 0xC0 { expected = 2 }
+        else if (lead & 0xF0) == 0xE0 { expected = 3 }
+        else if (lead & 0xF8) == 0xF0 { expected = 4 }
+        else { return data }
+        let actual = continuations + 1
+        return actual < expected ? data.prefix(end - 1) : data
+    }
+
     func readFile(path rawPath: String) throws -> ReadResult {
         let url = try resolve(rawPath)
+        let fm = FileManager.default
         var isDir: ObjCBool = false
-        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+        guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
             throw RunError("File not found: \(rawPath)")
         }
         guard !isDir.boolValue else {
             throw RunError("'\(rawPath)' is a directory. Use workspace_list_files instead.")
         }
-        let data = try Data(contentsOf: url)
-        let truncated = data.count > Self.maxReadBytes
-        let slice = truncated ? data.prefix(Self.maxReadBytes) : data
+        let totalBytes = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int)
+            ?? (try? (fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue)
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+        let rawChunk = (try handle.read(upToCount: Self.maxReadBytes + 1)) ?? Data()
+        let truncated = rawChunk.count > Self.maxReadBytes
+        let slice = truncated ? Self.trimIncompleteUTF8Tail(rawChunk.prefix(Self.maxReadBytes)) : rawChunk
         guard let text = String(data: slice, encoding: .utf8) else {
             throw RunError("'\(rawPath)' is binary and cannot be read as UTF-8 text. Use a specialist tool (for example desertant_voz or desertant_eye) if it is audio or an image.")
         }
-        return ReadResult(relativePath: relativePath(for: url), bytes: data.count, truncated: truncated, content: text)
+        return ReadResult(relativePath: relativePath(for: url), bytes: totalBytes ?? rawChunk.count, truncated: truncated, content: text)
     }
 
     func writeFile(path rawPath: String, content: String, append: Bool = false) throws -> WriteResult {
@@ -653,7 +679,12 @@ struct WorkspaceScope: Sendable, Equatable {
         try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
 
         let finalData: Data
-        if append && existed, let existing = try? Data(contentsOf: url) {
+        if append && existed {
+            if let existingSize = (try? fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue,
+               existingSize + incoming.count > Self.maxWriteBytes {
+                throw RunError("Appended file would exceed the 512 KB limit.")
+            }
+            let existing = try Data(contentsOf: url)
             guard existing.count + incoming.count <= Self.maxWriteBytes else {
                 throw RunError("Appended file would exceed the 512 KB limit.")
             }

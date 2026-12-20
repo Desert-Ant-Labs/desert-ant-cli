@@ -191,9 +191,7 @@ enum SpecialistToolRegistry {
         return String(single.prefix(69)) + "..."
     }
 
-    /// Option keys whose value is a file the specialist reads.
     static let readPathKeys: Set<String> = ["similar-to", "find", "transcript", "caption-font"]
-    /// Option keys whose value is a file or folder the specialist writes.
     static let writePathKeys: Set<String> = ["output", "output-dir"]
 
     /// Resolves every path a call names against the uploads folder and the granted working
@@ -221,9 +219,10 @@ enum SpecialistToolRegistry {
         for (key, value) in obj {
             guard case .string(let raw) = value else { continue }
             let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty, trimmed != "-" else { continue }
+            guard !trimmed.isEmpty else { continue }
             let lower = key.lowercased()
             if readPathKeys.contains(lower) {
+                guard trimmed != "-" else { continue }
                 let looksLikePath = lower != "caption-font"
                     || raw.contains("/") || raw.contains("\\")
                     || [".ttf", ".otf", ".ttc"].contains(where: { raw.lowercased().hasSuffix($0) })
@@ -233,6 +232,9 @@ enum SpecialistToolRegistry {
                 }
                 obj[key] = .string(url.path)
             } else if writePathKeys.contains(lower) {
+                guard trimmed != "-" else {
+                    throw RunError("Writing '\(key)' to '-' is not allowed in tool calls.")
+                }
                 guard let ws = workspace, ws.writable else {
                     throw RunError("Output path '\(raw)' is outside the writable working folder.")
                 }
@@ -274,7 +276,10 @@ enum SpecialistToolRegistry {
             let confined = try scoped(call: call, workspace: workspace, uploadsDir: uploadsDir)
             return await execute(call: confined, maxPayloadChars: maxPayloadChars, quiet: quiet)
         } catch {
-            let msg = "\(error)".replacingOccurrences(of: "\"", with: "'")
+            let msg = "\(error)"
+                .replacingOccurrences(of: "\\", with: "\\\\")
+                .replacingOccurrences(of: "\"", with: "'")
+                .replacingOccurrences(of: "\n", with: " ")
             return ToolExecutionResult(
                 toolName: call.name,
                 specialistID: resolveSpecialistID(from: call.name) ?? call.name,

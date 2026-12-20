@@ -14,13 +14,6 @@ enum LLMBenchShare {
         case json
     }
 
-    struct ShareOutcome: Sendable, Equatable {
-        let savedPath: String?
-        let savedFormat: SaveFormat?
-        let copiedToClipboard: Bool
-        let clipboardNote: String?
-    }
-
     static let logicalWidth = 1200
     static let logicalHeight = 630
 
@@ -136,13 +129,13 @@ enum LLMBenchShare {
         modelID: String,
         chipName: String = LLMMemory.chipName()
     ) throws -> (path: String, format: SaveFormat) {
-        let expanded = NSString(string: rawPath).expandingTildeInPath
+        let expanded = WorkspaceConfig.expandPath(rawPath)
         var isDir: ObjCBool = false
         let existsAsDir = FileManager.default.fileExists(atPath: expanded, isDirectory: &isDir) && isDir.boolValue
         let ext = URL(fileURLWithPath: expanded).pathExtension.lowercased()
 
-        if existsAsDir || expanded.hasSuffix("/") || ext.isEmpty {
-            let dirPath = expanded.hasSuffix("/") ? String(expanded.dropLast()) : expanded
+        if existsAsDir || expanded.hasSuffix("/") || expanded.hasSuffix("\\") || ext.isEmpty {
+            let dirPath = (expanded.hasSuffix("/") || expanded.hasSuffix("\\")) ? String(expanded.dropLast()) : expanded
             let fileExt = defaultExtension()
             let filePath = (dirPath as NSString).appendingPathComponent(
                 defaultCardFilename(modelID: modelID, chipName: chipName, ext: fileExt)
@@ -304,11 +297,12 @@ enum LLMBenchShare {
 
         let barX = 348
         let barMaxW = 240
+        let topTG = visible.map(\.tgTokPerSec).max() ?? 0
         for (idx, r) in visible.enumerated() {
             let y = 266 + idx * rowHeight
             let ratio = max(0.04, min(1.0, r.tgTokPerSec / maxTG))
             let barW = Int((Double(barMaxW) * ratio).rounded())
-            let isTop = idx == 0
+            let isTop = topTG > 0 && r.tgTokPerSec == topTG
             let barFill = isTop ? hexTeal : "#4f7c85"
             svg.append("""
               <text x="76" y="\(y)" class="sans" font-size="16" font-weight="600" fill="\(hexInk)">\(escapeXML(r.displayName))</text>
@@ -452,19 +446,6 @@ enum LLMBenchShare {
         return specs.compactChipAndGPU
     }
 
-    private static func compactSpecFooter(for report: Bench.Report, maxChars: Int = 132) -> String {
-        let full = report.system.compactSpecLine(weightFileBytes: report.weightFileBytes)
-        if full.count <= maxChars {
-            return full
-        }
-        var parts = [report.system.compactChipAndGPU, report.system.memorySummary, report.system.osAndArch]
-        if report.weightFileBytes > 0 {
-            parts.append("\(LLMMemory.formatBytes(report.weightFileBytes)) .antk")
-        }
-        parts.append(report.system.software)
-        return fit(parts.joined(separator: " · "), maxChars: maxChars)
-    }
-
     // MARK: - Markdown Renderer
 
     static func renderMarkdown(
@@ -564,45 +545,37 @@ enum LLMBenchShare {
           <rect width="1200" height="630" fill="\(hexCream)"/>
           <rect x="16" y="16" width="1168" height="598" rx="16" fill="\(hexCream)" stroke="\(hexHairline)" stroke-width="1.5"/>
 
-          <!-- Official Desert Ant Labs brand lockup (mark.svg + Inclusive Sans wordmark, scaled to 240x32) -->
           <g transform="translate(48, 44) scale(0.842105)">
             <rect fill="#0E1113" fill-opacity="0.1" width="40" height="38" rx="9"/>
             <g fill="#0E1113"><path d="\(BrandLogo.markPath)"/></g>
             <text x="54" y="30" class="lockup">Desert Ant Labs</text>
           </g>
 
-          <!-- Machine hardware pill -->
           <rect x="\(hwX)" y="44" width="\(hwWidth)" height="32" rx="8" fill="\(hexCreamDark)" stroke="\(hexHairline)" stroke-width="1"/>
           <text x="\(hwX + hwWidth / 2)" y="64" text-anchor="middle" class="mono" font-size="12.5" font-weight="500" fill="\(hexInk)">\(hwText)</text>
 
-          <!-- Model title and edition badge -->
           <text x="48" y="148" class="sans" font-size="44" font-weight="700" letter-spacing="-1.2" fill="\(hexInk)">\(escapeXML(report.displayName))</text>
           <rect x="\(badgeX)" y="118" width="\(badgeWidth)" height="30" rx="8" fill="\(badgeFill)" stroke="\(badgeStroke)" stroke-width="1"/>
           <text x="\(badgeX + badgeWidth / 2)" y="138" text-anchor="middle" class="sans" font-size="14" font-weight="600" fill="\(badgeInk)">\(escapeXML(badgeText))</text>
           <text x="48" y="178" class="sans" font-size="15" font-weight="400" fill="\(hexMist)">\(escapeXML(subtitle))</text>
 
-          <!-- Hero 4-column metric strip -->
           <rect x="48" y="206" width="1104" height="146" rx="14" fill="\(hexCardSurface)" stroke="\(hexHairline)" stroke-width="1.2"/>
           <line x1="354" y1="228" x2="354" y2="330" stroke="\(hexHairline)" stroke-width="1"/>
           <line x1="620" y1="228" x2="620" y2="330" stroke="\(hexHairline)" stroke-width="1"/>
           <line x1="886" y1="228" x2="886" y2="330" stroke="\(hexHairline)" stroke-width="1"/>
 
-          <!-- Col 1: Write speed -->
           <text x="76" y="242" class="mono" font-size="12" font-weight="600" letter-spacing="1.2" fill="\(hexMist)">WRITE SPEED</text>
           <text x="76" y="296" class="sans" font-size="44" font-weight="700" letter-spacing="-1.2" fill="\(hexTeal)">\(escapeXML(formatRate(report.tgTokPerSec)))<tspan font-size="18" font-weight="500" letter-spacing="0" dx="6">tok/s</tspan></text>
           <text x="76" y="326" class="sans" font-size="13" fill="\(hexMist)">\(escapeXML(decodeSub))</text>
 
-          <!-- Col 2: Prompt read -->
           <text x="382" y="242" class="mono" font-size="12" font-weight="600" letter-spacing="1.2" fill="\(hexMist)">PROMPT READ</text>
           <text x="382" y="294" class="sans" font-size="36" font-weight="700" letter-spacing="-0.8" fill="\(hexInk)">\(escapeXML(formatRate(report.ppTokPerSec)))<tspan font-size="16" font-weight="500" letter-spacing="0" fill="\(hexMist)" dx="6">tok/s</tspan></text>
           <text x="382" y="326" class="sans" font-size="13" fill="\(hexMist)">\(report.promptTokens) prompt tokens</text>
 
-          <!-- Col 3: First token -->
           <text x="648" y="242" class="mono" font-size="12" font-weight="600" letter-spacing="1.2" fill="\(hexMist)">FIRST TOKEN</text>
           <text x="648" y="294" class="sans" font-size="36" font-weight="700" letter-spacing="-0.8" fill="\(hexInk)">\(escapeXML(formatLatency(report.ttftMs)))</text>
           <text x="648" y="326" class="sans" font-size="13" fill="\(hexMist)">Time to first token</text>
 
-          <!-- Col 4: Process memory -->
           <text x="914" y="242" class="mono" font-size="12" font-weight="600" letter-spacing="1.2" fill="\(hexMist)">\(escapeXML(processMemoryColumnTitle(for: report.system)))</text>
           <text x="914" y="294" class="sans" font-size="36" font-weight="700" letter-spacing="-0.8" fill="\(hexInk)">\(escapeXML(LLMMemory.formatBytes(report.peakDirtyMemoryBytes)))</text>
           <text x="914" y="326" class="sans" font-size="13" fill="\(hexMist)">\(escapeXML(dirtyMemorySubline(for: report)))</text>
@@ -644,14 +617,12 @@ enum LLMBenchShare {
         """)
 
         svg.append("""
-          <!-- Footer -->
           <text x="48" y="584" class="mono" font-size="16" font-weight="500" letter-spacing="0.4" fill="\(hexMist)">desertant.com</text>
         </svg>
         """)
         return svg.joined(separator: "\n") + "\n"
     }
 
-    /// The text, or its start and an ellipsis when it has more than `maxChars` characters.
     static func fit(_ text: String, maxChars: Int) -> String {
         guard text.count > maxChars, maxChars > 1 else { return text }
         return String(text.prefix(maxChars - 1)).trimmingCharacters(in: .whitespaces) + "\u{2026}"
@@ -1163,6 +1134,7 @@ enum LLMBenchShare {
         headerRule.stroke()
 
         let maxTG = max(1.0, visible.map(\.tgTokPerSec).max() ?? 1.0)
+        let topTG = visible.map(\.tgTokPerSec).max() ?? 0
         let barX: CGFloat = 348
         let barMaxW: CGFloat = 236
 
@@ -1170,7 +1142,7 @@ enum LLMBenchShare {
             let rowY = tableTop + 48 + CGFloat(idx) * rowHeight
             let ratio = max(0.04, min(1.0, r.tgTokPerSec / maxTG))
             let barW = barMaxW * CGFloat(ratio)
-            let isTop = idx == 0
+            let isTop = topTG > 0 && r.tgTokPerSec == topTG
 
             drawText(r.displayName, x: 76, y: rowY + 4, font: sansSemi16, color: cInk)
             drawText(r.edition, x: 76, y: rowY + 24, font: monoReg11, color: cMist)
@@ -1228,17 +1200,18 @@ enum LLMBenchShare {
         #if os(macOS)
         return pipeToCommand("/usr/bin/pbcopy", arguments: [], input: data)
         #elseif os(Windows)
-        return pipeToCommand("clip.exe", arguments: [], input: data)
+        let clipPath = SearchPath.find("clip.exe") ?? #"C:\Windows\System32\clip.exe"#
+        return pipeToCommand(clipPath, arguments: [], input: data)
         #else
-        if let wl = Bench.findExecutable(named: ["wl-copy"]),
+        if let wl = SearchPath.find("wl-copy"),
            pipeToCommand(wl, arguments: [], input: data) {
             return true
         }
-        if let xclip = Bench.findExecutable(named: ["xclip"]),
+        if let xclip = SearchPath.find("xclip"),
            pipeToCommand(xclip, arguments: ["-selection", "clipboard"], input: data) {
             return true
         }
-        if let xsel = Bench.findExecutable(named: ["xsel"]),
+        if let xsel = SearchPath.find("xsel"),
            pipeToCommand(xsel, arguments: ["--clipboard", "--input"], input: data) {
             return true
         }
@@ -1251,7 +1224,7 @@ enum LLMBenchShare {
         #if os(macOS)
         return runCommand("/usr/bin/open", arguments: [path])
         #elseif os(Linux)
-        if let xdg = Bench.findExecutable(named: ["xdg-open"]) {
+        if let xdg = SearchPath.find("xdg-open") {
             return runCommand(xdg, arguments: [path])
         }
         return false
@@ -1266,15 +1239,16 @@ enum LLMBenchShare {
         proc.arguments = arguments
         let inPipe = Pipe()
         proc.standardInput = inPipe
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
-            inPipe.fileHandleForWriting.write(input)
+            try inPipe.fileHandleForWriting.write(contentsOf: input)
             try? inPipe.fileHandleForWriting.close()
             proc.waitUntilExit()
             return proc.terminationStatus == 0
         } catch {
+            try? inPipe.fileHandleForWriting.close()
             return false
         }
     }
@@ -1283,8 +1257,8 @@ enum LLMBenchShare {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
         proc.arguments = arguments
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         do {
             try proc.run()
             proc.waitUntilExit()

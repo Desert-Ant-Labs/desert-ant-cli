@@ -32,11 +32,8 @@ enum ServePull {
 
     /// What a pull needs from its connection, so tests can drive one without a socket.
     struct Connection {
-        /// Sends a whole response with a status line such as "403 Forbidden".
         let respond: (_ status: String, _ body: Data) -> Void
-        /// Sends the headers of a streamed response. False once the client is gone.
         let startStream: () -> Bool
-        /// Sends one line of the stream. False once the client is gone.
         let send: (Data) -> Bool
         let clientGone: () -> Bool
     }
@@ -86,7 +83,6 @@ enum ServePull {
                 return (completed, total, finished, error)
             }
 
-            /// Waits up to `seconds` for the pull to end. True once it has.
             func waitForFinish(seconds: Double) -> Bool {
                 if snapshot().finished { return true }
                 if done.wait(timeout: .now() + seconds) == .success {

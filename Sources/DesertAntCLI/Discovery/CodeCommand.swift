@@ -57,7 +57,6 @@ enum SDKCodeGenerator {
         case .swift:
             let rawSymbol = entry.swiftDescriptorSymbol ?? ".qwen35_4B"
             let symbol = rawSymbol.hasPrefix(".") ? String(rawSymbol.dropFirst()) : rawSymbol
-            // desert-ant-core 7.0.1 presets: the plain name loads Silver, `<name>Standard` the Standard file.
             let modelRef = edition == .desertAnt ? ".\(symbol)Standard" : ".\(symbol)"
             let install = """
             // Package.swift
@@ -186,13 +185,16 @@ enum SDKCodeGenerator {
     static func generateForSpecialist(
         meta: Model,
         language: CodeLanguage = .swift
-    ) -> GeneratedSDKSnippet {
+    ) throws -> GeneratedSDKSnippet {
         let sdkVer = Manifest.shared.sdkVersion
         if language == .swift || language == .kotlin || language == .js {
             let target: SDKQuickstart.PlatformSDK = language == .swift ? .swift : (language == .kotlin ? .kotlin : .js)
             if let q = SDKQuickstart.snippet(forSpecialist: meta, sdk: target) {
                 return GeneratedSDKSnippet(modelID: meta.id, language: language.rawValue, sdkVersion: sdkVer, install: q.install, code: q.code)
             }
+            let available = SDKQuickstart.availableSDKs(forSpecialist: meta).map(\.rawValue)
+            let hint = available.isEmpty ? "Use --lang python or --lang curl with `\(Invocation.name) serve`." : "Available SDKs: \(available.joined(separator: ", "))."
+            throw RunError("\(meta.name) does not have a \(language.displayName) SDK yet. \(hint)")
         }
         let sampleArg = Runners.runner(for: meta.id)?.inputKind == .text
             ? #"{"text": "Call Anna on 06-12345678."}"#
@@ -207,14 +209,14 @@ enum SDKCodeGenerator {
             )
             print(resp.json())
             """
-            return GeneratedSDKSnippet(modelID: meta.id, language: language.rawValue, sdkVersion: sdkVer, install: "# Start local server: da serve", code: code)
+            return GeneratedSDKSnippet(modelID: meta.id, language: language.rawValue, sdkVersion: sdkVer, install: "# Start local server: \(Invocation.name) serve", code: code)
         }
         let code = """
         curl -X POST http://127.0.0.1:8080/v1/specialists/\(meta.id) \\
           -H "Content-Type: application/json" \\
           -d '\(sampleArg)'
         """
-        return GeneratedSDKSnippet(modelID: meta.id, language: language.rawValue, sdkVersion: sdkVer, install: "# Start local server: da serve", code: code)
+        return GeneratedSDKSnippet(modelID: meta.id, language: language.rawValue, sdkVersion: sdkVer, install: "# Start local server: \(Invocation.name) serve", code: code)
     }
 
     private static func swiftMessagesArray(systemPrompt: String?, userPrompt: String) -> String {
@@ -262,12 +264,12 @@ struct CodeCommand: ParsableCommand {
         var query = model
         if query == nil {
             if TerminalPrompt.isInteractive && !out.isJSON {
-                guard let picked = ModelPicker.pickLLM(title: "Choose a model for SDK code", palette: p) else {
-                    return
-                }
+                let picked = ModelPicker.pickLLM(title: "Choose a model for SDK code", palette: p)
+                try TerminalPrompt.throwIfInterrupted()
+                guard let picked else { return }
                 query = picked.id
             } else {
-                throw RunError("Specify a model id (for example: `da code diffusion-gemma` or `da code redact --lang js`).")
+                throw RunError("Specify a model id (for example: `\(Invocation.name) code diffusion-gemma` or `\(Invocation.name) code redact --lang js`).")
             }
         }
 
@@ -277,16 +279,14 @@ struct CodeCommand: ParsableCommand {
             let chosen = edition ?? (standard ? .standard : nil) ?? suffixEdition ?? entry.defaultEdition
             snippet = SDKCodeGenerator.generateForLLM(entry: entry, edition: chosen.edition, language: lang)
         } else if let specialist = Manifest.shared.model(query!.lowercased()) {
-            snippet = SDKCodeGenerator.generateForSpecialist(meta: specialist, language: lang)
+            snippet = try SDKCodeGenerator.generateForSpecialist(meta: specialist, language: lang)
         } else {
             let suggestions = LLMCatalog.suggestMatches(for: query!).map(\.id)
             let hint = suggestions.isEmpty ? "" : " Did you mean: \(suggestions.joined(separator: ", "))?"
             throw RunError("No model named \(query!).\(hint)")
         }
 
-        if copy {
-            _ = LLMBenchShare.copyToClipboard(snippet.install + "\n\n" + snippet.code)
-        }
+        let copied = copy ? LLMBenchShare.copyToClipboard(snippet.install + "\n\n" + snippet.code) : false
 
         if out.isJSON {
             out.emit(snippet)
@@ -306,7 +306,11 @@ struct CodeCommand: ParsableCommand {
         }
         out.line()
         if copy {
-            out.line("  \(p.ok("✓")) \(p.dim("Copied snippet to clipboard."))")
+            if copied {
+                out.line("  \(p.ok("✓")) \(p.dim("Copied snippet to clipboard."))")
+            } else {
+                out.warn("Could not copy snippet to the clipboard.")
+            }
             out.line()
         }
     }

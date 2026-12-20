@@ -222,13 +222,19 @@ struct Doctor: AsyncParsableCommand {
 
         lines.append(p.heading("Backends"))
         lines.append(check(report.backends.metal, "Metal", note: report.backends.metal ? "Apple GPU" : nil))
-        // An NVIDIA GPU without the CUDA library runs language models on Vulkan. Say so, so a
+        // An NVIDIA GPU without the CUDA library falls back to Vulkan (or CPU). Say so, so a
         // missing CUDA line does not read as a missing GPU.
         let nvidiaWithoutCUDA = !report.backends.cuda
             && (report.system.gpu ?? "").localizedCaseInsensitiveContains("nvidia")
+        let fallbackBackend = report.backends.vulkan ? "Vulkan" : "CPU"
+        #if os(Windows)
+        let missingCUDANote = "NVIDIA GPU found without antcuda_llm.dll, so language models use \(fallbackBackend). Re-run install.ps1 to include CUDA"
+        #else
+        let missingCUDANote = "NVIDIA GPU found without libantcuda_llm.so, so language models use \(fallbackBackend). Run the install script again without DESERTANT_CUDA=0"
+        #endif
         let cudaNote: String? = report.backends.cuda
             ? "NVIDIA GPU"
-            : (nvidiaWithoutCUDA ? "NVIDIA GPU found without libantcuda_llm.so, so language models use Vulkan. To use CUDA, run the install script again without DESERTANT_CUDA=0" : nil)
+            : (nvidiaWithoutCUDA ? missingCUDANote : nil)
         lines.append(check(report.backends.cuda, "CUDA", note: cudaNote))
         lines.append(check(report.backends.vulkan, "Vulkan", note: report.backends.vulkan ? "Cross-platform GPU" : nil))
         lines.append(check(report.backends.cpu, "CPU", note: "SIMD fallback"))

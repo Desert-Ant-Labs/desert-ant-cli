@@ -687,7 +687,7 @@ enum OpenAIFormat {
         encodeJSON(ErrorBody(error: .init(message: message, type: type)))
     }
 
-    private static func round2(_ v: Double) -> Double {
+    static func round2(_ v: Double) -> Double {
         (v * 100.0).rounded() / 100.0
     }
 }
@@ -2092,6 +2092,8 @@ struct Serve: AsyncParsableCommand {
         defer { ServeSocket.cleanup() }
 
         let (serverFD, boundPort) = try Self.bindWithFallback(host: bindHost, preferredPort: port, quiet: out.options.quiet, palette: stderrPalette)
+        var serverOwnedByStopBox = false
+        defer { if !serverOwnedByStopBox { ServeSocket.close(serverFD) } }
 
         var httpsProxy: TailscaleHTTPSProxy? = nil
         if tailscaleHTTPS, let ts = tsInfo {
@@ -2105,7 +2107,7 @@ struct Serve: AsyncParsableCommand {
 
         let baseURL: String
         let tailscaleNote: String?
-        if let proxy = httpsProxy, let node = tsInfo?.node {
+        if let proxy = httpsProxy, tsInfo?.node != nil {
             baseURL = proxy.publicURL
             tailscaleNote = "HTTPS, tailnet only"
         } else if tailscale, let node = tsInfo?.node {
@@ -2158,6 +2160,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         let stopBox = StopFlag(serverFD: serverFD)
+        serverOwnedByStopBox = true
         #if os(Windows)
         Self.installWindowsStopHandler(stopBox)
         defer { Self.removeWindowsStopHandler() }
@@ -2182,6 +2185,7 @@ struct Serve: AsyncParsableCommand {
                 while !stopBox.isStopped {
                     guard let clientFD = ServeSocket.acceptClient(serverFD) else {
                         if stopBox.isStopped { break }
+                        Thread.sleep(forTimeInterval: 0.05)
                         continue
                     }
                     workerQueue.async {
@@ -2274,8 +2278,8 @@ struct Serve: AsyncParsableCommand {
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         proc.arguments = ["xdg-open", urlString]
         #endif
-        proc.standardOutput = Pipe()
-        proc.standardError = Pipe()
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         try? proc.run()
     }
 
@@ -2561,16 +2565,20 @@ struct Serve: AsyncParsableCommand {
 
         if req.method == "POST", path == "/v1/uploads", uiEnabled {
             let contentType = req.headers["content-type"] ?? "image/png"
-            let rawName = req.headers["x-filename"]?.removingPercentEncoding
+            let rawName = req.headers["x-filename"].map { $0.removingPercentEncoding ?? $0 }
             do {
                 let info = try ServeUI.saveUpload(data: req.body, contentType: contentType, originalName: rawName)
                 sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(info))
                 let kb = max(1, (info.bytes + 512) / 1024)
                 log.logEvent(route: "POST /v1/uploads", status: 200, detail: "\(info.filename) (\(kb) KB)")
             } catch {
-                let body = OpenAIFormat.encodeError(message: "\(error)", type: "invalid_request_error")
-                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
-                log.logEvent(route: "POST /v1/uploads", status: 400, detail: "\(error)")
+                let nsErr = error as NSError
+                let statusCode = (nsErr.domain == "ServeUI" && nsErr.code == 413) ? 413 : 400
+                let statusLine = statusCode == 413 ? "413 Payload Too Large" : "400 Bad Request"
+                let message = error.localizedDescription
+                let body = OpenAIFormat.encodeError(message: message, type: "invalid_request_error")
+                sendResponse(fd: fd, status: statusLine, contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/uploads", status: statusCode, detail: message)
             }
             return
         }
@@ -2715,7 +2723,7 @@ struct Serve: AsyncParsableCommand {
             return
         }
 
-        if req.method == "POST", path.hasPrefix("/v1/workspace/") {
+        if req.method == "POST", path.hasPrefix("/v1/workspace/"), uiEnabled {
             let toolName = String(path.dropFirst("/v1/workspace/".count))
             guard let ws = workspace else {
                 let body = OpenAIFormat.encodeError(
@@ -3124,13 +3132,21 @@ struct Serve: AsyncParsableCommand {
             responseFormat: chatReq.responseFormat,
             injectSystemTools: !usesNativeTools
         )
-        let diffusionOpts = try? LLMRuntime.makeDiffusionOptions(
-            canvasLength: chatReq.diffusion?.canvasLength,
-            entropyBound: chatReq.diffusion?.entropyBound,
-            maxSteps: chatReq.diffusion?.maxSteps,
-            seed: chatReq.seed ?? 42,
-            isDiffusionModel: snap.loaded.llm.info.isDiffusion
-        )
+        let diffusionOpts: LLMDiffusionOptions?
+        do {
+            diffusionOpts = try LLMRuntime.makeDiffusionOptions(
+                canvasLength: chatReq.diffusion?.canvasLength,
+                entropyBound: chatReq.diffusion?.entropyBound,
+                maxSteps: chatReq.diffusion?.maxSteps,
+                seed: chatReq.seed ?? 42,
+                isDiffusionModel: snap.loaded.llm.info.isDiffusion
+            )
+        } catch {
+            let body = OpenAIFormat.encodeError(message: "\(error)")
+            sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            log.logEvent(route: "POST /v1/chat/completions", status: 400, detail: "invalid diffusion options")
+            return
+        }
         let sendDiffSteps = (chatReq.includeDiffusionSteps == true) && snap.loaded.llm.info.isDiffusion
         let allowedTools: Set<String>? = chatReq.tools.map { Set($0.map(\.function.name)) }
         let hasTools = !(chatReq.tools?.isEmpty ?? true)
@@ -3279,9 +3295,9 @@ struct Serve: AsyncParsableCommand {
                         total_tokens: m.promptTokens + m.generatedTokens
                     ),
                     timings: OpenAIFormat.Timings(
-                        tok_per_sec: (m.decodeTokPerSec * 100).rounded() / 100,
-                        prompt_tok_per_sec: (m.promptTokPerSec * 100).rounded() / 100,
-                        ttft_ms: (m.ttftMs * 100).rounded() / 100,
+                        tok_per_sec: OpenAIFormat.round2(m.decodeTokPerSec),
+                        prompt_tok_per_sec: OpenAIFormat.round2(m.promptTokPerSec),
+                        ttft_ms: OpenAIFormat.round2(m.ttftMs),
                         dirty_memory_bytes: m.dirtyMemoryBytes
                     )
                 )
@@ -3318,12 +3334,12 @@ struct Serve: AsyncParsableCommand {
                     toolDefinitions: toolDefs,
                     idPrefix: "call_"
                 )
-                : (rawSplit.answer, [])
+                : (ServeToolCodec.stripFramingTokens(from: rawSplit.answer).trimmingCharacters(in: .whitespacesAndNewlines), [])
             let body = OpenAIFormat.encodeCompletion(
                 id: completionID,
                 created: created,
                 model: modelName,
-                content: hasTools ? parsed.content : rawSplit.answer,
+                content: parsed.content,
                 reasoningContent: rawSplit.reasoning,
                 metrics: result.metrics,
                 toolCalls: parsed.toolCalls
@@ -3448,6 +3464,16 @@ struct Serve: AsyncParsableCommand {
                     } else {
                         _ = gate.finish(suppressFlush: true)
                         _ = thinkFilter.finish()
+                        if !openedTextBlock {
+                            let preToolText = ServeToolCodec.stripFramingTokens(
+                                from: ThinkStreamFilter.stripThinkBlocks(parsed.content)
+                            ).trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !preToolText.isEmpty {
+                                openedTextBlock = true
+                                _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStart(index: 0).utf8))
+                                _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeTextDelta(preToolText, index: 0).utf8))
+                            }
+                        }
                         if openedTextBlock {
                             _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStop(index: 0).utf8))
                             blockIdx = 1
@@ -3510,7 +3536,7 @@ struct Serve: AsyncParsableCommand {
             let body = AnthropicFormat.encodeMessage(
                 id: msgID,
                 model: modelName,
-                content: ThinkStreamFilter.stripThinkBlocks(parsed.content).trimmingCharacters(in: .whitespacesAndNewlines),
+                content: ServeToolCodec.stripFramingTokens(from: ThinkStreamFilter.stripThinkBlocks(parsed.content)).trimmingCharacters(in: .whitespacesAndNewlines),
                 metrics: result.metrics,
                 toolCalls: parsed.toolCalls
             )
@@ -3594,15 +3620,25 @@ struct Serve: AsyncParsableCommand {
         }
 
         var body = Data(buffer[range.upperBound...])
-        if let lenStr = headers["content-length"], let expected = Int(lenStr), expected > maxRequestBodyBytes || expected < 0 {
-            let msg = OpenAIFormat.encodeError(message: "Request body exceeds the 64 MB limit.")
-            sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: msg)
-            return nil
-        }
-        if let lenStr = headers["content-length"], let expected = Int(lenStr), expected > 0 {
+        if let lenStr = headers["content-length"] {
+            guard let expected = Int(lenStr), expected >= 0 else {
+                let msg = OpenAIFormat.encodeError(message: "Invalid Content-Length header.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: msg)
+                return nil
+            }
+            if expected > maxRequestBodyBytes {
+                let msg = OpenAIFormat.encodeError(message: "Request body exceeds the 64 MB limit.")
+                sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: msg)
+                return nil
+            }
+            if let expect = headers["expect"], expect.lowercased() == "100-continue", body.count < expected {
+                guard writeAll(fd: fd, data: Data("HTTP/1.1 100 Continue\r\n\r\n".utf8)) else { return nil }
+            }
+            let bodyDeadline = Date().addingTimeInterval(120)
             while body.count < expected {
+                if Date() > bodyDeadline { return nil }
                 let n = ServeSocket.recvBytes(fd, into: &chunk)
-                if n <= 0 { break }
+                if n <= 0 { return nil }
                 body.append(chunk, count: n)
             }
             if body.count > expected {

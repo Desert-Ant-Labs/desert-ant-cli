@@ -510,7 +510,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertTrue(info.standard)
 
         let redact = try XCTUnwrap(Manifest.shared.model("redact"))
-        let swiftRedact = SDKCodeGenerator.generateForSpecialist(meta: redact, language: .swift)
+        let swiftRedact = try SDKCodeGenerator.generateForSpecialist(meta: redact, language: .swift)
         XCTAssertTrue(swiftRedact.code.contains("Redact"))
     }
 
@@ -1180,5 +1180,40 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertFalse(plainGate.sawToolCallPrefix)
         XCTAssertEqual(pReasoning, "Quick check.")
         XCTAssertEqual(pContent, "All set.")
+    }
+
+    func testAuditRegressionFixes() async throws {
+        // 1. UTF-8 tail trimming keeps valid UTF-8 when a fixed byte cap cuts mid-codepoint.
+        let utf8 = Data("hello café 🌍".utf8)
+        let cutMidEmoji = utf8.prefix(utf8.count - 2)
+        let trimmed = WorkspaceScope.trimIncompleteUTF8Tail(cutMidEmoji)
+        XCTAssertEqual(String(data: trimmed, encoding: .utf8), "hello café ")
+
+        // 2. SpecialistToolRegistry.scoped rejects `output: "-"` even with a writable workspace.
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-audit-reg-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+        let ws = try WorkspaceScope(directory: tmp.path, writable: true)
+        let dashOut = ParsedToolCall(
+            id: "c1",
+            name: "desertant_redact",
+            arguments: .object(["text": .string("hi"), "output": .string("-")])
+        )
+        XCTAssertThrowsError(try SpecialistToolRegistry.scoped(call: dashOut, workspace: ws, uploadsDir: tmp))
+
+        // 3. truncate(_:to:) never traps on zero or negative widths.
+        XCTAssertEqual(truncate("hello", to: 0), "")
+        XCTAssertEqual(truncate("hello", to: -3), "")
+        XCTAssertEqual(truncate("hello", to: 1), "\u{2026}")
+
+        // 4. Skills.withSection handles reversed markers without crashing.
+        let reversed = "\(Skills.markerEnd)\nbody\n\(Skills.markerStart)"
+        XCTAssertTrue(Skills.withSection(reversed, body: "fresh").contains("fresh"))
+
+        // 5. MCPProtocolHandler stays silent on notifications without `id`.
+        let handler = MCPProtocolHandler()
+        let notifReply = await handler.handle(line: #"{"jsonrpc":"2.0","method":"initialized"}"#)
+        XCTAssertNil(notifReply)
     }
 }
