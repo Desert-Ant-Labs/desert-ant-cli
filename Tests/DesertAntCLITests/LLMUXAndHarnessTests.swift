@@ -1251,9 +1251,16 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertTrue(gate.sawToolCallPrefix)
         XCTAssertEqual(visible, "")
 
-        // 3. Embedded web chat enforces the raised round cap and final synthesis turn.
+        // 3. Embedded web chat enforces the raised round cap and final synthesis turn,
+        // and the Benchmark tab ships the standard pp512/tg128, Coding, Prose, and 4-Prompt workloads.
         let appJS = try XCTUnwrap(Embedded.webTextAssets["js/app.js"])
         XCTAssertTrue(appJS.contains("const MAX_TOOL_ROUNDS = 16;"))
         XCTAssertTrue(appJS.contains("isFinalSynthesisRound"))
+        let benchJS = try XCTUnwrap(Embedded.webTextAssets["js/benchmark.js"])
+        XCTAssertTrue(benchJS.contains(#"id: "pp512""#))
+        XCTAssertTrue(benchJS.contains(#"label: "4-Prompt""#))
+        let indexHTML = try XCTUnwrap(Embedded.webTextAssets["index.html"])
+        XCTAssertTrue(indexHTML.contains(#"data-bench-preset="pp512""#))
+        XCTAssertTrue(indexHTML.contains(#"data-bench-preset="suite""#))
     }
 }

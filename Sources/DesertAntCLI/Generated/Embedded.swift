@@ -9356,11 +9356,12 @@ dialog.studio-modal {
 
       <div class="bench-card bench-controls">
         <div class="bench-control-row">
-          <span class="bench-label">Prompt</span>
-          <div class="studio-pills" role="group" aria-label="Benchmark prompt preset">
-            <button class="composer-pill" type="button" data-bench-preset="coding" aria-pressed="true">Quick Coding</button>
-            <button class="composer-pill" type="button" data-bench-preset="reasoning" aria-pressed="false">Architecture Table</button>
-            <button class="composer-pill" type="button" data-bench-preset="throughput" aria-pressed="false">Long Throughput</button>
+          <span class="bench-label">Workload</span>
+          <div class="studio-pills" role="group" aria-label="Benchmark workload preset">
+            <button class="composer-pill" type="button" data-bench-preset="pp512" aria-pressed="true">pp512 / tg128</button>
+            <button class="composer-pill" type="button" data-bench-preset="coding" aria-pressed="false">Coding</button>
+            <button class="composer-pill" type="button" data-bench-preset="prose" aria-pressed="false">Prose</button>
+            <button class="composer-pill" type="button" data-bench-preset="suite" aria-pressed="false">4-Prompt</button>
           </div>
           <button class="app-btn bench-run-btn" id="bench-run-btn" type="button">Run Benchmark</button>
         </div>
@@ -9373,7 +9374,7 @@ dialog.studio-modal {
           </div>
         </div>
 
-        <div class="bench-status-bar" id="bench-live-status">Ready · temp 0 · seed 42 · uncontended single-stream</div>
+        <div class="bench-status-bar" id="bench-live-status">Ready · pp512 / tg128 (~512 in / 128 out) · temp 0 · seed 42</div>
       </div>
 
       <div class="bench-hero" id="bench-hero" hidden>
@@ -11891,24 +11892,59 @@ import { ICONS } from "./icons.js";
 import { canvasToPNGBlob, slugify } from "./studio.js";
 import { splitReasoning } from "./markdown.js";
 
+const PP512_PROMPT =
+  "You are reviewing a design note for a local inference engine that runs language models on laptops, desktops, and phones. Read the note below, then write a concise Swift struct summarizing the five key performance levers.\n\n" +
+  "Design Note: Local Inference Memory and Scheduling.\n" +
+  "Modern consumer hardware pairs high compute throughput with limited memory bandwidth and strict application memory budgets. On unified-memory Apple silicon laptops and desktop workstations, single-stream token generation is almost entirely bandwidth-bound: each forward pass reads every active model weight from memory to produce a single token unless multiple candidate tokens are verified in one pass. Reducing weight precision from 16 bits to mixed 3-bit and 4-bit representations cuts memory traffic by roughly four to five times while keeping sensitive boundary layers, attention projections, and output heads at higher precision to preserve accuracy on math, coding, and reasoning tasks.\n\n" +
+  "Mapping weights directly from disk with read-only file-backed buffers keeps model weights out of dirty process memory. Operating systems can reclaim clean pages under memory pressure without swapping, while active dirty memory stays limited to the key-value cache, scratch activations, and runtime metadata. For long conversations and multi-step tool loops, retaining the key-value cache across turns avoids re-prefilling earlier system prompts, tool declarations, and prior tool results. Pure key-value models can rewind directly to the longest common token prefix, while hybrid state-space and linear-attention models can snapshot the system and tool prefix once and restore it whenever a conversation branches.\n\n" +
+  "Speculative decoding breaks the one-token-per-pass barrier by drafting two to five candidate tokens with a lightweight native multi-token prediction head, an EAGLE draft layer, or a block drafter, then verifying the entire batch in a single target forward pass. Because modern GPUs have ample matrix arithmetic headroom compared to memory bandwidth, verifying four tokens costs nearly the same wall-clock time as decoding one token. Structured outputs such as source code, JSON schemas, and mathematical derivations achieve the highest draft acceptance rates, while open-ended creative prose shows lower acceptance. Finally, running greedy or seeded GPU sampling avoids host-device synchronization stalls on every generated token and keeps repeated benchmark runs reproducible across machines.\n\n" +
+  "Summarize the five levers in a concise Swift struct with one-line comments.";
+
 export const BENCH_PRESETS = [
   {
+    id: "pp512",
+    label: "pp512 / tg128",
+    spec: "~512 in / 128 out",
+    maxTokens: 128,
+    prompt: PP512_PROMPT,
+  },
+  {
     id: "coding",
-    label: "Quick Coding",
-    maxTokens: 192,
-    prompt: "Write a concise, production-ready Swift AsyncThrowingStream helper with cooperative cancellation and a short usage example.",
+    label: "Coding",
+    spec: "384 tok",
+    maxTokens: 384,
+    prompt: "Write a complete, production-ready Swift AsyncThrowingStream helper with cooperative cancellation, bounded buffering, and a short usage example.",
   },
   {
-    id: "reasoning",
-    label: "Architecture Table",
-    maxTokens: 256,
-    prompt: "Compare on-device inference vs cloud APIs across latency, privacy, offline support, and cost in a crisp Markdown table followed by 3 bullet takeaways.",
-  },
-  {
-    id: "throughput",
-    label: "Long Throughput",
+    id: "prose",
+    label: "Prose",
+    spec: "384 tok",
     maxTokens: 384,
     prompt: "Explain KV-cache quantization, speculative decoding, and unified memory bandwidth limits in clear engineering prose with concrete numbers.",
+  },
+  {
+    id: "suite",
+    label: "4-Prompt",
+    spec: "code, math, json, prose × 256 tok",
+    maxTokens: 256,
+    prompts: [
+      {
+        name: "code",
+        prompt: "Write a complete, production-ready C++17 implementation of a thread-safe LRU cache with O(1) get and put operations using std::list, std::unordered_map, and std::mutex, followed by a brief usage example.",
+      },
+      {
+        name: "math",
+        prompt: "Prove step by step by mathematical induction that for every positive integer n, the sum of the first n odd positive integers equals n^2. Then use that formula to compute the sum of all odd integers from 101 to 999 inclusive.",
+      },
+      {
+        name: "json",
+        prompt: "Return a valid JSON object describing a REST API specification for an inventory microservice with endpoints for list, create, update, and delete items. Include schemas for Item, ErrorResponse, and PaginatedList with realistic example values and HTTP status codes.",
+      },
+      {
+        name: "prose",
+        prompt: "Explain how CUDA Tensor Cores execute matrix multiply-accumulate operations, how warp-level MMA instructions map matrix fragments across threads, and why shared memory swizzling eliminates bank conflicts on modern NVIDIA GPUs.",
+      },
+    ],
   },
 ];
 
@@ -12162,30 +12198,13 @@ function formatSampleLines(ctx, text, maxW, bodySize, pal) {
   return out;
 }
 
-/** Streams one benchmark run against a Desert Ant model on this server. */
-async function streamBenchmarkLane({ target, preset, signal, onUpdate }) {
-  // Warm up first: picking a model that is not loaded makes the server hot-swap it, and the
-  // first request after a swap pays one-time load and kernel setup cost. Without this the
-  // card reports a cold first token as if it were the steady state.
-  await fetch("/v1/chat/completions", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      model: target.modelID,
-      messages: [{ role: "user", content: "Hi" }],
-      max_tokens: 1,
-      temperature: 0,
-      stream: false,
-    }),
-    signal,
-  }).then((r) => r.text()).catch((err) => {
-    if (err?.name === "AbortError") throw err;
-  });
+/** Streams one prompt against a Desert Ant model on this server (assumes already warmed). */
+async function streamSinglePrompt({ target, presetID, prompt, maxTokens, signal, onUpdate }) {
   const started = performance.now();
   const payload = {
     model: target.modelID,
-    messages: [{ role: "user", content: preset.prompt }],
-    max_tokens: preset.maxTokens,
+    messages: [{ role: "user", content: prompt }],
+    max_tokens: maxTokens,
     temperature: 0,
     seed: 42,
     stream: true,
@@ -12281,8 +12300,8 @@ async function streamBenchmarkLane({ target, preset, signal, onUpdate }) {
 
   return {
     target,
-    presetID: preset.id,
-    prompt: preset.prompt,
+    presetID,
+    prompt,
     text,
     chunks,
     totalEstTok,
@@ -12292,6 +12311,75 @@ async function streamBenchmarkLane({ target, preset, signal, onUpdate }) {
     tokens,
     dirtyMemoryBytes,
     totalMs,
+  };
+}
+
+/** Streams one benchmark run (single prompt or multi-prompt suite) against a Desert Ant model. */
+async function streamBenchmarkLane({ target, preset, signal, onUpdate }) {
+  // Warm up first: picking a model that is not loaded makes the server hot-swap it, and the
+  // first request after a swap pays one-time load and kernel setup cost. Without this the
+  // card reports a cold first token as if it were the steady state.
+  await fetch("/v1/chat/completions", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      model: target.modelID,
+      messages: [{ role: "user", content: "Hi" }],
+      max_tokens: 1,
+      temperature: 0,
+      stream: false,
+    }),
+    signal,
+  }).then((r) => r.text()).catch((err) => {
+    if (err?.name === "AbortError") throw err;
+  });
+
+  if (!Array.isArray(preset.prompts) || !preset.prompts.length) {
+    return streamSinglePrompt({
+      target,
+      presetID: preset.id,
+      prompt: preset.prompt,
+      maxTokens: preset.maxTokens,
+      signal,
+      onUpdate,
+    });
+  }
+
+  const runs = [];
+  for (let i = 0; i < preset.prompts.length; i++) {
+    const item = preset.prompts[i];
+    const r = await streamSinglePrompt({
+      target,
+      presetID: preset.id,
+      prompt: item.prompt,
+      maxTokens: preset.maxTokens,
+      signal,
+      onUpdate: (u) => {
+        onUpdate?.({
+          ...u,
+          stepLabel: `${i + 1}/${preset.prompts.length} ${item.name}`,
+        });
+      },
+    });
+    runs.push(r);
+  }
+
+  const mean = (arr) => arr.reduce((a, b) => a + b, 0) / Math.max(1, arr.length);
+  const ppVals = runs.map((r) => r.ppTokPerSec).filter((v) => v && Number.isFinite(v));
+  const memVals = runs.map((r) => r.dirtyMemoryBytes).filter((v) => v && Number.isFinite(v));
+  return {
+    target,
+    presetID: preset.id,
+    prompt: preset.prompts[0].prompt,
+    text: runs[0].text,
+    chunks: runs[0].chunks,
+    totalEstTok: runs.reduce((a, r) => a + r.totalEstTok, 0),
+    tokPerSec: mean(runs.map((r) => r.tokPerSec)),
+    ppTokPerSec: ppVals.length ? mean(ppVals) : null,
+    ttftMs: mean(runs.map((r) => r.ttftMs)),
+    tokens: runs.reduce((a, r) => a + r.tokens, 0),
+    dirtyMemoryBytes: memVals.length ? Math.max(...memVals) : null,
+    totalMs: runs.reduce((a, r) => a + r.totalMs, 0),
   };
 }
 
@@ -12523,7 +12611,7 @@ export function renderScorecardCanvas(canvas, data, options = {}) {
     { label: "SYSTEM", primary: hw.chip, secondary: hw.memory },
     { label: "RUNTIME", primary: `${hw.backend} · Ant Kernels`, secondary: "Memory-mapped .antk" },
     { label: "EDITION", primary: editionFull, secondary: "Uncontended single-stream" },
-    { label: "WORKLOAD", primary: data.presetLabel || "Quick Coding", secondary: `${(r.totalMs / 1000).toFixed(2)}s · temp 0 · seed 42` },
+    { label: "WORKLOAD", primary: data.presetLabel || "pp512 / tg128", secondary: `${(r.totalMs / 1000).toFixed(2)}s · temp 0 · seed 42` },
   ];
 
   const specH = !isTall ? (fmt.id === "landscape" ? 162 : 146) : (isVertical ? 250 : 196);
@@ -12874,6 +12962,12 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
         : `${ICONS.play}<span>Run Benchmark</span>`;
     }
 
+    const status = $("bench-live-status");
+    if (status && !state.running && !state.results.length) {
+      const p = currentPreset();
+      status.textContent = `Ready · ${p.label} (${p.spec}) · temp 0 · seed 42`;
+    }
+
     renderModelPicker();
     renderResultsTable();
   }
@@ -12906,7 +13000,8 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
           signal: state.abortController.signal,
           onUpdate: (u) => {
             if (status) {
-              status.textContent = `${target.displayName} · ${fmtRate(u.liveTokPerSec)} tok/s · ${fmtMs(u.ttftMs)} ttft · ${u.tokens} tok`;
+              const step = u.stepLabel ? ` · ${u.stepLabel}` : "";
+              status.textContent = `${target.displayName}${step} · ${fmtRate(u.liveTokPerSec)} tok/s · ${fmtMs(u.ttftMs)} ttft · ${u.tokens} tok`;
             }
           },
         });

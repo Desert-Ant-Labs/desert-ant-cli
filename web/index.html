@@ -115,11 +115,12 @@
 
       <div class="bench-card bench-controls">
         <div class="bench-control-row">
-          <span class="bench-label">Prompt</span>
-          <div class="studio-pills" role="group" aria-label="Benchmark prompt preset">
-            <button class="composer-pill" type="button" data-bench-preset="coding" aria-pressed="true">Quick Coding</button>
-            <button class="composer-pill" type="button" data-bench-preset="reasoning" aria-pressed="false">Architecture Table</button>
-            <button class="composer-pill" type="button" data-bench-preset="throughput" aria-pressed="false">Long Throughput</button>
+          <span class="bench-label">Workload</span>
+          <div class="studio-pills" role="group" aria-label="Benchmark workload preset">
+            <button class="composer-pill" type="button" data-bench-preset="pp512" aria-pressed="true">pp512 / tg128</button>
+            <button class="composer-pill" type="button" data-bench-preset="coding" aria-pressed="false">Coding</button>
+            <button class="composer-pill" type="button" data-bench-preset="prose" aria-pressed="false">Prose</button>
+            <button class="composer-pill" type="button" data-bench-preset="suite" aria-pressed="false">4-Prompt</button>
           </div>
           <button class="app-btn bench-run-btn" id="bench-run-btn" type="button">Run Benchmark</button>
         </div>
@@ -132,7 +133,7 @@
           </div>
         </div>
 
-        <div class="bench-status-bar" id="bench-live-status">Ready · temp 0 · seed 42 · uncontended single-stream</div>
+        <div class="bench-status-bar" id="bench-live-status">Ready · pp512 / tg128 (~512 in / 128 out) · temp 0 · seed 42</div>
       </div>
 
       <div class="bench-hero" id="bench-hero" hidden>
