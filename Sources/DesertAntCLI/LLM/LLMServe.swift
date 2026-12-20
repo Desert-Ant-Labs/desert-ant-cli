@@ -1599,6 +1599,10 @@ final class ServeEngine: @unchecked Sendable {
         let stops = LLMRuntime.stopTokens(for: loaded.llm, extraStops: extraStops)
         let speculative = !noSpec && temperature <= 0
 
+        let requestedThinking: Bool? = {
+            guard let effort = reasoningEffort else { return nil }
+            return effort == "0" ? false : true
+        }()
         if loaded.llm.info.isDiffusion {
             let resolvedMax = LLMRuntime.effectiveMaxTokens(
                 requested: maxTokens,
@@ -1611,7 +1615,8 @@ final class ServeEngine: @unchecked Sendable {
                 seed: seed,
                 noSpec: noSpec,
                 stopTokens: stops,
-                diffusion: diffusionOptions ?? .default
+                diffusion: diffusionOptions ?? .default,
+                thinking: requestedThinking
             )
             cachedTokens = []
             systemSnapshot = nil
@@ -1622,6 +1627,9 @@ final class ServeEngine: @unchecked Sendable {
                 messages: messages,
                 options: opts,
                 speculative: speculative,
+                tools: tools,
+                toolChoice: toolChoice,
+                reasoningEffort: reasoningEffort,
                 onDiffusionStep: onDiffusionStep,
                 onChunk: onChunk
             )
@@ -1630,7 +1638,6 @@ final class ServeEngine: @unchecked Sendable {
         guard let tokenizer = loaded.llm.tokenizer else {
             throw RunError("Model has no tokenizer loaded.")
         }
-        let requestedThinking: Bool? = reasoningEffort == "0" ? false : nil
         let preOpts = LLMRuntime.makeOptions(
             maxTokens: max(1, maxTokens ?? LLMRuntime.defaultMaxTokensCap),
             temperature: temperature,
@@ -1639,10 +1646,13 @@ final class ServeEngine: @unchecked Sendable {
             stopTokens: stops,
             thinking: requestedThinking
         )
+        let usesNativeTools = ServeToolCodec.usesNativeToolTemplate(for: loaded.llm.chatFormat)
         let renderForMessages: ([LLMMessage]) throws -> String = { msgs in
             var s: String
-            if self.loaded.llm.chatFormat == .inkling {
-                s = ServeToolCodec.renderInklingPrompt(
+            if usesNativeTools && (self.loaded.llm.chatFormat == .inkling || !tools.isEmpty || reasoningEffort != nil) {
+                s = try ServeToolCodec.renderNativePrompt(
+                    chatFormat: self.loaded.llm.chatFormat,
+                    template: self.loaded.llm.chatTemplate,
                     messages: msgs,
                     tools: tools,
                     toolChoice: toolChoice,
@@ -1745,17 +1755,21 @@ final class ServeEngine: @unchecked Sendable {
         var systemPrefilledTokens: Int = 0
         // On first turn (or after cache reset) with a system message on a hybrid engine,
         // prefill the system prefix once and snapshot it for future branched turns.
-        if resetCache, !session.supportsRewind, (activeMessages.first?.role == .system || (loaded.llm.chatFormat == .inkling && !tools.isEmpty)) {
+        if resetCache, !session.supportsRewind, (activeMessages.first?.role == .system || (usesNativeTools && !tools.isEmpty)) {
             let sysRendered: String? = {
-                if loaded.llm.chatFormat == .inkling {
-                    let p = ServeToolCodec.renderInklingPrompt(
+                if usesNativeTools && (loaded.llm.chatFormat == .inkling || !tools.isEmpty || reasoningEffort != nil) {
+                    let p = try? ServeToolCodec.renderNativePrompt(
+                        chatFormat: loaded.llm.chatFormat,
+                        template: loaded.llm.chatTemplate,
                         messages: activeMessages,
                         tools: tools,
                         toolChoice: toolChoice,
                         thinking: opts.thinking,
+                        reasoningEffort: reasoningEffort,
+                        addGenerationPrompt: false,
                         systemPrefixOnly: true
                     )
-                    return p.isEmpty ? nil : p
+                    return (p?.isEmpty == false) ? p : nil
                 }
                 guard let first = activeMessages.first, first.role == .system else { return nil }
                 return try? loaded.llm.formatPrompt(
@@ -1802,7 +1816,7 @@ final class ServeEngine: @unchecked Sendable {
         }
 
         var decoder = tokenizer.makeStreamDecoder(skipSpecialTokens: false)
-        let prefillsThink = ThinkStreamFilter.promptPrefillsThink(rendered)
+        let prefilledThinkTag = ThinkStreamFilter.prefilledThinkOpenTag(rendered)
         var emittedThinkPrefix = false
         var fullText = ""
         let start = Date().timeIntervalSinceReferenceDate
@@ -1815,9 +1829,9 @@ final class ServeEngine: @unchecked Sendable {
             let piece = decoder.push(tok)
             if !piece.isEmpty {
                 let chunk: String
-                if prefillsThink && !emittedThinkPrefix {
+                if let thinkTag = prefilledThinkTag, !emittedThinkPrefix {
                     emittedThinkPrefix = true
-                    chunk = "<think>" + piece
+                    chunk = thinkTag + piece
                 } else {
                     chunk = piece
                 }
@@ -1842,7 +1856,7 @@ final class ServeEngine: @unchecked Sendable {
 
         let tail = decoder.flush()
         if !tail.isEmpty {
-            let chunk = (prefillsThink && !emittedThinkPrefix) ? ("<think>" + tail) : tail
+            let chunk = (prefilledThinkTag != nil && !emittedThinkPrefix) ? (prefilledThinkTag! + tail) : tail
             emittedThinkPrefix = true
             fullText += chunk
             _ = onChunk(chunk)
@@ -3095,7 +3109,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         let snap = engine.currentSnapshot()
-        let isInkling = snap.loaded.llm.chatFormat == .inkling
+        let usesNativeTools = ServeToolCodec.usesNativeToolTemplate(for: snap.loaded.llm.chatFormat)
         let toolDefs: [ServeToolDefinition] = (chatReq.tools ?? []).map {
             ServeToolDefinition(
                 name: $0.function.name,
@@ -3108,7 +3122,7 @@ struct Serve: AsyncParsableCommand {
             tools: chatReq.tools,
             toolChoice: chatReq.toolChoice,
             responseFormat: chatReq.responseFormat,
-            injectSystemTools: !isInkling
+            injectSystemTools: !usesNativeTools
         )
         let diffusionOpts = try? LLMRuntime.makeDiffusionOptions(
             canvasLength: chatReq.diffusion?.canvasLength,
@@ -3191,7 +3205,7 @@ struct Serve: AsyncParsableCommand {
                     temperature: temp,
                     seed: seed,
                     extraStops: extraStops,
-                    tools: isInkling ? toolDefs : [],
+                    tools: usesNativeTools ? toolDefs : [],
                     toolChoice: chatReq.toolChoice,
                     reasoningEffort: chatReq.reasoningEffort,
                     diffusionOptions: diffusionOpts,
@@ -3212,6 +3226,7 @@ struct Serve: AsyncParsableCommand {
                     let parsed = ServeToolCodec.parseToolCalls(
                         from: result.text,
                         allowedToolNames: allowedTools,
+                        toolDefinitions: toolDefs,
                         idPrefix: "call_"
                     )
                     if !parsed.toolCalls.isEmpty {
@@ -3289,7 +3304,7 @@ struct Serve: AsyncParsableCommand {
                 temperature: temp,
                 seed: seed,
                 extraStops: extraStops,
-                tools: isInkling ? toolDefs : [],
+                tools: usesNativeTools ? toolDefs : [],
                 toolChoice: chatReq.toolChoice,
                 reasoningEffort: chatReq.reasoningEffort,
                 diffusionOptions: diffusionOpts
@@ -3297,7 +3312,12 @@ struct Serve: AsyncParsableCommand {
 
             let rawSplit = OpenAIFormat.splitReasoningAndAnswer(result.text)
             let parsed: (content: String, toolCalls: [ParsedToolCall]) = hasTools
-                ? ServeToolCodec.parseToolCalls(from: result.text, allowedToolNames: allowedTools, idPrefix: "call_")
+                ? ServeToolCodec.parseToolCalls(
+                    from: result.text,
+                    allowedToolNames: allowedTools,
+                    toolDefinitions: toolDefs,
+                    idPrefix: "call_"
+                )
                 : (rawSplit.answer, [])
             let body = OpenAIFormat.encodeCompletion(
                 id: completionID,
@@ -3353,11 +3373,11 @@ struct Serve: AsyncParsableCommand {
         }
 
         let snap = engine.currentSnapshot()
-        let isInkling = snap.loaded.llm.chatFormat == .inkling
+        let usesNativeTools = ServeToolCodec.usesNativeToolTemplate(for: snap.loaded.llm.chatFormat)
         let toolDefs: [ServeToolDefinition] = (msgReq.tools ?? []).map {
             ServeToolDefinition(name: $0.name, description: $0.description, parameters: $0.inputSchema)
         }
-        let llmMessages = AnthropicFormat.toLLMMessages(msgReq, injectSystemTools: !isInkling)
+        let llmMessages = AnthropicFormat.toLLMMessages(msgReq, injectSystemTools: !usesNativeTools)
         let allowedTools: Set<String>? = msgReq.tools.map { Set($0.map(\.name)) }
         let hasTools = !(msgReq.tools?.isEmpty ?? true)
         let msgID = "msg_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))"
@@ -3386,7 +3406,7 @@ struct Serve: AsyncParsableCommand {
                     temperature: temp,
                     seed: 0,
                     extraStops: extraStops,
-                    tools: isInkling ? toolDefs : [],
+                    tools: usesNativeTools ? toolDefs : [],
                     toolChoice: msgReq.toolChoice
                 ) { chunk in
                     let gated = gate.push(chunk)
@@ -3410,6 +3430,7 @@ struct Serve: AsyncParsableCommand {
                     let parsed = ServeToolCodec.parseToolCalls(
                         from: result.text,
                         allowedToolNames: allowedTools,
+                        toolDefinitions: toolDefs,
                         idPrefix: "toolu_"
                     )
                     var blockIdx = 0
@@ -3472,12 +3493,17 @@ struct Serve: AsyncParsableCommand {
                 temperature: temp,
                 seed: 0,
                 extraStops: extraStops,
-                tools: isInkling ? toolDefs : [],
+                tools: usesNativeTools ? toolDefs : [],
                 toolChoice: msgReq.toolChoice
             ) { [clientStillConnected = ServeSocket.keepAliveCheck(fd)] _ in clientStillConnected() }
 
             let parsed: (content: String, toolCalls: [ParsedToolCall]) = hasTools
-                ? ServeToolCodec.parseToolCalls(from: result.text, allowedToolNames: allowedTools, idPrefix: "toolu_")
+                ? ServeToolCodec.parseToolCalls(
+                    from: result.text,
+                    allowedToolNames: allowedTools,
+                    toolDefinitions: toolDefs,
+                    idPrefix: "toolu_"
+                )
                 : (result.text, [])
             // The streaming path hides thinking, and Messages has no place for it in a text block:
             // a client such as Claude Code would show the raw <think> tags as the answer.

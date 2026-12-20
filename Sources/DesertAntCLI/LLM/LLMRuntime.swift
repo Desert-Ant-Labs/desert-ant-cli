@@ -659,6 +659,7 @@ enum LLMRuntime {
         followUpUserText: String? = nil,
         tools: [ServeToolDefinition] = [],
         toolChoice: String? = nil,
+        reasoningEffort: String? = nil,
         onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = nil,
         onChunk: @escaping (String) -> Bool
     ) throws -> LLMStreamResult {
@@ -667,14 +668,18 @@ enum LLMRuntime {
         }
 
         let effectiveThinking: Bool? = noThink ? false : options.thinking
+        let usesNativeTools = ServeToolCodec.usesNativeToolTemplate(for: llm.chatFormat)
         let renderFull: ([LLMMessage]) throws -> String = { msgs in
             var s: String
-            if llm.chatFormat == .inkling {
-                s = ServeToolCodec.renderInklingPrompt(
+            if usesNativeTools && (llm.chatFormat == .inkling || !tools.isEmpty || reasoningEffort != nil) {
+                s = try ServeToolCodec.renderNativePrompt(
+                    chatFormat: llm.chatFormat,
+                    template: llm.chatTemplate,
                     messages: msgs,
                     tools: tools,
                     toolChoice: toolChoice,
-                    thinking: effectiveThinking
+                    thinking: effectiveThinking,
+                    reasoningEffort: reasoningEffort
                 )
             } else {
                 do {
@@ -744,7 +749,7 @@ enum LLMRuntime {
         }
 
         var decoder = tokenizer.makeStreamDecoder(skipSpecialTokens: false)
-        let prefillsThink = ThinkStreamFilter.promptPrefillsThink(formatted)
+        let prefilledThinkTag = ThinkStreamFilter.prefilledThinkOpenTag(formatted)
         var emittedThinkPrefix = false
         var fullText = ""
         let start = Date().timeIntervalSinceReferenceDate
@@ -757,9 +762,9 @@ enum LLMRuntime {
             let piece = decoder.push(tok)
             if !piece.isEmpty {
                 let chunk: String
-                if prefillsThink && !emittedThinkPrefix {
+                if let thinkTag = prefilledThinkTag, !emittedThinkPrefix {
                     emittedThinkPrefix = true
-                    chunk = "<think>" + piece
+                    chunk = thinkTag + piece
                 } else {
                     chunk = piece
                 }
@@ -781,7 +786,7 @@ enum LLMRuntime {
 
         let tail = decoder.flush()
         if !tail.isEmpty {
-            let chunk = (prefillsThink && !emittedThinkPrefix) ? ("<think>" + tail) : tail
+            let chunk = (prefilledThinkTag != nil && !emittedThinkPrefix) ? (prefilledThinkTag! + tail) : tail
             emittedThinkPrefix = true
             fullText += chunk
             _ = onChunk(chunk)

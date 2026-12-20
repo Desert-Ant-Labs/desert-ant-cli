@@ -684,4 +684,341 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertFalse(opts.speculative)
         XCTAssertEqual(opts.sampling, .greedy)
     }
+
+    func testQwen4XMLToolCallParsingAndStreaming() throws {
+        // 1. Standard Qwen4 XML tool call with typed values, multi-line indented text, and nested JSON.
+        let xmlCall = """
+        <think>Need to update the record and run a calculation.</think>
+        Checking now.
+        <tool_call>
+        <function=update_record>
+        <parameter=zip>
+        02138
+        </parameter>
+        <parameter=count>
+        42
+        </parameter>
+        <parameter=ratio>
+        1.0
+        </parameter>
+        <parameter=active>
+        true
+        </parameter>
+        <parameter=note>
+          line 1
+            indented line 2
+
+          line 4
+        </parameter>
+        <parameter=tags>
+        ["alpha", "beta"]
+        </parameter>
+        <parameter=meta>
+        {"retries": 2, "dry_run": false}
+        </parameter>
+        </function>
+        </tool_call>
+        """
+        let parsed = ServeToolCodec.parseToolCalls(from: xmlCall, allowedToolNames: ["update_record"])
+        XCTAssertEqual(parsed.content, "Checking now.")
+        XCTAssertEqual(parsed.toolCalls.count, 1)
+        XCTAssertEqual(parsed.toolCalls[0].name, "update_record")
+        XCTAssertEqual(
+            parsed.toolCalls[0].argumentsJSONString,
+            #"{"active":true,"count":42,"meta":{"dry_run":false,"retries":2},"note":"  line 1\n    indented line 2\n\n  line 4","ratio":1.0,"tags":["alpha","beta"],"zip":"02138"}"#
+        )
+
+        // 2. Schema-guided string parameter stays a string even when the text looks numeric.
+        let stringSchemaTool = ServeToolDefinition(
+            name: "lookup_zip",
+            description: "Look up a postal code",
+            parameters: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "zip_code": .object(["type": .string("string")]),
+                    "limit": .object(["type": .string("integer")]),
+                ]),
+            ])
+        )
+        let numericStringXML = """
+        <tool_call>
+        <function=lookup_zip>
+        <parameter=zip_code>
+        90210
+        </parameter>
+        <parameter=limit>
+        5
+        </parameter>
+        </function>
+        </tool_call>
+        """
+        let schemaParsed = ServeToolCodec.parseToolCalls(
+            from: numericStringXML,
+            allowedToolNames: ["lookup_zip"],
+            toolDefinitions: [stringSchemaTool]
+        )
+        XCTAssertEqual(schemaParsed.toolCalls.count, 1)
+        XCTAssertEqual(schemaParsed.toolCalls[0].argumentsJSONString, #"{"limit":5,"zip_code":"90210"}"#)
+
+        // 3. Multiple parallel calls (across multiple <tool_call> blocks and multiple <function> blocks),
+        // zero-argument calls, and unclosed </tool_call>.
+        let multiXML = """
+        <tool_call>
+        <function=get_time>
+        </function>
+        <function=get_weather>
+        <parameter=city>
+        Paris
+        </parameter>
+        </function>
+        </tool_call>
+        <tool_call>
+        <function=get_weather>
+        <parameter=city>
+        Tokyo
+        </parameter>
+        </function>
+        """
+        let parsedMulti = ServeToolCodec.parseToolCalls(from: multiXML, allowedToolNames: ["get_time", "get_weather"])
+        XCTAssertEqual(parsedMulti.content, "")
+        XCTAssertEqual(parsedMulti.toolCalls.count, 3)
+        XCTAssertEqual(parsedMulti.toolCalls[0].name, "get_time")
+        XCTAssertEqual(parsedMulti.toolCalls[0].argumentsJSONString, "{}")
+        XCTAssertEqual(parsedMulti.toolCalls[1].name, "get_weather")
+        XCTAssertEqual(parsedMulti.toolCalls[1].argumentsJSONString, #"{"city":"Paris"}"#)
+        XCTAssertEqual(parsedMulti.toolCalls[2].name, "get_weather")
+        XCTAssertEqual(parsedMulti.toolCalls[2].argumentsJSONString, #"{"city":"Tokyo"}"#)
+
+        // 4. Unparseable or disallowed XML stays in content instead of vanishing into an empty reply.
+        let malformedXML = "<tool_call>\n<function=get_weather>\n<parameter=city>\nParis\n</function>\n</tool_call>"
+        let parsedMalformed = ServeToolCodec.parseToolCalls(from: malformedXML, allowedToolNames: ["get_weather"])
+        XCTAssertTrue(parsedMalformed.toolCalls.isEmpty)
+        XCTAssertEqual(parsedMalformed.content, malformedXML)
+
+        let disallowedXML = "<tool_call>\n<function=drop_db>\n<parameter=all>\ntrue\n</parameter>\n</function>\n</tool_call>"
+        let parsedDisallowed = ServeToolCodec.parseToolCalls(from: disallowedXML, allowedToolNames: ["get_weather"])
+        XCTAssertTrue(parsedDisallowed.toolCalls.isEmpty)
+        XCTAssertEqual(parsedDisallowed.content, disallowedXML)
+
+        // 5. Streaming gate holds back Qwen4 XML tool calls while streaming thinking live,
+        // and flushes held text if the XML turns out unparseable.
+        var xmlGate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: true)
+        var splitter = OpenAIFormat.ReasoningStreamSplitter()
+        let streamPayload = "<think>Check weather.</think>\n<tool_call>\n<function=get_weather>\n<parameter=city>\nAmsterdam\n</parameter>\n</function>\n</tool_call><|im_end|>"
+        var streamedReasoning = ""
+        var streamedContent = ""
+        var idx = streamPayload.startIndex
+        while idx < streamPayload.endIndex {
+            let next = streamPayload.index(idx, offsetBy: 5, limitedBy: streamPayload.endIndex) ?? streamPayload.endIndex
+            let ready = xmlGate.push(String(streamPayload[idx..<next]))
+            for seg in splitter.push(ready) {
+                if let r = seg.reasoning { streamedReasoning += r }
+                if let c = seg.content { streamedContent += c }
+            }
+            idx = next
+        }
+        let parsedStream = ServeToolCodec.parseToolCalls(from: streamPayload, allowedToolNames: ["get_weather"])
+        XCTAssertEqual(parsedStream.toolCalls.count, 1)
+        XCTAssertEqual(parsedStream.toolCalls[0].argumentsJSONString, #"{"city":"Amsterdam"}"#)
+        XCTAssertTrue(xmlGate.sawToolCallPrefix)
+        XCTAssertEqual(xmlGate.finish(suppressFlush: true), "")
+        for seg in splitter.finish() {
+            if let r = seg.reasoning { streamedReasoning += r }
+            if let c = seg.content { streamedContent += c }
+        }
+        XCTAssertEqual(streamedReasoning, "Check weather.")
+        XCTAssertEqual(streamedContent, "")
+
+        var unparsedGate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: true)
+        let heldOut = unparsedGate.push(malformedXML)
+        XCTAssertEqual(heldOut, "")
+        XCTAssertEqual(unparsedGate.finish(suppressFlush: false), malformedXML)
+    }
+
+    func testGemma4NativeToolDeclarationsAndCallParsing() throws {
+        XCTAssertTrue(ServeToolCodec.usesNativeToolTemplate(for: .gemma4))
+
+        let tools = [
+            ServeToolDefinition(
+                name: "get_weather",
+                description: "Get weather for a city",
+                parameters: .object([
+                    "properties": .object([
+                        "city": .object(["type": .string("string"), "description": .string("City name")]),
+                        "unit": .object(["type": .array([.string("string"), .string("null")]), "enum": .array([.string("c"), .string("f")])]),
+                    ]),
+                    "required": .array([.string("city")]),
+                ])
+            ),
+            ServeToolDefinition(
+                name: "get_time",
+                description: "Return current UTC time",
+                parameters: .object([:])
+            ),
+        ]
+
+        // 1. Gemma 4 / DiffusionGemma renders native <|tool>declaration:...<tool|> without generic <tool_call> JSON instructions.
+        let rendered = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .gemma4,
+            messages: [.user("Weather in Paris?")],
+            tools: tools,
+            toolChoice: "auto"
+        )
+        XCTAssertTrue(rendered.contains("<|tool>declaration:get_weather{"), rendered)
+        XCTAssertTrue(rendered.contains(#"type:<|"|>STRING<|"|>"#), rendered)
+        XCTAssertTrue(rendered.contains("nullable:true"), rendered)
+        XCTAssertTrue(rendered.contains(#"type:<|"|>OBJECT<|"|>}}<tool|>"#), rendered)
+        XCTAssertTrue(rendered.contains("<|tool>declaration:get_time{description:<|\"|>Return current UTC time<|\"|>}<tool|>"), rendered)
+        XCTAssertFalse(rendered.contains("# Tools\n\nYou have access to the following tools"))
+
+        // tool_choice: "none" omits native tool declarations.
+        let noToolsRendered = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .gemma4,
+            messages: [.user("Hi")],
+            tools: tools,
+            toolChoice: "none"
+        )
+        XCTAssertFalse(noToolsRendered.contains("<|tool>declaration:"))
+
+        // tool_choice: "required" adds directive in system turn alongside native declarations.
+        let requiredRendered = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .gemma4,
+            messages: [.user("Check weather")],
+            tools: tools,
+            toolChoice: "required"
+        )
+        XCTAssertTrue(requiredRendered.contains("You MUST call at least one tool"))
+        XCTAssertTrue(requiredRendered.contains("<|tool>declaration:get_weather{"))
+
+        // 2. Multi-turn Gemma 4 history renders native <|tool_call> and <|tool_response> blocks.
+        let historyChat: [OpenAIFormat.ChatMessage] = [
+            .init(role: "user", content: "Weather in Paris?"),
+            .init(
+                role: "assistant",
+                content: "",
+                toolCalls: [
+                    .init(id: "call_w1", type: "function", function: .init(name: "get_weather", arguments: #"{"city":"Paris"}"#)),
+                ]
+            ),
+            .init(role: "tool", content: "Sunny, 21C", toolCallId: "call_w1", name: nil),
+        ]
+        let historyMsgs = OpenAIFormat.toLLMMessages(historyChat, tools: nil, injectSystemTools: false)
+        let multiRendered = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .gemma4,
+            messages: historyMsgs,
+            tools: tools,
+            thinking: true
+        )
+        XCTAssertTrue(multiRendered.contains(#"<|tool_call>call:get_weather{city:<|"|>Paris<|"|>}<tool_call|>"#), multiRendered)
+        XCTAssertTrue(multiRendered.contains(#"<|tool_response>response:get_weather{value:<|"|>Sunny, 21C<|"|>}<tool_response|>"#), multiRendered)
+        XCTAssertEqual(ThinkStreamFilter.prefilledThinkOpenTag(multiRendered), "<|channel>thought")
+
+        // 3. Gemma 4 call parsing: nested dicts/lists, floats (1.0), booleans, null, default_api: prefix, trailing comma.
+        let gemmaComplex = """
+        <|channel>thought
+        Call both tools.
+        <channel|><|tool_call>call:default_api:search{filters:{active:true,min_score:1.0,note:null,tags:[<|"|>a<|"|>,<|"|>b<|"|>,]},limit:10,query:<|"|>hello "world" {1}<|"|>,}<tool_call|><|tool_call>call:get_time{}<tool_call|><turn|>
+        """
+        let parsedGemma = ServeToolCodec.parseToolCalls(from: gemmaComplex, allowedToolNames: ["search", "get_time"])
+        XCTAssertEqual(parsedGemma.content, "")
+        XCTAssertEqual(parsedGemma.toolCalls.count, 2)
+        XCTAssertEqual(parsedGemma.toolCalls[0].name, "search")
+        XCTAssertEqual(
+            parsedGemma.toolCalls[0].argumentsJSONString,
+            #"{"filters":{"active":true,"min_score":1.0,"note":null,"tags":["a","b"]},"limit":10,"query":"hello \"world\" {1}"}"#
+        )
+        XCTAssertEqual(parsedGemma.toolCalls[1].name, "get_time")
+        XCTAssertEqual(parsedGemma.toolCalls[1].argumentsJSONString, "{}")
+
+        // 4. Streaming Gemma 4 native thought + tool call holds back the call and streams reasoning cleanly.
+        var gemmaGate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: true)
+        var gemmaSplitter = OpenAIFormat.ReasoningStreamSplitter()
+        var gReasoning = ""
+        var gContent = ""
+        var pos = gemmaComplex.startIndex
+        while pos < gemmaComplex.endIndex {
+            let next = gemmaComplex.index(pos, offsetBy: 4, limitedBy: gemmaComplex.endIndex) ?? gemmaComplex.endIndex
+            let ready = gemmaGate.push(String(gemmaComplex[pos..<next]))
+            for seg in gemmaSplitter.push(ready) {
+                if let r = seg.reasoning { gReasoning += r }
+                if let c = seg.content { gContent += c }
+            }
+            pos = next
+        }
+        XCTAssertTrue(gemmaGate.sawToolCallPrefix)
+        XCTAssertEqual(gemmaGate.finish(suppressFlush: true), "")
+        for seg in gemmaSplitter.finish() {
+            if let r = seg.reasoning { gReasoning += r }
+            if let c = seg.content { gContent += c }
+        }
+        XCTAssertEqual(gReasoning.trimmingCharacters(in: .whitespacesAndNewlines), "Call both tools.")
+        XCTAssertEqual(gContent, "")
+    }
+
+    func testQwen4AndQwen35NativeToolPromptRendering() throws {
+        XCTAssertTrue(ServeToolCodec.usesNativeToolTemplate(for: .qwen4))
+        XCTAssertTrue(ServeToolCodec.usesNativeToolTemplate(for: .chatML))
+
+        let tools = [
+            ServeToolDefinition(
+                name: "get_weather",
+                description: "Get weather",
+                parameters: .object([
+                    "type": .string("object"),
+                    "properties": .object(["city": .object(["type": .string("string")])]),
+                    "required": .array([.string("city")]),
+                ])
+            ),
+        ]
+
+        // Qwen4 native prompt, effort mapping, multi-turn XML history, and prefix snapshot alignment.
+        let qwen4Full = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .qwen4,
+            messages: [.system("Be concise."), .user("Weather in Paris?")],
+            tools: tools,
+            reasoningEffort: "0.2"
+        )
+        XCTAssertTrue(qwen4Full.contains("Reasoning effort is set to low."), qwen4Full)
+        XCTAssertTrue(qwen4Full.contains("<tools>"), qwen4Full)
+        XCTAssertTrue(qwen4Full.contains("<function={function-name}>"), qwen4Full)
+
+        let qwen4Prefix = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .qwen4,
+            messages: [.system("Be concise."), .user("Weather in Paris?")],
+            tools: tools,
+            reasoningEffort: "0.2",
+            addGenerationPrompt: false,
+            systemPrefixOnly: true
+        )
+        XCTAssertFalse(qwen4Prefix.isEmpty)
+        XCTAssertTrue(qwen4Full.hasPrefix(qwen4Prefix))
+
+        let qwen4Off = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .qwen4,
+            messages: [.user("Hi")],
+            tools: tools,
+            reasoningEffort: "0"
+        )
+        XCTAssertTrue(qwen4Off.contains("Reasoning effort is set to off."), qwen4Off)
+        XCTAssertTrue(qwen4Off.hasSuffix("<think></think>"))
+
+        // Qwen3.5 (chatML) native prompt and prefix snapshot alignment.
+        let qwen35Full = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .chatML,
+            messages: [.system("Be concise."), .user("Weather in Paris?")],
+            tools: tools
+        )
+        XCTAssertTrue(qwen35Full.contains("<tools>"), qwen35Full)
+        XCTAssertTrue(qwen35Full.contains("<function=example_function_name>"), qwen35Full)
+
+        let qwen35Prefix = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .chatML,
+            messages: [.system("Be concise."), .user("Weather in Paris?")],
+            tools: tools,
+            addGenerationPrompt: false,
+            systemPrefixOnly: true
+        )
+        XCTAssertFalse(qwen35Prefix.isEmpty)
+        XCTAssertTrue(qwen35Full.hasPrefix(qwen35Prefix))
+    }
 }
