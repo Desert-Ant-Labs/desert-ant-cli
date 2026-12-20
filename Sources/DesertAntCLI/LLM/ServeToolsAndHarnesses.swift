@@ -308,16 +308,16 @@ enum ServeToolCodec {
 
     static func usesNativeToolTemplate(for chatFormat: LLMChatFormat) -> Bool {
         switch chatFormat {
-        case .inkling, .gemma4, .qwen4, .chatML:
+        case .inkling, .gemma4, .qwen4, .chatML, .mistral:
             return true
-        case .mistral, .harmony, .phi4, .plain:
+        case .harmony, .phi4, .plain:
             return false
         }
     }
 
     /// Renders a chat prompt with native tool declarations, multi-turn tool calls, and tool responses
     /// for families whose upstream Jinja template defines a native tool format (Inkling, Gemma 4 /
-    /// DiffusionGemma, Qwen4, and Qwen3.5).
+    /// DiffusionGemma, Qwen4, Qwen3.5, and Ministral 3).
     static func renderNativePrompt(
         chatFormat: LLMChatFormat,
         template: LLMChatTemplate? = nil,
@@ -399,11 +399,12 @@ enum ServeToolCodec {
                 if leadingSystems.isEmpty && !includeTools && chatFormat != .qwen4 {
                     return ""
                 }
-                if chatFormat == .chatML {
-                    // Qwen3.5's template requires at least one user message; render with a sentinel
-                    // and slice everything before the user turn.
+                if chatFormat == .chatML || chatFormat == .mistral {
+                    // Qwen3.5 and Ministral 3 require a user turn (and Ministral emits [AVAILABLE_TOOLS]
+                    // right before the first user [INST]); render with a sentinel and slice before it.
                     let sentinelMsgs = leadingSystems + [.user("__DAL_PREFIX_SENTINEL__")]
                     let jinjaMsgs = buildJinjaMessages(from: sentinelMsgs)
+                    let markerText = chatFormat == .mistral ? "[INST]" : "<|im_start|>user\n"
                     if let full = try? resolvedTemplate.jinja.renderChat(
                         messages: jinjaMsgs,
                         addGenerationPrompt: false,
@@ -412,7 +413,7 @@ enum ServeToolCodec {
                         enableThinking: effectiveThinking,
                         reasoningEffort: effectiveEffort,
                         tools: jinjaTools
-                    ), let marker = full.range(of: "<|im_start|>user\n") {
+                    ), let marker = full.range(of: markerText) {
                         return String(full[..<marker.lowerBound])
                     }
                     return ""
@@ -818,6 +819,7 @@ enum ServeToolCodec {
             #"<think>\s*([\s\S]*?)\s*</think>"#,
             #"<\|content_thinking\|>\s*([\s\S]*?)\s*<\|end_message\|>"#,
             #"<\|channel>thought\s*([\s\S]*?)\s*<channel\|>"#,
+            #"(?:<\|start\|>assistant)?\s*to=self<\|message\|>\s*([\s\S]*?)\s*<\|eom\|>"#,
         ]
         for pat in patterns {
             guard let regex = try? NSRegularExpression(pattern: pat, options: []) else { continue }
@@ -836,7 +838,7 @@ enum ServeToolCodec {
             }
         }
         // Preserve unclosed thinking text when generation hits max_tokens mid-thought.
-        for openTag in ["<|content_thinking|>", "<think>", "<|channel>thought"] {
+        for openTag in ["<|content_thinking|>", "<think>", "<|channel>thought", "to=self<|message|>"] {
             if let openRange = remainder.range(of: openTag) {
                 let tail = String(remainder[openRange.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
                 if !tail.isEmpty { chunks.append(tail) }
@@ -971,20 +973,33 @@ enum ServeToolCodec {
             }
         }
 
-        // 4. Mistral `[TOOL_CALLS] [...]` native format
-        if calls.isEmpty, let range = remainder.range(of: "[TOOL_CALLS]") {
-            let after = String(remainder[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
-            let parsed = decodeCalls(
-                fromJSON: after,
+        // 3b. Muse Glimmer 1.5 native `<atem:function_calls><atem:invoke name="..."><atem:parameter name="...">...</atem:parameter></atem:invoke></atem:function_calls>`
+        if remainder.contains("<atem:function_calls>") || remainder.contains("<atem:invoke") {
+            let extracted = extractMuseGlimmerAtemCalls(
+                from: remainder,
+                allowed: allowedToolNames,
+                parameterTypes: paramTypes,
+                idPrefix: idPrefix,
+                baseIndex: calls.count
+            )
+            if !extracted.calls.isEmpty {
+                calls.append(contentsOf: extracted.calls)
+                remainder = extracted.remainder
+            }
+        }
+
+        // 4. Mistral `[TOOL_CALLS]name[ARGS]{...}` (Ministral 3) and legacy `[TOOL_CALLS] [...]` native formats
+        if calls.isEmpty, remainder.contains("[TOOL_CALLS]") {
+            let extracted = extractMistralCalls(
+                from: remainder,
                 allowed: allowedToolNames,
                 idPrefix: idPrefix,
-                baseIndex: 0,
-                allowFlatArguments: true,
+                baseIndex: calls.count,
                 preserveExplicitIDs: preserveExplicitIDs
             )
-            if !parsed.isEmpty {
-                calls.append(contentsOf: parsed)
-                remainder = String(remainder[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !extracted.calls.isEmpty {
+                calls.append(contentsOf: extracted.calls)
+                remainder = extracted.remainder
             }
         }
 
@@ -1071,6 +1086,171 @@ enum ServeToolCodec {
             }
         }
         return map
+    }
+
+    /// Parses Ministral 3 `[TOOL_CALLS]fn_name[ARGS]{...}` (single or consecutive) and falls back
+    /// to legacy Mistral `[TOOL_CALLS] [{"name": ..., "arguments": ...}]` JSON arrays.
+    private static func extractMistralCalls(
+        from text: String,
+        allowed: Set<String>?,
+        idPrefix: String,
+        baseIndex: Int,
+        preserveExplicitIDs: Bool
+    ) -> (remainder: String, calls: [ParsedToolCall]) {
+        if text.contains("[ARGS]") {
+            var calls: [ParsedToolCall] = []
+            var removals: [Range<String.Index>] = []
+            var searchFrom = text.startIndex
+            while let open = text.range(of: "[TOOL_CALLS]", range: searchFrom..<text.endIndex) {
+                guard let argsTag = text.range(of: "[ARGS]", range: open.upperBound..<text.endIndex) else {
+                    break
+                }
+                let fnName = String(text[open.upperBound..<argsTag.lowerBound])
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                var cursor = argsTag.upperBound
+                while cursor < text.endIndex, text[cursor].isWhitespace {
+                    cursor = text.index(after: cursor)
+                }
+                guard !fnName.isEmpty,
+                      cursor < text.endIndex,
+                      text[cursor] == "{",
+                      let objEnd = findBalancedJSONObjectEnd(in: text, from: cursor) else {
+                    searchFrom = argsTag.upperBound
+                    continue
+                }
+                let afterObj = text.index(after: objEnd)
+                searchFrom = afterObj
+
+                if let allowed, !allowed.isEmpty, !allowed.contains(fnName) {
+                    continue
+                }
+                let rawObj = String(text[cursor...objEnd])
+                guard let data = rawObj.data(using: .utf8),
+                      let parsedVal = ToolJSONValue.parsePreservingNumbers(data),
+                      case .object = parsedVal else {
+                    continue
+                }
+                let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+                calls.append(ParsedToolCall(
+                    id: "\(idPrefix)\(uid)_\(baseIndex + calls.count)",
+                    name: fnName,
+                    arguments: parsedVal
+                ))
+                removals.append(open.lowerBound..<afterObj)
+            }
+            if !calls.isEmpty {
+                var rebuilt = text
+                for r in removals.reversed() {
+                    rebuilt.removeSubrange(r)
+                }
+                return (rebuilt.trimmingCharacters(in: .whitespacesAndNewlines), calls)
+            }
+        }
+
+        guard let range = text.range(of: "[TOOL_CALLS]") else { return (text, []) }
+        let after = String(text[range.upperBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+        let parsed = decodeCalls(
+            fromJSON: after,
+            allowed: allowed,
+            idPrefix: idPrefix,
+            baseIndex: baseIndex,
+            allowFlatArguments: true,
+            preserveExplicitIDs: preserveExplicitIDs
+        )
+        guard !parsed.isEmpty else { return (text, []) }
+        return (String(text[..<range.lowerBound]).trimmingCharacters(in: .whitespacesAndNewlines), parsed)
+    }
+
+    /// Parses Muse Glimmer 1.5 `<atem:function_calls><atem:invoke name="..."><atem:parameter name="...">...</atem:parameter></atem:invoke></atem:function_calls>` blocks.
+    private static func extractMuseGlimmerAtemCalls(
+        from text: String,
+        allowed: Set<String>?,
+        parameterTypes: [String: [String: String]],
+        idPrefix: String,
+        baseIndex: Int
+    ) -> (remainder: String, calls: [ParsedToolCall]) {
+        let invokePattern = #"<atem:invoke\s+name="([^"]+)"\s*>([\s\S]*?)</atem:invoke>"#
+        let paramPattern = #"<atem:parameter\s+name="([^"]+)"\s*>([\s\S]*?)</atem:parameter>"#
+        guard let invokeRegex = try? NSRegularExpression(pattern: invokePattern, options: []),
+              let paramRegex = try? NSRegularExpression(pattern: paramPattern, options: []) else {
+            return (text, [])
+        }
+        let ns = text as NSString
+        let matches = invokeRegex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return (text, []) }
+
+        var calls: [ParsedToolCall] = []
+        var matchedRanges: [NSRange] = []
+
+        for m in matches {
+            let fnName = unescapeAtemAttr(ns.substring(with: m.range(at: 1))).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !fnName.isEmpty else { continue }
+            if let allowed, !allowed.isEmpty, !allowed.contains(fnName) {
+                continue
+            }
+            let body = ns.substring(with: m.range(at: 2))
+            let bodyNS = body as NSString
+            let pMatches = paramRegex.matches(in: body, range: NSRange(location: 0, length: bodyNS.length))
+            let leftover = paramRegex.stringByReplacingMatches(
+                in: body,
+                range: NSRange(location: 0, length: bodyNS.length),
+                withTemplate: ""
+            )
+            if leftover.contains("<atem:parameter") || leftover.contains("</atem:parameter>") {
+                continue
+            }
+            var args: [String: ToolJSONValue] = [:]
+            let schemaTypes = parameterTypes[fnName] ?? [:]
+            var valid = true
+            for pm in pMatches {
+                let key = unescapeAtemAttr(bodyNS.substring(with: pm.range(at: 1))).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !key.isEmpty else { valid = false; break }
+                // Upstream Muse Glimmer template explicitly preserves spaces inside parameter strings.
+                let rawVal = bodyNS.substring(with: pm.range(at: 2))
+                args[key] = decodeXMLParameterValue(rawVal, expectedType: schemaTypes[key])
+            }
+            guard valid else { continue }
+            let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
+            calls.append(ParsedToolCall(
+                id: "\(idPrefix)\(uid)_\(baseIndex + calls.count)",
+                name: fnName,
+                arguments: .object(args)
+            ))
+            matchedRanges.append(m.range)
+        }
+
+        guard !calls.isEmpty else { return (text, []) }
+        let mutable = NSMutableString(string: text)
+        for r in matchedRanges.reversed() {
+            mutable.replaceCharacters(in: r, with: "")
+        }
+        var cleaned = String(mutable)
+        if let emptyWrapper = try? NSRegularExpression(pattern: #"<atem:function_calls>\s*</atem:function_calls>"#) {
+            let cNS = cleaned as NSString
+            cleaned = emptyWrapper.stringByReplacingMatches(
+                in: cleaned,
+                range: NSRange(location: 0, length: cNS.length),
+                withTemplate: ""
+            )
+        }
+        if let recipientHeader = try? NSRegularExpression(pattern: #"(?:<\|start\|>assistant)?\s*to=[^\s<]+<\|message\|>"#) {
+            let cNS = cleaned as NSString
+            cleaned = recipientHeader.stringByReplacingMatches(
+                in: cleaned,
+                range: NSRange(location: 0, length: cNS.length),
+                withTemplate: ""
+            )
+        }
+        return (cleaned.trimmingCharacters(in: .whitespacesAndNewlines), calls)
+    }
+
+    private static func unescapeAtemAttr(_ raw: String) -> String {
+        raw.replacingOccurrences(of: "&quot;", with: "\"")
+            .replacingOccurrences(of: "&#39;", with: "'")
+            .replacingOccurrences(of: "&apos;", with: "'")
+            .replacingOccurrences(of: "&lt;", with: "<")
+            .replacingOccurrences(of: "&gt;", with: ">")
+            .replacingOccurrences(of: "&amp;", with: "&")
     }
 
     /// Parses one or more Qwen4 / Qwen3.5 `<function=name><parameter=k>v</parameter></function>` blocks.
@@ -1241,6 +1421,12 @@ enum ServeToolCodec {
     static let framingTokens: [String] = [
         "<|start|>assistant<|channel|>final<|message|>",
         "<|channel|>final<|message|>",
+        "<|start|>assistant to=user<|message|>",
+        "<|start|>assistant to=commentary<|message|>",
+        " to=user<|message|>",
+        "to=user<|message|>",
+        " to=commentary<|message|>",
+        "to=commentary<|message|>",
         "<|start|>assistant",
         "<|message_model|><|content_text|>",
         "<|message_model|>",
@@ -1249,6 +1435,9 @@ enum ServeToolCodec {
         "<|content_model_end_sampling|>",
         "<|im_end|>",
         "<|endoftext|>",
+        "<|end_of_text|>",
+        "<|eot|>",
+        "<|eom|>",
         "<turn|>",
         "<eos>",
         "</s>",
@@ -1770,6 +1959,9 @@ struct ToolCallStreamGate {
         ("<|channel>thought", "<channel|>"),
         ("<|start|>assistant<|channel|>analysis<|message|>", "<|end|>"),
         ("<|channel|>analysis<|message|>", "<|end|>"),
+        ("<|start|>assistant to=self<|message|>", "<|eom|>"),
+        (" to=self<|message|>", "<|eom|>"),
+        ("to=self<|message|>", "<|eom|>"),
         ("<|message_model|><|content_thinking|>", "<|end_message|>"),
         ("<|content_thinking|>", "<|end_message|>"),
     ]
@@ -1779,6 +1971,8 @@ struct ToolCallStreamGate {
         "<function=",
         "<|tool_call>",
         "<|content_invoke_tool_json|>",
+        "<atem:function_calls>",
+        "<atem:invoke",
         "[TOOL_CALLS]",
     ]
 
@@ -1786,6 +1980,7 @@ struct ToolCallStreamGate {
     let enableToolHoldback: Bool
     private var buffer: String = ""
     private var activeThinkClose: String? = nil
+    private var atMessageBoundary: Bool = true
     private var suppressedForToolCall: Bool = false
     /// Text held back because it opened like a JSON tool call. Released as prose when the
     /// caller finds no tool call in it, so ordinary JSON in an answer isn't lost.
@@ -1834,6 +2029,7 @@ struct ToolCallStreamGate {
                     buffer.removeSubrange(..<r.upperBound)
                     out += body + (normalizeThinkingTags ? "</think>" : closeTag)
                     activeThinkClose = nil
+                    if closeTag == "<|eom|>" { atMessageBoundary = true }
                     continue
                 }
                 let keep = isFinal ? 0 : Self.partialSuffixLength(buffer, tag: closeTag)
@@ -1843,6 +2039,55 @@ struct ToolCallStreamGate {
                 out += String(buffer[..<idx])
                 buffer.removeSubrange(..<idx)
                 return out
+            }
+
+            // 1b. At a Muse Glimmer message boundary (start of turn, or immediately after
+            // `<|start|>assistant` / `<|eom|>`), inspect `to=<recipient><|message|>` headers
+            // before emitting text so dynamic tool recipients (`to=run_bash<|message|>`) never flash.
+            if atMessageBoundary {
+                let boundaryPrefix = buffer.hasPrefix(" to=") ? " to=" : (buffer.hasPrefix("to=") ? "to=" : nil)
+                if let bp = boundaryPrefix {
+                    let afterEq = buffer.index(buffer.startIndex, offsetBy: bp.count)
+                    if let msgRange = buffer.range(of: "<|message|>", range: afterEq..<buffer.endIndex) {
+                        let recipient = String(buffer[afterEq..<msgRange.lowerBound])
+                        let validRecipient = !recipient.isEmpty
+                            && recipient.count <= 96
+                            && !recipient.contains(where: { $0.isWhitespace || $0 == "<" || $0 == ">" })
+                        if validRecipient {
+                            if recipient == "self" {
+                                buffer.removeSubrange(..<msgRange.upperBound)
+                                out += normalizeThinkingTags ? "<think>" : "\(bp)self<|message|>"
+                                activeThinkClose = "<|eom|>"
+                                atMessageBoundary = false
+                                continue
+                            } else if recipient == "user" || recipient == "commentary" {
+                                buffer.removeSubrange(..<msgRange.upperBound)
+                                atMessageBoundary = false
+                                continue
+                            } else {
+                                if enableToolHoldback {
+                                    suppressedForToolCall = true
+                                    heldJSON = buffer
+                                    buffer = ""
+                                    return out
+                                } else {
+                                    buffer.removeSubrange(..<msgRange.upperBound)
+                                    atMessageBoundary = false
+                                    continue
+                                }
+                            }
+                        }
+                    } else if !isFinal {
+                        let rest = buffer[afterEq...]
+                        let partialHeader = rest.count <= 108
+                            && !rest.contains(where: { $0.isWhitespace })
+                        if partialHeader {
+                            return out
+                        }
+                    }
+                } else if !isFinal && (" to=".hasPrefix(buffer) || "to=".hasPrefix(buffer)) {
+                    return out
+                }
             }
 
             // 2. Strip any complete framing tokens or emit ready text; break if waiting for more chunks.
@@ -1898,6 +2143,7 @@ struct ToolCallStreamGate {
             let prefix = String(buffer[..<found.pos])
             if !prefix.isEmpty {
                 out += prefix
+                atMessageBoundary = false
                 buffer.removeSubrange(..<found.pos)
                 return true
             }
@@ -1906,6 +2152,7 @@ struct ToolCallStreamGate {
                 buffer.removeSubrange(..<r.upperBound)
                 out += normalizeThinkingTags ? "<think>" : rawOpen
                 activeThinkClose = close
+                atMessageBoundary = false
                 return true
 
             case .toolStart:
@@ -1915,7 +2162,13 @@ struct ToolCallStreamGate {
                 return false
 
             case .framing(let r):
+                let matched = String(buffer[r])
                 buffer.removeSubrange(..<r.upperBound)
+                if matched == "<|start|>assistant" || matched == "<|eom|>" {
+                    atMessageBoundary = true
+                } else {
+                    atMessageBoundary = false
+                }
                 return true
 
             case .maybeFence:
@@ -1978,6 +2231,7 @@ struct ToolCallStreamGate {
         guard emitLen > 0 else { return nil }
         let idx = buffer.index(buffer.startIndex, offsetBy: emitLen)
         out += String(buffer[..<idx])
+        atMessageBoundary = false
         buffer.removeSubrange(..<idx)
         return nil
     }

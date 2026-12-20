@@ -1021,4 +1021,164 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertFalse(qwen35Prefix.isEmpty)
         XCTAssertTrue(qwen35Full.hasPrefix(qwen35Prefix))
     }
+
+    func testMinistral3NativeTemplateAndArgsToolCallParsing() throws {
+        XCTAssertTrue(ServeToolCodec.usesNativeToolTemplate(for: .mistral))
+
+        let tools = [
+            ServeToolDefinition(
+                name: "get_weather",
+                description: "Get weather",
+                parameters: .object([
+                    "type": .string("object"),
+                    "properties": .object(["city": .object(["type": .string("string")])]),
+                    "required": .array([.string("city")]),
+                ])
+            ),
+        ]
+
+        let full = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .mistral,
+            messages: [
+                .system("Be concise."),
+                .user("Weather in Paris?"),
+                .assistant("<tool_call>\n{\"id\":\"call_1\",\"name\":\"get_weather\",\"arguments\":{\"city\":\"Paris\"}}\n</tool_call>"),
+                .user("<tool_response id=\"call_1\" name=\"get_weather\">18C sunny</tool_response>"),
+            ],
+            tools: tools
+        )
+        XCTAssertTrue(full.contains("[AVAILABLE_TOOLS]"), full)
+        XCTAssertTrue(full.contains("[TOOL_CALLS]get_weather[ARGS]"), full)
+        XCTAssertTrue(full.contains("[TOOL_RESULTS]18C sunny[/TOOL_RESULTS]"), full)
+
+        let prefix = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .mistral,
+            messages: [.system("Be concise."), .user("Weather in Paris?")],
+            tools: tools,
+            addGenerationPrompt: false,
+            systemPrefixOnly: true
+        )
+        XCTAssertTrue(prefix.contains("[AVAILABLE_TOOLS]"), prefix)
+        XCTAssertTrue(full.hasPrefix(prefix), "prefix must align with full rendered prompt")
+
+        // Parallel Ministral 3 `[TOOL_CALLS]name[ARGS]{...}` parsing.
+        let parallel = "Checking now.[TOOL_CALLS]get_weather[ARGS]{\"city\":\"Paris\"}[TOOL_CALLS]get_weather[ARGS]{\"city\":\"Amsterdam\"}"
+        let parsed = ServeToolCodec.parseToolCalls(from: parallel, allowedToolNames: ["get_weather"])
+        XCTAssertEqual(parsed.content, "Checking now.")
+        XCTAssertEqual(parsed.toolCalls.count, 2)
+        XCTAssertEqual(parsed.toolCalls[0].name, "get_weather")
+        XCTAssertEqual(parsed.toolCalls[0].argumentsJSONString, #"{"city":"Paris"}"#)
+        XCTAssertEqual(parsed.toolCalls[1].argumentsJSONString, #"{"city":"Amsterdam"}"#)
+
+        // Legacy Mistral `[TOOL_CALLS] [{...}]` JSON array stays supported.
+        let legacy = "[TOOL_CALLS] [{\"name\":\"get_weather\",\"arguments\":{\"city\":\"Berlin\"}}]"
+        let parsedLegacy = ServeToolCodec.parseToolCalls(from: legacy, allowedToolNames: ["get_weather"])
+        XCTAssertEqual(parsedLegacy.content, "")
+        XCTAssertEqual(parsedLegacy.toolCalls.count, 1)
+        XCTAssertEqual(parsedLegacy.toolCalls[0].argumentsJSONString, #"{"city":"Berlin"}"#)
+    }
+
+    func testMuseGlimmerAtemToolCallParsingAndStreamGate() throws {
+        // 1. Temporary fallback template compiles and renders tools + multi-turn history.
+        let template = try XCTUnwrap(MuseGlimmerTemplateFallback.template)
+        let rendered = try template.jinja.renderChat(
+            messages: [
+                .object([("role", .string("system")), ("content", .string("Be brief."))]),
+                .object([("role", .string("user")), ("content", .string("List /tmp"))]),
+            ],
+            addGenerationPrompt: true,
+            bosToken: template.bosToken,
+            eosToken: template.eosToken,
+            reasoningEffort: "medium",
+            tools: [
+                .object([
+                    ("type", .string("function")),
+                    ("function", .object([
+                        ("name", .string("run_bash")),
+                        ("description", .string("Run a shell command")),
+                        ("parameters", .object([
+                            ("type", .string("object")),
+                            ("properties", .object([("cmd", .object([("type", .string("string"))]))])),
+                            ("required", .array([.string("cmd")])),
+                        ])),
+                    ])),
+                ]),
+            ]
+        )
+        XCTAssertTrue(rendered.hasPrefix("<|begin_of_text|><|start|>system<|message|>"), rendered)
+        XCTAssertTrue(rendered.contains("<atem:function_calls>"), rendered)
+        XCTAssertTrue(rendered.contains("Reasoning strength: 32."), rendered)
+        XCTAssertTrue(rendered.contains("[func_name] (e.g., run_bash)"), rendered)
+        XCTAssertTrue(rendered.hasSuffix("<|start|>assistant"), rendered)
+
+        // 2. Non-streaming parsing strips `to=self` thinking and `to=run_bash<|message|>` header
+        // while keeping `to=commentary` text and parsing `<atem:function_calls>` cleanly.
+        let raw = """
+         to=self<|message|>Need to list /tmp first.<|eom|><|start|>assistant to=commentary<|message|>Checking /tmp.<|eom|><|start|>assistant to=run_bash<|message|><atem:function_calls>
+        <atem:invoke name="run_bash">
+        <atem:parameter name="cmd">ls -la /tmp
+          echo "hi"</atem:parameter>
+        <atem:parameter name="timeout">30</atem:parameter>
+        <atem:parameter name="env">{"A":1}</atem:parameter>
+        </atem:invoke>
+        </atem:function_calls><|eot|>
+        """
+        XCTAssertEqual(ServeToolCodec.extractThinkingText(from: raw), "Need to list /tmp first.")
+        let parsed = ServeToolCodec.parseToolCalls(from: raw, allowedToolNames: ["run_bash"])
+        XCTAssertEqual(parsed.content, "Checking /tmp.")
+        XCTAssertEqual(parsed.toolCalls.count, 1)
+        XCTAssertEqual(parsed.toolCalls[0].name, "run_bash")
+        XCTAssertEqual(
+            parsed.toolCalls[0].argumentsJSONString,
+            #"{"cmd":"ls -la /tmp\n  echo \"hi\"","env":{"A":1},"timeout":30}"#
+        )
+
+        // 3. Streaming 4 chars at a time splits `to=self` into reasoning, streams `to=commentary`,
+        // and holds back `to=run_bash<|message|><atem:function_calls>` without flashing the header.
+        var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: true)
+        var splitter = OpenAIFormat.ReasoningStreamSplitter()
+        var reasoning = ""
+        var content = ""
+        var pos = raw.startIndex
+        while pos < raw.endIndex {
+            let next = raw.index(pos, offsetBy: 4, limitedBy: raw.endIndex) ?? raw.endIndex
+            let ready = gate.push(String(raw[pos..<next]))
+            for seg in splitter.push(ready) {
+                if let r = seg.reasoning { reasoning += r }
+                if let c = seg.content { content += c }
+            }
+            pos = next
+        }
+        XCTAssertTrue(gate.sawToolCallPrefix)
+        XCTAssertEqual(gate.finish(suppressFlush: true), "")
+        for seg in splitter.finish() {
+            if let r = seg.reasoning { reasoning += r }
+            if let c = seg.content { content += c }
+        }
+        XCTAssertEqual(reasoning, "Need to list /tmp first.")
+        XCTAssertEqual(content, "Checking /tmp.")
+
+        // 4. Plain final answer (`to=self` -> `to=user`) streams cleanly with no framing leaks.
+        let plain = " to=self<|message|>Quick check.<|eom|><|start|>assistant to=user<|message|>All set.<|eot|>"
+        var plainGate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: true)
+        var plainSplitter = OpenAIFormat.ReasoningStreamSplitter()
+        var pReasoning = ""
+        var pContent = ""
+        var pPos = plain.startIndex
+        while pPos < plain.endIndex {
+            let next = plain.index(pPos, offsetBy: 3, limitedBy: plain.endIndex) ?? plain.endIndex
+            for seg in plainSplitter.push(plainGate.push(String(plain[pPos..<next]))) {
+                if let r = seg.reasoning { pReasoning += r }
+                if let c = seg.content { pContent += c }
+            }
+            pPos = next
+        }
+        for seg in plainSplitter.push(plainGate.finish(suppressFlush: false)) + plainSplitter.finish() {
+            if let r = seg.reasoning { pReasoning += r }
+            if let c = seg.content { pContent += c }
+        }
+        XCTAssertFalse(plainGate.sawToolCallPrefix)
+        XCTAssertEqual(pReasoning, "Quick check.")
+        XCTAssertEqual(pContent, "All set.")
+    }
 }
