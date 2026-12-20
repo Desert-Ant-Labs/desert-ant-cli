@@ -4,9 +4,10 @@ import XCTest
 @testable import DesertAntCLI
 
 final class LLMTests: XCTestCase {
-    func testCuratedCatalogHasExactEightOpenWeightModelsAndNoLlama() {
+    func testCuratedCatalogHasExactNineOpenWeightModelsAndNoLlama() {
         let expectedIDs = [
             "qwen4-35b-a3b",
+            "muse-glimmer-1.5",
             "diffusion-gemma-26b",
             "inkling-2-mini",
             "qwen3.5-9b",
@@ -16,7 +17,7 @@ final class LLMTests: XCTestCase {
             "gemma-4-e2b",
         ]
         XCTAssertEqual(LLMCatalog.all.map(\.id), expectedIDs)
-        XCTAssertEqual(Set(LLMCatalog.all.map(\.id)).count, 8)
+        XCTAssertEqual(Set(LLMCatalog.all.map(\.id)).count, 9)
 
         for entry in LLMCatalog.all {
             let haystack = ([entry.id, entry.displayName, entry.summary] + entry.aliases + entry.silverFileNames + entry.standardFileNames)
@@ -206,13 +207,14 @@ final class LLMTests: XCTestCase {
         isConstrainedMobileOS: false
     )
 
-    /// 1.0.3 called Qwen4 Silver too large on a 32GB machine with a Radeon 780M, which runs it on the GPU at the full
-    /// default context in 7.0.2. Inkling Standard runs there with part of its experts in host memory, and says so.
+    /// On a 32GB machine with a Radeon 780M (17GB shared Vulkan pool), Qwen4 Silver (24.24GB in 7.0.3)
+    /// and Inkling Standard both fit on the Vulkan GPU with part of their experts in host memory, and say so.
     func testAModelPartlyInHostMemoryOnASharedGPUFits() throws {
         let qwen4 = try XCTUnwrap(LLMCatalog.resolve("qwen4-35b-a3b"))
         let silver = LLMCatalog.fit(for: qwen4, edition: .silver, capabilities: Self.radeon780M)
         XCTAssertEqual(silver.label, .fits)
-        XCTAssertNil(silver.reason)
+        XCTAssertTrue(silver.reason?.hasPrefix("Runs on the Vulkan GPU, with about ") == true, silver.reason ?? "no reason")
+        XCTAssertTrue(silver.reason?.hasSuffix(" of its experts in host memory on the CPU") == true)
 
         let inkling = try XCTUnwrap(LLMCatalog.resolve("inkling-2-mini"))
         let standard = LLMCatalog.fit(for: inkling, edition: .standard, capabilities: Self.radeon780M)
@@ -326,7 +328,7 @@ final class LLMTests: XCTestCase {
     /// `serve`, `chat` and `pull` resolve a model by id or alias, then download `downloadableDescriptor(for: nil)`.
     /// A nil there is the "not published for automatic download yet" error 1.0.0 gave Qwen3.5 9B.
     func testEveryCatalogModelDownloadsItsDefaultEditionByIdAndAlias() throws {
-        XCTAssertEqual(LLMCatalog.all.count, 8)
+        XCTAssertEqual(LLMCatalog.all.count, 9)
         for entry in LLMCatalog.all {
             for name in [entry.id] + entry.aliases {
                 let resolved = try XCTUnwrap(LLMCatalog.resolve(name), "\(name) resolves to nothing")
@@ -1241,8 +1243,8 @@ final class LLMTests: XCTestCase {
         XCTAssertTrue(report.backends.cpu)
         XCTAssertTrue(report.backends.coreml)
         XCTAssertNotNil(report.disk.lowDiskWarning)
-        XCTAssertEqual(report.llmReadiness.total, 8)
-        XCTAssertEqual(report.llmReadiness.fits + report.llmReadiness.tight + report.llmReadiness.tooLarge, 8)
+        XCTAssertEqual(report.llmReadiness.total, 9)
+        XCTAssertEqual(report.llmReadiness.fits + report.llmReadiness.tight + report.llmReadiness.tooLarge, 9)
         XCTAssertEqual(report.llmReadiness.downloaded, ["gemma-4-e2b"])
 
         let jsonData = try JSONEncoder().encode(report)

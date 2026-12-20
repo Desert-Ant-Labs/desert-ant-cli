@@ -308,7 +308,7 @@ enum ServeToolCodec {
 
     static func usesNativeToolTemplate(for chatFormat: LLMChatFormat) -> Bool {
         switch chatFormat {
-        case .inkling, .gemma4, .qwen4, .chatML, .mistral:
+        case .inkling, .gemma4, .qwen4, .chatML, .mistral, .museGlimmer:
             return true
         case .harmony, .phi4, .plain:
             return false
@@ -317,7 +317,7 @@ enum ServeToolCodec {
 
     /// Renders a chat prompt with native tool declarations, multi-turn tool calls, and tool responses
     /// for families whose upstream Jinja template defines a native tool format (Inkling, Gemma 4 /
-    /// DiffusionGemma, Qwen4, Qwen3.5, and Ministral 3).
+    /// DiffusionGemma, Qwen4, Qwen3.5, Ministral 3, and Muse Glimmer 1.5).
     static func renderNativePrompt(
         chatFormat: LLMChatFormat,
         template: LLMChatTemplate? = nil,
@@ -341,7 +341,9 @@ enum ServeToolCodec {
         }
 
         let includeTools = !tools.isEmpty && toolChoice != "none"
-        let resolvedTemplate = template ?? LLMChatTemplate.bundled(for: chatFormat)
+        let resolvedTemplate = template
+            ?? LLMChatTemplate.bundled(for: chatFormat)
+            ?? (chatFormat == .museGlimmer ? MuseGlimmerTemplateFallback.template : nil)
 
         var effectiveMessages = messages
         if includeTools, let choice = toolChoice, !choice.isEmpty, choice != "auto" {
@@ -396,7 +398,7 @@ enum ServeToolCodec {
         if let resolvedTemplate {
             if systemPrefixOnly {
                 let leadingSystems = Array(effectiveMessages.prefix(while: { $0.role == .system }))
-                if leadingSystems.isEmpty && !includeTools && chatFormat != .qwen4 {
+                if leadingSystems.isEmpty && !includeTools && chatFormat != .qwen4 && chatFormat != .museGlimmer {
                     return ""
                 }
                 if chatFormat == .chatML || chatFormat == .mistral {
@@ -484,6 +486,22 @@ enum ServeToolCodec {
             if let thinking { return (thinking, nil) }
             if reasoningEffort == "0" { return (false, nil) }
             return (nil, nil)
+        case .museGlimmer:
+            if thinking == false || reasoningEffort == "0" {
+                return (nil, "low")
+            }
+            if let eff = reasoningEffort?.lowercased() {
+                if ["low", "medium", "high", "xhigh"].contains(eff) {
+                    return (nil, eff)
+                }
+                if let val = Double(eff) {
+                    if val <= 0.25 { return (nil, "low") }
+                    if val <= 0.55 { return (nil, "medium") }
+                    if val <= 0.85 { return (nil, "high") }
+                    return (nil, "xhigh")
+                }
+            }
+            return (nil, "medium")
         default:
             return (thinking, reasoningEffort)
         }
@@ -2307,14 +2325,14 @@ enum HarnessConfig {
             id: activeModelID,
             name: activeEntry?.displayName ?? activeModelID,
             ctx: contextWindow,
-            reasoning: activeModelID.contains("qwen") || activeModelID.contains("gemma") || activeModelID.contains("inkling")
+            reasoning: activeModelID.contains("qwen") || activeModelID.contains("gemma") || activeModelID.contains("inkling") || activeModelID.contains("glimmer")
         )
         for (entry, _) in LLMCatalog.cachedModels(extraDir: extraDir) {
             appendModel(
                 id: entry.id,
                 name: entry.displayName,
                 ctx: contextWindow,
-                reasoning: entry.id.contains("qwen") || entry.id.contains("gemma") || entry.id.contains("inkling")
+                reasoning: entry.id.contains("qwen") || entry.id.contains("gemma") || entry.id.contains("inkling") || entry.id.contains("glimmer")
             )
         }
 

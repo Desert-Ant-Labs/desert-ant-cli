@@ -1079,37 +1079,40 @@ final class LLMUXAndHarnessTests: XCTestCase {
     }
 
     func testMuseGlimmerAtemToolCallParsingAndStreamGate() throws {
-        // 1. Temporary fallback template compiles and renders tools + multi-turn history.
-        let template = try XCTUnwrap(MuseGlimmerTemplateFallback.template)
-        let rendered = try template.jinja.renderChat(
-            messages: [
-                .object([("role", .string("system")), ("content", .string("Be brief."))]),
-                .object([("role", .string("user")), ("content", .string("List /tmp"))]),
-            ],
-            addGenerationPrompt: true,
-            bosToken: template.bosToken,
-            eosToken: template.eosToken,
-            reasoningEffort: "medium",
-            tools: [
-                .object([
-                    ("type", .string("function")),
-                    ("function", .object([
-                        ("name", .string("run_bash")),
-                        ("description", .string("Run a shell command")),
-                        ("parameters", .object([
-                            ("type", .string("object")),
-                            ("properties", .object([("cmd", .object([("type", .string("string"))]))])),
-                            ("required", .array([.string("cmd")])),
-                        ])),
-                    ])),
-                ]),
-            ]
+        XCTAssertTrue(ServeToolCodec.usesNativeToolTemplate(for: .museGlimmer))
+
+        let tools = [
+            ServeToolDefinition(
+                name: "run_bash",
+                description: "Run a shell command",
+                parameters: .object([
+                    "type": .string("object"),
+                    "properties": .object(["cmd": .object(["type": .string("string")])]),
+                    "required": .array([.string("cmd")]),
+                ])
+            ),
+        ]
+
+        // 1. Native Muse Glimmer prompt uses temporary fallback template on SDK 7.0.3 and aligns system prefix.
+        let rendered = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .museGlimmer,
+            messages: [.system("Be brief."), .user("List /tmp")],
+            tools: tools
+        )
+        let prefix = try ServeToolCodec.renderNativePrompt(
+            chatFormat: .museGlimmer,
+            messages: [.system("Be brief."), .user("List /tmp")],
+            tools: tools,
+            addGenerationPrompt: false,
+            systemPrefixOnly: true
         )
         XCTAssertTrue(rendered.hasPrefix("<|begin_of_text|><|start|>system<|message|>"), rendered)
         XCTAssertTrue(rendered.contains("<atem:function_calls>"), rendered)
         XCTAssertTrue(rendered.contains("Reasoning strength: 32."), rendered)
         XCTAssertTrue(rendered.contains("[func_name] (e.g., run_bash)"), rendered)
         XCTAssertTrue(rendered.hasSuffix("<|start|>assistant"), rendered)
+        XCTAssertFalse(prefix.isEmpty)
+        XCTAssertTrue(rendered.hasPrefix(prefix), "prefix must align with full rendered prompt")
 
         // 2. Non-streaming parsing strips `to=self` thinking and `to=run_bash<|message|>` header
         // while keeping `to=commentary` text and parsing `<atem:function_calls>` cleanly.

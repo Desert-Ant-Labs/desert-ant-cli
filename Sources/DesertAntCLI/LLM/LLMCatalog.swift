@@ -193,7 +193,6 @@ struct LocalModelAvailability: Sendable, Equatable {
 enum LLMCatalog {
     private static let gib: UInt64 = 1_073_741_824
 
-    /// The eight curated open-weight language models.
     static let all: [CuratedLLM] = [
         CuratedLLM(
             id: "qwen4-35b-a3b",
@@ -220,6 +219,41 @@ enum LLMCatalog {
                 "qwen4-35b-a3b.tokenizer.json",
                 "qwen4.tokenizer.json",
             ]
+        ),
+        CuratedLLM(
+            id: "muse-glimmer-1.5",
+            displayName: "Muse Glimmer 1.5",
+            aliases: [
+                "muse-glimmer",
+                "muse-glimmer-15",
+                "glimmer",
+                "glimmer-1.5",
+                "glimmer-15",
+                "muse-glimmer-1.5-silver",
+                "muse-glimmer-15-silver",
+                "muse-glimmer-1.5-nv4",
+            ],
+            summary: "30B dense model with native NVFP4 and DFlash-2 drafting.",
+            chatFormat: .museGlimmer,
+            defaultEstimatedMemoryBytes: 18_500_000_000,
+            descriptor: .museGlimmer15Standard,
+            silverDescriptor: .museGlimmer15Silver,
+            swiftDescriptorSymbol: ".museGlimmer15",
+            silverFileNames: [
+                "muse-glimmer-1.5-silver.antk",
+                "muse-glimmer-15-silver.antk",
+            ],
+            standardFileNames: [
+                "muse-glimmer-1.5-nv4.antk",
+                "muse-glimmer-1.5.antk",
+                "muse-glimmer-15.antk",
+            ],
+            subdirs: ["muse-glimmer-1.5-silver", "muse-glimmer-1.5", "muse-glimmer-15"],
+            tokenizerNames: [
+                "tokenizer.json",
+                "muse-glimmer-1.5.tokenizer.json",
+            ],
+            upstreamRepo: "meta-models/Muse-Glimmer-1.5-30B-NVFP4"
         ),
         CuratedLLM(
             id: "diffusion-gemma-26b",
@@ -442,6 +476,7 @@ enum LLMCatalog {
     static func roleLabel(for id: String) -> String {
         switch id {
         case "qwen4-35b-a3b": "flagship MoE"
+        case "muse-glimmer-1.5": "30B dense + DFlash-2"
         case "inkling-2-mini": "code & math MoE"
         case "diffusion-gemma-26b": "parallel diffusion"
         case "qwen3.5-9b": "all-purpose 9B"
