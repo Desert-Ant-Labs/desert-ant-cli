@@ -2,8 +2,10 @@
 # one archive per platform, checksums.txt, desertant.rb, and the Scoop manifest
 # desertant.json, both rendered with the real checksums, attached to the GitHub
 # release. Nothing publishes until verify.yml has installed every archive and run
-# Tools/smoke against it. Tools/publish-formula and Tools/publish-scoop put the formula
-# in the tap and the manifest in the Scoop bucket afterwards, from a maintainer's machine.
+# Tools/smoke against it. Once the GitHub release is live, publish-package-managers
+# updates Desert-Ant-Labs/homebrew-tap and Desert-Ant-Labs/scoop-bucket when
+# PACKAGE_MANAGERS_TOKEN is configured (Tools/publish-formula and Tools/publish-scoop
+# remain available as manual fallbacks).
 name: release
 
 on:
@@ -142,4 +144,78 @@ jobs:
           name: desertant ${{ steps.notes.outputs.version }}
           files: dist/*
           body_path: ${{ steps.notes.outputs.path }}
+
+  publish-package-managers:
+    needs: [publish]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check package manager token
+        id: token
+        env:
+          PACKAGE_MANAGERS_TOKEN: ${{ secrets.PACKAGE_MANAGERS_TOKEN }}
+        run: |
+          if [ -n "$PACKAGE_MANAGERS_TOKEN" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "::notice::PACKAGE_MANAGERS_TOKEN is not set; skipping automatic Homebrew and Scoop publishing. Run Tools/publish-formula and Tools/publish-scoop manually."
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download release manifests
+        if: steps.token.outputs.configured == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p dist
+          gh release download "${GITHUB_REF_NAME}" -R "${GITHUB_REPOSITORY}" -p desertant.rb -p desertant.json -D dist --clobber
+
+      - name: Checkout homebrew-tap
+        if: steps.token.outputs.configured == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: Desert-Ant-Labs/homebrew-tap
+          token: ${{ secrets.PACKAGE_MANAGERS_TOKEN }}
+          path: homebrew-tap
+
+      - name: Publish Homebrew formula
+        if: steps.token.outputs.configured == 'true'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p homebrew-tap/Formula
+          cp dist/desertant.rb homebrew-tap/Formula/desertant.rb
+          cd homebrew-tap
+          git config user.name "desert-ant-release-bot"
+          git config user.email "release@desertant.com"
+          if git diff --quiet -- Formula/desertant.rb; then
+            echo "homebrew-tap already has desertant $version."
+            exit 0
+          fi
+          git add Formula/desertant.rb
+          git commit -m "desertant $version"
+          git push
+
+      - name: Checkout scoop-bucket
+        if: steps.token.outputs.configured == 'true'
+        uses: actions/checkout@v4
+        with:
+          repository: Desert-Ant-Labs/scoop-bucket
+          token: ${{ secrets.PACKAGE_MANAGERS_TOKEN }}
+          path: scoop-bucket
+
+      - name: Publish Scoop manifest
+        if: steps.token.outputs.configured == 'true'
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p scoop-bucket/bucket
+          cp dist/desertant.json scoop-bucket/bucket/desertant.json
+          cd scoop-bucket
+          git config user.name "desert-ant-release-bot"
+          git config user.email "release@desertant.com"
+          if git diff --quiet -- bucket/desertant.json && git ls-files --error-unmatch bucket/desertant.json >/dev/null 2>&1; then
+            echo "scoop-bucket already has desertant $version."
+            exit 0
+          fi
+          git add bucket/desertant.json
+          git commit -m "desertant $version"
+          git push
 
