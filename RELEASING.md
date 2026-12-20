@@ -6,8 +6,13 @@
 $EDITOR release-notes/0.2.0.md
 Tools/release 0.2.0
 git push --follow-tags
-Tools/publish-formula      # once the release workflow is green
-Tools/publish-scoop        # the same, for the Scoop bucket
+```
+
+Once the release workflow finishes, it automatically pushes `Formula/desertant.rb` to `Desert-Ant-Labs/homebrew-tap` and `bucket/desertant.json` to `Desert-Ant-Labs/scoop-bucket` using the `PACKAGE_MANAGERS_TOKEN` repository secret. If that secret is not set (or to re-run manually from a maintainer's machine):
+
+```
+Tools/publish-formula
+Tools/publish-scoop
 ```
 
 `release-notes/<version>.md` is the GitHub release body, and `Tools/release` refuses to tag without it. The first line names the desert-ant-core version the release follows, since the CLI keeps its own version numbers. Then list what changed for someone running the CLI, one line each, and end with how to update. Follow `brand/VOICE.md`.
