@@ -99,8 +99,10 @@ struct Doctor: AsyncParsableCommand {
 
         let resolvedFreeDisk = freeDiskBytes ?? capabilities.freeDiskBytes
         let lowWarning: String?
-        if let free = resolvedFreeDisk, free < lowDiskThresholdBytes {
-            lowWarning = "Low disk space: only \(LLMMemory.formatBytes(free)) free on the cache volume (under 5GB). Free up space or set DAL_CACHE_DIR."
+        if let missingMount = CacheLocation.unmountedVolumePath(for: cachePath) {
+            lowWarning = "Configured model volume \(missingMount) is not mounted (\(cachePath)). Connect the drive or run `\(Invocation.name) cache location`."
+        } else if let free = resolvedFreeDisk, free < lowDiskThresholdBytes {
+            lowWarning = "Low disk space: only \(LLMMemory.formatBytes(free)) free on the cache volume (under 5GB). Free up space, run `\(Invocation.name) cache location`, or set DAL_CACHE_DIR."
         } else {
             lowWarning = nil
         }

@@ -1,4 +1,4 @@
-import Face
+@_spi(FaceBindings) import Face
 import Foundation
 
 struct FaceRunner: SetRunner {
@@ -13,7 +13,7 @@ struct FaceRunner: SetRunner {
         RunOption(name: "faceprints", help: "Put each face's 128-number faceprint in the JSON, to compare faces later."),
     ]
 
-    private let model = Face()
+    private let model = Face(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

@@ -8,9 +8,9 @@ struct TitleRunner: ModelRunner {
     let id = "title"
     let inputKind = RunInputKind.text
 
-    func isDownloaded() -> Bool { TitleModel.isAvailable() }
+    func isDownloaded() -> Bool { TitleModel.isAvailable(cacheRoot: CacheLocation.cacheRootOverride) }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {
-        _ = try await TitleModel.resolve { progress($0.fraction) }
+        _ = try await TitleModel.resolve(cacheRoot: CacheLocation.cacheRootOverride) { progress($0.fraction) }
     }
 
     struct Document: Encodable {
@@ -21,7 +21,7 @@ struct TitleRunner: ModelRunner {
     func run(_ input: String, arguments: RunArguments, out: Output) async throws {
         let progress = Progress(palette: out.palette, quiet: out.options.quiet)
         progress.update(nil, label: FirstLoad.label("title"))
-        let stored = try await TitleModel.resolve { _ in }
+        let stored = try await TitleModel.resolve(cacheRoot: CacheLocation.cacheRootOverride) { _ in }
         let titles = try await Titles(directory: URL(fileURLWithPath: stored.rootPath))
         progress.update(nil, label: "writing")
         let card = try await titles.describe(input)

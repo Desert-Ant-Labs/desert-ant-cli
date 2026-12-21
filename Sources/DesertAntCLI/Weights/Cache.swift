@@ -4,7 +4,7 @@ import Foundation
 struct Cache: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "cache",
-        abstract: "Show or clear the downloaded model cache."
+        abstract: "Show, move, or clear the downloaded model cache."
     )
 
     enum Action: String, ExpressibleByArgument {
@@ -12,13 +12,21 @@ struct Cache: ParsableCommand {
         case clear
         case path
         case status
+        case location
+        case set
     }
 
-    @Argument(help: "Optional action: clean (or clear) or path.")
+    @Argument(help: "Optional action: location (or set), path, status, or clean (or clear).")
     var action: Action?
+
+    @Argument(help: "Folder path when using `cache location <path>` or `cache set <path>`.")
+    var directory: String?
 
     @Flag(name: .long, help: "Print only the cache directory.")
     var path = false
+
+    @Flag(name: .long, help: "Reset model storage to the platform default location (with `cache location`).")
+    var `default` = false
 
     @Flag(name: [.customLong("clean"), .customLong("clear")], help: "Delete every downloaded model.")
     var clean = false
@@ -30,15 +38,26 @@ struct Cache: ParsableCommand {
 
     var wantsPath: Bool { path || action == .path }
     var wantsClean: Bool { clean || action == .clean || action == .clear }
+    var wantsLocation: Bool { action == .location || action == .set }
 
     func validate() throws {
         if wantsPath && wantsClean {
             throw ValidationError("Pass either --path or --clean, not both.")
         }
+        if wantsLocation && (wantsPath || wantsClean) {
+            throw ValidationError("Use `cache location` by itself, without --path or --clean.")
+        }
+        if !wantsLocation && (directory != nil || `default`) {
+            throw ValidationError("Pass a folder or --default with `cache location` (for example: `\(Invocation.name) cache location /Volumes/SSD`).")
+        }
+        if directory != nil && `default` {
+            throw ValidationError("Pass either a folder path or --default, not both.")
+        }
     }
 
     struct Report: Encodable {
         let path: String
+        let source: CacheLocation.Source
         let sizeBytes: Int64
         let size: String
         let freeDiskBytes: UInt64?
@@ -47,8 +66,22 @@ struct Cache: ParsableCommand {
         let llms: [DownloadedLLMInfo]
     }
 
+    struct LocationReport: Encodable {
+        let path: String
+        let cacheRoot: String?
+        let source: CacheLocation.Source
+        let freeDiskBytes: UInt64?
+        let freeDisk: String?
+    }
+
     func run() throws {
         let out = Output(options: options)
+
+        if wantsLocation {
+            try runLocation(out: out)
+            return
+        }
+
         let root = CacheLocation.root
 
         if wantsPath {
@@ -78,9 +111,11 @@ struct Cache: ParsableCommand {
         let freeBytes = CacheLocation.freeDiskBytes
         let downloaded = CacheLocation.downloadedSpecialists
         let llms = CacheLocation.downloadedLLMs
+        let source = CacheLocation.source
         if out.isJSON {
             out.emit(Report(
                 path: root,
+                source: source,
                 sizeBytes: bytes,
                 size: CacheLocation.human(bytes),
                 freeDiskBytes: freeBytes,
@@ -92,8 +127,18 @@ struct Cache: ParsableCommand {
         }
 
         let p = out.palette
+        let sourceTag: String = {
+            switch source {
+            case .default: return p.faint(" (default)")
+            case .saved: return p.faint(" (saved)")
+            case .environment: return p.faint(" (DAL_CACHE_DIR)")
+            }
+        }()
         out.line()
-        out.line("\(p.dim("path         "))\(root)")
+        out.line("\(p.dim("path         "))\(root)\(sourceTag)")
+        if let missingMount = CacheLocation.unmountedVolumePath(for: root) {
+            out.line("\(p.dim("status       "))\(p.warn("volume \(missingMount) is not mounted"))")
+        }
         out.line("\(p.dim("cache size   "))\(CacheLocation.human(bytes))")
         if let freeBytes {
             let freeLabel = LLMMemory.formatBytes(freeBytes)
@@ -111,6 +156,87 @@ struct Cache: ParsableCommand {
                 out.line("               \(p.model(label))  \(p.faint(item.path))")
             }
         }
+        out.line()
+        out.line("\(p.faint("Change location with `\(Invocation.name) cache location`."))")
+        out.line()
+    }
+
+    private func runLocation(out: Output) throws {
+        let p = out.palette
+
+        if `default` {
+            try ModelCacheConfig.saveDefault()
+            let activeRoot = CacheLocation.root
+            let freeBytes = CacheLocation.freeDiskBytes
+            if out.isJSON {
+                out.emit(LocationReport(
+                    path: activeRoot,
+                    cacheRoot: CacheLocation.cacheRootOverride,
+                    source: CacheLocation.source,
+                    freeDiskBytes: freeBytes,
+                    freeDisk: freeBytes.map(LLMMemory.formatBytes)
+                ))
+            } else {
+                out.line("  \(p.ok("✓")) \(p.dim("Model storage reset to default:")) \(p.ink(CacheLocation.displayPath(CacheLocation.defaultRoot)))")
+                if let envDir = CacheLocation.envOverride() {
+                    out.line("  \(p.warn("DAL_CACHE_DIR=\(envDir) is set in this shell and overrides the saved location until unset."))")
+                }
+            }
+            return
+        }
+
+        if let directory {
+            let oldRoot = CacheLocation.root
+            let oldSize = FileManager.default.fileExists(atPath: oldRoot)
+                ? CacheLocation.directorySizeBytes(atPath: oldRoot)
+                : 0
+            let normalized = try ModelCacheConfig.save(cacheRoot: directory)
+            let modelsDir = CacheLocation.modelsPath(forCacheRoot: normalized)
+            let freeBytes = DiskSpaceCheck.freeBytes(atPath: modelsDir)
+            if out.isJSON {
+                out.emit(LocationReport(
+                    path: CacheLocation.root,
+                    cacheRoot: CacheLocation.cacheRootOverride,
+                    source: CacheLocation.source,
+                    freeDiskBytes: freeBytes,
+                    freeDisk: freeBytes.map(LLMMemory.formatBytes)
+                ))
+            } else {
+                let freeSuffix = freeBytes.map { " \(p.faint("(\(LLMMemory.formatBytes($0)) free)"))" } ?? ""
+                out.line("  \(p.ok("✓")) \(p.dim("Model storage:")) \(p.ink(CacheLocation.displayPath(modelsDir)))\(freeSuffix)")
+                if oldRoot != modelsDir && oldSize > 0 {
+                    out.line("  \(p.dim("Existing models in \(CacheLocation.displayPath(oldRoot)) (\(CacheLocation.human(oldSize))) were kept in place."))")
+                }
+                if let envDir = CacheLocation.envOverride() {
+                    out.line("  \(p.warn("DAL_CACHE_DIR=\(envDir) is set in this shell and overrides the saved location until unset."))")
+                }
+            }
+            return
+        }
+
+        if out.isJSON || !TerminalPrompt.isInteractive {
+            let activeRoot = CacheLocation.root
+            let freeBytes = CacheLocation.freeDiskBytes
+            if out.isJSON {
+                out.emit(LocationReport(
+                    path: activeRoot,
+                    cacheRoot: CacheLocation.cacheRootOverride,
+                    source: CacheLocation.source,
+                    freeDiskBytes: freeBytes,
+                    freeDisk: freeBytes.map(LLMMemory.formatBytes)
+                ))
+            } else {
+                out.line(activeRoot)
+            }
+            return
+        }
+
+        out.line()
+        _ = try ModelStoragePicker.chooseAndSave(
+            allowBack: false,
+            out: out,
+            palette: p
+        )
         out.line()
     }
 }

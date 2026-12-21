@@ -54,7 +54,7 @@ function currentStarters() {
       {
         title: "Tighten a draft",
         sub: "Read an outline and tighten prose",
-        prompt: "Read the outline of the main Markdown file in my working folder and suggest one focused edit to tighten the opening.",
+        prompt: "Read the outline of the main Markdown file in my working folder and tighten the opening with one focused edit.",
       },
       STARTERS[1],
       STARTERS[2],
@@ -1558,7 +1558,7 @@ function buildSessionSystemPrompt(activeTools) {
     if (wsTools.length > 0) {
       const toolNames = wsTools.map((t) => t.function.name).join(", ");
       const editHint = ws.writable
-        ? " Prefer workspace_edit_file with small focused hunks (one paragraph or section at a time, or start_line/end_line) rather than pasting an entire file into old_text; for full-document rewrites you may use workspace_write_file. On long documents or code files call workspace_read_file with outline: true first, then read line ranges with offset and limit. Keep untouched paragraphs and author voice intact. Never edit locked lines unless the user explicitly asks you to. The user reviews a diff and approves every edit or write."
+        ? " When the user asks to edit, tighten, rewrite, fix, or suggest a change to a file, call workspace_edit_file directly instead of pasting a diff block in chat and asking whether to apply it. Calling workspace_edit_file does not write to disk immediately; it opens an interactive diff preview where the user clicks Apply or Reject. Prefer small focused hunks (one paragraph or section at a time, or start_line/end_line) rather than pasting an entire file into old_text; for full-document rewrites you may use workspace_write_file. On long documents or code files call workspace_read_file with outline: true first, then read line ranges with offset and limit. Keep untouched paragraphs and author voice intact. Never edit locked lines unless the user explicitly asks you to."
         : "";
       capabilityNote =
         `Local session capabilities: Working folder "${folderLabel}" is connected (${accessLabel}) with ${toolNames}.${editHint} ` +

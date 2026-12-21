@@ -1,5 +1,5 @@
 import Foundation
-import Moderator
+@_spi(ModeratorBindings) import Moderator
 
 struct ModeratorRunner: ModelRunner {
     let id = "moderator"
@@ -10,7 +10,7 @@ struct ModeratorRunner: ModelRunner {
         RunOption(name: "quality", help: "How many crops Moderator scores: fast, balanced, or accurate. Default accurate."),
     ]
 
-    private let model = Moderator()
+    private let model = Moderator(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

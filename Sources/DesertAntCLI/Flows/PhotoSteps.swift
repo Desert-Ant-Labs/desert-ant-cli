@@ -1,6 +1,6 @@
-import Eye
+@_spi(EyeBindings) import Eye
 import Foundation
-import Moderator
+@_spi(ModeratorBindings) import Moderator
 #if canImport(Vision)
 import ImageIO
 import Vision
@@ -28,7 +28,7 @@ enum PhotoSteps {
 
     static func reading(_ path: String, _ run: StepRun) async throws -> Analysis {
         let models = run.context.run.models
-        let eye = await models.model("eye") { Eye() }
+        let eye = await models.model("eye") { Eye(directory: nil, cacheRoot: CacheLocation.cacheRootOverride) }
         let readings = await models.model("eye-readings") { EyeReadings() }
         return try await readings.reading(path, eye)
     }
@@ -63,7 +63,7 @@ enum PhotoSteps {
         defaults: ["threshold": 0.5]
     ) { run in
         let path = try photo(run)
-        let model = await run.context.run.models.model("moderator") { Moderator() }
+        let model = await run.context.run.models.model("moderator") { Moderator(directory: nil, cacheRoot: CacheLocation.cacheRootOverride) }
         let threshold = run.params["threshold"]?.number ?? 0.5
         guard (0...1).contains(threshold) else { throw StepError("threshold must be between 0 and 1.") }
         run.context.progress("analyzing")

@@ -3925,6 +3925,10 @@ releases each keep their copy.
 
 - `desertant cache` shows the path, its size, and what is downloaded; `--path` prints
   only the directory.
+- `desertant cache location` opens a menu to store models on the local drive, a mounted
+  external SSD, or a custom folder (`desertant cache location <path>` sets it directly;
+  `desertant cache location --default` resets to the platform default; `DAL_CACHE_DIR`
+  overrides the saved setting for the current shell).
 - `desertant pull <id>` fetches a model before you need it, for an offline session.
 - `desertant rm <id>` deletes one model's files and prints the space freed. A file
   another model or edition still uses stays. For a language model, `--standard` or
@@ -4241,7 +4245,7 @@ What every command writes to stdout under `--json`. Keys are stable within a maj
 
 `desertant pull <id> --json` prints `{"model": "emo", "downloaded": true}`.
 
-`desertant cache --json` prints `{"path", "sizeBytes", "size", "downloaded": [ids]}`; `--clean --force --json` returns `{"cleaned": true}`.
+`desertant cache --json` prints `{"path", "source", "sizeBytes", "size", "downloaded": [ids], "llms": [...]}`; `desertant cache location [<path> | --default] --json` prints `{"path", "cacheRoot", "source", "freeDiskBytes", "freeDisk"}`; `--clean --force --json` returns `{"cleaned": true}`.
 
 `desertant rm <id> --force --json` prints what it deleted. `files` lists each path relative to `cachePath` with its size, and a path ending in `/` is a folder deleted whole. `editions` is left out for a specialist. A model with no files in the cache prints `"removed": false` and an empty `files`. Without `--force`, `--json` refuses and exits 1.
 
@@ -4688,7 +4692,7 @@ da chat qwen3.5-4b:standard
 
 `chat`, `run`, `serve`, `bench`, `pull`, `info`, and `code` take the same flags.
 
-`da cache` prints the cache folder. `da rm <model>` deletes one model's files, every edition unless you pass `--standard` or `--silver`. `da cache --clean` deletes every downloaded model.
+`da cache` prints the cache folder. `da cache location` switches between the local drive, a mounted external SSD, or a custom folder. `da rm <model>` deletes one model's files, every edition unless you pass `--standard` or `--silver`. `da cache --clean` deletes every downloaded model.
 
 ## Commands
 
@@ -4838,11 +4842,12 @@ When you start `da serve` at your desk, it opens the local Web Chat in your defa
 Inside Web Chat:
 
 - **Split-pane Document and Diff Canvas:** Open the file drawer with **Files** (or click any file from the working folder modal) to browse files, create a new file, read rendered Markdown Preview (with YAML frontmatter properties, a **Sections** jump menu, syntax-highlighted code blocks, task lists, and callouts), inspect Source with line numbers, edit directly inline (`Cmd+S` / `Ctrl+S`), review word-level diffs with **Apply** / **Decline** (or toggle **Hide changes** for clean reading), lock paragraphs or lines, restore snapshots from **History**, and create or edit `AGENTS.md`.
-- **Collapsible toolbar and tab titles:** Click the chevron next to `+ New` in the top-right bar to minimize the toolbar down to expand and `+ New` (saved in `localStorage`). The browser tab title updates from the first prompt and upgrades silently with the local `title` specialist when already cached.
+- **Collapsible toolbar and tab titles:** Click the chevron next to `+ New` in the top-right bar to minimize the toolbar down to expand and `+ New` (saved in `localStorage`). The browser tab title updates immediately from the first prompt.
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
 - **Slash commands with autocomplete:** Type `/` in the composer to open a floating command menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/new`, `/clear`, `/files`, `/agents`, `/folder`, `/web [on|off]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`.
-- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while running on `127.0.0.1`. Over Tailscale or a LAN host, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
+- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine (including via its own Tailscale address). On other devices over Tailscale or a LAN host, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
+- **Live terminal shortcuts:** While `da serve` is running in a terminal, press `o` to open the browser, `m` to switch models, `e` to toggle Silver / Standard, `f` to change or toggle the working folder, `s` to switch model storage (local drive, external SSD, or custom folder), `h` for status, or `q` to stop.
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
 
@@ -9933,13 +9938,24 @@ dialog.studio-modal {
 
 /* --- Responsive ---------------------------------------------------------- */
 
+@media (max-width: 860px) {
+  .chat-hw-badge {
+    display: none;
+  }
+}
+
 @media (max-width: 640px) {
   .chat-header {
-    padding: 10px 12px;
-    gap: 8px;
+    padding: 10px 10px;
+    gap: 6px;
+  }
+  .chat-header-left {
+    min-width: 0;
+    flex: 0 1 auto;
   }
   .chat-header-right-group {
-    gap: 6px;
+    gap: 5px;
+    flex: none;
   }
   .chat-header-left,
   .chat-header-right,
@@ -9956,8 +9972,16 @@ dialog.studio-modal {
     gap: 2px;
   }
   .chat-model-dropdown .app-filter {
-    max-width: 36vw;
-    padding: 0 8px;
+    max-width: 34vw;
+    padding: 0 6px;
+  }
+  #new-chat-btn {
+    width: 30px;
+    padding: 0;
+  }
+  #new-chat-btn span,
+  .chat-record-btn {
+    display: none;
   }
   .chat-scroll {
     padding: 5.5rem 14px 9.5rem;
@@ -10084,11 +10108,9 @@ body.chat-shell.is-resizing-ws-pane .workspace-pane {
   width: var(--ws-pane-width);
   display: flex;
   flex-direction: column;
-  background: var(--chat-glass-bg-strong);
-  backdrop-filter: var(--chat-glass-blur);
-  -webkit-backdrop-filter: var(--chat-glass-blur);
+  background: var(--chat-pane-bg);
   border-radius: 20px;
-  box-shadow: var(--chat-pane-shadow), var(--chat-glass-rim);
+  box-shadow: var(--chat-pane-shadow);
   overflow: hidden;
   z-index: 10;
 }
@@ -10126,8 +10148,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-pane-head {
   display: flex;
   flex-direction: column;
-  border-bottom: 1px solid var(--chat-border);
-  background: var(--chat-sunken);
+  border-bottom: 1px solid var(--chat-pane-divider);
+  background: var(--chat-pane-head-bg);
   flex: none;
 }
 
@@ -10192,7 +10214,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 0 1px;
   border: 0;
   background: transparent;
-  color: var(--chat-ink-muted);
+  color: var(--chat-ink-secondary);
   font-family: var(--chat-font-ui);
   font-size: 0.78rem;
   font-weight: 500;
@@ -10508,8 +10530,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   align-items: stretch;
   gap: 11px;
   padding: 14px 16px 15px;
-  border-top: 1px solid var(--chat-border);
-  background: var(--chat-sunken);
+  border-top: 1px solid var(--chat-pane-divider);
+  background: var(--chat-pane-head-bg);
   flex: none;
 }
 
@@ -10538,15 +10560,15 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-approval-banner.is-applied {
-  background: var(--chat-sunken);
+  background: var(--chat-pane-head-bg);
 }
 
 .ws-approval-banner.is-reverted {
-  background: var(--chat-sunken);
+  background: var(--chat-pane-head-bg);
 }
 
 .ws-approval-banner.is-locked-warning {
-  background: var(--chat-sunken);
+  background: var(--chat-pane-head-bg);
   box-shadow: inset 3px 0 0 var(--chat-warn);
 }
 
@@ -12253,7 +12275,7 @@ function currentStarters() {
       {
         title: "Tighten a draft",
         sub: "Read an outline and tighten prose",
-        prompt: "Read the outline of the main Markdown file in my working folder and suggest one focused edit to tighten the opening.",
+        prompt: "Read the outline of the main Markdown file in my working folder and tighten the opening with one focused edit.",
       },
       STARTERS[1],
       STARTERS[2],
@@ -13757,7 +13779,7 @@ function buildSessionSystemPrompt(activeTools) {
     if (wsTools.length > 0) {
       const toolNames = wsTools.map((t) => t.function.name).join(", ");
       const editHint = ws.writable
-        ? " Prefer workspace_edit_file with small focused hunks (one paragraph or section at a time, or start_line/end_line) rather than pasting an entire file into old_text; for full-document rewrites you may use workspace_write_file. On long documents or code files call workspace_read_file with outline: true first, then read line ranges with offset and limit. Keep untouched paragraphs and author voice intact. Never edit locked lines unless the user explicitly asks you to. The user reviews a diff and approves every edit or write."
+        ? " When the user asks to edit, tighten, rewrite, fix, or suggest a change to a file, call workspace_edit_file directly instead of pasting a diff block in chat and asking whether to apply it. Calling workspace_edit_file does not write to disk immediately; it opens an interactive diff preview where the user clicks Apply or Reject. Prefer small focused hunks (one paragraph or section at a time, or start_line/end_line) rather than pasting an entire file into old_text; for full-document rewrites you may use workspace_write_file. On long documents or code files call workspace_read_file with outline: true first, then read line ranges with offset and limit. Keep untouched paragraphs and author voice intact. Never edit locked lines unless the user explicitly asks you to."
         : "";
       capabilityNote =
         `Local session capabilities: Working folder "${folderLabel}" is connected (${accessLabel}) with ${toolNames}.${editHint} ` +
@@ -21168,7 +21190,10 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.6);
   --chat-glass-shadow: 0 8px 28px -4px rgba(14, 17, 19, 0.085), 0 2px 6px -1px rgba(14, 17, 19, 0.045), 0 0 0 1px rgba(14, 17, 19, 0.065);
   --chat-glass-shadow-hover: 0 12px 34px -4px rgba(14, 17, 19, 0.12), 0 3px 8px -1px rgba(14, 17, 19, 0.055), 0 0 0 1px rgba(14, 17, 19, 0.10);
-  --chat-pane-shadow: 0 2px 12px -2px rgba(14, 17, 19, 0.06), 0 1px 3px rgba(14, 17, 19, 0.035), 0 0 0 1px rgba(14, 17, 19, 0.08);
+  --chat-pane-bg: #ffffff;
+  --chat-pane-head-bg: #ffffff;
+  --chat-pane-divider: rgba(14, 17, 19, 0.09);
+  --chat-pane-shadow: 0 8px 26px -6px rgba(14, 17, 19, 0.10), 0 2px 6px -1px rgba(14, 17, 19, 0.05), 0 0 0 1px rgba(14, 17, 19, 0.13);
 
   /* Surfaces */
   --chat-surface: rgba(255, 255, 255, 0.76);
@@ -21240,7 +21265,10 @@ html[data-theme="dark"] {
   --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
   --chat-glass-shadow: 0 14px 36px -6px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.09);
   --chat-glass-shadow-hover: 0 18px 42px -6px rgba(0, 0, 0, 0.60), 0 3px 10px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.14);
-  --chat-pane-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.09);
+  --chat-pane-bg: #171a20;
+  --chat-pane-head-bg: #171a20;
+  --chat-pane-divider: rgba(255, 255, 255, 0.09);
+  --chat-pane-shadow: 0 10px 28px -6px rgba(0, 0, 0, 0.48), 0 2px 6px -1px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.13);
 
   --chat-surface: rgba(27, 30, 35, 0.78);
   --chat-popover-bg: #1b1e23;

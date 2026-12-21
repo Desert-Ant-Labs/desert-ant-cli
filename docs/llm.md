@@ -38,7 +38,7 @@ da chat qwen3.5-4b:standard
 
 `chat`, `run`, `serve`, `bench`, `pull`, `info`, and `code` take the same flags.
 
-`da cache` prints the cache folder. `da rm <model>` deletes one model's files, every edition unless you pass `--standard` or `--silver`. `da cache --clean` deletes every downloaded model.
+`da cache` prints the cache folder. `da cache location` switches between the local drive, a mounted external SSD, or a custom folder. `da rm <model>` deletes one model's files, every edition unless you pass `--standard` or `--silver`. `da cache --clean` deletes every downloaded model.
 
 ## Commands
 

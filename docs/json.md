@@ -118,7 +118,7 @@ What every command writes to stdout under `--json`. Keys are stable within a maj
 
 `desertant pull <id> --json` prints `{"model": "emo", "downloaded": true}`.
 
-`desertant cache --json` prints `{"path", "sizeBytes", "size", "downloaded": [ids]}`; `--clean --force --json` returns `{"cleaned": true}`.
+`desertant cache --json` prints `{"path", "source", "sizeBytes", "size", "downloaded": [ids], "llms": [...]}`; `desertant cache location [<path> | --default] --json` prints `{"path", "cacheRoot", "source", "freeDiskBytes", "freeDisk"}`; `--clean --force --json` returns `{"cleaned": true}`.
 
 `desertant rm <id> --force --json` prints what it deleted. `files` lists each path relative to `cachePath` with its size, and a path ending in `/` is a folder deleted whole. `editions` is left out for a specialist. A model with no files in the cache prints `"removed": false` and an empty `files`. Without `--force`, `--json` refuses and exits 1.
 

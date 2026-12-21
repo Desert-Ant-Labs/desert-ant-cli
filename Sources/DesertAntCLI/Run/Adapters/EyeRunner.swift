@@ -1,4 +1,4 @@
-import Eye
+@_spi(EyeBindings) import Eye
 import Foundation
 
 struct EyeRunner: SetRunner {
@@ -25,7 +25,7 @@ struct EyeRunner: SetRunner {
         RunOption(name: "embedding", help: "Put the 512-number embedding in the JSON, to compare photos later."),
     ]
 
-    private let model = Eye()
+    private let model = Eye(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

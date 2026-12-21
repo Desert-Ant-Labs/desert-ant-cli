@@ -1,5 +1,5 @@
 import Foundation
-import Redact
+@_spi(RedactBindings) import Redact
 
 struct RedactRunner: ModelRunner {
     let id = "redact"
@@ -8,7 +8,7 @@ struct RedactRunner: ModelRunner {
         RunOption(name: "min-confidence", help: "Redact only what scores above this confidence, from 0 to 1. Default 0.6."),
     ]
 
-    private let model = Redact()
+    private let model = Redact(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

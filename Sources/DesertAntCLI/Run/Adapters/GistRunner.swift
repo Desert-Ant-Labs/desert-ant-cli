@@ -1,11 +1,11 @@
-import Gist
+@_spi(GistBindings) import Gist
 
 struct GistRunner: ModelRunner {
     let id = "gist"
     let inputKind = RunInputKind.text
     let options = [RunOption(name: "top", help: "How many topics to list. Default 3.")]
 
-    private let model = Gist()
+    private let model = Gist(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

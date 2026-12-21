@@ -3535,13 +3535,24 @@ dialog.studio-modal {
 
 /* --- Responsive ---------------------------------------------------------- */
 
+@media (max-width: 860px) {
+  .chat-hw-badge {
+    display: none;
+  }
+}
+
 @media (max-width: 640px) {
   .chat-header {
-    padding: 10px 12px;
-    gap: 8px;
+    padding: 10px 10px;
+    gap: 6px;
+  }
+  .chat-header-left {
+    min-width: 0;
+    flex: 0 1 auto;
   }
   .chat-header-right-group {
-    gap: 6px;
+    gap: 5px;
+    flex: none;
   }
   .chat-header-left,
   .chat-header-right,
@@ -3558,8 +3569,16 @@ dialog.studio-modal {
     gap: 2px;
   }
   .chat-model-dropdown .app-filter {
-    max-width: 36vw;
-    padding: 0 8px;
+    max-width: 34vw;
+    padding: 0 6px;
+  }
+  #new-chat-btn {
+    width: 30px;
+    padding: 0;
+  }
+  #new-chat-btn span,
+  .chat-record-btn {
+    display: none;
   }
   .chat-scroll {
     padding: 5.5rem 14px 9.5rem;
@@ -3686,11 +3705,9 @@ body.chat-shell.is-resizing-ws-pane .workspace-pane {
   width: var(--ws-pane-width);
   display: flex;
   flex-direction: column;
-  background: var(--chat-glass-bg-strong);
-  backdrop-filter: var(--chat-glass-blur);
-  -webkit-backdrop-filter: var(--chat-glass-blur);
+  background: var(--chat-pane-bg);
   border-radius: 20px;
-  box-shadow: var(--chat-pane-shadow), var(--chat-glass-rim);
+  box-shadow: var(--chat-pane-shadow);
   overflow: hidden;
   z-index: 10;
 }
@@ -3728,8 +3745,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-pane-head {
   display: flex;
   flex-direction: column;
-  border-bottom: 1px solid var(--chat-border);
-  background: var(--chat-sunken);
+  border-bottom: 1px solid var(--chat-pane-divider);
+  background: var(--chat-pane-head-bg);
   flex: none;
 }
 
@@ -3794,7 +3811,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 0 1px;
   border: 0;
   background: transparent;
-  color: var(--chat-ink-muted);
+  color: var(--chat-ink-secondary);
   font-family: var(--chat-font-ui);
   font-size: 0.78rem;
   font-weight: 500;
@@ -4110,8 +4127,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   align-items: stretch;
   gap: 11px;
   padding: 14px 16px 15px;
-  border-top: 1px solid var(--chat-border);
-  background: var(--chat-sunken);
+  border-top: 1px solid var(--chat-pane-divider);
+  background: var(--chat-pane-head-bg);
   flex: none;
 }
 
@@ -4140,15 +4157,15 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-approval-banner.is-applied {
-  background: var(--chat-sunken);
+  background: var(--chat-pane-head-bg);
 }
 
 .ws-approval-banner.is-reverted {
-  background: var(--chat-sunken);
+  background: var(--chat-pane-head-bg);
 }
 
 .ws-approval-banner.is-locked-warning {
-  background: var(--chat-sunken);
+  background: var(--chat-pane-head-bg);
   box-shadow: inset 3px 0 0 var(--chat-warn);
 }
 

@@ -1,4 +1,4 @@
-import Clear
+@_spi(ClearBindings) import Clear
 import Foundation
 
 struct ClearRunner: ModelRunner {
@@ -18,7 +18,7 @@ struct ClearRunner: ModelRunner {
     static let weightsRevision = "v0.4.1"
 
     static func makeModel() -> Clear {
-        Clear(revision: weightsRevision)
+        Clear(directory: nil, cacheRoot: CacheLocation.cacheRootOverride, revision: .exact(weightsRevision))
     }
 
     func isDownloaded() -> Bool { model.isDownloaded() }

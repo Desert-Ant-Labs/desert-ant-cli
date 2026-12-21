@@ -1,4 +1,4 @@
-import Toxic
+@_spi(ToxicBindings) import Toxic
 
 // The flow steps cannot import Toxic: its Options clashes with Redact's.
 typealias ToxicClassifier = Toxic
@@ -7,7 +7,11 @@ struct ToxicRunner: ModelRunner {
     let id = "toxic"
     let inputKind = RunInputKind.text
 
-    private let model = Toxic()
+    private let model = ToxicRunner.makeModel()
+
+    static func makeModel() -> Toxic {
+        Toxic(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
+    }
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

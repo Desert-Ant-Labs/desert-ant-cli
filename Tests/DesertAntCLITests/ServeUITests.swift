@@ -578,7 +578,7 @@ final class ServeUITests: XCTestCase {
         if let start = css.range(of: ".ws-approval-banner {"),
            let end = css[start.upperBound...].range(of: "}") {
             let block = String(css[start.lowerBound..<end.upperBound])
-            XCTAssertTrue(block.contains("background: var(--chat-sunken);"))
+            XCTAssertTrue(block.contains("background: var(--chat-pane-head-bg);"))
             XCTAssertFalse(block.contains("--chat-warn"))
         } else {
             XCTFail("Missing .ws-approval-banner rule in chat.css")

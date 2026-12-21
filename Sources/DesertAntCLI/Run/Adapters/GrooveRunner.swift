@@ -10,7 +10,7 @@ struct GrooveRunner: ModelRunner {
         RunOption(name: "energy-rate", help: "Energy values per second in the JSON, from 1 to 50. Default 1."),
     ]
 
-    private let model = Groove()
+    private let model = Groove(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

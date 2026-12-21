@@ -18,11 +18,11 @@ actor VozTranscriber: Transcriber {
         var sentences: [Sentence] { Sentence.sentences(from: words) }
     }
 
-    nonisolated func isDownloaded() -> Bool { VozModel.isAvailable() }
+    nonisolated func isDownloaded() -> Bool { VozModel.isAvailable(cacheRoot: CacheLocation.cacheRootOverride) }
 
     func prepare(progress: @escaping @Sendable (Double) -> Void) async throws {
         guard voz == nil else { return }
-        voz = try await Voz { progress($0.fraction) }
+        voz = try await Voz(cacheRoot: CacheLocation.cacheRootOverride) { progress($0.fraction) }
     }
 
     func transcribe(_ media: URL, progress: @escaping @Sendable (Double) -> Void) async throws -> [TimedWord] {
