@@ -3365,11 +3365,13 @@ struct Serve: AsyncParsableCommand {
                 let agentsPath: String?
                 let agentsWords: Int?
                 let agentsContent: String?
+                let gitBranch: String?
                 let locksSummary: [String]
                 let files: [WorkspaceScope.FileEntry]
             }
             let files = (try? workspace?.listFiles()) ?? []
             let agents = workspace.flatMap { WorkspaceAgents.load(in: $0) }
+            let gitBranch = workspace.flatMap { WorkspaceGit.currentBranch(in: $0) }
             let lockSummaries = workspaceBox.planStore.locks.allUserLocks().prefix(20).map { item -> String in
                 let preview = item.anchorText.isEmpty ? "" : " (\"\(item.anchorText)\")"
                 return "\(item.relativePath) \(item.shortRangeLabel)\(preview)"
@@ -3385,6 +3387,7 @@ struct Serve: AsyncParsableCommand {
                 agentsPath: agents?.relativePath,
                 agentsWords: agents?.wordCount,
                 agentsContent: agents?.content,
+                gitBranch: gitBranch,
                 locksSummary: Array(lockSummaries),
                 files: Array(files.prefix(WorkspaceScope.maxListEntries))
             )
@@ -4406,6 +4409,28 @@ struct Serve: AsyncParsableCommand {
                 return
             }
             let args: ToolJSONValue = (try? JSONDecoder().decode(ToolJSONValue.self, from: req.body)) ?? .object([:])
+            if toolName == WorkspaceGit.toolName, WorkspaceGit.isMutatingAction(in: args) {
+                let confirmed: Bool = {
+                    if case .object(let dict) = args, case .bool(let b)? = dict["confirmed"] { return b }
+                    return false
+                }()
+                guard ws.writable else {
+                    let body = OpenAIFormat.encodeError(
+                        message: "Folder '\(ws.displayName)' is read-only. Git write actions require write access.",
+                        type: "permission_error"
+                    )
+                    sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                    return
+                }
+                guard confirmed else {
+                    let body = OpenAIFormat.encodeError(
+                        message: "Mutating git actions require explicit user confirmation.",
+                        type: "permission_error"
+                    )
+                    sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                    return
+                }
+            }
             let call = ParsedToolCall(id: "ws_\(UUID().uuidString.prefix(8))", name: toolName, arguments: args)
             let result = ws.execute(call: call, locks: workspaceBox.planStore.locks)
             let status = result.isError ? "400 Bad Request" : "200 OK"

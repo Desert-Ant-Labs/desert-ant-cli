@@ -1491,6 +1491,7 @@ const TOOL_SHORT_DESCRIPTIONS = {
   workspace_search_files: "Search text across files in folder",
   workspace_edit_file: "Edit a file in folder",
   workspace_write_file: "Save or update a file in folder",
+  workspace_git: "Inspect status, diff, log, blame, and local commits",
   get_current_time: "Current local date, time, and timezone",
   calculate: "Evaluate math expressions locally",
 };
@@ -2846,6 +2847,52 @@ function mountInlinePlanApproval(slot, plan, onDecision) {
   };
 }
 
+function askGitApprovalOnCard(card, title, detail, signal, approvalSlot = null) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve("decline");
+      return;
+    }
+    const bar = document.createElement("div");
+    bar.className = approvalSlot ? "inline-approval-card" : "tool-approval-bar";
+    bar.innerHTML =
+      `<div class="tool-approval-copy">` +
+        `<strong class="tool-approval-title">${escapeHTML(title)}</strong>` +
+        `<span class="tool-approval-sub">${escapeHTML(detail)}</span>` +
+      `</div>` +
+      `<div class="tool-approval-actions">` +
+        `<button class="app-btn ws-btn-apply" type="button" data-git-act="approve">${ICONS.check}<span>Approve</span></button>` +
+        `<button class="app-btn app-btn--outline" type="button" data-git-act="decline">Decline</button>` +
+      `</div>`;
+    if (approvalSlot) {
+      approvalSlot.innerHTML = "";
+      approvalSlot.appendChild(bar);
+      approvalSlot.hidden = false;
+    } else {
+      card.appendChild(bar);
+    }
+    card.classList.add("is-awaiting-approval");
+    card.querySelector(".tool-time").textContent = "awaiting approval";
+    scrollToBottom();
+
+    const finish = (decision) => {
+      signal?.removeEventListener("abort", onAbort);
+      bar.remove();
+      if (approvalSlot && !approvalSlot.childElementCount) approvalSlot.hidden = true;
+      card.classList.remove("is-awaiting-approval");
+      resolve(decision);
+    };
+    const onAbort = () => finish("decline");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    bar.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-git-act]");
+      if (!btn) return;
+      e.stopPropagation();
+      finish(btn.getAttribute("data-git-act"));
+    });
+  });
+}
+
 function askWebApprovalOnCard(card, summary, host, signal, approvalSlot = null) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
@@ -3010,6 +3057,64 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
       content: JSON.stringify({ error: "Too many redirects." }),
       elapsedMs: Math.round(performance.now() - t0),
     };
+  }
+
+  // Mutating local git actions always ask explicit user approval inline before running.
+  if (name === "workspace_git") {
+    const rawAct = String(args.action || "").trim().toLowerCase();
+    const mutatingActs = new Set(["stage", "add", "unstage", "commit", "checkout", "switch", "discard"]);
+    if (mutatingActs.has(rawAct)) {
+      const targetList = Array.isArray(args.paths) && args.paths.length
+        ? args.paths.join(", ")
+        : (args.path || args.branch || (args.all ? "all changed files" : ""));
+      const title = rawAct === "commit"
+        ? `Git commit: "${String(args.message || "").split("\n")[0].slice(0, 72)}"`
+        : `Git ${rawAct}${targetList ? ` (${targetList})` : ""}`;
+      const detail = rawAct === "discard"
+        ? "Restores unstaged working tree edits on the selected files"
+        : "Runs locally in your connected repository; never pushes to a remote";
+      hooks?.onApprovalStart?.();
+      let decision;
+      try {
+        decision = await askGitApprovalOnCard(card, title, detail, signal, hooks?.approvalSlot || null);
+      } finally {
+        hooks?.onApprovalEnd?.();
+      }
+      if (decision !== "approve") {
+        if (signal?.aborted) throw new DOMException("Aborted", "AbortError");
+        return {
+          ok: false,
+          declined: true,
+          badgeText: "declined",
+          content: JSON.stringify({
+            error: `Not run: the person you are talking with declined "${title}". Tell them it did not run.`,
+          }),
+          elapsedMs: Math.round(performance.now() - t0),
+        };
+      }
+      try {
+        const resp = await fetch("/v1/workspace/workspace_git", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ ...args, confirmed: true }),
+          signal,
+        });
+        const text = await resp.text();
+        return {
+          ok: resp.ok,
+          badgeText: `${Math.round(performance.now() - t0)}ms`,
+          content: text,
+          elapsedMs: Math.round(performance.now() - t0),
+        };
+      } catch (err) {
+        if (signal?.aborted || err?.name === "AbortError") throw err;
+        return {
+          ok: false,
+          content: JSON.stringify({ error: err?.message || String(err) }),
+          elapsedMs: Math.round(performance.now() - t0),
+        };
+      }
+    }
   }
 
   // Mutating workspace tools always plan first, show a live diff in the split pane,

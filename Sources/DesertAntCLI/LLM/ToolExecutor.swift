@@ -54,6 +54,9 @@ struct ToolExecutor {
         case "workspace_edit_file", "workspace_write_file":
             guard let workspace else { return nil }
             return try workspace.planMutation(for: call, locks: lockStore)?.action
+        case WorkspaceGit.toolName:
+            guard let workspace else { return nil }
+            return try WorkspaceGit.approvalAction(for: call, in: workspace)
         default:
             return nil
         }

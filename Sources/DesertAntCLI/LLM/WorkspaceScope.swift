@@ -137,12 +137,16 @@ struct WorkspaceScope: Sendable, Equatable {
     /// Private state directory outside the workspace root storing backups (`history/`) and line locks (`locks.json`).
     let stateDirectory: URL
 
-    static let maxListEntries = 120
-    static let maxReadBytes = LLMFileAttachments.maxBytesPerFile
-    static let maxWriteBytes = 512 * 1024
+    static let maxListEntries = 250
+    static let maxReadBytes = 50 * 1024
+    static let maxReadLines = 2000
+    static let maxStreamFileBytes = 64 * 1024 * 1024
+    static let maxOutlineBytes = 4 * 1024 * 1024
+    static let maxEditBytes = 4 * 1024 * 1024
+    static let maxWriteBytes = 2 * 1024 * 1024
     static let maxSearchMatches = 40
-    static let maxSearchFileBytes = 512 * 1024
-    static let maxDepth = 4
+    static let maxSearchFileBytes = 2 * 1024 * 1024
+    static let maxDepth = 12
 
     private static let ignoredDirectories: Set<String> = [
         ".git", ".hg", ".svn", "node_modules", ".build", "DerivedData",
@@ -460,7 +464,7 @@ struct WorkspaceScope: Sendable, Equatable {
         var defs: [ServeToolDefinition] = [
             ServeToolDefinition(
                 name: "workspace_list_files",
-                description: "List files in the user's working folder. \(scopeNote)",
+                description: "List files in the user's working folder, respecting .gitignore and hiding secrets (uses git ls-files in Git repos for fast large-project listing). \(scopeNote)",
                 parameters: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -472,12 +476,20 @@ struct WorkspaceScope: Sendable, Equatable {
                             "type": .string("string"),
                             "description": .string("Optional filename substring filter (case-insensitive)."),
                         ]),
+                        "glob": .object([
+                            "type": .string("string"),
+                            "description": .string("Optional glob pattern (such as *.swift, docs/**/*.md, or *.{ts,tsx})."),
+                        ]),
+                        "limit": .object([
+                            "type": .string("integer"),
+                            "description": .string("Optional maximum number of files to return (1 to 1000, default 250)."),
+                        ]),
                     ]),
                 ])
             ),
             ServeToolDefinition(
                 name: "workspace_read_file",
-                description: "Read a UTF-8 text, Markdown, or code file from the user's working folder (up to 128 KB). Pass outline: true on large files first to get a compact heading/symbol map with line numbers, then pass offset (1-based line) and limit (line count) to read only the section you need. \(scopeNote)",
+                description: "Read a UTF-8 text, Markdown, or code file from the user's working folder. Streams large files without loading them into memory (returns up to 2000 lines or 50 KB per call). Pass outline: true on large files first to get a compact heading/symbol map with line numbers, then pass offset (1-based line) and limit (line count) to read any slice cleanly. \(scopeNote)",
                 parameters: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -503,13 +515,13 @@ struct WorkspaceScope: Sendable, Equatable {
             ),
             ServeToolDefinition(
                 name: "workspace_search_files",
-                description: "Search UTF-8 text files inside the user's working folder for a query string. Optionally scope to one file with path and include surrounding context lines. \(scopeNote)",
+                description: "Fast local search across text and code files inside the user's working folder (uses ripgrep when installed, git grep in Git repos, or a parallel native scanner). Respects .gitignore, supports literal or regex queries, glob filtering, case sensitivity, files_only mode, single-file search, and surrounding context lines. \(scopeNote)",
                 parameters: .object([
                     "type": .string("object"),
                     "properties": .object([
                         "query": .object([
                             "type": .string("string"),
-                            "description": .string("Text to search for (case-insensitive)."),
+                            "description": .string("Text or regular expression to search for."),
                         ]),
                         "subdir": .object([
                             "type": .string("string"),
@@ -519,9 +531,29 @@ struct WorkspaceScope: Sendable, Equatable {
                             "type": .string("string"),
                             "description": .string("Optional relative path to a single file to search inside."),
                         ]),
+                        "glob": .object([
+                            "type": .string("string"),
+                            "description": .string("Optional filename or path glob filter (for example *.swift, *.md, or Sources/**/*.swift)."),
+                        ]),
+                        "regex": .object([
+                            "type": .string("boolean"),
+                            "description": .string("Optional. When true, treats query as a regular expression instead of literal text."),
+                        ]),
+                        "case_sensitive": .object([
+                            "type": .string("boolean"),
+                            "description": .string("Optional. When true, matches exact case (default is case-insensitive)."),
+                        ]),
+                        "files_only": .object([
+                            "type": .string("boolean"),
+                            "description": .string("Optional. When true, returns only matching file paths without line text."),
+                        ]),
                         "context": .object([
                             "type": .string("integer"),
                             "description": .string("Optional lines of surrounding context (0 to 3) around each match."),
+                        ]),
+                        "max_results": .object([
+                            "type": .string("integer"),
+                            "description": .string("Optional maximum matches to return (1 to 100, default 40)."),
                         ]),
                     ]),
                     "required": .array([.string("query")]),
@@ -589,7 +621,7 @@ struct WorkspaceScope: Sendable, Equatable {
             defs.append(
                 ServeToolDefinition(
                     name: "workspace_write_file",
-                    description: "Create a new file, append to a file, or replace an entire file in the user's working folder (up to 512 KB). Prefer workspace_edit_file for changes to existing files. The user approves each write before it runs. \(scopeNote)",
+                    description: "Create a new file, append to a file, or replace an entire file in the user's working folder (up to 2 MB). Prefer workspace_edit_file for changes to existing files. The user approves each write before it runs. \(scopeNote)",
                     parameters: .object([
                         "type": .string("object"),
                         "properties": .object([
@@ -611,6 +643,9 @@ struct WorkspaceScope: Sendable, Equatable {
                 )
             )
         }
+        if WorkspaceGit.isGitRepository(at: workspace.rootURL) {
+            defs.append(WorkspaceGit.toolDefinition(for: workspace))
+        }
         return defs
     }
 
@@ -620,6 +655,7 @@ struct WorkspaceScope: Sendable, Equatable {
             || name == "workspace_search_files"
             || name == "workspace_edit_file"
             || name == "workspace_write_file"
+            || name == WorkspaceGit.toolName
     }
 
     static func isMutatingWorkspaceTool(_ name: String) -> Bool {
@@ -636,7 +672,9 @@ struct WorkspaceScope: Sendable, Equatable {
             case "workspace_list_files":
                 let subdir = stringArg("subdir", in: call.arguments) ?? ""
                 let filter = stringArg("filter", in: call.arguments)?.lowercased()
-                let entries = try listFiles(subdir: subdir, filter: filter)
+                let glob = stringArg("glob", in: call.arguments)
+                let limit = max(1, min(1000, intArg("limit", in: call.arguments) ?? Self.maxListEntries))
+                let listed = try listFilesDetailed(subdir: subdir, filter: filter, glob: glob, limit: limit)
                 struct ListPayload: Encodable {
                     let root: String
                     let writable: Bool
@@ -644,12 +682,12 @@ struct WorkspaceScope: Sendable, Equatable {
                     let truncated: Bool
                     let files: [FileEntry]
                 }
-                let truncated = entries.count >= Self.maxListEntries
-                let payload = encodeJSON(ListPayload(root: displayName, writable: writable, count: entries.count, truncated: truncated, files: entries))
+                let payload = encodeJSON(ListPayload(root: displayName, writable: writable, count: listed.entries.count, truncated: listed.truncated, files: listed.entries))
+                let plus = listed.truncated ? "+" : ""
                 return ToolExecutionResult(
                     toolName: call.name,
                     specialistID: call.name,
-                    summary: "\(entries.count) \(entries.count == 1 ? "file" : "files") in \(displayName)",
+                    summary: "\(listed.entries.count)\(plus) \(listed.entries.count == 1 && !listed.truncated ? "file" : "files") in \(displayName)",
                     jsonPayload: payload,
                     elapsedMs: ms(),
                     isError: false
@@ -709,19 +747,23 @@ struct WorkspaceScope: Sendable, Equatable {
                 let offset = intArg("offset", in: call.arguments)
                 let limit = intArg("limit", in: call.arguments)
                 let result = try readFile(path: relPath, offset: offset, limit: limit)
-                let fullForLocks: String
-                if offset != nil || limit != nil {
-                    fullForLocks = (try? readFile(path: relPath))?.content ?? result.content
+                let lockContent: String
+                if (offset != nil || limit != nil) && result.bytes <= 512 * 1024 {
+                    lockContent = (try? readFile(path: relPath))?.content ?? result.content
                 } else {
-                    fullForLocks = result.content
+                    lockContent = result.content
                 }
-                let fileLocks = activeLocks.locks(for: result.relativePath, content: fullForLocks)
+                let fileLocks = activeLocks.locks(for: result.relativePath, content: lockContent)
                 let lockedBriefs = fileLocks.map {
                     LockedRangeBrief(startLine: $0.startLine, endLine: $0.endLine, label: $0.label, preview: $0.anchorText)
                 }
                 let lockNote: String? = fileLocks.isEmpty ? nil :
                     "Protected lines: \(fileLocks.map(\.rangeLabel).joined(separator: ", ")). Do not edit locked lines unless the user explicitly asks you to."
-                let stats = WorkspaceOutline.documentStats(for: fullForLocks)
+                let stats = WorkspaceOutline.documentStats(for: result.content)
+                let nextOffset: Int? = result.endLine < result.totalLines ? (result.endLine + 1) : nil
+                let continuationNote: String? = nextOffset.map { next in
+                    "Showing lines \(result.startLine)-\(result.endLine) of \(result.totalLines). Pass offset=\(next) to continue reading."
+                }
                 struct ReadPayload: Encodable {
                     let path: String
                     let bytes: Int
@@ -730,6 +772,8 @@ struct WorkspaceScope: Sendable, Equatable {
                     let startLine: Int
                     let endLine: Int
                     let truncated: Bool
+                    let nextOffset: Int?
+                    let note: String?
                     let content: String
                     let lockedRanges: [LockedRangeBrief]?
                     let lockNote: String?
@@ -742,14 +786,16 @@ struct WorkspaceScope: Sendable, Equatable {
                     startLine: result.startLine,
                     endLine: result.endLine,
                     truncated: result.truncated,
+                    nextOffset: nextOffset,
+                    note: continuationNote,
                     content: result.content,
                     lockedRanges: lockedBriefs.isEmpty ? nil : lockedBriefs,
                     lockNote: lockNote
                 ))
                 let kb = max(1, (result.bytes + 512) / 1024)
-                let rangeLabel = (offset != nil || limit != nil)
+                let rangeLabel = (offset != nil || limit != nil || result.truncated)
                     ? "lines \(result.startLine)-\(result.endLine) of \(result.totalLines)"
-                    : "\(kb) KB\(result.truncated ? ", truncated" : "")"
+                    : "\(kb) KB"
                 return ToolExecutionResult(
                     toolName: call.name,
                     specialistID: call.name,
@@ -765,22 +811,49 @@ struct WorkspaceScope: Sendable, Equatable {
                 }
                 let subdir = stringArg("subdir", in: call.arguments) ?? ""
                 let singlePath = stringArg("path", in: call.arguments)
+                let glob = stringArg("glob", in: call.arguments)
+                let regex = boolArg("regex", in: call.arguments) ?? false
+                let caseSensitive = boolArg("case_sensitive", in: call.arguments) ?? false
+                let filesOnly = boolArg("files_only", in: call.arguments) ?? false
                 let context = max(0, min(3, intArg("context", in: call.arguments) ?? 0))
-                let matches = try searchFiles(query: query, subdir: subdir, path: singlePath, contextLines: context)
+                let maxResults = intArg("max_results", in: call.arguments) ?? Self.maxSearchMatches
+                let response = try searchFilesDetailed(options: WorkspaceSearch.Options(
+                    query: query,
+                    subdir: subdir,
+                    path: singlePath,
+                    glob: glob,
+                    regex: regex,
+                    caseSensitive: caseSensitive,
+                    filesOnly: filesOnly,
+                    contextLines: context,
+                    maxResults: maxResults
+                ))
                 struct SearchPayload: Encodable {
                     let query: String
                     let count: Int
+                    let truncated: Bool
+                    let engine: String
                     let matches: [SearchMatch]
                 }
-                let payload = encodeJSON(SearchPayload(query: query, count: matches.count, matches: matches))
+                let payload = encodeJSON(SearchPayload(
+                    query: query,
+                    count: response.matches.count,
+                    truncated: response.truncated,
+                    engine: response.engine,
+                    matches: response.matches
+                ))
+                let truncNote = response.truncated ? "+" : ""
                 return ToolExecutionResult(
                     toolName: call.name,
                     specialistID: call.name,
-                    summary: "\(matches.count) \(matches.count == 1 ? "match" : "matches") for \"\(query)\"",
+                    summary: "\(response.matches.count)\(truncNote) \(response.matches.count == 1 && !response.truncated ? "match" : "matches") for \"\(query)\"",
                     jsonPayload: payload,
                     elapsedMs: ms(),
                     isError: false
                 )
+
+            case WorkspaceGit.toolName:
+                return WorkspaceGit.execute(call: call, in: self)
 
             case "workspace_edit_file":
                 let plan = try planEdit(call: call, locks: activeLocks)
@@ -1077,7 +1150,7 @@ struct WorkspaceScope: Sendable, Equatable {
         guard !isDir.boolValue else {
             throw RunError("'\(rawPath)' is a directory. Use workspace_list_files instead.")
         }
-        let data = try Self.readBounded(from: url, maxBytes: Self.maxWriteBytes * 2, limitLabel: "1 MB outline")
+        let data = try Self.readBounded(from: url, maxBytes: Self.maxOutlineBytes, limitLabel: "4 MB outline")
         guard let text = String(data: data, encoding: .utf8) else {
             throw RunError("'\(rawPath)' is binary and cannot be outlined as UTF-8 text.")
         }
@@ -1091,16 +1164,28 @@ struct WorkspaceScope: Sendable, Equatable {
         )
     }
 
-    func listFiles(subdir: String = "", filter: String? = nil) throws -> [FileEntry] {
+    func listFilesDetailed(
+        subdir: String = "",
+        filter: String? = nil,
+        glob: String? = nil,
+        limit: Int = maxListEntries
+    ) throws -> (entries: [FileEntry], truncated: Bool) {
         let startURL = try resolve(subdir)
         var isDir: ObjCBool = false
         guard FileManager.default.fileExists(atPath: startURL.path, isDirectory: &isDir), isDir.boolValue else {
             throw RunError("Directory not found: \(subdir)")
         }
+        return WorkspaceSearch.listFilesFast(
+            in: self,
+            startURL: startURL,
+            filter: filter,
+            glob: glob,
+            limit: limit
+        )
+    }
 
-        var entries: [FileEntry] = []
-        collectFiles(in: startURL, depth: 0, filter: filter, into: &entries)
-        return entries.sorted { $0.path < $1.path }
+    func listFiles(subdir: String = "", filter: String? = nil, glob: String? = nil) throws -> [FileEntry] {
+        try listFilesDetailed(subdir: subdir, filter: filter, glob: glob, limit: Self.maxListEntries).entries
     }
 
     /// Trims an incomplete trailing UTF-8 sequence created by slicing a byte buffer at a fixed cap.
@@ -1124,6 +1209,9 @@ struct WorkspaceScope: Sendable, Equatable {
         return actual < expected ? data.prefix(end - 1) : data
     }
 
+    /// Streams `rawPath` in 64 KB chunks so multi-megabyte files can be sliced at any `offset`/`limit`
+    /// without loading the whole file into memory. Caps output at `maxReadLines` (2000) or `maxReadBytes`
+    /// (50 KB), whichever is hit first, never splitting a line mid-character.
     func readFile(path rawPath: String, offset: Int? = nil, limit: Int? = nil) throws -> ReadResult {
         let url = try resolve(rawPath)
         let fm = FileManager.default
@@ -1134,68 +1222,144 @@ struct WorkspaceScope: Sendable, Equatable {
         guard !isDir.boolValue else {
             throw RunError("'\(rawPath)' is a directory. Use workspace_list_files instead.")
         }
-        let totalBytes = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int)
-            ?? (try? (fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue)
-        let readCap = (offset != nil || limit != nil) ? Self.maxWriteBytes : Self.maxReadBytes
-        let handle = try FileHandle(forReadingFrom: url)
-        defer { try? handle.close() }
-        let rawChunk = (try handle.read(upToCount: readCap + 1)) ?? Data()
-        let byteTruncated = rawChunk.count > readCap
-        let slice = byteTruncated ? Self.trimIncompleteUTF8Tail(rawChunk.prefix(readCap)) : rawChunk
-        guard let fullText = String(data: slice, encoding: .utf8) else {
-            throw RunError("'\(rawPath)' is binary and cannot be read as UTF-8 text. Use a specialist tool (for example desertant_voz or desertant_eye) if it is audio or an image.")
+        if let offset, offset < 1 {
+            throw RunError("'offset' must be a positive 1-based line number.")
+        }
+        if let limit, limit <= 0 {
+            throw RunError("'limit' must be a positive line count.")
         }
 
-        let allLines = WorkspaceDiff.splitLines(fullText)
-        let totalLines = allLines.count
-        if offset != nil || limit != nil {
-            let requestedOffset = offset ?? 1
-            guard requestedOffset >= 1 else {
-                throw RunError("'offset' must be a positive 1-based line number.")
+        let totalBytes = (try? fm.attributesOfItem(atPath: url.path)[.size] as? Int)
+            ?? (try? (fm.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue)
+            ?? 0
+
+        let requestedStart = offset ?? 1
+        let maxLinesToCollect = limit.map { min($0, Self.maxReadLines) } ?? Self.maxReadLines
+        let requestedEndExclusive = requestedStart + maxLinesToCollect
+
+        let handle = try FileHandle(forReadingFrom: url)
+        defer { try? handle.close() }
+
+        var storedLines: [String] = []
+        var storedBytes = 0
+        var hitCap = false
+        var currentLineNumber = 1
+        var totalLines = 0
+        var scannedBytes = 0
+        var sawAnyByte = false
+        var endedWithNewline = false
+        var pendingLineBytes = Data()
+        var hitStreamCeiling = false
+
+        func flushLine(_ rawBytes: Data) throws {
+            var clean = rawBytes
+            if clean.last == 0x0D { // strip trailing CR from CRLF
+                clean.removeLast()
             }
-            if let limit, limit <= 0 {
-                throw RunError("'limit' must be a positive line count.")
+            totalLines += 1
+            if currentLineNumber >= requestedStart && currentLineNumber < requestedEndExclusive && !hitCap {
+                if clean.count > Self.maxReadBytes {
+                    let cut = Self.trimIncompleteUTF8Tail(clean.prefix(Self.maxReadBytes))
+                    guard let clippedBase = String(data: cut, encoding: .utf8) else {
+                        throw RunError("'\(rawPath)' is binary and cannot be read as UTF-8 text. Use a specialist tool (for example desertant_voz or desertant_eye) if it is audio or an image.")
+                    }
+                    if storedLines.isEmpty {
+                        let clipped = clippedBase + "... [line truncated at 50 KB]"
+                        storedLines.append(clipped)
+                        storedBytes = clipped.utf8.count
+                    }
+                    hitCap = true
+                } else {
+                    guard let lineStr = String(data: clean, encoding: .utf8) else {
+                        throw RunError("'\(rawPath)' is binary and cannot be read as UTF-8 text. Use a specialist tool (for example desertant_voz or desertant_eye) if it is audio or an image.")
+                    }
+                    let addBytes = lineStr.utf8.count + (storedLines.isEmpty ? 0 : 1)
+                    if !storedLines.isEmpty && storedBytes + addBytes > Self.maxReadBytes {
+                        hitCap = true
+                    } else {
+                        storedLines.append(lineStr)
+                        storedBytes += addBytes
+                    }
+                }
             }
-            if totalLines == 0 || requestedOffset > totalLines {
-                return ReadResult(
-                    relativePath: relativePath(for: url),
-                    bytes: totalBytes ?? rawChunk.count,
-                    totalLines: totalLines,
-                    startLine: min(requestedOffset, max(1, totalLines)),
-                    endLine: totalLines,
-                    truncated: byteTruncated,
-                    content: ""
-                )
+            currentLineNumber += 1
+        }
+
+        while true {
+            let chunk = (try handle.read(upToCount: 65536)) ?? Data()
+            if chunk.isEmpty { break }
+            if !sawAnyByte {
+                sawAnyByte = true
+                if chunk.prefix(512).contains(0) {
+                    throw RunError("'\(rawPath)' is binary and cannot be read as UTF-8 text. Use a specialist tool (for example desertant_voz or desertant_eye) if it is audio or an image.")
+                }
             }
-            let startIdx = requestedOffset - 1
-            let endIdx = limit.map { startIdx + min(totalLines - startIdx, $0) } ?? totalLines
-            var selected = allLines[startIdx..<endIdx].joined(separator: "\n")
-            var sliceByteTruncated = false
-            if selected.utf8.count > Self.maxReadBytes {
-                let cut = Self.trimIncompleteUTF8Tail(Data(selected.utf8).prefix(Self.maxReadBytes))
-                selected = String(data: cut, encoding: .utf8) ?? String(selected.prefix(Self.maxReadBytes))
-                sliceByteTruncated = true
+            endedWithNewline = (chunk.last == 0x0A)
+            scannedBytes += chunk.count
+
+            var cursor = chunk.startIndex
+            while cursor < chunk.endIndex {
+                if let nl = chunk[cursor...].firstIndex(of: 0x0A) {
+                    let part = chunk[cursor..<nl]
+                    if pendingLineBytes.isEmpty {
+                        try flushLine(Data(part))
+                    } else {
+                        pendingLineBytes.append(part)
+                        let lineData = pendingLineBytes
+                        pendingLineBytes.removeAll(keepingCapacity: true)
+                        try flushLine(lineData)
+                    }
+                    cursor = chunk.index(after: nl)
+                } else {
+                    // Only accumulate bytes we may actually need to decode (or cap runaway 1 GB single lines).
+                    let needLine = currentLineNumber >= requestedStart && currentLineNumber < requestedEndExclusive && !hitCap
+                    if needLine && pendingLineBytes.count <= Self.maxReadBytes + 64 {
+                        pendingLineBytes.append(chunk[cursor...])
+                    } else if !needLine && pendingLineBytes.isEmpty {
+                        // Record that a non-empty trailing line exists without buffering its contents.
+                        pendingLineBytes.append(0x20)
+                    }
+                    break
+                }
             }
-            let slicedTruncated = byteTruncated || sliceByteTruncated || endIdx < totalLines
+
+            if scannedBytes >= Self.maxStreamFileBytes {
+                hitStreamCeiling = true
+                break
+            }
+        }
+
+        if !pendingLineBytes.isEmpty {
+            try flushLine(pendingLineBytes)
+        }
+
+        let rel = relativePath(for: url)
+        if totalLines == 0 || requestedStart > totalLines {
             return ReadResult(
-                relativePath: relativePath(for: url),
-                bytes: totalBytes ?? rawChunk.count,
+                relativePath: rel,
+                bytes: max(totalBytes, scannedBytes),
                 totalLines: totalLines,
-                startLine: requestedOffset,
-                endLine: endIdx,
-                truncated: slicedTruncated,
-                content: selected
+                startLine: totalLines > 0 ? min(requestedStart, totalLines) : 0,
+                endLine: totalLines,
+                truncated: hitStreamCeiling,
+                content: ""
             )
         }
 
+        let endLine = requestedStart + storedLines.count - 1
+        let truncated = hitCap || hitStreamCeiling || endLine < totalLines
+        var joined = storedLines.joined(separator: "\n")
+        if offset == nil && limit == nil && !truncated && endedWithNewline {
+            joined += "\n"
+        }
         return ReadResult(
-            relativePath: relativePath(for: url),
-            bytes: totalBytes ?? rawChunk.count,
+            relativePath: rel,
+            bytes: max(totalBytes, scannedBytes),
             totalLines: totalLines,
-            startLine: totalLines > 0 ? 1 : 0,
-            endLine: totalLines,
-            truncated: byteTruncated,
-            content: fullText
+            startLine: requestedStart,
+            endLine: max(requestedStart, endLine),
+            truncated: truncated,
+            content: joined
         )
     }
 
@@ -1219,7 +1383,7 @@ struct WorkspaceScope: Sendable, Equatable {
         let url = try resolveForWrite(rawPath)
         let incoming = Data(content.utf8)
         guard incoming.count <= Self.maxWriteBytes else {
-            throw RunError("File write exceeds the 512 KB limit.")
+            throw RunError("File write exceeds the 2 MB limit.")
         }
         let fm = FileManager.default
         var isDir: ObjCBool = false
@@ -1235,11 +1399,11 @@ struct WorkspaceScope: Sendable, Equatable {
         var touchedLocks: [WorkspaceLock] = []
         let activeLocks = locks ?? WorkspaceLockStore(storageDirectory: stateDirectory)
         if existed {
-            let existing = try Self.readBounded(from: url, maxBytes: Self.maxWriteBytes, limitLabel: "512 KB write")
+            let existing = try Self.readBounded(from: url, maxBytes: Self.maxWriteBytes, limitLabel: "2 MB write")
             originalBytes = existing
             if append {
                 guard existing.count + incoming.count <= Self.maxWriteBytes else {
-                    throw RunError("Appended file would exceed the 512 KB limit.")
+                    throw RunError("Appended file would exceed the 2 MB limit.")
                 }
                 var combined = existing
                 combined.append(incoming)
@@ -1379,7 +1543,7 @@ struct WorkspaceScope: Sendable, Equatable {
             throw RunError("'\(rawPath)' is a directory and cannot be edited.")
         }
 
-        let originalBytes = try Self.readBounded(from: url, maxBytes: Self.maxWriteBytes, limitLabel: "512 KB edit")
+        let originalBytes = try Self.readBounded(from: url, maxBytes: Self.maxEditBytes, limitLabel: "4 MB edit")
         guard let originalText = String(data: originalBytes, encoding: .utf8) else {
             throw RunError("'\(rel)' is binary and cannot be edited as UTF-8 text.")
         }
@@ -1543,8 +1707,8 @@ struct WorkspaceScope: Sendable, Equatable {
 
         let finalText = usesCRLF ? working.replacingOccurrences(of: "\n", with: "\r\n") : working
         let finalBytes = Data(finalText.utf8)
-        guard finalBytes.count <= Self.maxWriteBytes else {
-            throw RunError("Edited file '\(rel)' would exceed the 512 KB limit.")
+        guard finalBytes.count <= Self.maxEditBytes else {
+            throw RunError("Edited file '\(rel)' would exceed the 4 MB limit.")
         }
 
         let preview = WorkspaceDiff.previewEdit(before: normalizedOriginal, after: working)
@@ -1589,7 +1753,7 @@ struct WorkspaceScope: Sendable, Equatable {
         guard Self.normalizedPathKey(rechecked.path) == Self.normalizedPathKey(plan.url.path) else {
             throw RunError("Target path for '\(plan.relativePath)' changed while waiting for approval.")
         }
-        guard let currentBytes = try? Self.readBounded(from: rechecked, maxBytes: Self.maxWriteBytes, limitLabel: "512 KB edit"),
+        guard let currentBytes = try? Self.readBounded(from: rechecked, maxBytes: Self.maxEditBytes, limitLabel: "4 MB edit"),
               currentBytes == plan.originalBytes else {
             throw RunError("'\(plan.relativePath)' changed on disk while waiting for approval. Read the file again before editing.")
         }
@@ -1771,75 +1935,33 @@ struct WorkspaceScope: Sendable, Equatable {
             .joined(separator: "\n")
     }
 
+    func searchFilesDetailed(options: WorkspaceSearch.Options) throws -> WorkspaceSearch.Response {
+        try WorkspaceSearch.search(in: self, options: options)
+    }
+
     func searchFiles(
         query: String,
         subdir: String = "",
         path singlePath: String? = nil,
-        contextLines: Int = 0
+        contextLines: Int = 0,
+        glob: String? = nil,
+        regex: Bool = false,
+        caseSensitive: Bool = false,
+        maxResults: Int = maxSearchMatches
     ) throws -> [SearchMatch] {
-        let needle = query.lowercased()
-        let targetPaths: [String]
-        if let singlePath, !singlePath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let resolved = try resolve(singlePath)
-            var isDir: ObjCBool = false
-            guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir), !isDir.boolValue else {
-                throw RunError("File not found: \(singlePath)")
-            }
-            targetPaths = [relativePath(for: resolved)]
-        } else {
-            let files = try listFiles(subdir: subdir, filter: nil)
-            targetPaths = files.filter { $0.kind == "text" && $0.bytes <= Self.maxSearchFileBytes }.map(\.path)
-        }
-
-        var matches: [SearchMatch] = []
-        let ctx = max(0, min(3, contextLines))
-        for rel in targetPaths {
-            if matches.count >= Self.maxSearchMatches { break }
-            guard let url = try? resolve(rel),
-                  let data = try? Self.readBounded(from: url, maxBytes: Self.maxSearchFileBytes, limitLabel: "512 KB search"),
-                  let text = String(data: data, encoding: .utf8) else { continue }
-            let allLines = WorkspaceDiff.splitLines(text)
-            for (idx, rawLine) in allLines.enumerated() {
-                if rawLine.lowercased().contains(needle) {
-                    let snippet = rawLine.trimmingCharacters(in: .whitespaces)
-                    let clipped = snippet.count > 160 ? String(snippet.prefix(160)) + "..." : snippet
-                    let ctxBlock: String?
-                    if ctx > 0 {
-                        let lo = max(0, idx - ctx)
-                        let hi = min(allLines.count, idx + ctx + 1)
-                        ctxBlock = WorkspaceDiff.formatNumbered(Array(allLines[lo..<hi]), startLine: lo + 1)
-                    } else {
-                        ctxBlock = nil
-                    }
-                    matches.append(SearchMatch(path: rel, line: idx + 1, text: clipped, context: ctxBlock))
-                    if matches.count >= Self.maxSearchMatches { break }
-                }
-            }
-        }
-        return matches
-    }
-
-    private func collectFiles(in dir: URL, depth: Int, filter: String?, into out: inout [FileEntry]) {
-        guard depth <= Self.maxDepth, out.count < Self.maxListEntries else { return }
-        let fm = FileManager.default
-        // Names only: on Windows, reading properties up front fails the whole listing on one broken link.
-        guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
-
-        for name in names.sorted() {
-            if out.count >= Self.maxListEntries { break }
-            let item = dir.appendingPathComponent(name)
-            if name.hasPrefix(".") || Self.isDeniedPathComponent(name) { continue }
-            guard let resolved = try? resolve(item.path), fm.fileExists(atPath: resolved.path) else { continue }
-            let vals = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
-            if vals?.isDirectory == true {
-                collectFiles(in: resolved, depth: depth + 1, filter: filter, into: &out)
-                continue
-            }
-            let rel = relativePath(for: resolved)
-            if let filter, !filter.isEmpty, !rel.lowercased().contains(filter) { continue }
-            let size = vals?.fileSize ?? 0
-            out.append(FileEntry(path: rel, bytes: size, kind: Self.classifyKind(ext: resolved.pathExtension.lowercased())))
-        }
+        try WorkspaceSearch.search(
+            in: self,
+            options: WorkspaceSearch.Options(
+                query: query,
+                subdir: subdir,
+                path: singlePath,
+                glob: glob,
+                regex: regex,
+                caseSensitive: caseSensitive,
+                contextLines: contextLines,
+                maxResults: maxResults
+            )
+        ).matches
     }
 
     static func classifyKind(ext: String) -> String {

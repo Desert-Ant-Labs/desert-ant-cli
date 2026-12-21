@@ -752,10 +752,16 @@ enum ChatREPL {
         func buildToolSystemMessage() -> String {
             let folderNote: String = {
                 if let ws = activeWorkspace {
+                    let gitNote: String = {
+                        guard let branch = WorkspaceGit.currentBranch(in: ws) else { return "" }
+                        return ws.writable
+                            ? " Git repository detected (branch: \(branch)): use workspace_git for status, diff, log, show, blame, branch, and approval-gated stage/commit/checkout/discard."
+                            : " Git repository detected (branch: \(branch)): use workspace_git for read-only status, diff, log, show, blame, and branch."
+                    }()
                     if ws.writable {
-                        return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files, workspace_search_files, workspace_read_file (pass outline: true first on long documents or code files), workspace_edit_file directly whenever proposing or making targeted changes to existing files (the user previews the diff and approves before disk is touched, so do not paste a diff block and ask first), and workspace_write_file for new files. Keep untouched paragraphs and author voice intact. If workspace_read_file reports lockedRanges, do not modify locked lines unless the user explicitly asks you to."
+                        return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files (supports glob/filter), workspace_search_files (fast ripgrep/git-grep/parallel search with glob, regex, files_only, context), workspace_read_file (pass outline: true first on long files, or offset/limit to stream slices of large files), workspace_edit_file directly whenever proposing or making targeted changes to existing files (the user previews the diff and approves before disk is touched, so do not paste a diff block and ask first), and workspace_write_file for new files. Keep untouched paragraphs and author voice intact. If workspace_read_file reports lockedRanges, do not modify locked lines unless the user explicitly asks you to.\(gitNote)"
                     }
-                    return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files, workspace_search_files, and workspace_read_file (pass outline: true first on long files) to inspect files inside that folder."
+                    return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files, workspace_search_files (supports glob, regex, files_only, context), and workspace_read_file (pass outline: true first on long files, or offset/limit on large files) to inspect files inside that folder.\(gitNote)"
                 }
                 return "No local working folder is connected in this chat session yet. If the user asks to browse, read, or write local files, let them know they can connect a folder right now by typing /dir ~/DesertAnt (or starting with da chat --dir <folder>), or attach a single file with /file <path>."
             }()

@@ -189,6 +189,31 @@ export function describeToolStep(call) {
       ? { verb: "Appended to", target: file, activeLabel: `Appending to ${file}` }
       : { verb: "Wrote", target: file, activeLabel: `Writing ${file}` };
   }
+  if (name === "workspace_git") {
+    const act = String(args.action || "").trim().toLowerCase();
+    const target = shortPathLabel(args.path) || (Array.isArray(args.paths) && args.paths.length ? shortPathLabel(args.paths[0]) : "") || String(args.branch || args.ref || "").trim();
+    const map = {
+      status: { past: "Checked git status", active: "Checking git status" },
+      diff: { past: args.staged ? "Inspected staged diff" : "Inspected git diff", active: "Inspecting git diff" },
+      log: { past: "Viewed git log", active: "Viewing git log" },
+      show: { past: "Inspected commit", active: "Inspecting commit" },
+      blame: { past: "Checked git blame", active: "Checking git blame" },
+      branch: { past: "Listed git branches", active: "Listing git branches" },
+      stage: { past: "Staged files", active: "Staging files" },
+      add: { past: "Staged files", active: "Staging files" },
+      unstage: { past: "Unstaged files", active: "Unstaging files" },
+      commit: { past: "Committed changes", active: "Committing changes" },
+      checkout: { past: "Switched branch", active: "Switching branch" },
+      switch: { past: "Switched branch", active: "Switching branch" },
+      discard: { past: "Discarded changes", active: "Discarding changes" },
+    };
+    const entry = map[act] || { past: `Ran git ${act || "command"}`, active: `Running git ${act || "command"}` };
+    return {
+      verb: entry.past,
+      target,
+      activeLabel: target ? `${entry.active} (${target})` : entry.active,
+    };
+  }
   if (name === "web_fetch") {
     const host = shortHostLabel(args.url) || "page";
     return { verb: "Fetched", target: host, activeLabel: `Fetching ${host}` };
