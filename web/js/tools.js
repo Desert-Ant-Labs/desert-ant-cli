@@ -264,6 +264,7 @@ export async function executeToolCall(call, signal) {
       elapsedMs: Math.round(performance.now() - t0),
     };
   } catch (err) {
+    if (signal?.aborted || err?.name === "AbortError") throw err;
     return {
       ok: false,
       content: JSON.stringify({ error: err?.message || String(err) }),

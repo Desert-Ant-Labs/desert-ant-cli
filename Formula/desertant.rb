@@ -2,10 +2,10 @@
 # the version and checksums (Tools/render-formula), and Tools/publish-formula puts
 # the result in Desert-Ant-Labs/homebrew-tap.
 class Desertant < Formula
-  desc "Runs Desert Ant Labs on-device models from the terminal"
-  homepage "https://github.com/Desert-Ant-Labs/desert-ant-cli"
+  desc "Run local LLMs and Desert Ant Labs on-device models on your machine"
+  homepage "https://desertant.com"
   version "1.0.9"
-  license "MIT"
+  license :cannot_represent
 
   base = "https://github.com/Desert-Ant-Labs/desert-ant-cli/releases/download/v#{version}"
 

@@ -1,0 +1,150 @@
+import XCTest
+@testable import DesertAntCLI
+
+final class ServeConfigTests: XCTestCase {
+    private func makeTempDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-serve-config-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        return dir
+    }
+
+    func testMissingConfigReturnsBuiltInDefaults() throws {
+        let dir = try makeTempDir()
+        let missing = dir.appendingPathComponent("config.json")
+        let resolved = try ServeConfig.resolve(
+            cli: .empty,
+            configURL: missing,
+            envFilePath: nil,
+            processEnvironment: [:]
+        )
+        XCTAssertNil(resolved.model)
+        XCTAssertEqual(resolved.host, "127.0.0.1")
+        XCTAssertEqual(resolved.port, 8080)
+        XCTAssertEqual(resolved.backend, .auto)
+        XCTAssertFalse(resolved.tailscaleHTTPS)
+        XCTAssertFalse(resolved.noOpen)
+        XCTAssertFalse(resolved.readOnly)
+    }
+
+    func testConfigFileSupportsCamelCaseAndSnakeCase() throws {
+        let dir = try makeTempDir()
+        let configURL = dir.appendingPathComponent("config.json")
+        let json = """
+        {
+          "serve": {
+            "model": "qwen4-35b-a3b",
+            "host": "127.0.0.1",
+            "port": 9090,
+            "context": 32768,
+            "edition": "standard",
+            "backend": "metal",
+            "tailscaleHttps": true,
+            "no_open": true,
+            "read_only": true,
+            "dir": "~/Notes"
+          }
+        }
+        """
+        try Data(json.utf8).write(to: configURL)
+
+        let resolved = try ServeConfig.resolve(
+            cli: .empty,
+            configURL: configURL,
+            envFilePath: nil,
+            processEnvironment: [:]
+        )
+        XCTAssertEqual(resolved.model, "qwen4-35b-a3b")
+        XCTAssertEqual(resolved.port, 9090)
+        XCTAssertEqual(resolved.context, 32768)
+        XCTAssertEqual(resolved.edition, .standard)
+        XCTAssertEqual(resolved.backend, .metal)
+        XCTAssertTrue(resolved.tailscaleHTTPS)
+        XCTAssertTrue(resolved.noOpen)
+        XCTAssertTrue(resolved.readOnly)
+        XCTAssertEqual(resolved.dir, "~/Notes")
+    }
+
+    func testPrecedenceConfigEnvFileProcessEnvCLI() throws {
+        let dir = try makeTempDir()
+        let configURL = dir.appendingPathComponent("config.json")
+        let envFileURL = dir.appendingPathComponent("serve.env")
+
+        try Data("""
+        {
+          "serve": {
+            "model": "from-config",
+            "port": 8081,
+            "context": 8192,
+            "noOpen": true,
+            "tailscaleHttps": true,
+            "dir": "/tmp/from-config"
+          }
+        }
+        """.utf8).write(to: configURL)
+
+        try """
+        # Comment line
+        export DESERTANT_MODEL="from-env-file"
+        DESERTANT_PORT=8082
+        DESERTANT_CONTEXT=16384 # inline comment
+        DESERTANT_ALLOWED_HOSTS='myhost.local'
+        """.write(to: envFileURL, atomically: true, encoding: .utf8)
+
+        let procEnv = [
+            "DESERTANT_PORT": "8083",
+            "DESERTANT_TAILSCALE_HTTPS": "0",
+        ]
+
+        var cli = ServeConfig.Layer.empty
+        cli.model = "from-cli"
+        cli.open = true
+        cli.noDir = true
+
+        let resolved = try ServeConfig.resolve(
+            cli: cli,
+            configURL: configURL,
+            envFilePath: envFileURL.path,
+            processEnvironment: procEnv
+        )
+
+        XCTAssertEqual(resolved.model, "from-cli")
+        XCTAssertEqual(resolved.port, 8083)
+        XCTAssertEqual(resolved.context, 16384)
+        XCTAssertFalse(resolved.tailscaleHTTPS)
+        XCTAssertTrue(resolved.open)
+        XCTAssertFalse(resolved.noOpen, "CLI --open should override lower-layer noOpen")
+        XCTAssertTrue(resolved.noDir)
+        XCTAssertNil(resolved.dir, "CLI --no-dir should clear lower-layer dir")
+        XCTAssertEqual(resolved.envOverrides["DESERTANT_ALLOWED_HOSTS"], "myhost.local")
+    }
+
+    func testInvalidConfigThrowsRunError() throws {
+        let dir = try makeTempDir()
+        let configURL = dir.appendingPathComponent("config.json")
+        try Data(#"{ "serve": { "port": 99999 } }"#.utf8).write(to: configURL)
+        XCTAssertThrowsError(try ServeConfig.loadFile(at: configURL)) { error in
+            XCTAssertTrue("\(error)".contains("port"), "\(error)")
+        }
+
+        try Data(#"{ "serve": { "edition": "ultra" } }"#.utf8).write(to: configURL)
+        XCTAssertThrowsError(try ServeConfig.loadFile(at: configURL)) { error in
+            XCTAssertTrue("\(error)".contains("edition"), "\(error)")
+        }
+    }
+
+    func testParseEnvFileHandlesQuotesAndRejectsMalformedLines() throws {
+        let parsed = try ServeConfig.parseEnvFile("""
+        # header
+        DESERTANT_MODEL="qwen3.5-4b"
+        DESERTANT_DIR='~/My Notes'
+        export DESERTANT_NO_OPEN=true
+        """)
+        XCTAssertEqual(parsed["DESERTANT_MODEL"], "qwen3.5-4b")
+        XCTAssertEqual(parsed["DESERTANT_DIR"], "~/My Notes")
+        XCTAssertEqual(parsed["DESERTANT_NO_OPEN"], "true")
+
+        XCTAssertThrowsError(try ServeConfig.parseEnvFile("NOT_A_VALID_LINE"))
+    }
+}

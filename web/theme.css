@@ -3,6 +3,7 @@
  * ============================================================================ */
 
 :root {
+  color-scheme: light;
   /* Layout */
   --chat-max-width: 47.5rem;          /* 760px readable column */
   --chat-header-height: 4rem;         /* floating toolbar clearance */
@@ -24,6 +25,7 @@
 
   /* Surfaces */
   --chat-surface: rgba(255, 255, 255, 0.76);
+  --chat-popover-bg: #ffffff;
   --chat-sunken: rgba(242, 241, 235, 0.72);
   --chat-fill: rgba(14, 17, 19, 0.042);
   --chat-fill-hover: rgba(14, 17, 19, 0.075);
@@ -78,6 +80,7 @@
 }
 
 html[data-theme="dark"] {
+  color-scheme: dark;
   /* Dark palette */
   --chat-canvas: #101216;
   --chat-canvas-glow:
@@ -92,6 +95,7 @@ html[data-theme="dark"] {
   --chat-glass-shadow-hover: 0 18px 42px -6px rgba(0, 0, 0, 0.60), 0 3px 10px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.14);
 
   --chat-surface: rgba(27, 30, 35, 0.78);
+  --chat-popover-bg: #1b1e23;
   --chat-sunken: rgba(20, 22, 27, 0.80);
   --chat-fill: rgba(255, 255, 255, 0.06);
   --chat-fill-hover: rgba(255, 255, 255, 0.105);

@@ -1,102 +1,73 @@
 # desert-ant-cli, for agents working on this repo
 
-A Swift command-line tool that runs Desert Ant Labs models, built on desert-ant-core.
-The binary is `desertant` (alias `da`).
+A Swift command-line tool, local LLM server, offline web chat, and MCP server that runs Desert Ant Labs models on device, built on `desert-ant-core`. The binary is `desertant` (alias `da`).
 
 ## Layout
 
-- `manifest.json` and `VERSION` at the root are the vendored catalog and the version.
-  `Tools/embed` compiles them into `Sources/DesertAntCLI/Generated/Embedded.swift` so
-  the binary is one file; never edit that file by hand. `Sources/DesertAntCLI/Discovery/`
-  reads the catalog from it. All discovery is manifest-driven; don't hand-copy a fact
-  the manifest already states.
-- `Sources/DesertAntCLI/Run/` is the per-model layer: `ModelRunner.swift` (the
-  protocol), `Registry.swift` (the id-to-runner map), `Adapters/` (one file per
-  model), `Execute.swift` (input, download, run), and the `run` command plus the
-  ergonomic verbs. A runner declares its `options` once; `schema`, `run --option`, and
-  the verbs all read that list.
-- `Sources/DesertAntCLI/Terminal/` is the brand look: color over ANSI, tables. Painting
-  is off when output is piped, `NO_COLOR` is set, `--no-color` is passed, or `--json` is
-  on.
-- `Sources/DesertAntCLI/Clipping/` is the clips pipeline: `ClipPipeline` orders
-  transcribe, select, cut; `Transcriber` and `MediaCutter` are the platform seams
-  (Voz and AVFoundation behind them on Apple, a transcript file anywhere). The
-  pipeline shares the CLI's `Output`, `Progress`, and `Destination` on purpose; if the
-  pipeline ever moves to a package, those three are the only ties to cut.
-- `Sources/DesertAntCLI/IO/Inputs.swift` turns the paths a file verb was given, folders
-  included, into the files to run. `Execute` loops them with the model loaded once, and
-  `Output.batch` collects the JSON into one array. A runner never sees a folder.
-- `Sources/DesertAntCLI/IO/Destination.swift` is the one file-writing policy: never
-  the input, never over an existing file unless `--force`, else step aside to
-  `name-2.ext`. Every command that writes goes through it.
-- `Sources/DesertAntCLI/Schema/` emits the agent tool catalog.
-- `integrations/` holds the Claude, Codex, and Pi adapters.
+- `manifest.json` and `VERSION` at the root are the vendored catalog and CLI version. `Tools/embed` compiles `manifest.json`, `VERSION`, `llms.txt`, `docs/*.md`, `templates/*.yml`, `integrations/`, and everything under `web/` into `Sources/DesertAntCLI/Generated/Embedded.swift` so the binary ships as one self-contained file. Never edit `Embedded.swift` by hand; re-run `Tools/embed` whenever docs, templates, or `web/` assets change.
+- `Sources/DesertAntCLI/Discovery/` reads the catalog from `Embedded.swift`. All discovery is manifest-driven; do not hand-copy facts the manifest already states.
+- `Sources/DesertAntCLI/Run/` is the per-model specialist layer: `ModelRunner.swift` (protocol), `Registry.swift` (id-to-runner map), `Adapters/` (one file per model), `Execute.swift` (input, download, run), plus `run` and the ergonomic verbs. A runner declares its `options` once; `schema`, `run --option`, and the verbs all read that list.
+- `Sources/DesertAntCLI/LLM/` is the local language model, chat, server, benchmark, and workspace editing stack:
+  - `LLMCatalog.swift`, `LLMRuntime.swift`, `LLMRun.swift`, `LLMChatCommand.swift`, `LLMServe.swift`, `ServeConfig.swift`, `ServeUI.swift`, `LLMBenchmark.swift`, `LLMCode.swift`.
+  - `WorkspaceScope.swift`: single-folder sandbox (`--dir`), symlink jailing, secret-file denylist, outline/sliced reads, search with context, and targeted edit/write planning and TOCTOU apply.
+  - `WorkspaceDiff.swift`: O(N) prefix/suffix + Myers diff engine, line anchors, closest-match recovery hints, and exact changed line spans.
+  - `WorkspaceOutline.swift`: Markdown heading outlines (with section end lines and word counts), document reading stats, and code declaration outlines.
+  - `WorkspaceLocks.swift`: persistent per-workspace line/range locks (`locks.json`) plus inline `da:lock` / `da:unlock` markers, overlap detection, and automatic line shifting after edits.
+  - `WorkspaceEditHistory.swift`: durable disk-backed `.before`/`.after` snapshots stored outside the user's folder, TOCTOU `revert`, and non-destructive `restore` (saves a safety backup before restoring).
+  - `WorkspaceAgents.swift`: discovers, injects, and scaffolds root `AGENTS.md` workspace instructions for `da chat`, `da run`, and `da serve`.
+  - `ToolPermissions.swift` and `ToolExecutor.swift`: unified approval prompt, ANSI/control-char sanitization, word-wrapped diff previews, session grants, hard lock-override gate (`forcePrompt`), and non-TTY refusal.
+  - `WebFetch.swift`: opt-in `--web` / `/web` HTML reader with private/loopback IP blocking and per-redirect checks.
+- `Sources/DesertAntCLI/MCP/` is the modular stdio MCP server (`MCPTypes`, `MCPProvider`, `MCPTransport`, `MCPServer`, `MCPSpecialistToolsProvider`, `MCPLLMToolsProvider`, `MCPCatalogResourcesProvider`, `MCPCommand`).
+- `Sources/DesertAntCLI/Terminal/` is the brand look: 16-color ANSI, tables, streaming Markdown, and live prompts. Painting is off when output is piped, `NO_COLOR` is set, `--no-color` is passed, or `--json` is on.
+- `Sources/DesertAntCLI/Clipping/` is the clips pipeline (`ClipPipeline`, `Transcriber`, `MediaCutter`). It shares only `Output`, `Progress`, and `Destination` with the CLI.
+- `Sources/DesertAntCLI/IO/Inputs.swift` expands paths and folders for file verbs; `Destination.swift` enforces the no-overwrite file policy (`name-2.ext` unless `--force`).
+- `Sources/DesertAntCLI/Schema/` emits the agent tool catalog (`desertant schema --json`).
+- `web/` holds the zero-dependency offline Web Chat ES modules (`index.html`, `chat.css`, `theme.css`, `js/app.js`, `js/markdown.js`, `js/workspace-pane.js`, `js/tools.js`, `js/benchmark.js`, `js/share.js`, fonts, icons).
+- `integrations/` holds the Claude Code, Codex, and Pi adapters (`desertant skills`).
+
+## Security and editing invariants (do not break)
+
+1. **Every mutating tool goes through plan, preview, approval, and TOCTOU apply.** Never bypass `ToolExecutor` in CLI or `POST /v1/workspace/plan` + `POST /v1/workspace/apply` in `LLMServe.swift`. Direct `POST /v1/workspace/workspace_edit_file` and `POST /v1/workspace/workspace_write_file` must stay blocked (`403`).
+2. **Locked lines always prompt.** When `touchedLocks` is non-empty, `ToolAction.forcePrompt` must be `true`. `ToolPermissions` and Web Chat must never auto-apply a lock-touching edit even when the file has a session grant, and must never insert a session grant from an override.
+3. **Never pollute the user's folder or lose user data.** Backups and `locks.json` live under `WorkspaceStateDirectory` (`Application Support/desertant/workspaces/<slug>-<hash>/` on macOS, `~/.local/state/desertant/workspaces/...` on Linux, `%LOCALAPPDATA%\desertant\workspaces\...` on Windows) with `0700`/`0600` permissions. All writes are atomic (`WorkspaceScope.writeAtomically`), and restoring an older snapshot records a backup of the current bytes first.
+4. **Workspace isolation and secret blocking.** Every read, search, edit, save, lock, and revert resolves symlinks through `WorkspaceScope.resolve` / `resolveForWrite`, blocks traversal outside `rootURL`, blocks writing to the home directory or filesystem root, and blocks secret/credential files (`.env`, private keys, `.git`, etc.).
+5. **Terminal and browser hardening.** Always sanitize untrusted text (`TerminalApprovalPrompt.sanitize`) before printing ANSI colors in approval prompts. Keep `ServeRequestGuard` enforcing allowed `Host` and same-origin checks on all non-open-inference routes, and keep `WebFetch` blocking private/loopback/link-local addresses across every redirect.
+6. **MCP read-only discipline.** In `--read-only` or non-writable workspace mode, `MCPSpecialistToolsProvider` must block tools and flags that write sibling files (`clear`, non-`select-only` `clips`, `voz` `--srt`/`--vtt`/`--txt`, `eye` `--crop`/`--thumbnail`, `who` `--output`).
 
 ## How a model reaches the CLI
 
-Discovery is driven entirely by `manifest.json`, vendored from the core ref in
-`CORE_REF` and compiled into the binary, so a new model in core is discoverable with
-no code change once `Tools/sync-manifest` runs. Running a model takes one adapter
-file under `Run/Adapters/`, listed in `Registry.swift`; the adapter declares its
-options, and `schema`, the verbs, and `info` read them from it.
+Discovery is driven entirely by `manifest.json`, vendored from the core ref in `CORE_REF` and compiled into the binary, so a new specialist model in core is discoverable once `Tools/sync-manifest` runs. Running a specialist takes one adapter file under `Run/Adapters/`, listed in `Registry.swift`. Language models are registered in `Sources/DesertAntCLI/LLM/LLMCatalog.swift`.
 
-## Docs
+## Docs and web assets
 
-`llms.txt` is the index; `docs/` holds the pages, each written for a person and for
-an agent. `Tools/embed` compiles them into the binary for `desertant docs`, so a docs
-edit needs a re-embed (`Tools/check` re-embeds and fails if the generated file was
-stale). `docs/json.md` is a contract: when a command's `Encodable` result changes,
-change that page in the same commit, and never change an existing key's meaning or
-type within a major version. `docs/pipelines.md` marks what ships and what is
-planned; move a section when it lands.
+- `llms.txt` is the index; `docs/` holds the pages written for both people and agents.
+- `Tools/embed` compiles `docs/`, `templates/`, `integrations/`, and `web/` into `Embedded.swift`. Always run `Tools/embed` after editing any of those files (`Tools/check` fails if `Embedded.swift` is stale).
+- `docs/json.md` is a contract: when a command's `Encodable` result changes, update that page in the same commit, and never change an existing key's meaning or type within a major version.
+- When editing `web/js/*.js`, run `node --check web/js/*.js` before `Tools/embed` and keep zero external runtime dependencies (offline-first).
 
 ## Build rules
 
-Title runs on MLX behind core's `MLX` package trait. A trait request in a manifest
-is unconditional, so `Package.swift` turns it on from `DESERTANT_MLX=1` at manifest
-time; `Tools/check`, `Tools/install`, and `Tools/package` set it on macOS, Linux
-and Windows never do, and the Title code is compiled behind `#if TITLE`. A plain
-`swift build` without the variable resolves a different graph and rebuilds the
-world, so on a Mac use the tools.
+Title runs on MLX behind core's `MLX` package trait. A trait request in a manifest is unconditional, so `Package.swift` turns it on from `DESERTANT_MLX=1` at manifest time; `Tools/check`, `Tools/install`, and `Tools/package` set it on macOS, Linux and Windows never do, and the Title code is compiled behind `#if TITLE`. A plain `swift build` without the variable resolves a different graph and rebuilds the world, so on a Mac use `Tools/check` or `mise run check`.
 
-Write to stderr with `Terminal.writeError`, never `FileHandle.standardError`. On
-Windows, core's LiteRT log capture closes the stderr handle that `FileHandle` keeps
-from its first use, and the next write crashes. `RELEASING.md` covers the Windows
-package, installer, and tools.
+Write to stderr with `Terminal.writeError`, never `FileHandle.standardError`. On Windows, core's LiteRT log capture closes the stderr handle that `FileHandle` keeps from its first use, and the next write crashes. `RELEASING.md` covers the Windows package, installer, and tools.
 
-Core's `Tools/dal.sh` moves to core's root when sourced. Only ever source it inside a
-subshell that hands back a value (see how `Tools/check` vendors the kernels); sourcing
-`dal.sh` in the main shell once made CI build and test core instead of this repo.
+Core's `Tools/dal.sh` moves to core's root when sourced. Only ever source it inside a subshell that hands back a value (see how `Tools/check` vendors the kernels).
 
 ## Adding a model
 
 1. Add its product to `Package.swift` (gate Apple-only models behind `#if canImport`).
-2. Write `Run/Adapters/<Name>Runner.swift`: id, input kind (text, file, or image),
-   options, and a `run` that
-   emits a typed `Encodable` under `--json` and a plain line otherwise. Numbers stay
-   numbers in JSON; never stringify a confidence.
+2. Write `Run/Adapters/<Name>Runner.swift`: id, input kind (text, file, or image), options, and a `run` that emits a typed `Encodable` under `--json` and a plain line otherwise. Numbers stay numbers in JSON; never stringify a confidence.
 3. List it in `Registry.swift`, and add a verb in `Verbs.swift` if the model earns one.
 
-Discovery, `info`, `pull`, and `schema` pick the model up with no further work. The
-tests assert every runner has a live-Swift manifest entry and unique option names.
+Discovery, `info`, `pull`, and `schema` pick the model up with no further work. Tests assert every runner has a live-Swift manifest entry and unique option names.
 
 ## Voice
 
-Follow `brand/VOICE.md` and the root `dal/CLAUDE.md` for every user-facing string:
-first line describes, no em or en dashes, US spelling, units against the number,
-sentence case, no label-colon openers. Emoji are model output, never prose. Prose
-uses contractions; an error or status message uses the full form ("could not reach
-GitHub", "did not decode"), which reads better when something has gone wrong.
+Follow Desert Ant Labs voice rules for every user-facing string, doc, comment, and commit message: first line describes, zero em dashes or en dashes (`Tools/check` fails on dashes in copy), US spelling, units against the number, sentence case, no label-colon openers. Emoji are model output, never prose. Prose uses contractions; an error or status message uses the full form ("could not reach GitHub", "did not decode").
 
-## Commands
+## Commands and testing
 
-`mise run check` is what CI runs: embed is current, build, tests, manifest in sync
-with the sibling core checkout, no dashes. Also `build`, `test`, `sync-manifest`,
-`install`, and `release` (see `RELEASING.md`).
-
-Never judge speed from a debug build. `swift build` and `swift run` are `-Onone`, and
-core's DSP, tokenizers, and SHA-256 verification run 50-100x slower there: a 42s
-recording took 7m through `clips` in debug and 55s in release, and the "is it
-downloaded" check alone took 90s. Time things with `swift build -c release` or the
-installed binary from `Tools/install`. The first load of a model on a machine also
-specializes the model for the Neural Engine; the second run is the real number.
+- `DESERT_ANT_CORE=/path/to/desert-ant-core Tools/check` (or `mise run check`) is what CI runs: verifies `Embedded.swift` is up to date, builds, runs all unit tests, checks `manifest.json` against sibling core, and enforces zero dashes in copy.
+- `node --check web/js/*.js` validates browser JS modules quickly.
+- Never push, open a pull request, or tag a release on public `Desert-Ant-Labs/desert-ant-cli` without explicit approval from the repo owner.
+- Never judge speed from a debug build. `swift build` and `swift run` are `-Onone`, and core's DSP, tokenizers, and SHA-256 verification run 50-100x slower there. Time things with `swift build -c release` or `Tools/install`. The first load of a model on a machine also specializes it for the Neural Engine; the second run is the real number.

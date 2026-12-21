@@ -10,6 +10,24 @@ struct ToolExecutor {
     let workspace: WorkspaceScope?
     let web: Bool
     let permissions: ToolPermissions
+    let editHistory: WorkspaceEditHistory?
+    let lockStore: WorkspaceLockStore?
+
+    init(
+        specialists: Bool,
+        workspace: WorkspaceScope?,
+        web: Bool,
+        permissions: ToolPermissions,
+        editHistory: WorkspaceEditHistory? = nil,
+        lockStore: WorkspaceLockStore? = nil
+    ) {
+        self.specialists = specialists
+        self.workspace = workspace
+        self.web = web
+        self.permissions = permissions
+        self.editHistory = editHistory
+        self.lockStore = lockStore
+    }
 
     var isEmpty: Bool { !specialists && workspace == nil && !web }
 
@@ -28,11 +46,14 @@ struct ToolExecutor {
     }
 
     /// What a call would do that needs a yes, or nil when it only reads.
-    /// Throws when the call can never run, such as a URL on the local network.
+    /// Throws when the call can never run, such as a URL on the local network or an invalid edit.
     func action(for call: ParsedToolCall) throws -> ToolAction? {
         switch call.name {
         case WebFetchTool.name:
             return try WebFetchTool.action(for: call)
+        case "workspace_edit_file", "workspace_write_file":
+            guard let workspace else { return nil }
+            return try workspace.planMutation(for: call, locks: lockStore)?.action
         default:
             return nil
         }
@@ -48,9 +69,22 @@ struct ToolExecutor {
         guard allowedToolNames().contains(call.name) else {
             return refusal(call, "The tool \(call.name) is not available in this session.")
         }
+
+        // Plan mutating workspace calls once so validation happens before prompting,
+        // the exact diff is previewed, locks are checked, and TOCTOU pre-image bytes are verified before writing.
+        var plannedMutation: WorkspaceScope.PlannedMutation?
+        let activeLocks = lockStore ?? workspace.map { WorkspaceLockStore(storageDirectory: $0.stateDirectory) }
         do {
-            if let action = try action(for: call) {
-                let decision = permissions.authorize(action)
+            let pendingAction: ToolAction?
+            if let workspace, WorkspaceScope.isMutatingWorkspaceTool(call.name) {
+                let mutation = try workspace.planMutation(for: call, locks: activeLocks)
+                plannedMutation = mutation
+                pendingAction = mutation?.action
+            } else {
+                pendingAction = try action(for: call)
+            }
+            if let pendingAction {
+                let decision = permissions.authorize(pendingAction)
                 if let message = decision.modelMessage {
                     return refusal(call, message, summary: decision.summary ?? message)
                 }
@@ -71,8 +105,15 @@ struct ToolExecutor {
                 afterPrompt: willRun
             )
         }
+        if let workspace, let plannedMutation {
+            let res = workspace.executePlannedMutation(plannedMutation, toolName: call.name, locks: activeLocks)
+            if !res.isError {
+                editHistory?.record(mutation: plannedMutation, toolName: call.name, summary: res.summary)
+            }
+            return res
+        }
         if let workspace, WorkspaceScope.isWorkspaceTool(call.name) {
-            return workspace.execute(call: call)
+            return workspace.execute(call: call, locks: activeLocks)
         }
         if let workspace {
             return await SpecialistToolRegistry.executeScoped(

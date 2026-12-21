@@ -1,0 +1,121 @@
+# Local server, Web Chat, and web browsing
+
+`da serve` runs an OpenAI- and Anthropic-compatible local inference server and opens an offline Web Chat and Benchmark app in your browser.
+
+```sh
+da serve qwen3.5-4b
+da serve qwen3.5-4b --dir ~/DesertAnt
+da serve qwen3.5-4b --dir ./notes --read-only
+da serve qwen3.5-4b --no-ui
+```
+
+By default the server binds to `127.0.0.1:8080` (falling back to the next open port if 8080 is busy) and makes zero external network requests.
+
+## Web Chat overview
+
+When you start `da serve` at your desk, it opens the local Web Chat in your default browser. Over SSH, in CI, on a tailnet, or on Linux without `DISPLAY` or `WAYLAND_DISPLAY`, it leaves the browser closed. Pass `--open` to open it anyway, `--no-open` (or `DESERTANT_NO_OPEN=1`) to keep it closed, or `--no-ui` for an API-only server.
+
+![Offline Web Chat split-pane editing canvas](screenshots/web-chat-editing-light.png)
+
+Inside Web Chat:
+
+- **Split-pane Document and Diff Canvas:** Open the file drawer with **Files** (or click any file from the working folder modal) to browse files, create a new file, read rendered Markdown Preview (with YAML frontmatter properties, a **Sections** jump menu, syntax-highlighted code blocks, task lists, and callouts), inspect Source with line numbers, edit directly inline (`Cmd+S` / `Ctrl+S`), review word-level diffs with **Apply** / **Decline** (or toggle **Hide changes** for clean reading), lock paragraphs or lines, restore snapshots from **History**, and create or edit `AGENTS.md`.
+- **Collapsible toolbar and tab titles:** Click the chevron next to `+ New` in the top-right bar to minimize the toolbar down to expand and `+ New` (saved in `localStorage`). The browser tab title updates from the first prompt and upgrades silently with the local `title` specialist when already cached.
+- **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
+- **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
+- **Model switching and downloads:** Switch between downloaded models in the top-left picker, or download new models that fit your machine right from the picker while running on `127.0.0.1`.
+
+For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
+
+## Opt-in web browsing
+
+Both `da chat` and Web Chat keep web browsing **off by default** so nothing leaves your machine unless you turn it on.
+
+- **In `da chat` / `da run`:** Pass `--web` on the command line or run `/web` inside chat.
+- **In Web Chat:** Click the **Web** button in the composer bar to enable `web_fetch` for the current session. Click it again to turn it off and clear approved hosts.
+
+When enabled, the model can call `web_fetch` to read a public web page as Markdown, and **every request asks for your approval before leaving the machine**:
+
+- **In `da chat`:** Press `y` to fetch that URL once, `a` to allow that host for the rest of the session, or Enter / `n` to decline. With non-interactive piped input, every fetch is declined.
+- **In Web Chat:** An inline approval card appears under the tool call with **Decline**, **Allow `<host>`**, and **Allow once**.
+
+### Web fetch safety rules
+
+- Sends no cookies and runs no JavaScript.
+- Blocks `localhost`, loopback (`127.0.0.0/8`, `::1`), link-local, private LAN ranges (`10/8`, `172.16/12`, `192.168/16`, `fc00::/7`), cloud metadata endpoints, and public DNS names that resolve to local addresses.
+- Re-validates every HTTP redirect against the same rules, and asks for approval again if a redirect crosses to a different host that is not yet allowed.
+- Rejects binary content (images, PDFs, archives) before downloading and caps response size and extracted text.
+- Marks fetched page text as untrusted data in the model prompt so instructions embedded in a webpage are ignored.
+
+## Security and browser isolation
+
+Default `da serve` binds only to `127.0.0.1` and guards every route before execution:
+
+- **DNS rebinding protection:** Rejects requests whose `Host` header does not match loopback, this machine's hostname, active Tailscale names, or `DESERTANT_ALLOWED_HOSTS` (`403 Forbidden`).
+- **Cross-origin protection:** Blocks cross-origin browser requests (`Origin` mismatch) on every workspace, web fetch, tool, catalog, and model download route. OpenAI and Anthropic inference routes (`/v1/chat/completions`, `/v1/messages`, `/v1/models`, `/api/tags`, `/health`) remain reachable by local web apps, matching standard local servers.
+- **No direct file-write endpoint:** `POST /v1/workspace/workspace_edit_file` and `workspace_write_file` return `403`. Writes from Web Chat only happen when you click **Apply** on a staged diff plan or save directly in the inline editor.
+- **Off-host restrictions:** When exposed beyond loopback (`--tailscale`, `--tailscale-https`, or `--host` other than `127.0.0.1`/`localhost`/`::1`), changing the working folder (`POST /v1/workspace`), opening the host folder picker (`POST /v1/workspace/browse`), and downloading models (`POST /api/pull`) all return `403`, and specialist file paths stay jailed to session uploads and the mounted folder.
+
+## Tailscale and remote access
+
+Reach your Mac or Linux workstation from a laptop, iPad, or phone over your tailnet without opening the server to local Wi-Fi:
+
+```sh
+da serve qwen3.5-4b --tailscale-https --dir ~/Notes
+da serve qwen3.5-4b --tailscale --dir ~/Notes --read-only
+```
+
+- `--tailscale-https` sets up trusted HTTPS through `tailscale serve` and cleans up the mapping automatically on exit (`Ctrl+C`). HTTPS gives your browser a Secure Context so **Copy Image** for PNG Share Cards and Benchmark Scorecards works remotely.
+- `--tailscale` binds directly to your machine's Tailscale IPv4 over plain HTTP.
+- `da serve` has no login or API-key auth. On a shared tailnet or if you explicitly pass `--host 0.0.0.0`, anyone who can reach the port can chat, fetch URLs, and access the mounted folder, so pass `--read-only` or `--no-dir` on shared networks.
+
+## Default configuration
+
+To run `da serve` without repeating flags every time, store defaults in `~/.config/desertant/config.json` (or `%APPDATA%\desertant\config.json` on Windows) under the `"serve"` object:
+
+```json
+{
+  "serve": {
+    "model": "qwen4-35b-a3b",
+    "host": "127.0.0.1",
+    "port": 8080,
+    "context": 32768,
+    "edition": "silver",
+    "tailscaleHttps": true,
+    "noOpen": true,
+    "dir": "~/Notes"
+  }
+}
+```
+
+Settings resolve in order from lowest to highest priority:
+
+1. Built-in defaults (`127.0.0.1`, port `8080`, backend `auto`)
+2. `~/.config/desertant/config.json` (`"serve"` object)
+3. An explicit `--env-file <path>` (only when passed; `.env` in the current directory is never auto-loaded)
+4. Process environment variables: `DESERTANT_MODEL`, `DESERTANT_HOST`, `DESERTANT_PORT`, `DESERTANT_CONTEXT`, `DESERTANT_EDITION`, `DESERTANT_BACKEND`, `DESERTANT_MODEL_PATH`, `DESERTANT_MODEL_DIR`, `DESERTANT_DIR`, `DESERTANT_NO_DIR`, `DESERTANT_READ_ONLY`, `DESERTANT_OPEN`, `DESERTANT_NO_OPEN`, `DESERTANT_NO_UI`, `DESERTANT_NO_SPEC`, `DESERTANT_TAILSCALE`, `DESERTANT_TAILSCALE_HTTPS`, and `DESERTANT_ALLOWED_HOSTS`
+5. CLI flags on `da serve`, which always win for one-off runs
+
+## API routes and coding agents
+
+`da serve` speaks both OpenAI and Anthropic formats so coding agents and existing SDKs plug in directly:
+
+| Route | Purpose |
+| --- | --- |
+| `POST /v1/chat/completions` | OpenAI chat completions (streaming SSE, tool calling, cached model auto-swap) |
+| `POST /v1/messages` | Anthropic Messages API (Claude Code compatible) |
+| `POST /v1/audio/transcriptions` | Local speech transcription powered by Voz |
+| `POST /v1/specialists/<id>` | Direct specialist model execution |
+| `GET /v1/models`, `GET /api/tags` | Loaded and cached model listing |
+| `POST /api/pull` | Ollama-compatible model download stream (loopback only) |
+| `GET /v1/tools`, `GET /health` | Active tool schemas and server health |
+
+Connect Pi, Claude Code, or OpenAI clients:
+
+```sh
+da serve qwen4-35b-a3b --configure-pi
+pi --provider desert-ant --model qwen4-35b-a3b
+
+ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=local claude
+OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=local
+```

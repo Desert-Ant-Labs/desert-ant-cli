@@ -16,7 +16,15 @@ The catalog of every shipping model: its id, whether it runs on this machine, wh
 
 `desertant models --json` lists the models that run on this machine; `--all` lists the full catalog, including models with no runner on this machine. `desertant info <id> --json` is one model's card with `runnableHere` and `downloaded`.
 
-`desertant skills` writes your own setup: a skill for Claude Code or Pi, a marked section in `AGENTS.md` for Codex, in the current project (`--global` for the user). `desertant docs skill` and `desertant docs codex` print the same text.
+`desertant skills` writes your own setup: a skill for Claude Code or Pi, a marked section in `AGENTS.md` for Codex, in the current project (`--global` for the user). Add `--mcp` to register the local `da mcp` stdio server in `.mcp.json` (or `~/.claude.json` with `--global`). `desertant docs skill` and `desertant docs codex` print the same text.
+
+## Local MCP server
+
+`desertant mcp` exposes every local specialist model, local language model (`desertant_llm`, `desertant_models`), offline doc resources (`desertant://docs/<page>`), and workflow prompts over stdio MCP so Claude Code, Pi, Cursor, and Codex can call them without shell glue. Pass `--tools voz,redact --no-llm` to narrow the surface, or `--workspace <dir> --read-only --no-download` to confine paths and block writes and downloads.
+
+## Workspace editing, locks, and `AGENTS.md`
+
+When `da chat`, `da run`, or `da serve` connects a working folder (`--dir <folder>`), it automatically loads `AGENTS.md` from the folder root into the system prompt. File edits go through `workspace_edit_file` (outline-first reads, line ranges, atomic multi-hunk edits), save immutable on-disk backups before writing, and respect locked line ranges (`/lock`, Web Chat paragraph locks, or inline `<!-- da:lock -->` / `// da:lock` markers).
 
 The docs are inside the binary. `desertant docs --json` lists the pages; `desertant docs json --json` returns a page as `{name, title, markdown}`. Read `docs json` for the exact shape of each result before parsing one.
 

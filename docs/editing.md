@@ -1,0 +1,118 @@
+# Writing, targeted editing, locks, and AGENTS.md
+
+Connect a single working folder to `da chat`, `da run`, or `da serve` to read, edit, lock, and version drafts, notes, and source files on your machine without giving the model access to the rest of your disk.
+
+```sh
+da serve qwen3.5-4b --dir ~/DesertAnt
+da chat qwen3.5-4b --dir ~/Notes
+da chat qwen3.5-4b --dir ./docs --read-only
+```
+
+`da init` can save a default working folder (default `~/DesertAnt` on macOS and Linux, `%USERPROFILE%\DesertAnt` on Windows) in `~/.config/desertant/workspace.json`. Pass `--dir <folder>` to pick a different folder for one session, `--read-only` to disable writes, or `--no-dir` to run without a folder.
+
+## How the single-folder jail works
+
+Every read, search, edit, and write stays strictly inside the granted folder:
+
+- **No escaping upward:** Every path resolves symlinks (including chains of dangling symlinks) before touching disk. Relative paths like `../` and symlinks pointing outside the granted folder are blocked.
+- **No writable home folder:** `~`, parent directories above `~` (such as `/Users` or `/`), and filesystem roots cannot be mounted writable. Pick a subfolder such as `~/DesertAnt`, or connect read-only.
+- **Hidden files and secrets blocked:** Dotfiles and hidden folders (`.git`, `.ssh`, `.aws`, `.config`, `.vscode`, `.env`, `.env.*`, `.envrc`) and credential/key files (`.pem`, `.key`, `.p12`, `.pfx`, `.p8`, `id_rsa*`, `id_ed25519*`, `credentials*`, `secrets.*`) are blocked on both reads and writes.
+- **No silent overwrites:** Every edit and write shows a line-numbered diff preview and waits for approval before changing a byte.
+
+## Outline-first reading and targeted edits
+
+Local language models work faster and stay sharper when they read only what they need instead of stuffing whole files into context. The workspace tools are built around that:
+
+- **`workspace_list_files`:** Lists up to 120 files in the folder (or a subfolder) up to 4 levels deep, skipping build artifacts and hidden folders.
+- **`workspace_read_file`:** Reads a whole file, an `outline: true` view (Markdown headings with line ranges, word counts, and estimated reading time, or code declarations with line numbers), or a line slice (`offset` and `limit`).
+- **`workspace_search_files`:** Searches across the folder or inside a single `path`, with optional surrounding `context` lines.
+- **`workspace_edit_file`:** Applies targeted changes to an existing file in three ways:
+  - Exact or whitespace-normalized unique `old_text` / `new_text` replacement.
+  - Line-range replacement (`start_line` / `end_line`) with optional `anchor` verification.
+  - Atomic multi-hunk `edits` arrays in one diff preview and one approval step.
+- **`workspace_write_file`:** Creates a new file or replaces a full file when explicitly needed.
+
+Before an approved edit writes to disk, desertant checks that the file was not modified externally while you were reviewing the diff. If it changed, the apply is aborted and nothing is overwritten.
+
+## Approvals in terminal chat and Web Chat
+
+- **In `da chat`:** Each edit prints a word-wrapped diff preview and asks: `y` approves that change once, `a` approves edits to that file for the rest of the session, `d` prints the full diff, and Enter or `n` declines.
+- **In `da serve` (Web Chat):** Direct tool writes are blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply** to write the change or **Decline** to cancel.
+
+## Protected line and paragraph locks
+
+Lock headlines, opening paragraphs, quotes, or code blocks that you want the assistant to leave untouched.
+
+### In Web Chat
+
+- In **Preview** view, hover any heading or paragraph and click the lock icon on the left.
+- In **Source** view, click a line number to lock that line, or Shift+click a second line number to lock the full range.
+- Click a locked indicator again to unlock it.
+
+### In `da chat`
+
+```text
+/lock draft.md 1-5                Lock lines 1 through 5
+/lock draft.md "Opening"          Lock an entire Markdown section by heading
+/locks                            List all active locks in the workspace
+/locks draft.md                   List locks for one file
+/unlock draft.md 1-5              Unlock a range
+/unlock draft.md all              Remove all locks on draft.md
+```
+
+### Inline lock markers
+
+You can also lock ranges right inside any Markdown or source file so the lock travels with the file in git or Obsidian:
+
+```markdown
+<!-- da:lock -->
+This headline and opening stay exact.
+<!-- da:unlock -->
+```
+
+For code files, use `// da:lock` / `// da:unlock` or `# da:lock` / `# da:unlock` (single-line comments lock that line, or pair `da:lock` and `da:unlock` to lock a block).
+
+### How locks behave
+
+- Active locks are injected into the system prompt on every turn so the model knows which lines are off-limits before it writes an edit.
+- When lines are added or removed above a lock, stored lock ranges shift automatically to stay on the same text.
+- If a model still proposes an edit that overlaps any locked line, approval is **forced** with a clear locked-line warning, even if you previously allowed that file for the session.
+
+## Durable backups, diffs, and restore
+
+Before any approved model edit or direct inline save in Web Chat modifies a file, desertant writes an immutable backup snapshot (`.before` and `.after` bytes plus metadata) outside your working folder so `git status`, static site generators, and Obsidian vaults stay clean:
+
+- **macOS:** `~/Library/Application Support/desertant/workspaces/<folder>-<hash>/`
+- **Linux:** `$XDG_STATE_HOME/desertant/workspaces/<folder>-<hash>/` (default `~/.local/state/desertant/workspaces/...`)
+- **Windows:** `%LOCALAPPDATA%\desertant\workspaces\<folder>-<hash>\`
+
+Snapshots survive restarts and browser reloads.
+
+### In `da chat`
+
+```text
+/diff                 Show the latest applied diff
+/history              List recent snapshots across the folder
+/history draft.md     List snapshots for one file
+/revert               Undo the latest applied edit (verifies file has not diverged)
+/restore <id>         Restore any older snapshot (saves a safety backup of current file first)
+```
+
+### In Web Chat
+
+Open the **History** tab in the split-pane canvas to browse every saved snapshot for the active file, inspect its timestamp and line delta, and click **Restore** to roll back non-destructively (a safety snapshot of your current text is saved first).
+
+## Workspace `AGENTS.md` instructions
+
+Place an `AGENTS.md` (or `agents.md`) file at the root of your working folder with your voice rules, audience, formatting habits, or project build commands. `da chat`, `da run`, and `da serve` load it automatically into the system prompt on every turn (capped at 12KB so small-context models keep room for your documents).
+
+Three starter templates are built in:
+
+- **`writing`:** Writing and voice rules, targeted editing habits, and audience notes.
+- **`notes`:** Research note conventions, YAML frontmatter preservation, and fact/question separation.
+- **`code`:** Codebase conventions, outline-first reading, and build/test commands.
+
+Create or edit `AGENTS.md` from either interface:
+
+- **In `da chat`:** Run `/agents` to inspect the active file, `/agents init [writing|notes|code]` to create one from a template, or `/agents edit` to open it in `$EDITOR`.
+- **In Web Chat:** Click `+ AGENTS.md` in the split-pane header to pick a template, then edit and save (`Cmd+S` / `Ctrl+S`) inline.

@@ -28,9 +28,9 @@ jq -n \
   --arg asset "$asset" \
   '{
     version: $version,
-    description: "Runs Desert Ant Labs on-device models from the terminal",
-    homepage: $repo,
-    license: "MIT",
+    description: "Run local LLMs and Desert Ant Labs on-device models on your machine",
+    homepage: "https://desertant.com",
+    license: {identifier: "Proprietary", url: "https://license.desertant.com"},
     notes: [
       "desertant needs the Microsoft Visual C++ Redistributable. Install it with `scoop bucket add extras`, then `scoop install extras/vcredist2022`, or `winget install Microsoft.VCRedist.2015+.x64`.",
       "Run `da init` to pick a model for this machine."

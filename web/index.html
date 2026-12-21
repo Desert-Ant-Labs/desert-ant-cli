@@ -13,6 +13,9 @@
         var mode = localStorage.getItem("da.webchat.theme") || "system";
         var dark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.dataset.theme = dark ? "dark" : "light";
+        if (localStorage.getItem("da.webchat.toolbarMinimized") === "1") {
+          document.documentElement.dataset.toolbarMinimized = "1";
+        }
       } catch (e) {}
     })();
   </script>
@@ -38,14 +41,21 @@
       <span class="app-badge app-badge--info" id="edition-badge">__EDITION__</span>
     </div>
 
-    <div class="chat-header-right">
-      <span class="app-badge app-badge--outline chat-hw-badge" id="hw-badge">__HARDWARE__</span>
-      <button class="app-btn app-btn--outline chat-bench-btn" id="bench-btn" type="button" aria-pressed="false" title="Open Benchmark" aria-label="Open Benchmark"></button>
-      <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn chat-record-btn" id="record-btn" type="button" aria-pressed="false" title="Record next prompt as 1.0x speed video" aria-label="Record speed video"></button>
-      <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="theme-btn" type="button" title="Theme" aria-label="Theme"></button>
-      <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="sdk-btn" type="button" title="Swift SDK snippet" aria-label="Swift SDK snippet"></button>
-      <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="settings-btn" type="button" title="Settings" aria-label="Settings"></button>
-      <button class="app-btn app-btn--outline" id="new-chat-btn" type="button" title="New chat (Cmd+K)"></button>
+    <div class="chat-header-right-group">
+      <div class="chat-header-right chat-toolbar-tray" id="header-toolbar">
+        <div class="chat-toolbar-extra" id="header-toolbar-extra">
+          <span class="app-badge app-badge--outline chat-hw-badge" id="hw-badge">__HARDWARE__</span>
+          <button class="app-btn app-btn--outline chat-files-btn" id="files-pane-btn" type="button" aria-pressed="false" title="Toggle split-pane file and diff viewer" aria-label="Toggle Files pane" hidden></button>
+          <button class="app-btn app-btn--outline chat-bench-btn" id="bench-btn" type="button" aria-pressed="false" title="Open Benchmark" aria-label="Open Benchmark"></button>
+          <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn chat-record-btn" id="record-btn" type="button" aria-pressed="false" title="Record next prompt as 1.0x speed video" aria-label="Record speed video"></button>
+          <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="theme-btn" type="button" title="Theme" aria-label="Theme"></button>
+          <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="settings-btn" type="button" title="Settings" aria-label="Settings"></button>
+        </div>
+        <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn chat-toolbar-toggle" id="toolbar-toggle-btn" type="button" aria-expanded="true" aria-controls="header-toolbar-extra" title="Minimize toolbar" aria-label="Minimize toolbar"></button>
+      </div>
+      <div class="chat-header-pill chat-header-new">
+        <button class="app-btn app-btn--outline" id="new-chat-btn" type="button" title="New chat (Cmd+K)"></button>
+      </div>
     </div>
   </header>
 
@@ -87,9 +97,7 @@
           <h1 class="chat-empty-title" id="empty-title">__DISPLAY_NAME__</h1>
           <p class="chat-empty-sub" id="empty-sub"></p>
           <div class="chat-empty-meta">
-            <span class="app-badge app-badge--success">On-device</span>
-            <span class="app-badge">OpenAI compatible</span>
-            <span class="app-badge">Tools enabled</span>
+            <button class="empty-bench-pill" id="empty-files-btn" type="button" hidden>Browse Files</button>
             <button class="empty-bench-pill" id="empty-bench-btn" type="button">Run Benchmark</button>
           </div>
           <div class="chat-starters" id="starters"></div>
@@ -99,6 +107,54 @@
 
     <button class="chat-jump" id="jump-btn" type="button"></button>
   </div>
+
+  <!-- Split-pane Document & Diff Canvas -->
+  <aside class="workspace-pane" id="workspace-pane" aria-label="File and diff viewer" hidden>
+    <div class="ws-pane-resize" id="ws-pane-resize" title="Drag to resize"></div>
+    <div class="ws-pane-head">
+      <div class="ws-pane-head-left">
+        <button class="ws-browse-btn" id="ws-browse-files-btn" type="button" title="Browse all files in working folder" aria-label="Browse files"></button>
+        <select class="ws-file-select" id="ws-file-select" aria-label="Select file in working folder"></select>
+        <button class="ws-agents-btn" id="ws-agents-btn" type="button" title="Workspace instructions (AGENTS.md)" hidden></button>
+        <span class="ws-pane-stats" id="ws-pane-stats" hidden></span>
+      </div>
+      <div class="ws-pane-head-right">
+        <div class="studio-pills ws-pane-modes" id="ws-pane-modes" role="group" aria-label="Document view mode"></div>
+        <button class="app-modal-close ws-pane-close" id="ws-pane-close" type="button" aria-label="Close file pane"></button>
+      </div>
+    </div>
+
+    <div class="ws-pane-tabs" id="ws-pane-tabs" hidden></div>
+
+    <div class="ws-pane-subbar" id="ws-pane-subbar" hidden>
+      <div class="ws-outline-wrap" id="ws-outline-wrap" hidden>
+        <span class="ws-outline-icon" id="ws-outline-icon"></span>
+        <select class="ws-outline-select" id="ws-outline-select" aria-label="Jump to heading or symbol"></select>
+        <span class="ws-outline-chevron" id="ws-outline-chevron"></span>
+      </div>
+      <div class="ws-hunk-nav" id="ws-hunk-nav" hidden>
+        <button class="ws-hunk-btn" id="ws-hunk-prev" type="button" title="Previous change" aria-label="Previous change"></button>
+        <span class="ws-hunk-label" id="ws-hunk-label">Change 1 / 1</span>
+        <button class="ws-hunk-btn" id="ws-hunk-next" type="button" title="Next change" aria-label="Next change"></button>
+      </div>
+    </div>
+
+    <div class="ws-approval-banner" id="ws-approval-banner" hidden>
+      <div class="ws-approval-copy">
+        <strong class="ws-approval-title" id="ws-approval-title"></strong>
+        <span class="ws-approval-sub" id="ws-approval-sub"></span>
+      </div>
+      <div class="ws-approval-actions">
+        <button class="app-btn app-btn--outline ws-btn-decline" id="ws-approve-decline" type="button">Decline</button>
+        <button class="app-btn app-btn--outline ws-btn-allow-file" id="ws-approve-file" type="button">Allow file</button>
+        <button class="app-btn ws-btn-apply" id="ws-approve-once" type="button">Apply</button>
+        <button class="app-btn app-btn--outline ws-btn-undo" id="ws-undo-btn" type="button" hidden>Undo</button>
+        <button class="app-btn app-btn--outline ws-btn-dismiss" id="ws-banner-dismiss" type="button" hidden>Done</button>
+      </div>
+    </div>
+
+    <div class="ws-pane-body" id="ws-pane-body"></div>
+  </aside>
 
   <!-- Benchmark view, opened from the toolbar or `da bench --ui` -->
   <section class="bench-view" id="benchmark-view" hidden>
@@ -228,6 +284,11 @@
               <span id="workspace-btn-icon"></span>
               <span id="workspace-btn-label">Add folder</span>
             </button>
+            <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Allow reading public web pages (asks before each URL)">
+              <span class="composer-pill-dot" aria-hidden="true"></span>
+              <span id="web-toggle-icon"></span>
+              <span>Web</span>
+            </button>
           </div>
           <div class="composer-bar-right">
             <button class="app-btn app-btn--icon composer-send" id="send-btn" type="submit" title="Send message" aria-label="Send message"></button>
@@ -283,24 +344,17 @@
         <div class="tools-checklist" id="settings-tools"></div>
         <p class="app-help">Specialist tools run locally via Desert Ant CLI on this machine.</p>
       </div>
+      <a class="settings-docs-banner" href="https://desertant.com/docs" target="_blank" rel="noopener noreferrer">
+        <span class="settings-docs-mark" id="settings-docs-mark" aria-hidden="true"></span>
+        <span class="settings-docs-copy">
+          <span class="settings-docs-title">Build with Desert Ant models</span>
+          <span class="settings-docs-sub">Run local LLMs and specialist models in Swift, Kotlin, TypeScript, or Python.</span>
+        </span>
+        <span class="settings-docs-cta">Docs <span id="settings-docs-ext" aria-hidden="true"></span></span>
+      </a>
     </div>
     <div class="app-modal-foot">
       <button class="app-btn" id="settings-save" type="button">Save</button>
-    </div>
-  </dialog>
-
-  <!-- Swift SDK -->
-  <dialog class="app-modal app-modal--wide" id="sdk-modal">
-    <div class="app-modal-head">
-      <h2 class="app-modal-title">Swift SDK</h2>
-      <button class="app-modal-close" id="sdk-close" type="button" aria-label="Close"></button>
-    </div>
-    <div class="app-modal-body">
-      <pre class="sdk-code-box"><code id="sdk-code"></code></pre>
-    </div>
-    <div class="app-modal-foot">
-      <button class="app-copy-btn" id="sdk-copy-btn" type="button"></button>
-      <button class="app-btn" id="sdk-done" type="button">Done</button>
     </div>
   </dialog>
 
@@ -359,6 +413,7 @@
       <p class="ws-desc">Give this local chat one dedicated folder on your machine so it can read notes, search files, and save transcripts or drafts. Symlinks outside the folder and secrets like <code>.env</code> or private keys are always blocked.</p>
       <div class="ws-input-row">
         <input class="app-input" id="workspace-path-input" type="text" placeholder="~/DesertAnt" aria-label="Working folder path">
+        <button class="app-btn app-btn--outline" id="workspace-browse-btn" type="button" hidden>Browse...</button>
         <button class="app-btn app-btn--outline" id="workspace-default-btn" type="button">Use ~/DesertAnt</button>
       </div>
       <label class="ws-toggle-row">

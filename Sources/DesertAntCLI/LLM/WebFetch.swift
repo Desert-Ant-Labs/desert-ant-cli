@@ -147,6 +147,12 @@ enum WebFetchTool {
         if b[0..<10].allSatisfy({ $0 == 0 }) && b[10] == 0xff && b[11] == 0xff {
             return isBlockedIPv4(Array(b[12..<16])) // ::ffff:a.b.c.d
         }
+        if b[0..<8].allSatisfy({ $0 == 0 }) && b[8] == 0xff && b[9] == 0xff && b[10] == 0 && b[11] == 0 {
+            return isBlockedIPv4(Array(b[12..<16])) // ::ffff:0:a.b.c.d (SIIT)
+        }
+        if b[0] == 0x20 && b[1] == 0x02 {
+            return isBlockedIPv4(Array(b[2..<6])) // 2002::/16 (6to4)
+        }
         if b[0] == 0x00 && b[1] == 0x64 && b[2] == 0xff && b[3] == 0x9b {
             if b[4..<12].allSatisfy({ $0 == 0 }) {
                 return isBlockedIPv4(Array(b[12..<16])) // 64:ff9b::/96 NAT64 well-known prefix
@@ -215,7 +221,8 @@ enum WebFetchTool {
         return false
         #elseif os(Windows)
         var wsa = WSADATA()
-        _ = WSAStartup(WORD(0x0202), &wsa)
+        let wsaStatus = WSAStartup(WORD(0x0202), &wsa)
+        defer { if wsaStatus == 0 { _ = WSACleanup() } }
         var hints = ADDRINFOA()
         hints.ai_family = AF_UNSPEC
         var result: UnsafeMutablePointer<ADDRINFOA>?
@@ -371,6 +378,9 @@ enum WebFetchTool {
                     throw FetchError("\(host) redirected to an address that did not parse: \(location).")
                 }
                 let checked = try checkURL(next.absoluteString)
+                if url.scheme?.lowercased() == "https", checked.scheme?.lowercased() == "http" {
+                    throw FetchError("\(host) tried to redirect from HTTPS to unencrypted HTTP (\(checked.absoluteString)).")
+                }
                 let nextHost = checked.host ?? ""
                 if !isSameApprovedSite(host, nextHost) {
                     let decision = authorizeRedirect(checked)
@@ -498,6 +508,9 @@ final class WebFetchRequest: NSObject, URLSessionDataDelegate, @unchecked Sendab
         config.httpCookieAcceptPolicy = .never
         config.urlCache = nil
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        #if canImport(Darwin)
+        config.connectionProxyDictionary = [:]
+        #endif
         config.timeoutIntervalForRequest = WebFetchTool.timeout
         config.timeoutIntervalForResource = WebFetchTool.timeout * 2
         let session = URLSession(configuration: config, delegate: self, delegateQueue: nil)

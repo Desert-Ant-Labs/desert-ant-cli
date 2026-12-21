@@ -1,35 +1,14 @@
-MIT License
+# Desert Ant Labs Source-Available License
 
-Copyright (c) 2026 Desert Ant Labs B.V.
+This software is licensed under the **Desert Ant Labs Source-Available License**.
+The current, authoritative terms are published at:
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+**https://license.desertant.com**
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+Using this software means you accept those terms. Each converted open-weight language model keeps its upstream Apache-2.0 license.
 
-THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
+Copyright © 2026 Desert Ant Labs B.V.
+SPDX-License-Identifier: LicenseRef-DAL-Source-Available
 
----
-
-The MIT license above covers the source code in this repository. Two things fall
-outside that license:
-
-The `desertant` binary built from this repository statically links desert-ant-core,
-which is licensed under the Desert Ant Labs Source-Available License:
-https://license.desertant.com/. A distributed binary carries those terms.
-
-The models `desertant` downloads and runs are licensed under the same Desert Ant
-Labs Source-Available License. Free up to 100,000 monthly licenses, then paid per
-license. Questions about licensing? Contact us at
-https://desertant.com/contact/?topic=licensing.
+<!-- This is a pointer notice. Do not copy terms, numbers or a version here; the text
+     lives in the license repo and at the URL above. Only the year changes. -->

@@ -12,7 +12,7 @@ The `desertant` CLI (alias `da`) runs small Desert Ant Labs models on this machi
 - `desertant schema --json` is the tool catalog: every model, whether it runs here, its input, and its options, plus `flowSteps`, every step a flow file can use. Read it once per session instead of guessing flags.
 - `desertant models --json` lists the models that run on this machine, and `--all` the full catalog. `desertant info <id> --json` is one model's card.
 - `desertant flow templates --json` lists ready-made flows.
-- `desertant docs <page>` prints a page offline: `agents`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `files`.
+- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `diffusion`, `agents`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `files`.
 
 ## Run a model
 
@@ -117,6 +117,11 @@ Transcribe once and reuse the transcript rather than letting another command tra
 ## Files
 
 A command that writes a file never replaces one: a taken name steps aside to `name-2.ext`, and the output is never the input. Read the paths from the JSON result instead of predicting them. Pass `--force` only when the user asks to overwrite.
+
+## Local MCP server and workspace chat
+
+- Run `desertant mcp` (or register it with `desertant skills --mcp`) to expose every local specialist, local LLM, and offline doc page over stdio MCP. Pass `--workspace <dir> --read-only --no-download` to confine access.
+- `desertant chat <model> --dir <folder>` and `desertant serve <model> --dir <folder>` load a folder's `AGENTS.md` automatically, edit files through `workspace_edit_file` with on-disk backups before every write, and enforce locked line ranges.
 
 ## When to reach for desertant
 
