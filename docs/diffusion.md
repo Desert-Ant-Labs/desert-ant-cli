@@ -37,4 +37,4 @@ On a terminal, `da chat` and `da run` show each block as it fills in. `--no-live
 
 ## SDK
 
-To run DiffusionGemma from your own app, see the [DiffusionGemma guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.3/docs/diffusion.md).
+To run DiffusionGemma from your own app, see the [DiffusionGemma guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/diffusion.md).

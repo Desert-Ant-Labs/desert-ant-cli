@@ -3626,7 +3626,7 @@ On a terminal, `da chat` and `da run` show each block as it fills in. `--no-live
 
 ## SDK
 
-To run DiffusionGemma from your own app, see the [DiffusionGemma guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.3/docs/diffusion.md).
+To run DiffusionGemma from your own app, see the [DiffusionGemma guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/diffusion.md).
 """###),
         (name: "editing", markdown: ###"""
 # Writing, targeted editing, locks, and AGENTS.md
@@ -4723,7 +4723,7 @@ Downloads work only while the server listens on this machine, at 127.0.0.1 by de
 
 ## SDK
 
-To run these models from your own app, see the [LLM guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.3/docs/llm.md).
+To run these models from your own app, see the [LLM guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/llm.md).
 """###),
         (name: "performance", markdown: ###"""
 # Performance

@@ -81,4 +81,4 @@ Downloads work only while the server listens on this machine, at 127.0.0.1 by de
 
 ## SDK
 
-To run these models from your own app, see the [LLM guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.3/docs/llm.md).
+To run these models from your own app, see the [LLM guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/main/docs/llm.md).
