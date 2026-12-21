@@ -4,7 +4,7 @@
 class Desertant < Formula
   desc "Run local LLMs and Desert Ant Labs on-device models on your machine"
   homepage "https://desertant.com"
-  version "1.1.2"
+  version "1.1.3"
   license :cannot_represent
 
   base = "https://github.com/Desert-Ant-Labs/desert-ant-cli/releases/download/v#{version}"
