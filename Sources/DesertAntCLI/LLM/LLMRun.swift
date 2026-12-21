@@ -189,23 +189,28 @@ struct ThinkStreamFilter {
     private func formatThinkHeader() -> String {
         let prefix = emittedAnyAnswer ? "\n" : ""
         if palette.enabled {
-            return "\(prefix)\(palette.faint("thinking"))\n"
+            return "\(prefix)  \(palette.faint("◇ Thinking"))\n  \(palette.paint(.hairline, "│ "))"
         }
         return "\(prefix)thinking\n"
     }
 
-    /// Dims each line on its own, so every thinking line carries its own escape codes and the
-    /// Markdown renderer downstream passes it through instead of parsing it.
+    /// Dims each line on its own under a quiet vertical rail, so every thinking line carries
+    /// its own escape codes and the Markdown renderer downstream passes it through unchanged.
     private func formatThinkText(_ text: String) -> String {
         guard palette.enabled else { return text }
+        let rail = "  \(palette.paint(.hairline, "│ "))"
         return text.split(separator: "\n", omittingEmptySubsequences: false)
-            .map { $0.isEmpty ? "" : palette.faint(String($0)) }
+            .enumerated()
+            .map { idx, part in
+                let styled = part.isEmpty ? "" : palette.faint(String(part))
+                return idx == 0 ? styled : "\(rail)\(styled)"
+            }
             .joined(separator: "\n")
     }
 
     private func formatThinkFooter() -> String {
         if palette.enabled {
-            return "\n\(palette.rule(ruleWidth))\n\n"
+            return "\n\n"
         }
         return "\n" + String(repeating: "-", count: min(24, ruleWidth)) + "\n\n"
     }
@@ -1533,8 +1538,15 @@ enum LLMRun {
         let contGlyph = ChatChrome.continuationPrompt(palette: p)
 
         while true {
+            let composerChrome = ChatChrome.composerChrome(
+                loaded: loaded,
+                session: session,
+                workspace: activeWorkspace,
+                webEnabled: webEnabled,
+                palette: p
+            )
             let inputRaw: String
-            switch editor.readInput(prompt: promptGlyph, continuationPrompt: contGlyph) {
+            switch editor.readInput(prompt: promptGlyph, continuationPrompt: contGlyph, chrome: composerChrome) {
             case .eof:
                 return
             case .interrupted:

@@ -177,7 +177,38 @@ enum ChatChrome {
         return phrase
     }
     static func cardWidth() -> Int {
-        min(max(62, Terminal.columns - 4), 92)
+        min(max(62, Terminal.columns - 4), 84)
+    }
+
+    /// Visible character width of a string with ANSI CSI escape sequences removed.
+    static func visibleLength(_ s: String) -> Int {
+        var count = 0
+        var state = 0 // 0 = normal, 1 = saw ESC, 2 = inside CSI
+        for scalar in s.unicodeScalars {
+            switch state {
+            case 0:
+                if scalar.value == 0x1B {
+                    state = 1
+                } else {
+                    count += 1
+                }
+            case 1:
+                state = scalar.value == 0x5B ? 2 : 0
+            default:
+                if scalar.value >= 0x40 && scalar.value <= 0x7E {
+                    state = 0
+                }
+            }
+        }
+        return count
+    }
+
+    /// Formats a boxed header row `  │  <content><pad>  │` aligned to `innerWidth`.
+    private static func boxRow(_ content: String, innerWidth: Int, palette p: Palette) -> String {
+        let vis = visibleLength(content)
+        let pad = max(0, innerWidth - vis)
+        let bar = p.paint(.hairline, "│")
+        return "  \(bar)  \(content)\(String(repeating: " ", count: pad))  \(bar)\n"
     }
 
     static func printSessionHeader(
@@ -196,36 +227,56 @@ enum ChatChrome {
             ? p.silverBadge()
             : p.editionLabel(loaded.edition.shortLabel)
         let cpuSuffix = session.backend == .cpu ? " · CPU" : ""
-        let machine = LLMMemory.hardwareSummary() + cpuSuffix
+        let machine = LLMMemory.hardwareSummary()
+            .replacingOccurrences(of: "  ·  ", with: " · ") + cpuSuffix
         let ctxK = session.contextLength >= 1024 ? "\(session.contextLength / 1024)K ctx" : "\(session.contextLength) ctx"
 
-        var pills: [String] = [p.dim(machine), p.dim(ctxK)]
+        var metaParts: [String] = [machine, ctxK]
         if let diff = diffusionOptions {
-            pills.append(p.accent("diffusion · \(diff.canvasLength) canvas · H=\(String(format: "%.2f", diff.entropyBound))"))
+            metaParts.append("diffusion \(diff.canvasLength)")
         }
         if let ws = workspace {
-            pills.append(p.accent("folder: \(ws.displayName) (\(ws.modeLabel))"))
+            metaParts.append("\(ws.displayName) (\(ws.modeLabel))")
         }
         if toolsEnabled {
-            pills.append(p.accent("tools: \(toolCount) local"))
+            metaParts.append("\(toolCount) tools")
         }
         if webEnabled {
-            pills.append(p.accent("web: asks first"))
+            metaParts.append("web on")
         }
+        let metaLine = metaParts.joined(separator: " · ")
+
+        if !p.enabled {
+            Terminal.writeError("\n  \(loaded.displayName) (\(loaded.edition.shortLabel)) · \(metaLine)\n")
+            if resumedTurnCount > 0 {
+                Terminal.writeError("  Resumed \(resumedTurnCount) \(resumedTurnCount == 1 ? "turn" : "turns").\n")
+            }
+            Terminal.writeError("\n")
+            return
+        }
+
+        // Inner content area between `  │  ` and `  │`
+        let innerWidth = max(48, width - 6)
+        let hRule = String(repeating: "─", count: innerWidth + 4)
+        let topBorder = "  " + p.paint(.hairline, "╭\(hRule)╮") + "\n"
+        let botBorder = "  " + p.paint(.hairline, "╰\(hRule)╯") + "\n"
+
+        let brandLeft = "\(p.mark(Brand.mark)) \(p.wordmark(Brand.name))"
+        let modelRight = "\(p.model(loaded.displayName))  \(edBadge)"
+        let titleGap = max(2, innerWidth - visibleLength(brandLeft) - visibleLength(modelRight))
+        let row1 = brandLeft + String(repeating: " ", count: titleGap) + modelRight
+
+        let clippedMeta = metaLine.count > innerWidth - 2
+            ? String(metaLine.prefix(max(12, innerWidth - 5))) + "..."
+            : metaLine
+        let row2 = "  " + p.dim(clippedMeta)
 
         Terminal.writeError("\n")
-        if p.enabled {
-            Terminal.writeError("  \(p.mark(Brand.mark)) \(p.wordmark(Brand.name))  \(p.faint(Brand.line))\n\n")
-        }
-        Terminal.writeError("  \(p.model(loaded.displayName))  \(edBadge)\n")
-        Terminal.writeError("  \(pills.joined(separator: p.faint("  ·  ")))\n")
-        Terminal.writeError("  \(p.rule(width - 2))\n")
+        Terminal.writeError(topBorder)
+        Terminal.writeError(boxRow(row1, innerWidth: innerWidth, palette: p))
+        Terminal.writeError(boxRow(row2, innerWidth: innerWidth, palette: p))
+        Terminal.writeError(botBorder)
 
-        var tips = ["/model switch", "/tools local specialists", "/code SDK", "/file attach", "/help all"]
-        if loaded.llm.info.isDiffusion {
-            tips.insert("/preset fast|balanced|quality", at: 1)
-        }
-        Terminal.writeError("  \(p.faint(tips.joined(separator: "  ·  ")))\n")
         if resumedTurnCount > 0 {
             Terminal.writeError("  \(p.ok("↺")) \(p.dim("Resumed \(resumedTurnCount) \(resumedTurnCount == 1 ? "turn" : "turns") from previous session."))\n")
         }
@@ -233,11 +284,82 @@ enum ChatChrome {
     }
 
     static func userPrompt(palette p: Palette) -> String {
-        p.enabled ? "  \(p.model("›")) " : "> "
+        p.enabled ? "  \(p.model("❯")) " : "> "
     }
 
     static func continuationPrompt(palette p: Palette) -> String {
         p.enabled ? "  \(p.faint("·")) " : "  "
+    }
+
+    static func composerChrome(
+        loaded: LoadedLLM,
+        session: LLMSession,
+        workspace: WorkspaceScope?,
+        webEnabled: Bool,
+        palette p: Palette
+    ) -> LineEditor.ComposerChrome? {
+        guard p.enabled else { return nil }
+        let width = cardWidth()
+        let rule = "  " + p.rule(width)
+
+        let posK = formatCompactCount(session.position)
+        let ctxK = formatCompactCount(session.contextLength)
+        var leftParts = ["\(loaded.displayName) (\(loaded.edition.shortLabel))"]
+        if let ws = workspace {
+            leftParts.append("\(ws.displayName) (\(ws.modeLabel))")
+        }
+        if webEnabled {
+            leftParts.append("web")
+        }
+        leftParts.append("\(posK)/\(ctxK) ctx")
+        let leftRaw = leftParts.joined(separator: " · ")
+        let rightRaw = "/help · /model · /edition"
+        let gap = width - leftRaw.count - rightRaw.count
+        let statusLine: String
+        if gap >= 2 {
+            statusLine = "  \(p.faint(leftRaw))\(String(repeating: " ", count: gap))\(p.faint(rightRaw))"
+        } else {
+            let trimmed = leftRaw.count > width ? String(leftRaw.prefix(max(12, width - 3))) + "..." : leftRaw
+            statusLine = "  \(p.faint(trimmed))"
+        }
+
+        return LineEditor.ComposerChrome(
+            topRule: rule,
+            bottomRule: rule,
+            statusLine: statusLine,
+            placeholder: p.faint("Message \(loaded.displayName), or / for commands..."),
+            slashCommands: [
+                ("/model", "switch model (:silver or :standard)"),
+                ("/edition", "switch Silver (faster) or Standard (4-bit)"),
+                ("/tools", "toggle local specialist tools"),
+                ("/web", "toggle per-URL web browsing"),
+                ("/dir", "set or detach working folder"),
+                ("/lock", "lock lines or a heading in a file"),
+                ("/locks", "list locked lines"),
+                ("/diff", "show edits made in this workspace"),
+                ("/history", "list saved on-disk file backups"),
+                ("/revert", "undo the last file edit"),
+                ("/agents", "view or create workspace AGENTS.md"),
+                ("/think", "toggle reasoning display (on|off)"),
+                ("/max-tokens", "set reply token limit or auto"),
+                ("/retry", "regenerate the last reply"),
+                ("/undo", "drop the last turn"),
+                ("/copy", "copy last reply or code block"),
+                ("/clear", "reset conversation and context"),
+                ("/help", "show all slash commands"),
+                ("/exit", "leave chat"),
+            ],
+            submittedPrefix: "  \(p.dim("❯")) ",
+            maxWidth: width
+        )
+    }
+
+    /// Formats latency cleanly: `420ms` under 1s, `2.7s` from 1s upward.
+    static func formatLatency(_ ms: Double) -> String {
+        if ms >= 1000.0 {
+            return String(format: "%.1fs", ms / 1000.0)
+        }
+        return String(format: "%.0fms", ms)
     }
 
     /// Prints a quiet single-line summary when hidden reasoning took noticeable time.
@@ -294,21 +416,18 @@ enum ChatChrome {
         palette p: Palette
     ) {
         let speed = String(format: "%.1f tok/s", metrics.decodeTokPerSec)
-        let ttft = String(format: "%.0fms", metrics.ttftMs)
-        let posK = formatCompactCount(session.position)
-        let ctxK = formatCompactCount(session.contextLength)
+        let ttft = formatLatency(metrics.ttftMs)
 
         var parts = [
-            p.accent(speed),
-            p.dim("\(metrics.generatedTokens) tok"),
-            p.dim("\(ttft) ttft"),
-            p.faint("\(posK)/\(ctxK) ctx"),
+            p.dim(speed),
+            p.faint("\(metrics.generatedTokens) tok"),
+            p.faint("\(ttft) ttft"),
         ]
         if metrics.dirtyMemoryBytes > 0 {
             parts.append(p.faint(LLMMemory.formatBytes(metrics.dirtyMemoryBytes)))
         }
         if let tpf = metrics.tokensPerForward, let steps = metrics.denoisingSteps {
-            parts.insert(p.model(String(format: "%.1f tok/fwd · %d steps", tpf, steps)), at: 1)
+            parts.insert(p.dim(String(format: "%.1f tok/fwd · %d steps", tpf, steps)), at: 1)
         }
         Terminal.writeError("\n  \(parts.joined(separator: p.faint(" · ")))\n\n")
     }
