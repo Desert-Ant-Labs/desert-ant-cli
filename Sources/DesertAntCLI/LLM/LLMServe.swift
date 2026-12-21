@@ -3404,7 +3404,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/workspace/restore", uiEnabled {
-            guard let ws = workspace else {
+            guard workspace != nil else {
                 let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
                 sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
                 return
@@ -3703,7 +3703,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/workspace/revert", uiEnabled {
-            guard let ws = workspace else {
+            guard workspace != nil else {
                 let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
                 sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
                 return

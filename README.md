@@ -233,13 +233,13 @@ da run qwen3.5-4b "Return name and date as JSON" --json-schema schema.json
 
 ### Interactive chat
 
-`da chat` renders streaming Markdown in the terminal with aligned tables, border-free code blocks that copy cleanly, clickable links, persistent input history, and `Ctrl-C` cancellation that stops only the current reply. Pass `--continue` to resume the last saved session, or run `/sessions` to pick one.
+`da chat` renders word-wrapped streaming Markdown in the terminal with aligned tables, border-free code blocks that copy cleanly, clickable links, a framed composer with live `/` command autocomplete and status bar, persistent input history, and `Ctrl-C` cancellation that stops only the current reply. Pass `--continue` to resume the last saved session, or run `/sessions` to pick one.
 
 Pass `--tools` (or run `/tools` inside chat) to let the local language model call Desert Ant specialist models on device during a conversation, such as transcribing a recording with Voz and redacting personal data with Redact in one turn. If you choose a working folder during `da init` (default `~/DesertAnt` on macOS and Linux, `%USERPROFILE%\DesertAnt` on Windows) or pass `--dir <folder>`, chat also gets strictly scoped tools inside that one folder (`workspace_list_files`, `workspace_read_file` with optional outline and line ranges, `workspace_search_files`, `workspace_edit_file`, and `workspace_write_file` with symlinks jailed and secret files such as `.env` and private keys blocked). Every edit and write saves an automatic backup snapshot on disk before changing a file, shows a line-numbered diff preview, and asks for approval (`y` once, `a` for that file for the session, `d` for the full diff, anything else declines). Lock headlines, paragraphs, or line ranges with `/lock` (or click a paragraph in Web Chat) so the model cannot edit them without stopping to ask you explicitly. Pass `--read-only` to disallow writes, or `--no-dir` to disable the saved folder for one session.
 
 Pass `--web` (or run `/web` inside chat) to let the model read public web pages with `web_fetch`. Chat asks before each request: `y` opens that address, `a` opens any page on that host for the rest of the session, and anything else declines. With no terminal to ask on, such as when input is piped, every request is declined. The fetch sends no cookies, runs no JavaScript, and refuses this machine and the local network, including redirects that point there.
 
-Inside chat, slash commands control the session without restarting: `/model`, `/tools`, `/web`, `/dir [path|off]`, `/agents [init|edit]`, `/diff`, `/history [file]`, `/revert [id]`, `/restore <id>`, `/lock <file> <lines|heading>`, `/unlock <file> [lines|all]`, `/locks [file]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, and `/clear`.
+Inside chat, slash commands control the session without restarting: `/model`, `/edition [silver|standard]`, `/tools`, `/web`, `/dir [path|off]`, `/agents [init|edit]`, `/diff`, `/history [file]`, `/revert [id]`, `/restore <id>`, `/lock <file> <lines|heading>`, `/unlock <file> [lines|all]`, `/locks [file]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, `/new`, and `/clear`.
 
 ### Writing, targeted editing, locks, and `AGENTS.md`
 
@@ -266,7 +266,7 @@ da serve qwen3.5-4b --no-ui
 da serve diffusion-gemma-26b
 ```
 
-The web chat makes zero external network requests by default. It supports streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images, live tok/s and TTFT readouts, DiffusionGemma live canvas streaming, per-tool toggles, an opt-in Web button for per-URL-approved public page fetches, and automatic browser tab titles.
+The web chat makes zero external network requests by default. It supports streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images, live tok/s and TTFT readouts, DiffusionGemma live canvas streaming, per-tool toggles, an opt-in Web button for per-URL-approved public page fetches, `/` slash commands with live autocomplete (`/model`, `/edition`, `/new`, `/files`, `/agents`, `/folder`, `/web`, `/tools`, `/bench`, `/max-tokens`, `/temp`, `/settings`, `/theme`, `/help`), and automatic browser tab titles.
 
 When connected to a working folder, the resizable split-pane Document and Diff Canvas adds Markdown Preview (with YAML frontmatter, a Sections menu, and syntax-highlighted code blocks), direct inline editing, one-click paragraph locking, word-level diff review, durable snapshot History, and one-click `AGENTS.md` setup. The built-in Benchmark view compares local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets, and Share / Record exports PNG cards or 1.0x real-time speed videos directly in the browser.
 

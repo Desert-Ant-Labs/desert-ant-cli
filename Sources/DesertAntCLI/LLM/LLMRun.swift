@@ -1777,7 +1777,7 @@ enum LLMRun {
                     Terminal.writeError("  \(p.ok("✓")) \(p.dim("Max denoising steps set to \(s)."))\n\n")
                     continue
 
-                case "/clear":
+                case "/clear", "/new":
                     session.reset()
                     chatPrefixCache.reset()
                     sessionID = newSessionID()
@@ -1787,7 +1787,7 @@ enum LLMRun {
                     editHistory.clear()
                     totalGenerated = 0
                     lastMetrics = nil
-                    Terminal.writeError(p.dim("Conversation cleared.") + "\n\n")
+                    Terminal.writeError("  \(p.dim("Conversation cleared."))\n\n")
                     continue
 
                 case "/dir":
@@ -2319,8 +2319,18 @@ enum LLMRun {
                     continue
 
                 case "/edition":
-                    guard let pref = LLMEditionPreference(rawValue: arg.lowercased()) else {
-                        Terminal.writeError(p.dim("Usage: /edition silver  or  /edition standard") + "\n\n")
+                    let normalizedArg = arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    let pref: LLMEditionPreference
+                    if normalizedArg.isEmpty {
+                        pref = loaded.edition == .desertAntSilver ? .standard : .silver
+                    } else if ["silver", "fast", "faster"].contains(normalizedArg) {
+                        pref = .silver
+                    } else if ["standard", "std", "4-bit", "4bit", "quality"].contains(normalizedArg) {
+                        pref = .standard
+                    } else if let direct = LLMEditionPreference(rawValue: normalizedArg) {
+                        pref = direct
+                    } else {
+                        Terminal.writeError("  \(p.dim("Usage: /edition [silver|standard]"))\n\n")
                         continue
                     }
                     await switchModel(query: loaded.modelID, editionPref: pref)

@@ -4841,7 +4841,8 @@ Inside Web Chat:
 - **Collapsible toolbar and tab titles:** Click the chevron next to `+ New` in the top-right bar to minimize the toolbar down to expand and `+ New` (saved in `localStorage`). The browser tab title updates from the first prompt and upgrades silently with the local `title` specialist when already cached.
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
-- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while running on `127.0.0.1`.
+- **Slash commands with autocomplete:** Type `/` in the composer to open a floating command menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/new`, `/clear`, `/files`, `/agents`, `/folder`, `/web [on|off]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`.
+- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while running on `127.0.0.1`. Over Tailscale or a LAN host, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
 
@@ -12572,9 +12573,9 @@ function bindEvents() {
         e.preventDefault();
         const chosen = state.slashItems[state.slashIndex];
         if (chosen) {
-          input.value = chosen.args ? `${chosen.name} ` : chosen.name;
+          input.value = chosen.fill || (chosen.args ? `${chosen.name} ` : chosen.name);
           autoGrowInput();
-          closeSlashPopover();
+          updateSlashPopover();
         }
         return;
       }
@@ -12585,7 +12586,7 @@ function bindEvents() {
         if (chosen) {
           input.value = "";
           autoGrowInput();
-          runSlashCommand(chosen.name, "");
+          runSlashCommand(chosen.cmd || chosen.name, chosen.runArg || "");
         }
         return;
       }
@@ -12601,14 +12602,15 @@ function bindEvents() {
     }
   });
   el("slash-popover")?.addEventListener("mousedown", (e) => {
-    const row = e.target.closest("[data-slash-cmd]");
+    const row = e.target.closest("[data-slash-idx]");
     if (!row) return;
     e.preventDefault();
-    const cmdName = row.dataset.slashCmd;
+    const chosen = state.slashItems[Number(row.dataset.slashIdx)];
+    if (!chosen) return;
     closeSlashPopover();
     input.value = "";
     autoGrowInput();
-    runSlashCommand(cmdName, "");
+    runSlashCommand(chosen.cmd || chosen.name, chosen.runArg || "");
     input.focus();
   });
   input.addEventListener("paste", (e) => {
@@ -15190,7 +15192,7 @@ function showToast(message) {
 
 const SLASH_COMMANDS = [
   { name: "/model", args: "[id]", desc: "Switch model or open picker" },
-  { name: "/edition", args: "[silver|standard]", desc: "Switch Silver or Standard" },
+  { name: "/edition", args: "[silver|standard]", desc: "Silver or Standard" },
   { name: "/new", args: "", desc: "Start a fresh conversation" },
   { name: "/clear", args: "", desc: "Clear conversation" },
   { name: "/files", args: "", desc: "Toggle the file pane" },
@@ -15223,15 +15225,95 @@ function closeSlashPopover() {
   if (pop) pop.hidden = true;
 }
 
+function slashArgumentCompletions(cmd, argQuery) {
+  const q = argQuery.toLowerCase();
+  const filter = (items) => (q ? items.filter((it) => it.runArg.toLowerCase().includes(q) || it.name.toLowerCase().includes(q)) : items);
+  switch (cmd) {
+    case "/model": {
+      const items = state.models.map((m) => {
+        const isCurrent = m.id === state.model;
+        const eds = Array.isArray(m.editions)
+          ? m.editions.map((e) => shortEditionLabel(e.label || e.key)).join(" · ")
+          : "";
+        const meta = [isCurrent ? "active" : "", eds].filter(Boolean).join(" · ") || "cached";
+        return {
+          cmd: "/model",
+          runArg: m.id,
+          name: m.id,
+          args: "",
+          desc: `${m.displayName || m.id} (${meta})`,
+          fill: `/model ${m.id}`,
+        };
+      });
+      return filter(items);
+    }
+    case "/edition":
+      return filter([
+        {
+          cmd: "/edition",
+          runArg: "silver",
+          name: "silver",
+          args: "",
+          desc: state.activeEdition === "silver" ? "Faster · active" : "Faster",
+          fill: "/edition silver",
+        },
+        {
+          cmd: "/edition",
+          runArg: "standard",
+          name: "standard",
+          args: "",
+          desc: state.activeEdition === "standard" ? "4-bit quality · active" : "4-bit quality",
+          fill: "/edition standard",
+        },
+      ]);
+    case "/web":
+      return filter([
+        { cmd: "/web", runArg: "on", name: "on", args: "", desc: state.webEnabled ? "Active" : "Enable web browsing", fill: "/web on" },
+        { cmd: "/web", runArg: "off", name: "off", args: "", desc: !state.webEnabled ? "Active" : "Disable web browsing", fill: "/web off" },
+      ]);
+    case "/tools":
+      return filter([
+        { cmd: "/tools", runArg: "on", name: "on", args: "", desc: "Enable all local tools", fill: "/tools on" },
+        { cmd: "/tools", runArg: "off", name: "off", args: "", desc: "Turn off all local tools", fill: "/tools off" },
+      ]);
+    case "/max-tokens":
+      return filter([
+        { cmd: "/max-tokens", runArg: "auto", name: "auto", args: "", desc: "Use full context window", fill: "/max-tokens auto" },
+        { cmd: "/max-tokens", runArg: "4096", name: "4096", args: "", desc: "Cap replies at 4K tokens", fill: "/max-tokens 4096" },
+        { cmd: "/max-tokens", runArg: "8192", name: "8192", args: "", desc: "Cap replies at 8K tokens", fill: "/max-tokens 8192" },
+        { cmd: "/max-tokens", runArg: "16384", name: "16384", args: "", desc: "Cap replies at 16K tokens", fill: "/max-tokens 16384" },
+      ]);
+    case "/theme":
+      return filter([
+        { cmd: "/theme", runArg: "system", name: "system", args: "", desc: state.theme === "system" ? "Active" : "Follow macOS appearance", fill: "/theme system" },
+        { cmd: "/theme", runArg: "light", name: "light", args: "", desc: state.theme === "light" ? "Active" : "Light appearance", fill: "/theme light" },
+        { cmd: "/theme", runArg: "dark", name: "dark", args: "", desc: state.theme === "dark" ? "Active" : "Dark appearance", fill: "/theme dark" },
+      ]);
+    default:
+      return [];
+  }
+}
+
 function updateSlashPopover() {
   const input = el("input");
   const raw = input?.value || "";
-  if (!raw.startsWith("/") || raw.includes("\n") || raw.includes(" ")) {
+  if (!raw.startsWith("/") || raw.includes("\n")) {
     closeSlashPopover();
     return;
   }
-  const q = raw.toLowerCase();
-  const matches = SLASH_COMMANDS.filter((c) => c.name.startsWith(q));
+  const spaceIdx = raw.indexOf(" ");
+  let matches;
+  if (spaceIdx === -1) {
+    const q = raw.toLowerCase();
+    matches = SLASH_COMMANDS
+      .filter((c) => c.name.startsWith(q))
+      .map((c) => ({ ...c, cmd: c.name, runArg: "", fill: c.args ? `${c.name} ` : c.name }));
+  } else {
+    const rawCmd = raw.slice(0, spaceIdx).toLowerCase();
+    const canonical = SLASH_ALIASES[rawCmd] || rawCmd;
+    const argQuery = raw.slice(spaceIdx + 1).trim();
+    matches = slashArgumentCompletions(canonical, argQuery);
+  }
   if (!matches.length) {
     closeSlashPopover();
     return;
@@ -15255,7 +15337,7 @@ function renderSlashPopover() {
       const active = idx === state.slashIndex ? " is-active" : "";
       const argsHTML = cmd.args ? `<span class="slash-item-args">${escapeHTML(cmd.args)}</span>` : "";
       return (
-        `<button class="slash-item${active}" type="button" role="option" aria-selected="${idx === state.slashIndex}" data-slash-cmd="${escapeHTML(cmd.name)}">` +
+        `<button class="slash-item${active}" type="button" role="option" aria-selected="${idx === state.slashIndex}" data-slash-idx="${idx}">` +
           `<span class="slash-item-left"><span class="slash-item-name">${escapeHTML(cmd.name)}</span>${argsHTML}</span>` +
           `<span class="slash-item-desc">${escapeHTML(cmd.desc)}</span>` +
         `</button>`
@@ -15264,6 +15346,7 @@ function renderSlashPopover() {
     `</div>` +
     `<div class="slash-popover-foot"><span>↑↓ navigate</span><span>Tab fill</span><span>Enter run</span></div>`;
   pop.hidden = false;
+  el("toast-wrap")?.classList.remove("is-visible");
   const activeEl = pop.querySelector(".slash-item.is-active");
   activeEl?.scrollIntoView({ block: "nearest" });
 }
