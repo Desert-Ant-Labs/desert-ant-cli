@@ -584,4 +584,63 @@ final class ServeUITests: XCTestCase {
             XCTFail("Missing .ws-approval-banner rule in chat.css")
         }
     }
+
+    func testWebChatConversationPolishAssets() {
+        let appJS = String(decoding: ServeUI.asset(at: "js/app.js")?.data ?? Data(), as: UTF8.self)
+        let mdJS = String(decoding: ServeUI.asset(at: "js/markdown.js")?.data ?? Data(), as: UTF8.self)
+        let toolsJS = String(decoding: ServeUI.asset(at: "js/tools.js")?.data ?? Data(), as: UTF8.self)
+        let css = String(decoding: ServeUI.asset(at: "chat.css")?.data ?? Data(), as: UTF8.self)
+
+        // 1. Folded plain-language steps summary + inline diff
+        XCTAssertTrue(toolsJS.contains("export function summarizeToolSteps"))
+        XCTAssertTrue(toolsJS.contains("export function describeToolStep"))
+        XCTAssertTrue(toolsJS.contains("export function buildCompactDiff"))
+        XCTAssertTrue(appJS.contains("steps-group"))
+        XCTAssertTrue(appJS.contains("steps-summary"))
+        XCTAssertTrue(css.contains(".steps-group"))
+        XCTAssertTrue(css.contains(".steps-summary"))
+
+        // 2 & 3. Thought duration + live working line with clock, tokens, steps, thought line, and quiet notice
+        XCTAssertTrue(appJS.contains("Thought for "))
+        XCTAssertTrue(appJS.contains("turn-status-clock"))
+        XCTAssertTrue(appJS.contains("turn-status-tokens"))
+        XCTAssertTrue(appJS.contains("turn-status-steps"))
+        XCTAssertTrue(appJS.contains("turn-status-quiet"))
+        XCTAssertTrue(appJS.contains("turn-status-thought"))
+        XCTAssertTrue(appJS.contains("quiet for "))
+        XCTAssertTrue(mdJS.contains("export function extractLatestThoughtLine"))
+
+        // 4. Links wrapped in code (inline and fenced URL-only blocks)
+        XCTAssertTrue(mdJS.contains("export function extractSoleWebURL"))
+        XCTAssertTrue(mdJS.contains("md-code-link"))
+        XCTAssertTrue(mdJS.contains("md-url-list"))
+        XCTAssertTrue(css.contains(".md a.md-code-link"))
+        XCTAssertTrue(css.contains(".md ul.md-url-list"))
+
+        // 5. Tap code block or block quote to copy
+        XCTAssertTrue(mdJS.contains("data-tap-copy=\"code\""))
+        XCTAssertTrue(mdJS.contains("data-tap-copy=\"quote\""))
+        XCTAssertTrue(appJS.contains("closest(\"[data-tap-copy]\")"))
+        XCTAssertTrue(appJS.contains("flashCopiedBlock"))
+        XCTAssertTrue(css.contains("blockquote[data-tap-copy=\"quote\"][data-copied=\"true\"]"))
+
+        // 6. Top approval banner in file pane + synced inline approval card in chat
+        let html = ServeUI.html(
+            activeModelID: "qwen4-35b-a3b",
+            displayName: "Qwen4 35B-A3B",
+            edition: "Silver",
+            hardware: "Apple M6",
+            isDiffusion: false
+        )
+        let bannerPos = html.range(of: "id=\"ws-approval-banner\"")?.lowerBound
+        let bodyPos = html.range(of: "id=\"ws-pane-body\"")?.lowerBound
+        XCTAssertNotNil(bannerPos)
+        XCTAssertNotNil(bodyPos)
+        if let bannerPos, let bodyPos {
+            XCTAssertLessThan(bannerPos, bodyPos, "Approval banner should sit above the diff body")
+        }
+        XCTAssertTrue(appJS.contains("mountInlinePlanApproval"))
+        XCTAssertTrue(appJS.contains("resolvePendingPlan"))
+        XCTAssertTrue(css.contains(".inline-approval-card"))
+    }
 }

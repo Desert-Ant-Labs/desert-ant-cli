@@ -94,6 +94,210 @@ export function formatJSON(val) {
   }
 }
 
+function parseToolArgs(rawArgs) {
+  if (!rawArgs) return {};
+  if (typeof rawArgs === "object") return rawArgs;
+  try {
+    const parsed = JSON.parse(rawArgs);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function shortPathLabel(rawPath) {
+  const s = String(rawPath || "").trim().replace(/\/+$/, "");
+  if (!s) return "";
+  const parts = s.split("/").filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : s;
+}
+
+function shortHostLabel(rawURL) {
+  const s = String(rawURL || "").trim();
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    return u.hostname || s;
+  } catch {
+    return s.length > 36 ? s.slice(0, 33) + "..." : s;
+  }
+}
+
+const SPECIALIST_VERBS = {
+  redact: { past: "Redacted", active: "Redacting text" },
+  title: { past: "Titled", active: "Generating title" },
+  gist: { past: "Summarized", active: "Summarizing" },
+  summary: { past: "Summarized", active: "Summarizing" },
+  summarize: { past: "Summarized", active: "Summarizing" },
+  voz: { past: "Transcribed", active: "Transcribing audio" },
+  transcribe: { past: "Transcribed", active: "Transcribing audio" },
+  whisper: { past: "Transcribed", active: "Transcribing audio" },
+  asr: { past: "Transcribed", active: "Transcribing audio" },
+  translate: { past: "Translated", active: "Translating" },
+  emo: { past: "Analyzed emotion", active: "Analyzing emotion" },
+  emotion: { past: "Analyzed emotion", active: "Analyzing emotion" },
+  tongue: { past: "Detected language", active: "Detecting language" },
+  lang: { past: "Detected language", active: "Detecting language" },
+  language: { past: "Detected language", active: "Detecting language" },
+  clear: { past: "Cleaned audio", active: "Cleaning audio" },
+  denoise: { past: "Cleaned audio", active: "Cleaning audio" },
+  uhm: { past: "Trimmed fillers", active: "Trimming fillers" },
+  filler: { past: "Trimmed fillers", active: "Trimming fillers" },
+  groove: { past: "Analyzed music", active: "Analyzing music" },
+  eye: { past: "Analyzed image", active: "Analyzing image" },
+  ocr: { past: "Read image", active: "Reading image" },
+  face: { past: "Detected faces", active: "Detecting faces" },
+  who: { past: "Diarized speakers", active: "Diarizing speakers" },
+  ear: { past: "Classified audio", active: "Classifying audio" },
+  clips: { past: "Extracted clips", active: "Extracting clips" },
+  toxic: { past: "Checked safety", active: "Checking safety" },
+  moderator: { past: "Moderated text", active: "Moderating text" },
+  embed: { past: "Embedded", active: "Embedding text" },
+};
+
+/**
+ * Describes one tool call in plain words ({ verb, target, activeLabel }) so a
+ * turn's steps fold into a single readable line such as:
+ * "Read bench.md and post.md, edited post.md".
+ */
+export function describeToolStep(call) {
+  const name = String(call?.function?.name || call?.name || "").trim();
+  const args = parseToolArgs(call?.function?.arguments ?? call?.arguments);
+
+  if (name === "workspace_read_file") {
+    const file = shortPathLabel(args.path) || "file";
+    return { verb: "Read", target: file, activeLabel: `Reading ${file}` };
+  }
+  if (name === "workspace_list_files") {
+    const dir = shortPathLabel(args.path || args.directory) || "files";
+    return { verb: "Listed", target: dir, activeLabel: `Listing ${dir}` };
+  }
+  if (name === "workspace_search_files" || name === "workspace_search" || name === "workspace_grep" || name === "workspace_find") {
+    const raw = String(args.query || args.pattern || "").trim();
+    const q = raw.length > 28 ? raw.slice(0, 25) + "..." : raw;
+    const target = q ? `"${q}"` : "files";
+    return { verb: "Searched for", target, activeLabel: q ? `Searching for "${q}"` : "Searching files" };
+  }
+  if (name === "workspace_edit_file") {
+    const file = shortPathLabel(args.path) || "file";
+    return { verb: "Edited", target: file, activeLabel: `Editing ${file}` };
+  }
+  if (name === "workspace_write_file") {
+    const file = shortPathLabel(args.path) || "file";
+    const isAppend = Boolean(args.append) || String(args.mode || "").toLowerCase() === "append";
+    return isAppend
+      ? { verb: "Appended to", target: file, activeLabel: `Appending to ${file}` }
+      : { verb: "Wrote", target: file, activeLabel: `Writing ${file}` };
+  }
+  if (name === "web_fetch") {
+    const host = shortHostLabel(args.url) || "page";
+    return { verb: "Fetched", target: host, activeLabel: `Fetching ${host}` };
+  }
+  if (name === "get_current_time") {
+    return { verb: "Checked", target: "time", activeLabel: "Checking time" };
+  }
+  if (name === "calculate") {
+    const expr = String(args.expression || args.expr || "").trim();
+    const short = expr.length > 24 ? expr.slice(0, 21) + "..." : expr;
+    return { verb: "Calculated", target: short || "expression", activeLabel: "Calculating" };
+  }
+  if (name.startsWith("desertant_")) {
+    const specId = name.slice("desertant_".length).toLowerCase();
+    const mapped = SPECIALIST_VERBS[specId];
+    if (mapped) {
+      const fileTarget = shortPathLabel(args.path || args.file || args.audio_path || args.image_path);
+      return {
+        verb: mapped.past,
+        target: fileTarget,
+        activeLabel: fileTarget ? `${mapped.active} (${fileTarget})` : mapped.active,
+      };
+    }
+    const label = specId || name;
+    return { verb: "Ran", target: label, activeLabel: `Running ${label}` };
+  }
+  return { verb: "Ran", target: name || "tool", activeLabel: `Running ${name || "tool"}` };
+}
+
+export function describeActiveToolStep(call) {
+  return describeToolStep(call).activeLabel;
+}
+
+/**
+ * Folds an ordered list of tool calls into one plain-language line, merging
+ * consecutive calls with the same verb:
+ * "Read bench.md and post.md, edited post.md".
+ */
+export function summarizeToolSteps(calls) {
+  if (!Array.isArray(calls) || calls.length === 0) return "";
+  const groups = [];
+  for (const call of calls) {
+    const step = describeToolStep(call);
+    const prev = groups[groups.length - 1];
+    if (prev && prev.verb === step.verb) {
+      if (step.target && !prev.targets.includes(step.target)) {
+        prev.targets.push(step.target);
+      }
+      prev.count += 1;
+    } else {
+      groups.push({
+        verb: step.verb,
+        targets: step.target ? [step.target] : [],
+        count: 1,
+      });
+    }
+  }
+
+  return groups
+    .map((g, idx) => {
+      const verb = idx === 0 ? g.verb : g.verb.charAt(0).toLowerCase() + g.verb.slice(1);
+      if (g.targets.length === 0) {
+        return g.count > 1 ? `${verb} (${g.count}x)` : verb;
+      }
+      if (g.targets.length === 1) {
+        return `${verb} ${g.targets[0]}`;
+      }
+      if (g.targets.length === 2) {
+        return `${verb} ${g.targets[0]} and ${g.targets[1]}`;
+      }
+      if (g.targets.length === 3) {
+        return `${verb} ${g.targets[0]}, ${g.targets[1]}, and ${g.targets[2]}`;
+      }
+      return `${verb} ${g.targets[0]}, ${g.targets[1]}, and ${g.targets.length - 2} more`;
+    })
+    .join(", ");
+}
+
+/** Builds a compact unified-style diff string for expanded edit/write tool cards. */
+export function buildCompactDiff(beforeText, afterText, maxLines = 48) {
+  const before = String(beforeText ?? "").replace(/\r\n/g, "\n").split("\n");
+  const after = String(afterText ?? "").replace(/\r\n/g, "\n").split("\n");
+  let start = 0;
+  while (start < before.length && start < after.length && before[start] === after[start]) {
+    start++;
+  }
+  let endBefore = before.length - 1;
+  let endAfter = after.length - 1;
+  while (endBefore >= start && endAfter >= start && before[endBefore] === after[endAfter]) {
+    endBefore--;
+    endAfter--;
+  }
+  if (start > endBefore && start > endAfter) return "";
+
+  const out = [];
+  const ctxStart = Math.max(0, start - 2);
+  for (let i = ctxStart; i < start; i++) out.push(`  ${before[i]}`);
+  for (let i = start; i <= endBefore; i++) out.push(`- ${before[i]}`);
+  for (let i = start; i <= endAfter; i++) out.push(`+ ${after[i]}`);
+  const ctxEnd = Math.min(after.length - 1, endAfter + 2);
+  for (let i = endAfter + 1; i <= ctxEnd; i++) out.push(`  ${after[i]}`);
+
+  if (out.length > maxLines) {
+    const omitted = out.length - maxLines;
+    return out.slice(0, maxLines).join("\n") + `\n... (${omitted} more lines)`;
+  }
+  return out.join("\n");
+}
+
 /** Recursive-descent arithmetic evaluator, so model input never reaches eval or Function. */
 function safeCalculate(expr) {
   const src = String(expr || "").replace(/\s+/g, "");

@@ -43,6 +43,46 @@ export function isLikelyImageURL(url) {
   return IMAGE_EXT_RE.test(url);
 }
 
+/** Returns { href, display } when raw text consists solely of a valid http:// or https:// URL. */
+export function extractSoleWebURL(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed || /\s/.test(trimmed) || !/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const u = new URL(trimmed);
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return null;
+  } catch {
+    return null;
+  }
+  const safe = sanitizeURL(trimmed);
+  if (!safe) return null;
+  return { href: safe, display: trimmed };
+}
+
+/** Returns the newest meaningful line of a streaming thought for the live working bar. */
+export function extractLatestThoughtLine(rawThinking, maxChars = 140) {
+  const lines = String(rawThinking || "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let cleaned = lines[i]
+      .trim()
+      .replace(/^```.*$/, "")
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/^>\s*/, "")
+      .replace(/^[-*•]\s+/, "")
+      .replace(/\*\*/g, "")
+      .replace(/`+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned.length < 4) continue;
+    if (cleaned.length > maxChars) {
+      cleaned = cleaned.slice(0, maxChars - 3).trimEnd() + "...";
+    }
+    return cleaned;
+  }
+  return "";
+}
+
 const FRAMING_TOKENS = [
   "<|start|>assistant<|channel|>final<|message|>",
   "<|channel|>final<|message|>",
@@ -323,7 +363,18 @@ export function renderInline(text, refLinks = null) {
   let s = String(text || "");
 
   // 1. Inline code spans first so contents are never parsed as Markdown or URLs.
-  s = s.replace(/`([^`\n]+)`/g, (_, code) => hold(`<code>${escapeHTML(code)}</code>`));
+  // When the whole span is an http(s) URL, render it as a link still styled as code.
+  s = s.replace(/`([^`\n]+)`/g, (_, code) => {
+    const soleURL = extractSoleWebURL(code);
+    if (soleURL) {
+      return hold(
+        `<a class="md-code-link" href="${escapeHTML(soleURL.href)}" target="_blank" rel="noopener noreferrer">` +
+          `<code>${escapeHTML(soleURL.display)}</code>${ICONS.externalLink}` +
+        `</a>`
+      );
+    }
+    return hold(`<code>${escapeHTML(code)}</code>`);
+  });
 
   // 2. Inline images: ![alt](url)
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (_, alt, rawURL, title) => {
@@ -572,10 +623,24 @@ export function renderMarkdown(source, inheritedRefs = null) {
         i++;
       }
       if (i < lines.length) i++;
+      const nonEmptyLines = codeLines.map((l) => l.trim()).filter(Boolean);
+      const soleURLs = nonEmptyLines.length > 0 ? nonEmptyLines.map((l) => extractSoleWebURL(l)) : [];
+      if (soleURLs.length > 0 && soleURLs.every(Boolean)) {
+        const items = soleURLs
+          .map(
+            (u) =>
+              `<li><a class="md-code-link" href="${escapeHTML(u.href)}" target="_blank" rel="noopener noreferrer">` +
+                `<code>${escapeHTML(u.display)}</code>${ICONS.externalLink}` +
+              `</a></li>`
+          )
+          .join("");
+        out.push(`<ul class="md-url-list">${items}</ul>`);
+        continue;
+      }
       const rawCode = codeLines.join("\n");
       const highlightedCode = highlightCode(rawCode, lang);
       out.push(
-        `<div class="md-code">` +
+        `<div class="md-code" data-tap-copy="code">` +
           `<div class="md-code-head">` +
             `<span class="md-code-lang">${escapeHTML(lang)}</span>` +
             `<button class="app-copy-btn" type="button" data-copy-code>${ICONS.copy}<span>Copy</span></button>` +
@@ -657,7 +722,7 @@ export function renderMarkdown(source, inheritedRefs = null) {
           `</div>`
         );
       } else {
-        out.push(`<blockquote>${renderMarkdown(quoteLines.join("\n"), refLinks)}</blockquote>`);
+        out.push(`<blockquote data-tap-copy="quote">${renderMarkdown(quoteLines.join("\n"), refLinks)}</blockquote>`);
       }
       continue;
     }

@@ -133,6 +133,20 @@
 
     <div class="ws-pane-tabs" id="ws-pane-tabs" hidden></div>
 
+    <div class="ws-approval-banner" id="ws-approval-banner" hidden>
+      <div class="ws-approval-copy">
+        <strong class="ws-approval-title" id="ws-approval-title"></strong>
+        <span class="ws-approval-sub" id="ws-approval-sub"></span>
+      </div>
+      <div class="ws-approval-actions">
+        <button class="app-btn ws-btn-apply" id="ws-approve-once" type="button">Apply</button>
+        <button class="app-btn app-btn--outline ws-btn-allow-file" id="ws-approve-file" type="button">Allow file</button>
+        <button class="app-btn app-btn--outline ws-btn-decline" id="ws-approve-decline" type="button">Decline</button>
+        <button class="app-btn app-btn--outline ws-btn-undo" id="ws-undo-btn" type="button" hidden>Undo</button>
+        <button class="app-btn app-btn--outline ws-btn-dismiss" id="ws-banner-dismiss" type="button" hidden>Done</button>
+      </div>
+    </div>
+
     <div class="ws-pane-subbar" id="ws-pane-subbar" hidden>
       <div class="ws-outline-wrap" id="ws-outline-wrap" hidden>
         <span class="ws-outline-icon" id="ws-outline-icon"></span>
@@ -147,20 +161,6 @@
     </div>
 
     <div class="ws-pane-body" id="ws-pane-body"></div>
-
-    <div class="ws-approval-banner" id="ws-approval-banner" hidden>
-      <div class="ws-approval-copy">
-        <strong class="ws-approval-title" id="ws-approval-title"></strong>
-        <span class="ws-approval-sub" id="ws-approval-sub"></span>
-      </div>
-      <div class="ws-approval-actions">
-        <button class="app-btn ws-btn-apply" id="ws-approve-once" type="button">Apply</button>
-        <button class="app-btn app-btn--outline ws-btn-allow-file" id="ws-approve-file" type="button">Allow file</button>
-        <button class="app-btn app-btn--outline ws-btn-decline" id="ws-approve-decline" type="button">Decline</button>
-        <button class="app-btn app-btn--outline ws-btn-undo" id="ws-undo-btn" type="button" hidden>Undo</button>
-        <button class="app-btn app-btn--outline ws-btn-dismiss" id="ws-banner-dismiss" type="button" hidden>Done</button>
-      </div>
-    </div>
   </aside>
 
   <!-- Benchmark view, opened from the toolbar or `da bench --ui` -->

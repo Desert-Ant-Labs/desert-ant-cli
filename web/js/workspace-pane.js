@@ -1812,6 +1812,12 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     pending.resolve(decision);
   }
 
+  function resolvePendingPlan(planId, decision) {
+    if (!internal.pendingResolver || internal.pendingResolver.planId !== planId) return false;
+    resolvePending(decision);
+    return true;
+  }
+
   async function handleUndo() {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     if (!doc || !doc.editId) return;
@@ -2109,6 +2115,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     openFile,
     focusPath,
     reviewPlan,
+    resolvePendingPlan,
     showAppliedPlan,
     markDocStatus,
   };

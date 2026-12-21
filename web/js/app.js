@@ -3,8 +3,24 @@
  * draws the DiffusionGemma canvas. */
 
 import { MARK_SVG, ICONS, loaderHTML } from "./icons.js";
-import { escapeHTML, extractThinkingStatus, renderMarkdown, renderUserText, splitReasoning } from "./markdown.js";
-import { loadAvailableTools, executeToolCall, summarizeToolArgs, formatJSON } from "./tools.js";
+import {
+  escapeHTML,
+  extractLatestThoughtLine,
+  extractThinkingStatus,
+  renderMarkdown,
+  renderUserText,
+  splitReasoning,
+} from "./markdown.js";
+import {
+  loadAvailableTools,
+  executeToolCall,
+  summarizeToolArgs,
+  formatJSON,
+  describeToolStep,
+  describeActiveToolStep,
+  summarizeToolSteps,
+  buildCompactDiff,
+} from "./tools.js";
 import {
   buildTimeline,
   canvasToPNGBlob,
@@ -84,9 +100,25 @@ function formatElapsed(seconds, { final = false } = {}) {
     return `${mins}m ${secs}s`;
   }
   if (final) {
-    return `${clamped.toFixed(1)}s`;
+    return clamped >= 10 ? `${Math.round(clamped)}s` : `${clamped.toFixed(1)}s`;
   }
   return `${Math.floor(clamped)}s`;
+}
+
+function formatClock(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const mins = Math.floor(total / 60);
+  const secs = String(total % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
+}
+
+function formatTokenCount(count) {
+  const n = Math.max(0, Math.round(Number(count) || 0));
+  if (n >= 1000) {
+    const k = n / 1000;
+    return k >= 100 ? `${Math.round(k)}k tokens` : `${k.toFixed(1)}k tokens`;
+  }
+  return `${n} tokens`;
 }
 
 // --- State -----------------------------------------------------------------
@@ -115,6 +147,7 @@ const state = {
   pickerEdition: initialEditionKey,
   loadedModel: modelWireSpec(BOOT.model, initialEditionKey),  // The model:edition the server has in memory
   loadingModel: null,       // The model:edition a preload is bringing in, if any
+  warmedModels: new Set(),  // Models that have completed at least one real turn since loading
   catalog: [],              // Current picker edition catalog
   catalogByEdition: { silver: [], standard: [] },
   catalogLoaded: { silver: false, standard: false },
@@ -628,13 +661,47 @@ function bindEvents() {
   thread.addEventListener("click", async (e) => {
     const copyBtn = e.target.closest("[data-copy-code]");
     if (copyBtn) {
-      const pre = copyBtn.closest(".md-code")?.querySelector("pre code");
-      if (pre) await copyText(pre.textContent || "", copyBtn);
+      e.stopPropagation();
+      const block = copyBtn.closest(".md-code");
+      const pre = block?.querySelector("pre code");
+      if (pre) {
+        const ok = await copyText(pre.textContent || "", copyBtn);
+        if (ok && block) flashCopiedBlock(block);
+      }
       return;
     }
     const img = e.target.closest("[data-lightbox-src]");
     if (img) {
       openLightbox(img.dataset.lightboxSrc, img.dataset.lightboxAlt || "");
+      return;
+    }
+    // Tap a code block or block quote to copy the whole block (unless selecting text or clicking a link/button).
+    const tapBlock = e.target.closest("[data-tap-copy]");
+    if (tapBlock && !e.target.closest("a, button, input, textarea, select, summary")) {
+      const sel = window.getSelection?.();
+      if (sel && sel.toString().trim().length > 0) return;
+      const kind = tapBlock.getAttribute("data-tap-copy");
+      if (kind === "code") {
+        const pre = tapBlock.querySelector("pre code");
+        const text = pre?.textContent || "";
+        if (text) {
+          const btn = tapBlock.querySelector("[data-copy-code]");
+          const ok = await copyText(text, btn);
+          if (ok) {
+            flashCopiedBlock(tapBlock);
+            showToast("Copied code");
+          }
+        }
+      } else if (kind === "quote") {
+        const text = (tapBlock.innerText || tapBlock.textContent || "").trim();
+        if (text) {
+          const ok = await copyText(text, null);
+          if (ok) {
+            flashCopiedBlock(tapBlock);
+            showToast("Copied quote");
+          }
+        }
+      }
     }
   });
 
@@ -719,6 +786,15 @@ async function fetchModels() {
             editionKey: edKey,
           };
         });
+      }
+    }
+  } catch {}
+  try {
+    const hResp = await fetch("/health");
+    if (hResp.ok) {
+      const h = await hResp.json();
+      if (h?.warmed === true && state.loadedModel) {
+        state.warmedModels.add(state.loadedModel);
       }
     }
   } catch {}
@@ -1829,12 +1905,6 @@ async function runAssistantResponse() {
   turn.appendChild(stack);
   el("thread").appendChild(turn);
 
-  const statusRow = document.createElement("div");
-  statusRow.className = "turn-status";
-  const statusStart = performance.now();
-  statusRow.innerHTML = `${loaderHTML("chase", "loader--sm")}<span class="turn-status-label">Thinking</span><span class="turn-status-time">0s</span>`;
-  stack.appendChild(statusRow);
-
   const thinkEl = document.createElement("div");
   thinkEl.className = "think-block";
   thinkEl.hidden = true;
@@ -1852,8 +1922,72 @@ async function runAssistantResponse() {
   thinkEl.querySelector(".think-toggle").addEventListener("click", () => {
     thinkEl.dataset.open = thinkEl.dataset.open === "true" ? "false" : "true";
     thinkEl.dataset.userToggled = "true";
+    syncLiveStatus();
   });
   stack.appendChild(thinkEl);
+
+  const stepsGroup = document.createElement("div");
+  stepsGroup.className = "steps-group";
+  stepsGroup.hidden = true;
+  stepsGroup.dataset.open = "false";
+  stepsGroup.dataset.running = "false";
+  stepsGroup.innerHTML =
+    `<button class="steps-summary" type="button" aria-expanded="false">` +
+      `<span class="steps-state"></span>` +
+      `<span class="steps-summary-text"></span>` +
+      `<span class="steps-chevron">${ICONS.chevronRight}</span>` +
+    `</button>` +
+    `<div class="tool-list steps-body"></div>`;
+  const stepsSummaryBtn = stepsGroup.querySelector(".steps-summary");
+  const stepsStateEl = stepsGroup.querySelector(".steps-state");
+  const stepsSummaryTextEl = stepsGroup.querySelector(".steps-summary-text");
+  const toolListEl = stepsGroup.querySelector(".steps-body");
+  stepsSummaryBtn.addEventListener("click", () => {
+    const nextOpen = stepsGroup.dataset.open !== "true";
+    stepsGroup.dataset.open = String(nextOpen);
+    stepsGroup.dataset.userToggled = "true";
+    stepsSummaryBtn.setAttribute("aria-expanded", String(nextOpen));
+  });
+  stack.appendChild(stepsGroup);
+
+  const diffEl = document.createElement("div");
+  diffEl.className = "diff-canvas";
+  diffEl.hidden = true;
+  stack.appendChild(diffEl);
+
+  const proseEl = document.createElement("div");
+  proseEl.className = "md";
+  stack.appendChild(proseEl);
+
+  const approvalSlot = document.createElement("div");
+  approvalSlot.className = "turn-approval-slot";
+  approvalSlot.hidden = true;
+  stack.appendChild(approvalSlot);
+
+  const statusRow = document.createElement("div");
+  statusRow.className = "turn-status";
+  statusRow.setAttribute("role", "status");
+  statusRow.setAttribute("aria-live", "polite");
+  const statusStart = performance.now();
+  statusRow.innerHTML =
+    `<div class="turn-status-head">` +
+      `<span class="turn-status-spinner">${loaderHTML("chase", "loader--sm")}</span>` +
+      `<span class="turn-status-label">Reading prompt</span>` +
+    `</div>` +
+    `<div class="turn-status-meta">` +
+      `<span class="turn-status-clock">0:00</span>` +
+      `<span class="turn-status-tokens" hidden></span>` +
+      `<span class="turn-status-steps" hidden></span>` +
+      `<span class="turn-status-speed" hidden></span>` +
+      `<span class="turn-status-quiet" hidden></span>` +
+    `</div>` +
+    `<div class="turn-status-thought" hidden></div>`;
+  stack.appendChild(statusRow);
+
+  const footEl = document.createElement("div");
+  footEl.className = "turn-foot";
+  footEl.hidden = true;
+  stack.appendChild(footEl);
 
   let thinkStart = null;
   let roundThinkStart = null;
@@ -1864,10 +1998,124 @@ async function runAssistantResponse() {
   let lastThinkBodyRenderAt = 0;
   let currentRoundThinkingLen = 0;
 
+  let lastActivityAt = statusStart;
+  let currentPhase = "Reading prompt";
+  let latestThoughtLine = "";
+  let awaitingUserApproval = false;
+  let runningTools = false;
+  let completedRoundsTokens = 0;
+  let roundChunkCount = 0;
+  let roundCharCount = 0;
+  let firstTokenAt = null;
+  let responseStartAt = null; // When the server began its reply, after any model load
+  const stepEntries = [];
+
+  const statusLabelEl = statusRow.querySelector(".turn-status-label");
+  const statusClockEl = statusRow.querySelector(".turn-status-clock");
+  const statusTokensEl = statusRow.querySelector(".turn-status-tokens");
+  const statusStepsEl = statusRow.querySelector(".turn-status-steps");
+  const statusSpeedEl = statusRow.querySelector(".turn-status-speed");
+  const statusQuietEl = statusRow.querySelector(".turn-status-quiet");
+  const statusThoughtEl = statusRow.querySelector(".turn-status-thought");
+
+  const setStepsOpen = (open) => {
+    stepsGroup.dataset.open = String(open);
+    stepsSummaryBtn.setAttribute("aria-expanded", String(open));
+  };
+
+  const syncStepsSummary = (isRunning) => {
+    stepsGroup.hidden = stepEntries.length === 0;
+    if (stepEntries.length === 0) return;
+    stepsGroup.dataset.running = String(isRunning);
+    const hasErr = stepEntries.some((entry) => entry.ok === false && !entry.declined);
+    if (isRunning) {
+      stepsStateEl.innerHTML = loaderHTML("chase", "loader--sm");
+    } else {
+      stepsStateEl.innerHTML = `<span class="tool-dot ${hasErr ? "tool-dot--err" : "tool-dot--ok"}"></span>`;
+    }
+    stepsSummaryTextEl.textContent = summarizeToolSteps(stepEntries.map((entry) => entry.call));
+  };
+
+  const estimateTurnTokens = () => {
+    const activeEst = roundCharCount > 0
+      ? Math.max(roundChunkCount, Math.round(roundCharCount / 3.8))
+      : roundChunkCount;
+    return completedRoundsTokens + activeEst;
+  };
+
+  const syncLiveStatus = () => {
+    const now = performance.now();
+    const elapsedSecs = (now - statusStart) / 1000;
+    if (statusLabelEl) statusLabelEl.textContent = currentPhase;
+    if (statusClockEl) statusClockEl.textContent = formatClock(elapsedSecs);
+
+    const estTok = estimateTurnTokens();
+    if (statusTokensEl) {
+      if (estTok > 0) {
+        statusTokensEl.textContent = formatTokenCount(estTok);
+        statusTokensEl.hidden = false;
+      } else {
+        statusTokensEl.hidden = true;
+      }
+    }
+
+    if (statusStepsEl) {
+      if (stepEntries.length > 0) {
+        statusStepsEl.textContent = `${stepEntries.length} ${stepEntries.length === 1 ? "step" : "steps"}`;
+        statusStepsEl.hidden = false;
+      } else {
+        statusStepsEl.hidden = true;
+      }
+    }
+
+    if (statusSpeedEl) {
+      if (firstTokenAt && !runningTools && !awaitingUserApproval && estTok > 0) {
+        const genSecs = (now - firstTokenAt) / 1000;
+        if (genSecs >= 0.45) {
+          statusSpeedEl.textContent = `${(estTok / genSecs).toFixed(1)} tok/s`;
+          statusSpeedEl.hidden = false;
+        } else {
+          statusSpeedEl.hidden = true;
+        }
+      } else {
+        statusSpeedEl.hidden = true;
+      }
+    }
+
+    if (statusQuietEl) {
+      const quietMs = now - lastActivityAt;
+      if (!awaitingUserApproval && quietMs >= 5000) {
+        const quietSecs = Math.floor(quietMs / 1000);
+        const contextNote = !firstTokenAt && !runningTools ? " (loading or reading prompt)" : "";
+        statusQuietEl.textContent = `quiet for ${quietSecs}s${contextNote}`;
+        statusQuietEl.hidden = false;
+      } else {
+        statusQuietEl.hidden = true;
+      }
+    }
+
+    if (statusThoughtEl) {
+      const showThoughtLine =
+        Boolean(latestThoughtLine) &&
+        thinkEl.dataset.streaming === "true" &&
+        thinkEl.dataset.open !== "true";
+      if (showThoughtLine) {
+        statusThoughtEl.textContent = latestThoughtLine;
+        statusThoughtEl.hidden = false;
+      } else {
+        statusThoughtEl.hidden = true;
+      }
+    }
+  };
+
+  const setPhase = (label, { touchActivity = false } = {}) => {
+    currentPhase = label;
+    if (touchActivity) lastActivityAt = performance.now();
+    syncLiveStatus();
+  };
+
   const statusTimer = setInterval(() => {
-    const elapsedSecs = (performance.now() - statusStart) / 1000;
-    const t = statusRow.querySelector(".turn-status-time");
-    if (t) t.textContent = formatElapsed(elapsedSecs);
+    syncLiveStatus();
     if (thinkEl.dataset.streaming === "true" && roundThinkStart !== null) {
       const roundSec = (performance.now() - roundThinkStart) / 1000;
       const thinkTotal = (accumulatedThinkMs / 1000) + roundSec;
@@ -1885,30 +2133,6 @@ async function runAssistantResponse() {
     }
   }, 250);
 
-  const toolListEl = document.createElement("div");
-  toolListEl.className = "tool-list";
-  toolListEl.hidden = true;
-  stack.appendChild(toolListEl);
-
-  const diffEl = document.createElement("div");
-  diffEl.className = "diff-canvas";
-  diffEl.hidden = true;
-  stack.appendChild(diffEl);
-
-  const proseEl = document.createElement("div");
-  proseEl.className = "md";
-  stack.appendChild(proseEl);
-
-  const liveEl = document.createElement("div");
-  liveEl.className = "turn-live";
-  liveEl.hidden = true;
-  stack.appendChild(liveEl);
-
-  const footEl = document.createElement("div");
-  footEl.className = "turn-foot";
-  footEl.hidden = true;
-  stack.appendChild(footEl);
-
   scrollToBottom();
 
   const lastUserMsg = [...state.messages].reverse().find((m) => m.role === "user");
@@ -1925,10 +2149,6 @@ async function runAssistantResponse() {
   let lastUsage = null;
   let lastFinishReason = null;
   let partialAnswer = "";
-  let firstTokenAt = null;
-  let responseStartAt = null; // When the server began its reply, after any model load
-  let liveChunkCount = 0;
-  let liveCharCount = 0;
   const streamEvents = [];
   const toolRuns = [];
 
@@ -1950,6 +2170,8 @@ async function runAssistantResponse() {
       }
       if (labelEl) labelEl.textContent = "Thinking";
       currentRoundThinkingLen = roundThinkingText.length;
+      const newest = extractLatestThoughtLine(roundThinkingText);
+      if (newest) latestThoughtLine = newest;
       const roundSec = roundThinkStart !== null ? Math.max(0.05, (performance.now() - roundThinkStart) / 1000) : 0.05;
       const totalSec = (accumulatedThinkMs / 1000) + roundSec;
       if (timeEl && roundThinkStart !== null) {
@@ -1963,7 +2185,6 @@ async function runAssistantResponse() {
         tokEl.textContent = `${Math.round(estRoundTok / roundSec)} tok/s`;
         tokEl.hidden = false;
       }
-      liveEl.hidden = true;
       const THINK_STATUS_DWELL_MS = 2600;
       if (statusEl && (!statusEl.textContent || now - lastThinkStatusAt >= THINK_STATUS_DWELL_MS)) {
         const milestone = extractThinkingStatus(roundThinkingText);
@@ -1984,8 +2205,10 @@ async function runAssistantResponse() {
         bodyEl.innerHTML = renderMarkdown(fullThinkingText);
         bodyEl.scrollTop = bodyEl.scrollHeight;
       }
+      syncLiveStatus();
     } else {
       thinkEl.dataset.streaming = "false";
+      latestThoughtLine = "";
       if (iconEl) iconEl.innerHTML = ICONS.chevronRight;
       if (roundThinkStart !== null) {
         accumulatedThinkMs += performance.now() - roundThinkStart;
@@ -1996,7 +2219,7 @@ async function runAssistantResponse() {
         : (performance.now() - (thinkStart || statusStart)) / 1000;
       thinkElapsed = totalSecs.toFixed(1);
       if (labelEl) {
-        labelEl.textContent = totalSecs >= 0.1 ? `Thought for ${formatElapsed(totalSecs, { final: true })}` : "Thought";
+        labelEl.textContent = totalSecs >= 0.05 ? `Thought for ${formatElapsed(totalSecs, { final: true })}` : "Thought";
       }
       if (timeEl) timeEl.hidden = true;
       if (statusEl) statusEl.hidden = true;
@@ -2004,35 +2227,9 @@ async function runAssistantResponse() {
       currentRoundThinkingLen = 0;
       if (bodyEl) bodyEl.innerHTML = renderMarkdown(roundThinkingText);
       if (!thinkEl.dataset.userToggled) thinkEl.dataset.open = "false";
+      syncLiveStatus();
     }
   };
-
-  let runningTools = false;
-  const liveTimer = setInterval(() => {
-    if (runningTools) {
-      liveEl.hidden = true;
-      return;
-    }
-    if (thinkEl.dataset.streaming === "true") {
-      const timeEl = thinkEl.querySelector(".think-time");
-      if (timeEl && roundThinkStart !== null) {
-        timeEl.hidden = false;
-        timeEl.textContent = formatElapsed((accumulatedThinkMs + (performance.now() - roundThinkStart)) / 1000);
-      }
-      liveEl.hidden = true;
-      return;
-    }
-    if (!firstTokenAt) return;
-    const elapsedSec = Math.max(0.05, (performance.now() - firstTokenAt) / 1000);
-    const estTok = Math.max(liveChunkCount, Math.round(liveCharCount / 3.8));
-    const liveRate = estTok / elapsedSec;
-    const ttft = Math.round(firstTokenAt - (responseStartAt ?? statusStart));
-    liveEl.hidden = false;
-    liveEl.innerHTML =
-      `<span class="turn-live-dot" aria-hidden="true"></span>` +
-      `<span class="turn-live-speed">${liveRate.toFixed(1)} tok/s</span>` +
-      `<span>· ${ttft}ms ttft · ${estTok} tok · ${formatElapsed(elapsedSec)}</span>`;
-  }, 120);
 
   try {
     const tools = activeToolDefinitions();
@@ -2074,22 +2271,31 @@ async function runAssistantResponse() {
         };
       }
 
+      roundChunkCount = 0;
+      roundCharCount = 0;
       if (round > 0) {
-        statusRow.hidden = false;
-        statusRow.querySelector(".turn-status-label").textContent = "Synthesizing...";
+        setPhase("Synthesizing", { touchActivity: true });
       }
 
-      // The server loads the requested model before it replies. Say so while it does.
-      const statusLabel = statusRow.querySelector(".turn-status-label");
+      // The server loads the requested model (or pages in weights on its first real turn)
+      // before the first token arrives. Say "Loading <Model>..." until warmed.
+      const activeName = modelDisplayName(state.activeModel);
+      const isColdModel = activeSpec !== state.loadedModel || Boolean(state.loadingModel) || !state.warmedModels.has(activeSpec);
       let awaitingReply = round === 0;
-      if (awaitingReply && (activeSpec !== state.loadedModel || state.loadingModel)) {
-        statusLabel.textContent = `Loading ${modelDisplayName(state.activeModel)}`;
+      if (awaitingReply && isColdModel) {
+        setPhase(`Loading ${activeName}...`);
       }
       const loadPoll = awaitingReply ? setInterval(async () => {
         try {
           const health = await (await fetch("/health")).json();
           if (!awaitingReply) return;
-          statusLabel.textContent = health.loading ? `Loading ${health.loading.display_name}` : "Thinking";
+          if (health.loading) {
+            setPhase(`Loading ${health.loading.display_name}...`);
+          } else if (health.warmed === false || !state.warmedModels.has(activeSpec)) {
+            setPhase(`Loading ${activeName}...`);
+          } else {
+            setPhase("Reading prompt");
+          }
         } catch {}
       }, 500) : null;
       let resp;
@@ -2106,7 +2312,7 @@ async function runAssistantResponse() {
       }
       if (round === 0) {
         responseStartAt = performance.now();
-        statusLabel.textContent = "Thinking";
+        setPhase(state.warmedModels.has(activeSpec) ? "Reading prompt" : `Loading ${activeName}...`);
         if (resp.ok) state.loadedModel = activeSpec;
       }
 
@@ -2162,9 +2368,9 @@ async function runAssistantResponse() {
           if (parts.thinking) {
             if (!thinkStart) thinkStart = performance.now();
             if (!roundThinkStart && parts.thinkingOpen) roundThinkStart = performance.now();
-            statusRow.hidden = true;
             thinkEl.hidden = false;
             if (parts.thinkingOpen) {
+              setPhase("Thinking");
               finalizeThinkDisplay(parts.thinking, true);
             } else if (thinkEl.dataset.streaming === "true") {
               const combinedThinking = finalThinking ? `${finalThinking}\n\n---\n\n${parts.thinking}` : parts.thinking;
@@ -2172,7 +2378,7 @@ async function runAssistantResponse() {
             }
           }
           if (parts.answer) {
-            statusRow.hidden = true;
+            setPhase("Writing reply");
             diffEl.hidden = true;
             proseEl.classList.add("is-streaming");
             proseEl.innerHTML = renderMarkdown(parts.answer);
@@ -2201,7 +2407,8 @@ async function runAssistantResponse() {
           const choice = chunk.choices?.[0];
           const delta = choice?.delta || choice?.message;
           if (delta?.diffusion) {
-            statusRow.hidden = true;
+            lastActivityAt = performance.now();
+            setPhase("Drafting canvas");
             const ev = delta.diffusion;
             if (ev.is_final) {
               diffEl.hidden = true;
@@ -2228,24 +2435,34 @@ async function runAssistantResponse() {
           }
 
           if (typeof delta?.reasoning_content === "string" && delta.reasoning_content.length > 0) {
-            if (!firstTokenAt) firstTokenAt = performance.now();
-            liveChunkCount += 1;
-            liveCharCount += delta.reasoning_content.length;
+            const now = performance.now();
+            if (!firstTokenAt) {
+              firstTokenAt = now;
+              state.warmedModels.add(activeSpec);
+            }
+            lastActivityAt = now;
+            roundChunkCount += 1;
+            roundCharCount += delta.reasoning_content.length;
             roundReasoning += delta.reasoning_content;
             scheduleRender();
           }
 
           if (typeof delta?.content === "string" && delta.content.length > 0) {
-            if (!firstTokenAt) firstTokenAt = performance.now();
-            liveChunkCount += 1;
-            liveCharCount += delta.content.length;
+            const now = performance.now();
+            if (!firstTokenAt) {
+              firstTokenAt = now;
+              state.warmedModels.add(activeSpec);
+            }
+            lastActivityAt = now;
+            roundChunkCount += 1;
+            roundCharCount += delta.content.length;
             const prevParts = getRoundParts();
             roundRaw += delta.content;
             const nextParts = getRoundParts();
             partialAnswer = nextParts.answer;
             if (nextParts.answer.length > prevParts.answer.length) {
               streamEvents.push({
-                t: performance.now() - statusStart,
+                t: now - statusStart,
                 kind: "answer",
                 text: nextParts.answer.slice(prevParts.answer.length),
               });
@@ -2254,7 +2471,12 @@ async function runAssistantResponse() {
           }
 
           if (Array.isArray(delta?.tool_calls)) {
-            if (!firstTokenAt) firstTokenAt = performance.now();
+            const now = performance.now();
+            if (!firstTokenAt) {
+              firstTokenAt = now;
+              state.warmedModels.add(activeSpec);
+            }
+            lastActivityAt = now;
             for (const tc of delta.tool_calls) {
               const idx = tc.index ?? 0;
               const cur = toolCallsByIndex.get(idx) || {
@@ -2281,19 +2503,24 @@ async function runAssistantResponse() {
       }
 
       streamDone = true;
+      proseEl.classList.remove("is-streaming");
+      const roundEstTok = roundCharCount > 0
+        ? Math.max(roundChunkCount, Math.round(roundCharCount / 3.8))
+        : roundChunkCount;
+      const roundExactTok = Number(lastUsage?.completion_tokens || 0);
+      completedRoundsTokens += Math.max(roundEstTok, roundExactTok);
+      roundChunkCount = 0;
+      roundCharCount = 0;
+
       const parts = getRoundParts();
       if (parts.thinking) {
         finalThinking = finalThinking ? `${finalThinking}\n\n---\n\n${parts.thinking}` : parts.thinking;
-        statusRow.hidden = true;
         thinkEl.hidden = false;
         finalizeThinkDisplay(finalThinking, false);
       }
 
       const roundToolCalls = [...toolCallsByIndex.values()];
       if (roundToolCalls.length > 0 && !isFinalSynthesisRound) {
-        statusRow.hidden = true;
-        liveEl.hidden = true;
-        toolListEl.hidden = false;
         state.messages.push({
           role: "assistant",
           content: parts.answer || "",
@@ -2307,13 +2534,34 @@ async function runAssistantResponse() {
             if (signal.aborted || runId !== state.runSeq) {
               throw new DOMException("Aborted", "AbortError");
             }
+            const entry = { call, ok: null, declined: false };
+            stepEntries.push(entry);
+            syncStepsSummary(true);
+            setPhase(describeActiveToolStep(call), { touchActivity: true });
             const card = appendToolCard(toolListEl, call);
             scrollToBottom();
-            const result = await runToolCallWithApproval(call, card, signal);
+            const result = await runToolCallWithApproval(call, card, signal, {
+              approvalSlot,
+              onApprovalStart: () => {
+                awaitingUserApproval = true;
+                setPhase("Waiting for approval", { touchActivity: true });
+              },
+              onApprovalEnd: () => {
+                awaitingUserApproval = false;
+                setPhase(describeActiveToolStep(call), { touchActivity: true });
+              },
+            });
             if (signal.aborted || runId !== state.runSeq) {
               throw new DOMException("Aborted", "AbortError");
             }
+            entry.ok = result.ok;
+            entry.declined = Boolean(result.declined);
+            lastActivityAt = performance.now();
             updateToolCard(card, result);
+            if (!result.ok && !result.declined) {
+              setStepsOpen(true);
+            }
+            syncStepsSummary(true);
             toolRuns.push({ name: call.function.name, elapsedMs: result.elapsedMs, ok: result.ok });
             state.messages.push({
               role: "tool",
@@ -2325,6 +2573,8 @@ async function runAssistantResponse() {
           }
         } finally {
           runningTools = false;
+          awaitingUserApproval = false;
+          syncStepsSummary(false);
         }
         // Send the tool results back for the next model turn.
         continue;
@@ -2389,10 +2639,8 @@ async function runAssistantResponse() {
     }
   } finally {
     clearInterval(statusTimer);
-    clearInterval(liveTimer);
     if (runId !== state.runSeq) return;
     statusRow.hidden = true;
-    liveEl.hidden = true;
     diffEl.hidden = true;
     proseEl.classList.remove("is-streaming");
     const wallTtft = firstTokenAt ? Math.round(firstTokenAt - statusStart) : 0;
@@ -2401,6 +2649,7 @@ async function runAssistantResponse() {
           prompt: promptText,
           answer: finalMarkdown,
           thinking: finalThinking,
+          thinkingElapsedMs: Math.round(accumulatedThinkMs),
           toolCalls: toolRuns,
           model: activeModelMeta.id,
           displayName: activeModelMeta.displayName,
@@ -2435,15 +2684,19 @@ function appendToolCard(container, call) {
   const card = document.createElement("div");
   card.className = "tool-card";
   card.dataset.open = "false";
+  const step = describeToolStep(call);
+  const doneTitle = step.target ? `${step.verb} ${step.target}` : step.verb;
+  card.dataset.doneTitle = doneTitle;
   const preview = summarizeToolArgs(call.function.arguments);
   card.innerHTML =
     `<button class="tool-head" type="button">` +
       `<span class="tool-state">${loaderHTML("chase", "loader--sm")}</span>` +
-      `<span class="tool-name">${escapeHTML(call.function.name)}</span>` +
+      `<span class="tool-name" title="${escapeHTML(call.function.name)}">${escapeHTML(step.activeLabel)}</span>` +
       `<span class="tool-arg-preview">${escapeHTML(preview)}</span>` +
       `<span class="tool-meta"><span class="tool-time">running</span>${ICONS.chevronRight}</span>` +
     `</button>` +
     `<div class="tool-detail">` +
+      `<div class="tool-diff-wrap" hidden><div class="tool-section-label">Diff</div><pre class="tool-pre tool-diff"></pre></div>` +
       `<div><div class="tool-section-label">Arguments</div><pre class="tool-pre">${escapeHTML(formatJSON(call.function.arguments))}</pre></div>` +
       `<div class="tool-output-wrap" hidden><div class="tool-section-label">Result</div><pre class="tool-pre tool-output"></pre></div>` +
     `</div>`;
@@ -2457,7 +2710,19 @@ function appendToolCard(container, call) {
 function updateToolCard(card, result) {
   const stateEl = card.querySelector(".tool-state");
   stateEl.innerHTML = `<span class="tool-dot ${result.ok ? "tool-dot--ok" : "tool-dot--err"}"></span>`;
+  const nameEl = card.querySelector(".tool-name");
+  if (nameEl && card.dataset.doneTitle && result.ok) {
+    nameEl.textContent = card.dataset.doneTitle;
+  }
   card.querySelector(".tool-time").textContent = result.badgeText || `${result.elapsedMs}ms`;
+  if (result.diffText) {
+    const diffWrap = card.querySelector(".tool-diff-wrap");
+    const diffPre = card.querySelector(".tool-diff");
+    if (diffWrap && diffPre) {
+      diffWrap.hidden = false;
+      diffPre.innerHTML = renderDiffLinesHTML(result.diffText);
+    }
+  }
   const outWrap = card.querySelector(".tool-output-wrap");
   outWrap.hidden = false;
   card.querySelector(".tool-output").textContent = formatJSON(result.content);
@@ -2478,25 +2743,97 @@ function updateToolCard(card, result) {
   if (!result.ok && !result.declined) card.dataset.open = "true";
 }
 
-function askWebApprovalOnCard(card, summary, host, signal) {
+function renderDiffLinesHTML(diffText) {
+  return String(diffText || "")
+    .split("\n")
+    .map((line) => {
+      if (line.startsWith("+ ")) return `<span class="tool-diff-add">${escapeHTML(line)}</span>`;
+      if (line.startsWith("- ")) return `<span class="tool-diff-del">${escapeHTML(line)}</span>`;
+      return `<span class="tool-diff-ctx">${escapeHTML(line)}</span>`;
+    })
+    .join("\n");
+}
+
+function mountInlinePlanApproval(slot, plan, onDecision) {
+  if (!slot) return () => {};
+  const fileLabel = String(plan.path || "file").split("/").pop() || plan.path || "file";
+  const isLocked = Boolean(plan.forcePrompt);
+  const titleText = isLocked
+    ? `Locked lines affected in ${fileLabel}`
+    : (plan.summary || `Edit ${fileLabel}`);
+  const subText = isLocked
+    ? (Array.isArray(plan.warningLines) && plan.warningLines.length
+      ? plan.warningLines[0]
+      : "This edit changes text you locked. Confirm to override, or keep locked.")
+    : "Auto-backup saved before writing";
+  const diffPreview = buildCompactDiff(plan.beforeContent, plan.afterContent, 14);
+
+  const box = document.createElement("div");
+  box.className = `inline-approval-card${isLocked ? " is-locked-warning" : ""}`;
+  box.innerHTML =
+    `<div class="inline-approval-head">` +
+      `<div class="inline-approval-copy">` +
+        `<strong class="inline-approval-title">${escapeHTML(titleText)}</strong>` +
+        `<span class="inline-approval-sub">${escapeHTML(subText)}</span>` +
+      `</div>` +
+      `<button class="tool-view-btn" type="button" data-inline-view>Full diff</button>` +
+    `</div>` +
+    (diffPreview ? `<pre class="tool-pre tool-diff inline-approval-diff">${renderDiffLinesHTML(diffPreview)}</pre>` : "") +
+    `<div class="inline-approval-actions">` +
+      `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply">${ICONS.check}<span>${isLocked ? "Override lock &amp; apply" : "Apply"}</span></button>` +
+      (!isLocked ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-file">Allow ${escapeHTML(fileLabel)}</button>` : "") +
+      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${isLocked ? "Keep locked" : "Decline"}</button>` +
+    `</div>`;
+
+  box.addEventListener("click", (e) => {
+    const viewBtn = e.target.closest("[data-inline-view]");
+    if (viewBtn) {
+      e.stopPropagation();
+      workspacePane.focusPath(plan.path, "diff");
+      return;
+    }
+    const actBtn = e.target.closest("[data-inline-act]");
+    if (!actBtn) return;
+    e.stopPropagation();
+    onDecision(actBtn.getAttribute("data-inline-act"));
+  });
+
+  slot.innerHTML = "";
+  slot.appendChild(box);
+  slot.hidden = false;
+  scrollToBottom();
+
+  return () => {
+    box.remove();
+    if (!slot.childElementCount) slot.hidden = true;
+  };
+}
+
+function askWebApprovalOnCard(card, summary, host, signal, approvalSlot = null) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve("decline");
       return;
     }
     const bar = document.createElement("div");
-    bar.className = "tool-approval-bar";
+    bar.className = approvalSlot ? "inline-approval-card" : "tool-approval-bar";
     bar.innerHTML =
       `<div class="tool-approval-copy">` +
         `<strong class="tool-approval-title">${escapeHTML(summary)}</strong>` +
         `<span class="tool-approval-sub">Sends no cookies and runs no JavaScript</span>` +
       `</div>` +
       `<div class="tool-approval-actions">` +
-        `<button class="app-btn app-btn--outline" type="button" data-web-act="decline">Decline</button>` +
-        (host ? `<button class="app-btn app-btn--outline" type="button" data-web-act="host">Allow ${escapeHTML(host)}</button>` : "") +
         `<button class="app-btn ws-btn-apply" type="button" data-web-act="once">Allow once</button>` +
+        (host ? `<button class="app-btn app-btn--outline" type="button" data-web-act="host">Allow ${escapeHTML(host)}</button>` : "") +
+        `<button class="app-btn app-btn--outline" type="button" data-web-act="decline">Decline</button>` +
       `</div>`;
-    card.appendChild(bar);
+    if (approvalSlot) {
+      approvalSlot.innerHTML = "";
+      approvalSlot.appendChild(bar);
+      approvalSlot.hidden = false;
+    } else {
+      card.appendChild(bar);
+    }
     card.classList.add("is-awaiting-approval");
     card.querySelector(".tool-time").textContent = "awaiting approval";
     scrollToBottom();
@@ -2504,6 +2841,7 @@ function askWebApprovalOnCard(card, summary, host, signal) {
     const finish = (decision) => {
       signal?.removeEventListener("abort", onAbort);
       bar.remove();
+      if (approvalSlot && !approvalSlot.childElementCount) approvalSlot.hidden = true;
       card.classList.remove("is-awaiting-approval");
       resolve(decision);
     };
@@ -2518,7 +2856,7 @@ function askWebApprovalOnCard(card, summary, host, signal) {
   });
 }
 
-async function runToolCallWithApproval(call, card, signal) {
+async function runToolCallWithApproval(call, card, signal, hooks = null) {
   const name = call?.function?.name || "";
   const t0 = performance.now();
   let args = {};
@@ -2570,7 +2908,13 @@ async function runToolCallWithApproval(call, card, signal) {
         const promptTitle = redirectHop === 0
           ? `Fetch ${targetUrl}`
           : `Follow redirect to ${targetUrl}`;
-        const decision = await askWebApprovalOnCard(card, promptTitle, targetHost, signal);
+        hooks?.onApprovalStart?.();
+        let decision;
+        try {
+          decision = await askWebApprovalOnCard(card, promptTitle, targetHost, signal, hooks?.approvalSlot || null);
+        } finally {
+          hooks?.onApprovalEnd?.();
+        }
         if (decision === "decline") {
           return {
             ok: false,
@@ -2656,8 +3000,17 @@ async function runToolCallWithApproval(call, card, signal) {
       if (!decision) {
         card.querySelector(".tool-time").textContent = plan.forcePrompt ? "locked lines · awaiting approval" : "awaiting approval";
         card.classList.add("is-awaiting-approval");
-        decision = await workspacePane.reviewPlan(plan, signal);
-        card.classList.remove("is-awaiting-approval");
+        hooks?.onApprovalStart?.();
+        const unmountInline = mountInlinePlanApproval(hooks?.approvalSlot, plan, (act) => {
+          workspacePane.resolvePendingPlan(plan.planId, act);
+        });
+        try {
+          decision = await workspacePane.reviewPlan(plan, signal);
+        } finally {
+          unmountInline();
+          hooks?.onApprovalEnd?.();
+          card.classList.remove("is-awaiting-approval");
+        }
       }
 
       if (decision === "decline") {
@@ -2706,6 +3059,7 @@ async function runToolCallWithApproval(call, card, signal) {
         viewPath: applied.path || plan.path,
         viewLabel: "Diff",
         viewMode: "diff",
+        diffText: buildCompactDiff(plan.beforeContent, plan.afterContent),
       };
     } catch (err) {
       if (signal?.aborted || err?.name === "AbortError") throw err;
@@ -3082,6 +3436,15 @@ function setLightboxZoom(next) {
 
 // --- Utilities -------------------------------------------------------------
 
+function flashCopiedBlock(block) {
+  if (!block) return;
+  block.dataset.copied = "true";
+  clearTimeout(block._copyTimer);
+  block._copyTimer = setTimeout(() => {
+    delete block.dataset.copied;
+  }, 1500);
+}
+
 async function copyText(text, btn) {
   let ok = false;
   try {
@@ -3109,7 +3472,7 @@ async function copyText(text, btn) {
   }
   if (!ok) {
     showToast("Could not access clipboard");
-    return;
+    return false;
   }
   if (btn) {
     const span = btn.querySelector("span");
@@ -3121,6 +3484,7 @@ async function copyText(text, btn) {
       if (span && prev) span.textContent = prev;
     }, 1500);
   }
+  return true;
 }
 
 let toastTimer = null;

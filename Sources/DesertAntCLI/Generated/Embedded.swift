@@ -3400,6 +3400,7 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 ## Docs
 
 - [Open-weight LLMs](docs/llm.md): the nine language models, Silver and Standard editions, workspace editing with locks and AGENTS.md, the commands that run them, and backends.
+- [Chat transcripts and harness integration](docs/transcript.md): live JSONL transcripts, `--resume`, `-n/--name`, single-key `? ` approvals, narrow status line, Esc stop and queued input, shared `da serve` mode, and `--capabilities` / `--list-commands`.
 - [Writing, targeted editing, locks, and AGENTS.md](docs/editing.md): single-folder jail, outline-first targeted edits, paragraph and line locks, inline lock markers, durable backup history and restore, and workspace AGENTS.md instructions.
 - [Local server, Web Chat, and web browsing](docs/serve.md): da serve, config.json and DESERTANT_* defaults, split-pane Document and Diff Canvas, opt-in web_fetch permissions and SSRF rules, browser isolation, Tailscale HTTPS, and OpenAI/Anthropic API routes.
 - [DiffusionGemma](docs/diffusion.md): DiffusionGemma 26B, its settings, and the chat presets.
@@ -4696,7 +4697,7 @@ da chat qwen3.5-4b:standard
 
 ## Commands
 
-- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--dir <folder>` connects a single working folder with targeted editing, durable disk backups, line locks, and automatic `AGENTS.md` loading, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it read public web pages. Chat asks before each file edit and each web request.
+- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--resume <id>` reopens a specific chat on its model and folder with full tool history, `-n/--name <title>` names the chat, `--server <url>` (or automatic discovery of a running `da serve`) shares one loaded model across sessions, `--dir <folder>` connects a single working folder with targeted editing, durable disk backups, line locks, and automatic `AGENTS.md` loading, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it read public web pages. Chat writes a live JSONL transcript and asks single-key `? ` approvals before each file edit and each web request; see [transcript.md](transcript.md) for the format and `--capabilities` / `--list-commands`.
 - `da run <model> "<prompt>"`: print one reply. `-f` attaches a file, `--dir <folder>` grants scoped folder tools and loads `AGENTS.md`, and `--json-schema schema.json` makes the reply match a JSON schema.
 - `da serve <model>`: start an OpenAI- and Anthropic-compatible server and open the offline web chat (with a split-pane Markdown Preview, direct inline editor, paragraph locking, word-level diffs, durable snapshot History, and one-click `AGENTS.md` setup) in your browser. The browser stays closed over SSH, in CI, with `--tailscale`, `--tailscale-https`, or a `--host` other than loopback, and on Linux without `DISPLAY` or `WAYLAND_DISPLAY`. `--open` opens it anyway, and `--no-open` or `DESERTANT_NO_OPEN=1` keeps it closed.
 - `da bench <model>`: measure speed and memory. `da bench --all` measures every downloaded model.
@@ -4943,6 +4944,314 @@ pi --provider desert-ant --model qwen4-35b-a3b
 ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=local claude
 OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=local
 ```
+"""###),
+        (name: "transcript", markdown: ###"""
+# Chat transcripts and harness integration
+
+`da chat` writes a live JSONL transcript as each turn runs, uses single-key terminal approvals, and can share a running `da serve` instance so multiple sessions share one loaded model in memory.
+
+External tools such as Swarm can tail the transcript file for structured history while reading the terminal screen for transient state (working indicator, approval buttons, and the composer status line).
+
+## Discovery
+
+Ask the CLI what it supports before enabling harness features. Both commands exit `0` immediately without loading model weights.
+
+```sh
+da chat --capabilities --json
+da chat --list-commands --json
+```
+
+`--capabilities --json` returns:
+
+```json
+{
+  "approval": {
+    "keys": ["y", "a", "n", "d"],
+    "promptPrefix": "? ",
+    "singleKey": true
+  },
+  "cliVersion": "1.1.4",
+  "features": {
+    "escStop": true,
+    "imagePathAttachments": true,
+    "liveText": true,
+    "liveTranscript": true,
+    "noStartQuestions": true,
+    "queuedInput": true,
+    "resumeById": true,
+    "serverAutoDiscovery": true,
+    "sessionNaming": true,
+    "sharedServer": true,
+    "singleKeyApprovals": true
+  },
+  "flags": [
+    "--resume",
+    "--continue",
+    "--name",
+    "--session-id",
+    "--dir",
+    "--no-dir",
+    "--read-only",
+    "--server",
+    "--no-server",
+    "--list-commands",
+    "--capabilities"
+  ],
+  "recordTypes": [
+    "session",
+    "session_info",
+    "model_change",
+    "thinking_level_change",
+    "user",
+    "thinking_delta",
+    "thinking",
+    "assistant_delta",
+    "assistant",
+    "tool_call",
+    "approval_request",
+    "approval_response",
+    "tool_result",
+    "turn_end",
+    "context_compaction",
+    "history_rewind"
+  ],
+  "screen": {
+    "narrowStatusLine": true,
+    "workingMarker": "Working",
+    "workingPrefix": "── "
+  },
+  "serverRegistryDirectory": "/Users/you/.cache/desert-ant/servers",
+  "transcriptDirectory": "/Users/you/.cache/desert-ant/sessions",
+  "transcriptPathPattern": "<transcriptDirectory>/--<folder>--/<timestamp>_<sessionId>.jsonl",
+  "transcriptVersion": 1
+}
+```
+
+`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ] }`, generated from the same registry that powers `/help` and composer `/` autocomplete.
+
+## Starting, naming, and resuming sessions
+
+```sh
+# Start straight into the composer with zero questions (downloads if needed, then loads)
+da chat qwen4-35b-a3b --dir ~/Notes --name "Notes review"
+
+# Resume a specific chat on its original model, edition, and folder (tool calls included)
+da chat --resume <session-id>
+
+# Resume the most recent chat
+da chat --continue
+
+# Share a running `da serve` (or let `da chat` auto-discover one on this machine)
+da chat qwen4-35b-a3b --dir ~/Notes --server http://127.0.0.1:8080
+da chat qwen4-35b-a3b --dir ~/Notes --no-server
+```
+
+- `-n` / `--name <title>` sets the session title in the `session` header. Inside chat, `/rename <title>` (alias `/name`) updates the title and appends a `session_info` record.
+- `--session-id <id>` sets an explicit session id (1 to 64 letters, digits, `-`, or `_`).
+- `/new [title]` and `/clear` reset conversation context and open a fresh `.jsonl` file with a new `sessionId` and `session` header, keeping the earlier file on disk.
+- `/sessions` and `--continue` read both `.jsonl` transcripts and legacy `<id>.json` files.
+
+## Transcript file location
+
+Every chat writes one line-delimited JSON file at:
+
+```text
+~/.cache/desert-ant/sessions/--<folder>--/<timestamp>_<sessionId>.jsonl
+```
+
+- `<folder>` is the canonical working folder path (or current directory with `--no-dir`), with leading and trailing slashes stripped and each `/`, `\`, or `:` replaced by `-`. For example, `/Users/pv/Notes` becomes `--Users-pv-Notes--`.
+- `<timestamp>` is UTC ISO-8601 with `:` and `.` replaced by `-`, for example `2026-12-21T19-05-12-345Z`.
+- Each record is a single JSON object terminated by `\n` and appended directly with an unbuffered OS write so tailing readers see every line immediately.
+- Up to 100 `.jsonl` transcripts are retained across folders.
+- Resuming an existing `.jsonl` session appends to that same file and writes a `session_info` record carrying the new `pid`.
+
+## Record format (version 1)
+
+Every record includes three envelope fields:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `type` | string | Record kind (listed below). Readers should ignore unknown types. |
+| `id` | string | Unique record identifier within the file. |
+| `timestamp` | string | UTC ISO-8601 timestamp with milliseconds. |
+| `turnId` | string (optional) | Present on all turn-scoped records (`user`, `thinking`, `assistant`, `tool_call`, `approval_request`, `approval_response`, `tool_result`, `context_compaction`, `turn_end`) so UIs can group multi-round turns deterministically. |
+
+### `session`
+
+Written at startup before the first prompt, and as line 1 of every new file opened by `/new` or `/clear`.
+
+```json
+{"cliVersion":"1.1.4","contextWindow":65536,"cwd":"/Users/pv/Notes","displayName":"Qwen4 35B-A3B","edition":"silver","id":"r_0001_a1b2c3","model":"qwen4-35b-a3b","name":"Notes review","pid":48210,"serverURL":"http://127.0.0.1:8080","sessionId":"9f4c2a1b7d0e","systemPrompt":null,"thinkingLevel":"on","thinkingVisible":false,"timestamp":"2026-12-21T19:05:12.345Z","toolsEnabled":true,"type":"session","version":1,"webEnabled":false,"workspace":"/Users/pv/Notes","workspaceMode":"rw"}
+```
+
+### `session_info`
+
+Written on `/rename`, `/dir`, `/tools`, `/web`, or when resuming an existing `.jsonl` file with a new process `pid`. Only changed or relevant optional fields are set.
+
+- `name`: updated session title
+- `cwd`: updated working directory
+- `workspace`: connected workspace folder path (or omitted when detached)
+- `workspaceMode`: `"rw"` or `"ro"`
+- `toolsEnabled`: boolean (when toggled)
+- `webEnabled`: boolean (when toggled)
+- `pid`: new process id on resume
+
+### `model_change`
+
+Written when switching models (`/model`) or editions (`/edition`).
+
+- `model`, `displayName`, `edition` (`"silver"` or `"standard"`), `contextWindow`
+
+### `thinking_level_change`
+
+Written when toggling thinking (`/think on` or `/think off`).
+
+- `thinkingLevel` (`"on"` or `"off"`), `thinkingVisible` (boolean)
+
+### `user`
+
+Written as soon as a user turn starts, before prefill completes.
+
+- `text`: user prompt text (any inline image paths stay in the text unchanged)
+- `attachments` (optional array): `{ path, displayPath, kind ("file" | "image"), mimeType, byteCount, truncated }`
+
+For vision-capable models (such as Gemma 4, Qwen3.5, Qwen4, Ministral 3, and DiffusionGemma), any path in the message pointing to an existing `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, or `.heic` file is automatically attached and recorded in `attachments` while keeping the original path in `text`. Missing files are left as plain text.
+
+### `thinking_delta` and `thinking`
+
+While a step generates reasoning text, `da chat` emits coalesced `thinking_delta` records (flushed at most every 200 ms, or on each newline, whichever comes first), even when thinking is hidden on screen:
+
+```json
+{"id":"r_0012_a1b2c3","itemId":"i_0001_7c8d9e","text":"Checking notes.md\n","timestamp":"2026-12-21T19:05:13.100Z","turnId":"t_0001_ab12cd","type":"thinking_delta"}
+```
+
+When thinking finishes (before reply deltas, tool calls, or on Esc stop), `da chat` writes the complete `thinking` record carrying the same `itemId`:
+
+- `itemId`: matches all `thinking_delta` records for this thought
+- `text`: complete reasoning text so far
+- `elapsedMs` (optional number): elapsed milliseconds for the thinking step
+
+Readers that ignore `thinking_delta` still receive the full reasoning in `thinking`.
+
+### `assistant_delta` and `assistant`
+
+While a step streams reply Markdown, `da chat` emits coalesced `assistant_delta` records (flushed at most every 200 ms, or on each newline, whichever comes first), strictly after any `thinking_delta` / `thinking` records for that step:
+
+```json
+{"id":"r_0013_b2c3d4","itemId":"i_0002_1a2b3c","text":"Updated `notes.md`.\n","timestamp":"2026-12-21T19:05:13.420Z","turnId":"t_0001_ab12cd","type":"assistant_delta"}
+```
+
+When the step ends (or stops on Esc), `da chat` writes the complete `assistant` record carrying the same `itemId`:
+
+- `itemId`: matches all `assistant_delta` records for this reply
+- `text`: complete raw Markdown string (thinking tags and tool-call framing removed)
+
+Readers that ignore `assistant_delta` still receive the full reply in `assistant`.
+
+### `tool_call`
+
+Written immediately before a tool runs.
+
+- `callId`: tool call identifier
+- `tool`: tool name (for example `workspace_edit_file`, `web_fetch`, `desertant_redact`)
+- `arguments`: parsed JSON value (object, never a double-encoded string)
+
+### `approval_request`
+
+Written immediately before blocking for user approval.
+
+- `approvalId`: unique approval identifier
+- `callId`: matching tool call id (when available)
+- `tool`: tool name
+- `kind`: `"write"` or `"network"`
+- `prompt`: exact `? ...` first line shown on screen (ANSI stripped)
+- `scope`: session-grant scope (file path or host)
+- `forcePrompt`: `true` when locked lines require explicit one-time confirmation
+- `choices`: array of `{ key, label, action }` where `action` is `"once"`, `"always"`, `"no"`, or `"expand"`
+- `diff` (optional string): unified diff text when editing or writing a file
+
+### `approval_response`
+
+Written immediately when the approval finishes.
+
+- `approvalId`, `callId`, `tool`
+- `decision`: `"once"`, `"always"`, `"no"`, or `"unanswered"` (when stdin is not a TTY)
+- `key` (optional string): key pressed (`"y"`, `"a"`, `"n"`, `"esc"`, `"ctrl-c"`, `"enter"`, `"eof"`)
+
+### `tool_result`
+
+Written immediately after a tool finishes (or is declined).
+
+- `callId`, `tool`
+- `text`: concise summary text shown under the tool call
+- `payload` (optional string): raw JSON payload returned to the model
+- `isError`: boolean
+- `declined`: boolean (`true` when the user declined or no TTY was available)
+- `elapsedMs`: number
+- `edit` (optional object for applied workspace edits and writes):
+  - `path`: relative file path inside the working folder
+  - `startLine`, `endLine` (optional integers): 1-based changed line span
+  - `addedLines`, `removedLines`: integers
+  - `diff`: unified diff text
+  - `snapshotId` (optional string): backup snapshot id for `/restore`
+
+### `turn_end`
+
+Written at the end of every turn, including stopped turns and errors.
+
+- `stopReason`: `"done"`, `"stopped"`, `"error"`, or `"length"`
+- `error` (optional string): error detail when `stopReason` is `"error"`
+- `usage`: `{ promptTokens, completionTokens, totalTokens, contextUsed, contextWindow }`
+- `metrics` (optional): `{ decodeTokPerSec, promptTokPerSec, ttftMs, dirtyMemoryBytes }`
+
+### `context_compaction`
+
+Written when older conversation messages are compacted to stay within the context window.
+
+- `tokensBefore`, `tokensAfter`, `droppedMessages`, `contextWindow`
+
+### `history_rewind`
+
+Written on `/undo` or `/retry`.
+
+- `reason`: `"undo"` or `"retry"`
+- `removedTurns`, `remainingTurns`
+
+## Terminal screen contract
+
+1. **Startup progress (no questions):** With a model and `--dir` given, `da chat` asks nothing before the composer. Missing weights download on one status line (`Downloading Qwen4 35B-A3B  1.2 GB of 19.0 GB`), then load on one line (`Loading Qwen4 35B-A3B`).
+2. **Working line:** While a turn or tool runs, `da chat` draws a single fixed working line starting with `── ` and containing `Working`. While processing the prompt before the first token arrives it shows `── ⠋ Working · reading · 3s ──`; once tokens stream it shows the turn's live token count (`── ⠋ Working · 12s · 412 tokens ──` or `── ⠋ Working · 12s · 1.4k tokens ──`), plus `1 queued` when a follow-up message is waiting. It clears the line before any approval prompt, before streaming output, and when the turn ends.
+3. **Single-key approvals:** Every tool approval starts with `? ` at column 0 (`? Edit notes.md (+1 -1 lines)` or `? Fetch https://example.com`) and accepts one keypress on a TTY with no Enter required (`y` once, `a` always for this session unless locked, `d` full diff when truncated, `n` / `Esc` / `Enter` / `Ctrl-C` no).
+4. **Narrow status line:** The composer status bar stays on one line even at ~50 columns, dropping right-hand hints first, then `web`, then the working folder name before dropping the model name or context count.
+5. **Typing while working:** Pressing bare `Esc` (or `Ctrl-C`) stops the running turn immediately and keeps partial output produced so far. Typing a message and pressing Enter while a turn runs queues it, marks it as queued on screen, and sends it automatically when the current turn ends.
+
+## Shared model server
+
+When `da serve` runs (on loopback, LAN, or Tailscale), it writes `~/.cache/desert-ant/servers/<pid>.json` with its advertised URL and direct local address, and removes the file on shutdown.
+
+- `da chat --server <url>` connects explicitly to that server.
+- Without `--server` (and without `--no-server`), `da chat` probes running `da serve` instances on this machine and attaches automatically when the server already holds the requested model (or when no model was named), so multiple terminal chats share one model copy in memory.
+- All tools, workspace edits, approvals, and JSONL transcript writes still run locally in `da chat`.
+
+## Model download progress
+
+Every language model weight download (`da pull`, `/model` in chat, `da serve`, and Web Chat) writes atomic JSON progress files at:
+
+```text
+~/.cache/desert-ant/downloads/<id>-<edition>.json
+```
+
+When `DESERTANT_CACHE` is set, `sessions`, `servers`, and `downloads` all move under `<DESERTANT_CACHE>`. `da doctor --json` reports the active directory in `downloadsDir`.
+
+```json
+{"completedBytes":1234567890,"displayName":"Qwen3.5 4B","edition":"silver","model":"qwen3.5-4b","pid":4242,"startedAt":"2026-12-21T20:10:00Z","state":"downloading","totalBytes":2300000000,"updatedAt":"2026-12-21T20:11:30Z"}
+```
+
+- `state` is `downloading`, `verifying`, `done`, `failed` (with `"error"`), or `cancelled`.
+- Progress writes are throttled to at most once every 500 ms; state transitions write immediately.
+- Terminal state files stay on disk until the next download of that model and edition replaces them. A `downloading` file whose `pid` has exited means the process crashed.
+- Downloads are serialized per model and edition across processes: a second `da pull` or `/model` waits for the active download and exits with its result instead of downloading twice.
+- Sending `SIGTERM` to `pid` writes `"state": "cancelled"` and stops the download cleanly.
 """###),
         (name: "voz", markdown: ###"""
 # Transcripts and captions
@@ -7329,47 +7638,95 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   min-width: 0;
 }
 
-/* --- Prefill status ------------------------------------------------------ */
+/* --- Live working status ------------------------------------------------- */
 
-/* Baseline, not center: the smaller mono time has other font metrics, and centering
-   lifts it above the label. Only the loader centers. */
 .turn-status {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
   margin: 2px 0;
   padding: 4px 0;
   color: var(--chat-ink-muted);
   font-size: 0.8125rem;
-  font-weight: 500;
   line-height: 1.4;
+  min-width: 0;
+}
+
+.turn-status[hidden] {
+  display: none;
+}
+
+.turn-status-head {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 500;
+  min-width: 0;
+}
+
+.turn-status-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 10px;
+  height: 11px;
+  flex: none;
 }
 
 .turn-status .loader {
   width: 7.5px;
   height: 8px;
-  /* Same 10px slot as .think-icon, so the label doesn't shift when the reasoning block replaces this row. */
-  margin: 0 1.25px;
   color: var(--chat-ink-muted);
   flex: none;
-  align-self: center;
 }
 
 .turn-status .loader--chase .loader-cell,
 .think-icon .loader--chase .loader-cell,
+.steps-state .loader--chase .loader-cell,
 .tool-state .loader--chase .loader-cell {
   opacity: 0.3;
 }
 
 .turn-status-label {
   color: var(--chat-ink-secondary);
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.turn-status-time {
+.turn-status-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  padding-left: 17px;
   font-family: var(--chat-font-mono);
-  font-size: 0.73rem;
+  font-size: 0.72rem;
   color: var(--chat-ink-faint);
   font-variant-numeric: tabular-nums;
+}
+
+.turn-status-meta > span:not([hidden]) ~ span:not([hidden])::before {
+  content: "· ";
+  color: var(--chat-ink-faint);
+}
+
+.turn-status-quiet {
+  color: var(--chat-ink-muted);
+}
+
+.turn-status-thought {
+  padding-left: 17px;
+  font-size: 0.78rem;
+  color: var(--chat-ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.turn-status-thought[hidden] {
+  display: none;
 }
 
 /* --- Reasoning block ----------------------------------------------------- */
@@ -7500,7 +7857,90 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   display: block;
 }
 
-/* --- Tool call cards ----------------------------------------------------- */
+/* --- Folded steps summary & tool call cards ------------------------------ */
+
+.steps-group {
+  margin: 2px 0;
+  width: 100%;
+  min-width: 0;
+}
+
+.steps-group[hidden] {
+  display: none;
+}
+
+.steps-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  max-width: 100%;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  color: var(--chat-ink-secondary);
+  font-family: var(--chat-font-ui);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  text-align: left;
+  transition: color 140ms ease;
+}
+
+.steps-summary:hover {
+  color: var(--chat-ink);
+}
+
+.steps-state {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 10px;
+  height: 11px;
+  flex: none;
+}
+
+.steps-state .loader {
+  width: 7.5px;
+  height: 8px;
+  color: var(--chat-ink-muted);
+}
+
+.steps-summary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.steps-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+  flex: none;
+  color: var(--chat-ink-muted);
+}
+
+.steps-chevron .app-icon {
+  width: 10px;
+  height: 10px;
+  transition: transform 160ms ease;
+}
+
+.steps-group[data-open="true"] .steps-chevron .app-icon {
+  transform: rotate(90deg);
+}
+
+.steps-body {
+  display: none;
+  margin-top: 8px;
+}
+
+.steps-group[data-open="true"] .steps-body {
+  display: flex;
+}
 
 .tool-list {
   display: flex;
@@ -7570,9 +8010,9 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 .tool-dot--err { background: var(--chat-err); }
 
 .tool-name {
-  font-family: var(--chat-font-mono);
-  font-size: 0.78rem;
-  font-weight: 600;
+  font-family: var(--chat-font-ui);
+  font-size: 0.8125rem;
+  font-weight: 500;
   line-height: 1.25;
   color: var(--chat-ink);
   flex: none;
@@ -7649,6 +8089,28 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   max-height: 14rem;
   white-space: pre-wrap;
   word-break: break-word;
+}
+
+.tool-diff-add {
+  display: block;
+  color: var(--chat-ok);
+  background: color-mix(in srgb, var(--chat-ok) 10%, transparent);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.tool-diff-del {
+  display: block;
+  color: var(--chat-err);
+  background: color-mix(in srgb, var(--chat-err) 10%, transparent);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.tool-diff-ctx {
+  display: block;
+  color: var(--chat-ink-faint);
+  padding: 0 4px;
 }
 
 /* --- Diffusion canvas ---------------------------------------------------- */
@@ -7775,12 +8237,57 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 .md li > ul, .md li > ol { margin: 0.32em 0; }
 
 .md blockquote {
+  position: relative;
   margin: 0.88em 0;
   padding: 6px 14px;
   border-left: 2.5px solid var(--chat-border-strong);
   border-radius: 0 10px 10px 0;
   background: color-mix(in srgb, var(--chat-fill) 45%, transparent);
   color: var(--chat-ink-secondary);
+}
+
+.md blockquote[data-tap-copy="quote"] {
+  cursor: pointer;
+  padding-right: 54px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.md blockquote[data-tap-copy="quote"]:hover {
+  background: color-mix(in srgb, var(--chat-fill) 72%, transparent);
+}
+
+.md blockquote[data-tap-copy="quote"]::after {
+  content: "Copy";
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--chat-surface);
+  box-shadow: 0 0 0 1px var(--chat-border);
+  font-family: var(--chat-font-ui);
+  font-size: 0.68rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--chat-ink-muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.md blockquote[data-tap-copy="quote"]:hover::after {
+  opacity: 1;
+}
+
+.md blockquote[data-tap-copy="quote"][data-copied="true"] {
+  border-left-color: var(--chat-ok);
+}
+
+.md blockquote[data-tap-copy="quote"][data-copied="true"]::after {
+  content: "Copied";
+  opacity: 1;
+  color: var(--chat-ok);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--chat-ok) 45%, transparent);
 }
 
 .md-callout {
@@ -7854,6 +8361,46 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   color: var(--chat-ink);
 }
 
+.md a.md-code-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  max-width: 100%;
+}
+
+.md a.md-code-link code {
+  color: var(--chat-link);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  text-decoration-color: color-mix(in srgb, var(--chat-link) 38%, transparent);
+  transition: text-decoration-color 140ms ease, background-color 140ms ease;
+  overflow-wrap: anywhere;
+}
+
+.md a.md-code-link:hover code {
+  text-decoration-color: var(--chat-link);
+  background: color-mix(in srgb, var(--chat-link) 10%, var(--chat-fill));
+}
+
+.md ul.md-url-list {
+  list-style: none;
+  margin: 0.85em 0;
+  padding: 9px 12px;
+  background: var(--chat-code-bg);
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--chat-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.md ul.md-url-list li {
+  margin: 0;
+  padding: 0;
+}
+
 /* Code blocks */
 .md-code {
   margin: 0.9em 0;
@@ -7864,6 +8411,15 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   border-radius: 16px;
   box-shadow: 0 2px 12px -3px rgba(0, 0, 0, 0.05), 0 0 0 1px var(--chat-border), var(--chat-card-rim);
   overflow: hidden;
+  transition: box-shadow 160ms ease;
+}
+
+.md-code[data-tap-copy="code"] pre {
+  cursor: pointer;
+}
+
+.md-code[data-copied="true"] {
+  box-shadow: 0 2px 12px -3px rgba(0, 0, 0, 0.05), 0 0 0 1px color-mix(in srgb, var(--chat-ok) 55%, transparent), var(--chat-card-rim);
 }
 
 .md-code-head {
@@ -10529,10 +11085,83 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   flex-direction: column;
   align-items: stretch;
   gap: 11px;
-  padding: 14px 16px 15px;
-  border-top: 1px solid var(--chat-pane-divider);
+  padding: 13px 16px 14px;
+  border-bottom: 1px solid var(--chat-pane-divider);
   background: var(--chat-pane-head-bg);
   flex: none;
+}
+
+.turn-approval-slot[hidden] {
+  display: none;
+}
+
+.inline-approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 13px 15px;
+  border-radius: 16px;
+  background: var(--chat-surface);
+  box-shadow: 0 2px 12px -3px rgba(0, 0, 0, 0.06), 0 0 0 1px var(--chat-border-strong), var(--chat-card-rim);
+}
+
+.inline-approval-card.is-locked-warning {
+  box-shadow: inset 3px 0 0 var(--chat-warn), 0 2px 12px -3px rgba(0, 0, 0, 0.06), 0 0 0 1px var(--chat-border-strong);
+}
+
+.inline-approval-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.inline-approval-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.inline-approval-title {
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  line-height: 1.3;
+}
+
+.inline-approval-sub {
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
+  line-height: 1.35;
+}
+
+.inline-approval-diff {
+  max-height: 11rem;
+}
+
+.inline-approval-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inline-approval-actions .app-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 30px;
+  padding: 0 13px;
+  font-size: 0.77rem;
+  font-weight: 500;
+  border-radius: 999px;
+  corner-shape: round;
+}
+
+.inline-approval-actions .app-btn svg {
+  width: 12px;
+  height: 12px;
 }
 
 .ws-approval-actions .app-btn,
@@ -11894,6 +12523,20 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 
     <div class="ws-pane-tabs" id="ws-pane-tabs" hidden></div>
 
+    <div class="ws-approval-banner" id="ws-approval-banner" hidden>
+      <div class="ws-approval-copy">
+        <strong class="ws-approval-title" id="ws-approval-title"></strong>
+        <span class="ws-approval-sub" id="ws-approval-sub"></span>
+      </div>
+      <div class="ws-approval-actions">
+        <button class="app-btn ws-btn-apply" id="ws-approve-once" type="button">Apply</button>
+        <button class="app-btn app-btn--outline ws-btn-allow-file" id="ws-approve-file" type="button">Allow file</button>
+        <button class="app-btn app-btn--outline ws-btn-decline" id="ws-approve-decline" type="button">Decline</button>
+        <button class="app-btn app-btn--outline ws-btn-undo" id="ws-undo-btn" type="button" hidden>Undo</button>
+        <button class="app-btn app-btn--outline ws-btn-dismiss" id="ws-banner-dismiss" type="button" hidden>Done</button>
+      </div>
+    </div>
+
     <div class="ws-pane-subbar" id="ws-pane-subbar" hidden>
       <div class="ws-outline-wrap" id="ws-outline-wrap" hidden>
         <span class="ws-outline-icon" id="ws-outline-icon"></span>
@@ -11908,20 +12551,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
     </div>
 
     <div class="ws-pane-body" id="ws-pane-body"></div>
-
-    <div class="ws-approval-banner" id="ws-approval-banner" hidden>
-      <div class="ws-approval-copy">
-        <strong class="ws-approval-title" id="ws-approval-title"></strong>
-        <span class="ws-approval-sub" id="ws-approval-sub"></span>
-      </div>
-      <div class="ws-approval-actions">
-        <button class="app-btn ws-btn-apply" id="ws-approve-once" type="button">Apply</button>
-        <button class="app-btn app-btn--outline ws-btn-allow-file" id="ws-approve-file" type="button">Allow file</button>
-        <button class="app-btn app-btn--outline ws-btn-decline" id="ws-approve-decline" type="button">Decline</button>
-        <button class="app-btn app-btn--outline ws-btn-undo" id="ws-undo-btn" type="button" hidden>Undo</button>
-        <button class="app-btn app-btn--outline ws-btn-dismiss" id="ws-banner-dismiss" type="button" hidden>Done</button>
-      </div>
-    </div>
   </aside>
 
   <!-- Benchmark view, opened from the toolbar or `da bench --ui` -->
@@ -12224,8 +12853,24 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
  * draws the DiffusionGemma canvas. */
 
 import { MARK_SVG, ICONS, loaderHTML } from "./icons.js";
-import { escapeHTML, extractThinkingStatus, renderMarkdown, renderUserText, splitReasoning } from "./markdown.js";
-import { loadAvailableTools, executeToolCall, summarizeToolArgs, formatJSON } from "./tools.js";
+import {
+  escapeHTML,
+  extractLatestThoughtLine,
+  extractThinkingStatus,
+  renderMarkdown,
+  renderUserText,
+  splitReasoning,
+} from "./markdown.js";
+import {
+  loadAvailableTools,
+  executeToolCall,
+  summarizeToolArgs,
+  formatJSON,
+  describeToolStep,
+  describeActiveToolStep,
+  summarizeToolSteps,
+  buildCompactDiff,
+} from "./tools.js";
 import {
   buildTimeline,
   canvasToPNGBlob,
@@ -12305,9 +12950,25 @@ function formatElapsed(seconds, { final = false } = {}) {
     return `${mins}m ${secs}s`;
   }
   if (final) {
-    return `${clamped.toFixed(1)}s`;
+    return clamped >= 10 ? `${Math.round(clamped)}s` : `${clamped.toFixed(1)}s`;
   }
   return `${Math.floor(clamped)}s`;
+}
+
+function formatClock(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const mins = Math.floor(total / 60);
+  const secs = String(total % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
+}
+
+function formatTokenCount(count) {
+  const n = Math.max(0, Math.round(Number(count) || 0));
+  if (n >= 1000) {
+    const k = n / 1000;
+    return k >= 100 ? `${Math.round(k)}k tokens` : `${k.toFixed(1)}k tokens`;
+  }
+  return `${n} tokens`;
 }
 
 // --- State -----------------------------------------------------------------
@@ -12336,6 +12997,7 @@ const state = {
   pickerEdition: initialEditionKey,
   loadedModel: modelWireSpec(BOOT.model, initialEditionKey),  // The model:edition the server has in memory
   loadingModel: null,       // The model:edition a preload is bringing in, if any
+  warmedModels: new Set(),  // Models that have completed at least one real turn since loading
   catalog: [],              // Current picker edition catalog
   catalogByEdition: { silver: [], standard: [] },
   catalogLoaded: { silver: false, standard: false },
@@ -12849,13 +13511,47 @@ function bindEvents() {
   thread.addEventListener("click", async (e) => {
     const copyBtn = e.target.closest("[data-copy-code]");
     if (copyBtn) {
-      const pre = copyBtn.closest(".md-code")?.querySelector("pre code");
-      if (pre) await copyText(pre.textContent || "", copyBtn);
+      e.stopPropagation();
+      const block = copyBtn.closest(".md-code");
+      const pre = block?.querySelector("pre code");
+      if (pre) {
+        const ok = await copyText(pre.textContent || "", copyBtn);
+        if (ok && block) flashCopiedBlock(block);
+      }
       return;
     }
     const img = e.target.closest("[data-lightbox-src]");
     if (img) {
       openLightbox(img.dataset.lightboxSrc, img.dataset.lightboxAlt || "");
+      return;
+    }
+    // Tap a code block or block quote to copy the whole block (unless selecting text or clicking a link/button).
+    const tapBlock = e.target.closest("[data-tap-copy]");
+    if (tapBlock && !e.target.closest("a, button, input, textarea, select, summary")) {
+      const sel = window.getSelection?.();
+      if (sel && sel.toString().trim().length > 0) return;
+      const kind = tapBlock.getAttribute("data-tap-copy");
+      if (kind === "code") {
+        const pre = tapBlock.querySelector("pre code");
+        const text = pre?.textContent || "";
+        if (text) {
+          const btn = tapBlock.querySelector("[data-copy-code]");
+          const ok = await copyText(text, btn);
+          if (ok) {
+            flashCopiedBlock(tapBlock);
+            showToast("Copied code");
+          }
+        }
+      } else if (kind === "quote") {
+        const text = (tapBlock.innerText || tapBlock.textContent || "").trim();
+        if (text) {
+          const ok = await copyText(text, null);
+          if (ok) {
+            flashCopiedBlock(tapBlock);
+            showToast("Copied quote");
+          }
+        }
+      }
     }
   });
 
@@ -12940,6 +13636,15 @@ async function fetchModels() {
             editionKey: edKey,
           };
         });
+      }
+    }
+  } catch {}
+  try {
+    const hResp = await fetch("/health");
+    if (hResp.ok) {
+      const h = await hResp.json();
+      if (h?.warmed === true && state.loadedModel) {
+        state.warmedModels.add(state.loadedModel);
       }
     }
   } catch {}
@@ -14050,12 +14755,6 @@ async function runAssistantResponse() {
   turn.appendChild(stack);
   el("thread").appendChild(turn);
 
-  const statusRow = document.createElement("div");
-  statusRow.className = "turn-status";
-  const statusStart = performance.now();
-  statusRow.innerHTML = `${loaderHTML("chase", "loader--sm")}<span class="turn-status-label">Thinking</span><span class="turn-status-time">0s</span>`;
-  stack.appendChild(statusRow);
-
   const thinkEl = document.createElement("div");
   thinkEl.className = "think-block";
   thinkEl.hidden = true;
@@ -14073,8 +14772,72 @@ async function runAssistantResponse() {
   thinkEl.querySelector(".think-toggle").addEventListener("click", () => {
     thinkEl.dataset.open = thinkEl.dataset.open === "true" ? "false" : "true";
     thinkEl.dataset.userToggled = "true";
+    syncLiveStatus();
   });
   stack.appendChild(thinkEl);
+
+  const stepsGroup = document.createElement("div");
+  stepsGroup.className = "steps-group";
+  stepsGroup.hidden = true;
+  stepsGroup.dataset.open = "false";
+  stepsGroup.dataset.running = "false";
+  stepsGroup.innerHTML =
+    `<button class="steps-summary" type="button" aria-expanded="false">` +
+      `<span class="steps-state"></span>` +
+      `<span class="steps-summary-text"></span>` +
+      `<span class="steps-chevron">${ICONS.chevronRight}</span>` +
+    `</button>` +
+    `<div class="tool-list steps-body"></div>`;
+  const stepsSummaryBtn = stepsGroup.querySelector(".steps-summary");
+  const stepsStateEl = stepsGroup.querySelector(".steps-state");
+  const stepsSummaryTextEl = stepsGroup.querySelector(".steps-summary-text");
+  const toolListEl = stepsGroup.querySelector(".steps-body");
+  stepsSummaryBtn.addEventListener("click", () => {
+    const nextOpen = stepsGroup.dataset.open !== "true";
+    stepsGroup.dataset.open = String(nextOpen);
+    stepsGroup.dataset.userToggled = "true";
+    stepsSummaryBtn.setAttribute("aria-expanded", String(nextOpen));
+  });
+  stack.appendChild(stepsGroup);
+
+  const diffEl = document.createElement("div");
+  diffEl.className = "diff-canvas";
+  diffEl.hidden = true;
+  stack.appendChild(diffEl);
+
+  const proseEl = document.createElement("div");
+  proseEl.className = "md";
+  stack.appendChild(proseEl);
+
+  const approvalSlot = document.createElement("div");
+  approvalSlot.className = "turn-approval-slot";
+  approvalSlot.hidden = true;
+  stack.appendChild(approvalSlot);
+
+  const statusRow = document.createElement("div");
+  statusRow.className = "turn-status";
+  statusRow.setAttribute("role", "status");
+  statusRow.setAttribute("aria-live", "polite");
+  const statusStart = performance.now();
+  statusRow.innerHTML =
+    `<div class="turn-status-head">` +
+      `<span class="turn-status-spinner">${loaderHTML("chase", "loader--sm")}</span>` +
+      `<span class="turn-status-label">Reading prompt</span>` +
+    `</div>` +
+    `<div class="turn-status-meta">` +
+      `<span class="turn-status-clock">0:00</span>` +
+      `<span class="turn-status-tokens" hidden></span>` +
+      `<span class="turn-status-steps" hidden></span>` +
+      `<span class="turn-status-speed" hidden></span>` +
+      `<span class="turn-status-quiet" hidden></span>` +
+    `</div>` +
+    `<div class="turn-status-thought" hidden></div>`;
+  stack.appendChild(statusRow);
+
+  const footEl = document.createElement("div");
+  footEl.className = "turn-foot";
+  footEl.hidden = true;
+  stack.appendChild(footEl);
 
   let thinkStart = null;
   let roundThinkStart = null;
@@ -14085,10 +14848,124 @@ async function runAssistantResponse() {
   let lastThinkBodyRenderAt = 0;
   let currentRoundThinkingLen = 0;
 
+  let lastActivityAt = statusStart;
+  let currentPhase = "Reading prompt";
+  let latestThoughtLine = "";
+  let awaitingUserApproval = false;
+  let runningTools = false;
+  let completedRoundsTokens = 0;
+  let roundChunkCount = 0;
+  let roundCharCount = 0;
+  let firstTokenAt = null;
+  let responseStartAt = null; // When the server began its reply, after any model load
+  const stepEntries = [];
+
+  const statusLabelEl = statusRow.querySelector(".turn-status-label");
+  const statusClockEl = statusRow.querySelector(".turn-status-clock");
+  const statusTokensEl = statusRow.querySelector(".turn-status-tokens");
+  const statusStepsEl = statusRow.querySelector(".turn-status-steps");
+  const statusSpeedEl = statusRow.querySelector(".turn-status-speed");
+  const statusQuietEl = statusRow.querySelector(".turn-status-quiet");
+  const statusThoughtEl = statusRow.querySelector(".turn-status-thought");
+
+  const setStepsOpen = (open) => {
+    stepsGroup.dataset.open = String(open);
+    stepsSummaryBtn.setAttribute("aria-expanded", String(open));
+  };
+
+  const syncStepsSummary = (isRunning) => {
+    stepsGroup.hidden = stepEntries.length === 0;
+    if (stepEntries.length === 0) return;
+    stepsGroup.dataset.running = String(isRunning);
+    const hasErr = stepEntries.some((entry) => entry.ok === false && !entry.declined);
+    if (isRunning) {
+      stepsStateEl.innerHTML = loaderHTML("chase", "loader--sm");
+    } else {
+      stepsStateEl.innerHTML = `<span class="tool-dot ${hasErr ? "tool-dot--err" : "tool-dot--ok"}"></span>`;
+    }
+    stepsSummaryTextEl.textContent = summarizeToolSteps(stepEntries.map((entry) => entry.call));
+  };
+
+  const estimateTurnTokens = () => {
+    const activeEst = roundCharCount > 0
+      ? Math.max(roundChunkCount, Math.round(roundCharCount / 3.8))
+      : roundChunkCount;
+    return completedRoundsTokens + activeEst;
+  };
+
+  const syncLiveStatus = () => {
+    const now = performance.now();
+    const elapsedSecs = (now - statusStart) / 1000;
+    if (statusLabelEl) statusLabelEl.textContent = currentPhase;
+    if (statusClockEl) statusClockEl.textContent = formatClock(elapsedSecs);
+
+    const estTok = estimateTurnTokens();
+    if (statusTokensEl) {
+      if (estTok > 0) {
+        statusTokensEl.textContent = formatTokenCount(estTok);
+        statusTokensEl.hidden = false;
+      } else {
+        statusTokensEl.hidden = true;
+      }
+    }
+
+    if (statusStepsEl) {
+      if (stepEntries.length > 0) {
+        statusStepsEl.textContent = `${stepEntries.length} ${stepEntries.length === 1 ? "step" : "steps"}`;
+        statusStepsEl.hidden = false;
+      } else {
+        statusStepsEl.hidden = true;
+      }
+    }
+
+    if (statusSpeedEl) {
+      if (firstTokenAt && !runningTools && !awaitingUserApproval && estTok > 0) {
+        const genSecs = (now - firstTokenAt) / 1000;
+        if (genSecs >= 0.45) {
+          statusSpeedEl.textContent = `${(estTok / genSecs).toFixed(1)} tok/s`;
+          statusSpeedEl.hidden = false;
+        } else {
+          statusSpeedEl.hidden = true;
+        }
+      } else {
+        statusSpeedEl.hidden = true;
+      }
+    }
+
+    if (statusQuietEl) {
+      const quietMs = now - lastActivityAt;
+      if (!awaitingUserApproval && quietMs >= 5000) {
+        const quietSecs = Math.floor(quietMs / 1000);
+        const contextNote = !firstTokenAt && !runningTools ? " (loading or reading prompt)" : "";
+        statusQuietEl.textContent = `quiet for ${quietSecs}s${contextNote}`;
+        statusQuietEl.hidden = false;
+      } else {
+        statusQuietEl.hidden = true;
+      }
+    }
+
+    if (statusThoughtEl) {
+      const showThoughtLine =
+        Boolean(latestThoughtLine) &&
+        thinkEl.dataset.streaming === "true" &&
+        thinkEl.dataset.open !== "true";
+      if (showThoughtLine) {
+        statusThoughtEl.textContent = latestThoughtLine;
+        statusThoughtEl.hidden = false;
+      } else {
+        statusThoughtEl.hidden = true;
+      }
+    }
+  };
+
+  const setPhase = (label, { touchActivity = false } = {}) => {
+    currentPhase = label;
+    if (touchActivity) lastActivityAt = performance.now();
+    syncLiveStatus();
+  };
+
   const statusTimer = setInterval(() => {
-    const elapsedSecs = (performance.now() - statusStart) / 1000;
-    const t = statusRow.querySelector(".turn-status-time");
-    if (t) t.textContent = formatElapsed(elapsedSecs);
+    syncLiveStatus();
     if (thinkEl.dataset.streaming === "true" && roundThinkStart !== null) {
       const roundSec = (performance.now() - roundThinkStart) / 1000;
       const thinkTotal = (accumulatedThinkMs / 1000) + roundSec;
@@ -14106,30 +14983,6 @@ async function runAssistantResponse() {
     }
   }, 250);
 
-  const toolListEl = document.createElement("div");
-  toolListEl.className = "tool-list";
-  toolListEl.hidden = true;
-  stack.appendChild(toolListEl);
-
-  const diffEl = document.createElement("div");
-  diffEl.className = "diff-canvas";
-  diffEl.hidden = true;
-  stack.appendChild(diffEl);
-
-  const proseEl = document.createElement("div");
-  proseEl.className = "md";
-  stack.appendChild(proseEl);
-
-  const liveEl = document.createElement("div");
-  liveEl.className = "turn-live";
-  liveEl.hidden = true;
-  stack.appendChild(liveEl);
-
-  const footEl = document.createElement("div");
-  footEl.className = "turn-foot";
-  footEl.hidden = true;
-  stack.appendChild(footEl);
-
   scrollToBottom();
 
   const lastUserMsg = [...state.messages].reverse().find((m) => m.role === "user");
@@ -14146,10 +14999,6 @@ async function runAssistantResponse() {
   let lastUsage = null;
   let lastFinishReason = null;
   let partialAnswer = "";
-  let firstTokenAt = null;
-  let responseStartAt = null; // When the server began its reply, after any model load
-  let liveChunkCount = 0;
-  let liveCharCount = 0;
   const streamEvents = [];
   const toolRuns = [];
 
@@ -14171,6 +15020,8 @@ async function runAssistantResponse() {
       }
       if (labelEl) labelEl.textContent = "Thinking";
       currentRoundThinkingLen = roundThinkingText.length;
+      const newest = extractLatestThoughtLine(roundThinkingText);
+      if (newest) latestThoughtLine = newest;
       const roundSec = roundThinkStart !== null ? Math.max(0.05, (performance.now() - roundThinkStart) / 1000) : 0.05;
       const totalSec = (accumulatedThinkMs / 1000) + roundSec;
       if (timeEl && roundThinkStart !== null) {
@@ -14184,7 +15035,6 @@ async function runAssistantResponse() {
         tokEl.textContent = `${Math.round(estRoundTok / roundSec)} tok/s`;
         tokEl.hidden = false;
       }
-      liveEl.hidden = true;
       const THINK_STATUS_DWELL_MS = 2600;
       if (statusEl && (!statusEl.textContent || now - lastThinkStatusAt >= THINK_STATUS_DWELL_MS)) {
         const milestone = extractThinkingStatus(roundThinkingText);
@@ -14205,8 +15055,10 @@ async function runAssistantResponse() {
         bodyEl.innerHTML = renderMarkdown(fullThinkingText);
         bodyEl.scrollTop = bodyEl.scrollHeight;
       }
+      syncLiveStatus();
     } else {
       thinkEl.dataset.streaming = "false";
+      latestThoughtLine = "";
       if (iconEl) iconEl.innerHTML = ICONS.chevronRight;
       if (roundThinkStart !== null) {
         accumulatedThinkMs += performance.now() - roundThinkStart;
@@ -14217,7 +15069,7 @@ async function runAssistantResponse() {
         : (performance.now() - (thinkStart || statusStart)) / 1000;
       thinkElapsed = totalSecs.toFixed(1);
       if (labelEl) {
-        labelEl.textContent = totalSecs >= 0.1 ? `Thought for ${formatElapsed(totalSecs, { final: true })}` : "Thought";
+        labelEl.textContent = totalSecs >= 0.05 ? `Thought for ${formatElapsed(totalSecs, { final: true })}` : "Thought";
       }
       if (timeEl) timeEl.hidden = true;
       if (statusEl) statusEl.hidden = true;
@@ -14225,35 +15077,9 @@ async function runAssistantResponse() {
       currentRoundThinkingLen = 0;
       if (bodyEl) bodyEl.innerHTML = renderMarkdown(roundThinkingText);
       if (!thinkEl.dataset.userToggled) thinkEl.dataset.open = "false";
+      syncLiveStatus();
     }
   };
-
-  let runningTools = false;
-  const liveTimer = setInterval(() => {
-    if (runningTools) {
-      liveEl.hidden = true;
-      return;
-    }
-    if (thinkEl.dataset.streaming === "true") {
-      const timeEl = thinkEl.querySelector(".think-time");
-      if (timeEl && roundThinkStart !== null) {
-        timeEl.hidden = false;
-        timeEl.textContent = formatElapsed((accumulatedThinkMs + (performance.now() - roundThinkStart)) / 1000);
-      }
-      liveEl.hidden = true;
-      return;
-    }
-    if (!firstTokenAt) return;
-    const elapsedSec = Math.max(0.05, (performance.now() - firstTokenAt) / 1000);
-    const estTok = Math.max(liveChunkCount, Math.round(liveCharCount / 3.8));
-    const liveRate = estTok / elapsedSec;
-    const ttft = Math.round(firstTokenAt - (responseStartAt ?? statusStart));
-    liveEl.hidden = false;
-    liveEl.innerHTML =
-      `<span class="turn-live-dot" aria-hidden="true"></span>` +
-      `<span class="turn-live-speed">${liveRate.toFixed(1)} tok/s</span>` +
-      `<span>· ${ttft}ms ttft · ${estTok} tok · ${formatElapsed(elapsedSec)}</span>`;
-  }, 120);
 
   try {
     const tools = activeToolDefinitions();
@@ -14295,22 +15121,31 @@ async function runAssistantResponse() {
         };
       }
 
+      roundChunkCount = 0;
+      roundCharCount = 0;
       if (round > 0) {
-        statusRow.hidden = false;
-        statusRow.querySelector(".turn-status-label").textContent = "Synthesizing...";
+        setPhase("Synthesizing", { touchActivity: true });
       }
 
-      // The server loads the requested model before it replies. Say so while it does.
-      const statusLabel = statusRow.querySelector(".turn-status-label");
+      // The server loads the requested model (or pages in weights on its first real turn)
+      // before the first token arrives. Say "Loading <Model>..." until warmed.
+      const activeName = modelDisplayName(state.activeModel);
+      const isColdModel = activeSpec !== state.loadedModel || Boolean(state.loadingModel) || !state.warmedModels.has(activeSpec);
       let awaitingReply = round === 0;
-      if (awaitingReply && (activeSpec !== state.loadedModel || state.loadingModel)) {
-        statusLabel.textContent = `Loading ${modelDisplayName(state.activeModel)}`;
+      if (awaitingReply && isColdModel) {
+        setPhase(`Loading ${activeName}...`);
       }
       const loadPoll = awaitingReply ? setInterval(async () => {
         try {
           const health = await (await fetch("/health")).json();
           if (!awaitingReply) return;
-          statusLabel.textContent = health.loading ? `Loading ${health.loading.display_name}` : "Thinking";
+          if (health.loading) {
+            setPhase(`Loading ${health.loading.display_name}...`);
+          } else if (health.warmed === false || !state.warmedModels.has(activeSpec)) {
+            setPhase(`Loading ${activeName}...`);
+          } else {
+            setPhase("Reading prompt");
+          }
         } catch {}
       }, 500) : null;
       let resp;
@@ -14327,7 +15162,7 @@ async function runAssistantResponse() {
       }
       if (round === 0) {
         responseStartAt = performance.now();
-        statusLabel.textContent = "Thinking";
+        setPhase(state.warmedModels.has(activeSpec) ? "Reading prompt" : `Loading ${activeName}...`);
         if (resp.ok) state.loadedModel = activeSpec;
       }
 
@@ -14383,9 +15218,9 @@ async function runAssistantResponse() {
           if (parts.thinking) {
             if (!thinkStart) thinkStart = performance.now();
             if (!roundThinkStart && parts.thinkingOpen) roundThinkStart = performance.now();
-            statusRow.hidden = true;
             thinkEl.hidden = false;
             if (parts.thinkingOpen) {
+              setPhase("Thinking");
               finalizeThinkDisplay(parts.thinking, true);
             } else if (thinkEl.dataset.streaming === "true") {
               const combinedThinking = finalThinking ? `${finalThinking}\n\n---\n\n${parts.thinking}` : parts.thinking;
@@ -14393,7 +15228,7 @@ async function runAssistantResponse() {
             }
           }
           if (parts.answer) {
-            statusRow.hidden = true;
+            setPhase("Writing reply");
             diffEl.hidden = true;
             proseEl.classList.add("is-streaming");
             proseEl.innerHTML = renderMarkdown(parts.answer);
@@ -14422,7 +15257,8 @@ async function runAssistantResponse() {
           const choice = chunk.choices?.[0];
           const delta = choice?.delta || choice?.message;
           if (delta?.diffusion) {
-            statusRow.hidden = true;
+            lastActivityAt = performance.now();
+            setPhase("Drafting canvas");
             const ev = delta.diffusion;
             if (ev.is_final) {
               diffEl.hidden = true;
@@ -14449,24 +15285,34 @@ async function runAssistantResponse() {
           }
 
           if (typeof delta?.reasoning_content === "string" && delta.reasoning_content.length > 0) {
-            if (!firstTokenAt) firstTokenAt = performance.now();
-            liveChunkCount += 1;
-            liveCharCount += delta.reasoning_content.length;
+            const now = performance.now();
+            if (!firstTokenAt) {
+              firstTokenAt = now;
+              state.warmedModels.add(activeSpec);
+            }
+            lastActivityAt = now;
+            roundChunkCount += 1;
+            roundCharCount += delta.reasoning_content.length;
             roundReasoning += delta.reasoning_content;
             scheduleRender();
           }
 
           if (typeof delta?.content === "string" && delta.content.length > 0) {
-            if (!firstTokenAt) firstTokenAt = performance.now();
-            liveChunkCount += 1;
-            liveCharCount += delta.content.length;
+            const now = performance.now();
+            if (!firstTokenAt) {
+              firstTokenAt = now;
+              state.warmedModels.add(activeSpec);
+            }
+            lastActivityAt = now;
+            roundChunkCount += 1;
+            roundCharCount += delta.content.length;
             const prevParts = getRoundParts();
             roundRaw += delta.content;
             const nextParts = getRoundParts();
             partialAnswer = nextParts.answer;
             if (nextParts.answer.length > prevParts.answer.length) {
               streamEvents.push({
-                t: performance.now() - statusStart,
+                t: now - statusStart,
                 kind: "answer",
                 text: nextParts.answer.slice(prevParts.answer.length),
               });
@@ -14475,7 +15321,12 @@ async function runAssistantResponse() {
           }
 
           if (Array.isArray(delta?.tool_calls)) {
-            if (!firstTokenAt) firstTokenAt = performance.now();
+            const now = performance.now();
+            if (!firstTokenAt) {
+              firstTokenAt = now;
+              state.warmedModels.add(activeSpec);
+            }
+            lastActivityAt = now;
             for (const tc of delta.tool_calls) {
               const idx = tc.index ?? 0;
               const cur = toolCallsByIndex.get(idx) || {
@@ -14502,19 +15353,24 @@ async function runAssistantResponse() {
       }
 
       streamDone = true;
+      proseEl.classList.remove("is-streaming");
+      const roundEstTok = roundCharCount > 0
+        ? Math.max(roundChunkCount, Math.round(roundCharCount / 3.8))
+        : roundChunkCount;
+      const roundExactTok = Number(lastUsage?.completion_tokens || 0);
+      completedRoundsTokens += Math.max(roundEstTok, roundExactTok);
+      roundChunkCount = 0;
+      roundCharCount = 0;
+
       const parts = getRoundParts();
       if (parts.thinking) {
         finalThinking = finalThinking ? `${finalThinking}\n\n---\n\n${parts.thinking}` : parts.thinking;
-        statusRow.hidden = true;
         thinkEl.hidden = false;
         finalizeThinkDisplay(finalThinking, false);
       }
 
       const roundToolCalls = [...toolCallsByIndex.values()];
       if (roundToolCalls.length > 0 && !isFinalSynthesisRound) {
-        statusRow.hidden = true;
-        liveEl.hidden = true;
-        toolListEl.hidden = false;
         state.messages.push({
           role: "assistant",
           content: parts.answer || "",
@@ -14528,13 +15384,34 @@ async function runAssistantResponse() {
             if (signal.aborted || runId !== state.runSeq) {
               throw new DOMException("Aborted", "AbortError");
             }
+            const entry = { call, ok: null, declined: false };
+            stepEntries.push(entry);
+            syncStepsSummary(true);
+            setPhase(describeActiveToolStep(call), { touchActivity: true });
             const card = appendToolCard(toolListEl, call);
             scrollToBottom();
-            const result = await runToolCallWithApproval(call, card, signal);
+            const result = await runToolCallWithApproval(call, card, signal, {
+              approvalSlot,
+              onApprovalStart: () => {
+                awaitingUserApproval = true;
+                setPhase("Waiting for approval", { touchActivity: true });
+              },
+              onApprovalEnd: () => {
+                awaitingUserApproval = false;
+                setPhase(describeActiveToolStep(call), { touchActivity: true });
+              },
+            });
             if (signal.aborted || runId !== state.runSeq) {
               throw new DOMException("Aborted", "AbortError");
             }
+            entry.ok = result.ok;
+            entry.declined = Boolean(result.declined);
+            lastActivityAt = performance.now();
             updateToolCard(card, result);
+            if (!result.ok && !result.declined) {
+              setStepsOpen(true);
+            }
+            syncStepsSummary(true);
             toolRuns.push({ name: call.function.name, elapsedMs: result.elapsedMs, ok: result.ok });
             state.messages.push({
               role: "tool",
@@ -14546,6 +15423,8 @@ async function runAssistantResponse() {
           }
         } finally {
           runningTools = false;
+          awaitingUserApproval = false;
+          syncStepsSummary(false);
         }
         // Send the tool results back for the next model turn.
         continue;
@@ -14610,10 +15489,8 @@ async function runAssistantResponse() {
     }
   } finally {
     clearInterval(statusTimer);
-    clearInterval(liveTimer);
     if (runId !== state.runSeq) return;
     statusRow.hidden = true;
-    liveEl.hidden = true;
     diffEl.hidden = true;
     proseEl.classList.remove("is-streaming");
     const wallTtft = firstTokenAt ? Math.round(firstTokenAt - statusStart) : 0;
@@ -14622,6 +15499,7 @@ async function runAssistantResponse() {
           prompt: promptText,
           answer: finalMarkdown,
           thinking: finalThinking,
+          thinkingElapsedMs: Math.round(accumulatedThinkMs),
           toolCalls: toolRuns,
           model: activeModelMeta.id,
           displayName: activeModelMeta.displayName,
@@ -14656,15 +15534,19 @@ function appendToolCard(container, call) {
   const card = document.createElement("div");
   card.className = "tool-card";
   card.dataset.open = "false";
+  const step = describeToolStep(call);
+  const doneTitle = step.target ? `${step.verb} ${step.target}` : step.verb;
+  card.dataset.doneTitle = doneTitle;
   const preview = summarizeToolArgs(call.function.arguments);
   card.innerHTML =
     `<button class="tool-head" type="button">` +
       `<span class="tool-state">${loaderHTML("chase", "loader--sm")}</span>` +
-      `<span class="tool-name">${escapeHTML(call.function.name)}</span>` +
+      `<span class="tool-name" title="${escapeHTML(call.function.name)}">${escapeHTML(step.activeLabel)}</span>` +
       `<span class="tool-arg-preview">${escapeHTML(preview)}</span>` +
       `<span class="tool-meta"><span class="tool-time">running</span>${ICONS.chevronRight}</span>` +
     `</button>` +
     `<div class="tool-detail">` +
+      `<div class="tool-diff-wrap" hidden><div class="tool-section-label">Diff</div><pre class="tool-pre tool-diff"></pre></div>` +
       `<div><div class="tool-section-label">Arguments</div><pre class="tool-pre">${escapeHTML(formatJSON(call.function.arguments))}</pre></div>` +
       `<div class="tool-output-wrap" hidden><div class="tool-section-label">Result</div><pre class="tool-pre tool-output"></pre></div>` +
     `</div>`;
@@ -14678,7 +15560,19 @@ function appendToolCard(container, call) {
 function updateToolCard(card, result) {
   const stateEl = card.querySelector(".tool-state");
   stateEl.innerHTML = `<span class="tool-dot ${result.ok ? "tool-dot--ok" : "tool-dot--err"}"></span>`;
+  const nameEl = card.querySelector(".tool-name");
+  if (nameEl && card.dataset.doneTitle && result.ok) {
+    nameEl.textContent = card.dataset.doneTitle;
+  }
   card.querySelector(".tool-time").textContent = result.badgeText || `${result.elapsedMs}ms`;
+  if (result.diffText) {
+    const diffWrap = card.querySelector(".tool-diff-wrap");
+    const diffPre = card.querySelector(".tool-diff");
+    if (diffWrap && diffPre) {
+      diffWrap.hidden = false;
+      diffPre.innerHTML = renderDiffLinesHTML(result.diffText);
+    }
+  }
   const outWrap = card.querySelector(".tool-output-wrap");
   outWrap.hidden = false;
   card.querySelector(".tool-output").textContent = formatJSON(result.content);
@@ -14699,25 +15593,97 @@ function updateToolCard(card, result) {
   if (!result.ok && !result.declined) card.dataset.open = "true";
 }
 
-function askWebApprovalOnCard(card, summary, host, signal) {
+function renderDiffLinesHTML(diffText) {
+  return String(diffText || "")
+    .split("\n")
+    .map((line) => {
+      if (line.startsWith("+ ")) return `<span class="tool-diff-add">${escapeHTML(line)}</span>`;
+      if (line.startsWith("- ")) return `<span class="tool-diff-del">${escapeHTML(line)}</span>`;
+      return `<span class="tool-diff-ctx">${escapeHTML(line)}</span>`;
+    })
+    .join("\n");
+}
+
+function mountInlinePlanApproval(slot, plan, onDecision) {
+  if (!slot) return () => {};
+  const fileLabel = String(plan.path || "file").split("/").pop() || plan.path || "file";
+  const isLocked = Boolean(plan.forcePrompt);
+  const titleText = isLocked
+    ? `Locked lines affected in ${fileLabel}`
+    : (plan.summary || `Edit ${fileLabel}`);
+  const subText = isLocked
+    ? (Array.isArray(plan.warningLines) && plan.warningLines.length
+      ? plan.warningLines[0]
+      : "This edit changes text you locked. Confirm to override, or keep locked.")
+    : "Auto-backup saved before writing";
+  const diffPreview = buildCompactDiff(plan.beforeContent, plan.afterContent, 14);
+
+  const box = document.createElement("div");
+  box.className = `inline-approval-card${isLocked ? " is-locked-warning" : ""}`;
+  box.innerHTML =
+    `<div class="inline-approval-head">` +
+      `<div class="inline-approval-copy">` +
+        `<strong class="inline-approval-title">${escapeHTML(titleText)}</strong>` +
+        `<span class="inline-approval-sub">${escapeHTML(subText)}</span>` +
+      `</div>` +
+      `<button class="tool-view-btn" type="button" data-inline-view>Full diff</button>` +
+    `</div>` +
+    (diffPreview ? `<pre class="tool-pre tool-diff inline-approval-diff">${renderDiffLinesHTML(diffPreview)}</pre>` : "") +
+    `<div class="inline-approval-actions">` +
+      `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply">${ICONS.check}<span>${isLocked ? "Override lock &amp; apply" : "Apply"}</span></button>` +
+      (!isLocked ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-file">Allow ${escapeHTML(fileLabel)}</button>` : "") +
+      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${isLocked ? "Keep locked" : "Decline"}</button>` +
+    `</div>`;
+
+  box.addEventListener("click", (e) => {
+    const viewBtn = e.target.closest("[data-inline-view]");
+    if (viewBtn) {
+      e.stopPropagation();
+      workspacePane.focusPath(plan.path, "diff");
+      return;
+    }
+    const actBtn = e.target.closest("[data-inline-act]");
+    if (!actBtn) return;
+    e.stopPropagation();
+    onDecision(actBtn.getAttribute("data-inline-act"));
+  });
+
+  slot.innerHTML = "";
+  slot.appendChild(box);
+  slot.hidden = false;
+  scrollToBottom();
+
+  return () => {
+    box.remove();
+    if (!slot.childElementCount) slot.hidden = true;
+  };
+}
+
+function askWebApprovalOnCard(card, summary, host, signal, approvalSlot = null) {
   return new Promise((resolve) => {
     if (signal?.aborted) {
       resolve("decline");
       return;
     }
     const bar = document.createElement("div");
-    bar.className = "tool-approval-bar";
+    bar.className = approvalSlot ? "inline-approval-card" : "tool-approval-bar";
     bar.innerHTML =
       `<div class="tool-approval-copy">` +
         `<strong class="tool-approval-title">${escapeHTML(summary)}</strong>` +
         `<span class="tool-approval-sub">Sends no cookies and runs no JavaScript</span>` +
       `</div>` +
       `<div class="tool-approval-actions">` +
-        `<button class="app-btn app-btn--outline" type="button" data-web-act="decline">Decline</button>` +
-        (host ? `<button class="app-btn app-btn--outline" type="button" data-web-act="host">Allow ${escapeHTML(host)}</button>` : "") +
         `<button class="app-btn ws-btn-apply" type="button" data-web-act="once">Allow once</button>` +
+        (host ? `<button class="app-btn app-btn--outline" type="button" data-web-act="host">Allow ${escapeHTML(host)}</button>` : "") +
+        `<button class="app-btn app-btn--outline" type="button" data-web-act="decline">Decline</button>` +
       `</div>`;
-    card.appendChild(bar);
+    if (approvalSlot) {
+      approvalSlot.innerHTML = "";
+      approvalSlot.appendChild(bar);
+      approvalSlot.hidden = false;
+    } else {
+      card.appendChild(bar);
+    }
     card.classList.add("is-awaiting-approval");
     card.querySelector(".tool-time").textContent = "awaiting approval";
     scrollToBottom();
@@ -14725,6 +15691,7 @@ function askWebApprovalOnCard(card, summary, host, signal) {
     const finish = (decision) => {
       signal?.removeEventListener("abort", onAbort);
       bar.remove();
+      if (approvalSlot && !approvalSlot.childElementCount) approvalSlot.hidden = true;
       card.classList.remove("is-awaiting-approval");
       resolve(decision);
     };
@@ -14739,7 +15706,7 @@ function askWebApprovalOnCard(card, summary, host, signal) {
   });
 }
 
-async function runToolCallWithApproval(call, card, signal) {
+async function runToolCallWithApproval(call, card, signal, hooks = null) {
   const name = call?.function?.name || "";
   const t0 = performance.now();
   let args = {};
@@ -14791,7 +15758,13 @@ async function runToolCallWithApproval(call, card, signal) {
         const promptTitle = redirectHop === 0
           ? `Fetch ${targetUrl}`
           : `Follow redirect to ${targetUrl}`;
-        const decision = await askWebApprovalOnCard(card, promptTitle, targetHost, signal);
+        hooks?.onApprovalStart?.();
+        let decision;
+        try {
+          decision = await askWebApprovalOnCard(card, promptTitle, targetHost, signal, hooks?.approvalSlot || null);
+        } finally {
+          hooks?.onApprovalEnd?.();
+        }
         if (decision === "decline") {
           return {
             ok: false,
@@ -14877,8 +15850,17 @@ async function runToolCallWithApproval(call, card, signal) {
       if (!decision) {
         card.querySelector(".tool-time").textContent = plan.forcePrompt ? "locked lines · awaiting approval" : "awaiting approval";
         card.classList.add("is-awaiting-approval");
-        decision = await workspacePane.reviewPlan(plan, signal);
-        card.classList.remove("is-awaiting-approval");
+        hooks?.onApprovalStart?.();
+        const unmountInline = mountInlinePlanApproval(hooks?.approvalSlot, plan, (act) => {
+          workspacePane.resolvePendingPlan(plan.planId, act);
+        });
+        try {
+          decision = await workspacePane.reviewPlan(plan, signal);
+        } finally {
+          unmountInline();
+          hooks?.onApprovalEnd?.();
+          card.classList.remove("is-awaiting-approval");
+        }
       }
 
       if (decision === "decline") {
@@ -14927,6 +15909,7 @@ async function runToolCallWithApproval(call, card, signal) {
         viewPath: applied.path || plan.path,
         viewLabel: "Diff",
         viewMode: "diff",
+        diffText: buildCompactDiff(plan.beforeContent, plan.afterContent),
       };
     } catch (err) {
       if (signal?.aborted || err?.name === "AbortError") throw err;
@@ -15303,6 +16286,15 @@ function setLightboxZoom(next) {
 
 // --- Utilities -------------------------------------------------------------
 
+function flashCopiedBlock(block) {
+  if (!block) return;
+  block.dataset.copied = "true";
+  clearTimeout(block._copyTimer);
+  block._copyTimer = setTimeout(() => {
+    delete block.dataset.copied;
+  }, 1500);
+}
+
 async function copyText(text, btn) {
   let ok = false;
   try {
@@ -15330,7 +16322,7 @@ async function copyText(text, btn) {
   }
   if (!ok) {
     showToast("Could not access clipboard");
-    return;
+    return false;
   }
   if (btn) {
     const span = btn.querySelector("span");
@@ -15342,6 +16334,7 @@ async function copyText(text, btn) {
       if (span && prev) span.textContent = prev;
     }, 1500);
   }
+  return true;
 }
 
 let toastTimer = null;
@@ -17189,6 +18182,46 @@ export function isLikelyImageURL(url) {
   return IMAGE_EXT_RE.test(url);
 }
 
+/** Returns { href, display } when raw text consists solely of a valid http:// or https:// URL. */
+export function extractSoleWebURL(raw) {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed || /\s/.test(trimmed) || !/^https?:\/\//i.test(trimmed)) return null;
+  try {
+    const u = new URL(trimmed);
+    if ((u.protocol !== "http:" && u.protocol !== "https:") || !u.hostname) return null;
+  } catch {
+    return null;
+  }
+  const safe = sanitizeURL(trimmed);
+  if (!safe) return null;
+  return { href: safe, display: trimmed };
+}
+
+/** Returns the newest meaningful line of a streaming thought for the live working bar. */
+export function extractLatestThoughtLine(rawThinking, maxChars = 140) {
+  const lines = String(rawThinking || "")
+    .replace(/\r\n?/g, "\n")
+    .split("\n");
+  for (let i = lines.length - 1; i >= 0; i--) {
+    let cleaned = lines[i]
+      .trim()
+      .replace(/^```.*$/, "")
+      .replace(/^#{1,6}\s+/, "")
+      .replace(/^>\s*/, "")
+      .replace(/^[-*•]\s+/, "")
+      .replace(/\*\*/g, "")
+      .replace(/`+/g, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    if (cleaned.length < 4) continue;
+    if (cleaned.length > maxChars) {
+      cleaned = cleaned.slice(0, maxChars - 3).trimEnd() + "...";
+    }
+    return cleaned;
+  }
+  return "";
+}
+
 const FRAMING_TOKENS = [
   "<|start|>assistant<|channel|>final<|message|>",
   "<|channel|>final<|message|>",
@@ -17469,7 +18502,18 @@ export function renderInline(text, refLinks = null) {
   let s = String(text || "");
 
   // 1. Inline code spans first so contents are never parsed as Markdown or URLs.
-  s = s.replace(/`([^`\n]+)`/g, (_, code) => hold(`<code>${escapeHTML(code)}</code>`));
+  // When the whole span is an http(s) URL, render it as a link still styled as code.
+  s = s.replace(/`([^`\n]+)`/g, (_, code) => {
+    const soleURL = extractSoleWebURL(code);
+    if (soleURL) {
+      return hold(
+        `<a class="md-code-link" href="${escapeHTML(soleURL.href)}" target="_blank" rel="noopener noreferrer">` +
+          `<code>${escapeHTML(soleURL.display)}</code>${ICONS.externalLink}` +
+        `</a>`
+      );
+    }
+    return hold(`<code>${escapeHTML(code)}</code>`);
+  });
 
   // 2. Inline images: ![alt](url)
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (_, alt, rawURL, title) => {
@@ -17718,10 +18762,24 @@ export function renderMarkdown(source, inheritedRefs = null) {
         i++;
       }
       if (i < lines.length) i++;
+      const nonEmptyLines = codeLines.map((l) => l.trim()).filter(Boolean);
+      const soleURLs = nonEmptyLines.length > 0 ? nonEmptyLines.map((l) => extractSoleWebURL(l)) : [];
+      if (soleURLs.length > 0 && soleURLs.every(Boolean)) {
+        const items = soleURLs
+          .map(
+            (u) =>
+              `<li><a class="md-code-link" href="${escapeHTML(u.href)}" target="_blank" rel="noopener noreferrer">` +
+                `<code>${escapeHTML(u.display)}</code>${ICONS.externalLink}` +
+              `</a></li>`
+          )
+          .join("");
+        out.push(`<ul class="md-url-list">${items}</ul>`);
+        continue;
+      }
       const rawCode = codeLines.join("\n");
       const highlightedCode = highlightCode(rawCode, lang);
       out.push(
-        `<div class="md-code">` +
+        `<div class="md-code" data-tap-copy="code">` +
           `<div class="md-code-head">` +
             `<span class="md-code-lang">${escapeHTML(lang)}</span>` +
             `<button class="app-copy-btn" type="button" data-copy-code>${ICONS.copy}<span>Copy</span></button>` +
@@ -17803,7 +18861,7 @@ export function renderMarkdown(source, inheritedRefs = null) {
           `</div>`
         );
       } else {
-        out.push(`<blockquote>${renderMarkdown(quoteLines.join("\n"), refLinks)}</blockquote>`);
+        out.push(`<blockquote data-tap-copy="quote">${renderMarkdown(quoteLines.join("\n"), refLinks)}</blockquote>`);
       }
       continue;
     }
@@ -18867,6 +19925,201 @@ export function formatJSON(val) {
   } catch {
     return String(val);
   }
+}
+
+function parseToolArgs(rawArgs) {
+  if (!rawArgs) return {};
+  if (typeof rawArgs === "object") return rawArgs;
+  try {
+    const parsed = JSON.parse(rawArgs);
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function shortPathLabel(rawPath) {
+  const s = String(rawPath || "").trim().replace(/\/+$/, "");
+  if (!s) return "";
+  const parts = s.split("/").filter(Boolean);
+  return parts.length > 0 ? parts[parts.length - 1] : s;
+}
+
+function shortHostLabel(rawURL) {
+  const s = String(rawURL || "").trim();
+  if (!s) return "";
+  try {
+    const u = new URL(s);
+    return u.hostname || s;
+  } catch {
+    return s.length > 36 ? s.slice(0, 33) + "..." : s;
+  }
+}
+
+const SPECIALIST_VERBS = {
+  redact: { past: "Redacted", active: "Redacting text" },
+  title: { past: "Titled", active: "Generating title" },
+  summary: { past: "Summarized", active: "Summarizing" },
+  summarize: { past: "Summarized", active: "Summarizing" },
+  transcribe: { past: "Transcribed", active: "Transcribing audio" },
+  whisper: { past: "Transcribed", active: "Transcribing audio" },
+  asr: { past: "Transcribed", active: "Transcribing audio" },
+  translate: { past: "Translated", active: "Translating" },
+  emo: { past: "Analyzed emotion", active: "Analyzing emotion" },
+  emotion: { past: "Analyzed emotion", active: "Analyzing emotion" },
+  tongue: { past: "Detected language", active: "Detecting language" },
+  lang: { past: "Detected language", active: "Detecting language" },
+  language: { past: "Detected language", active: "Detecting language" },
+  clear: { past: "Cleaned audio", active: "Cleaning audio" },
+  denoise: { past: "Cleaned audio", active: "Cleaning audio" },
+  uhm: { past: "Trimmed fillers", active: "Trimming fillers" },
+  filler: { past: "Trimmed fillers", active: "Trimming fillers" },
+  groove: { past: "Analyzed music", active: "Analyzing music" },
+  ocr: { past: "Read image", active: "Reading image" },
+  embed: { past: "Embedded", active: "Embedding text" },
+};
+
+/**
+ * Describes one tool call in plain words ({ verb, target, activeLabel }) so a
+ * turn's steps fold into a single readable line such as:
+ * "Read bench.md and post.md, edited post.md".
+ */
+export function describeToolStep(call) {
+  const name = String(call?.function?.name || call?.name || "").trim();
+  const args = parseToolArgs(call?.function?.arguments ?? call?.arguments);
+
+  if (name === "workspace_read_file") {
+    const file = shortPathLabel(args.path) || "file";
+    return { verb: "Read", target: file, activeLabel: `Reading ${file}` };
+  }
+  if (name === "workspace_list_files") {
+    const dir = shortPathLabel(args.path || args.directory) || "files";
+    return { verb: "Listed", target: dir, activeLabel: `Listing ${dir}` };
+  }
+  if (name === "workspace_search" || name === "workspace_grep" || name === "workspace_find") {
+    const raw = String(args.query || args.pattern || "").trim();
+    const q = raw.length > 28 ? raw.slice(0, 25) + "..." : raw;
+    const target = q ? `"${q}"` : "files";
+    return { verb: "Searched for", target, activeLabel: q ? `Searching for "${q}"` : "Searching files" };
+  }
+  if (name === "workspace_edit_file") {
+    const file = shortPathLabel(args.path) || "file";
+    return { verb: "Edited", target: file, activeLabel: `Editing ${file}` };
+  }
+  if (name === "workspace_write_file") {
+    const file = shortPathLabel(args.path) || "file";
+    const isAppend = Boolean(args.append) || String(args.mode || "").toLowerCase() === "append";
+    return isAppend
+      ? { verb: "Appended to", target: file, activeLabel: `Appending to ${file}` }
+      : { verb: "Wrote", target: file, activeLabel: `Writing ${file}` };
+  }
+  if (name === "web_fetch") {
+    const host = shortHostLabel(args.url) || "page";
+    return { verb: "Fetched", target: host, activeLabel: `Fetching ${host}` };
+  }
+  if (name === "get_current_time") {
+    return { verb: "Checked", target: "time", activeLabel: "Checking time" };
+  }
+  if (name === "calculate") {
+    const expr = String(args.expression || args.expr || "").trim();
+    const short = expr.length > 24 ? expr.slice(0, 21) + "..." : expr;
+    return { verb: "Calculated", target: short || "expression", activeLabel: "Calculating" };
+  }
+  if (name.startsWith("desertant_")) {
+    const specId = name.slice("desertant_".length).toLowerCase();
+    const mapped = SPECIALIST_VERBS[specId];
+    if (mapped) {
+      const fileTarget = shortPathLabel(args.path || args.file || args.audio_path || args.image_path);
+      return {
+        verb: mapped.past,
+        target: fileTarget,
+        activeLabel: fileTarget ? `${mapped.active} (${fileTarget})` : mapped.active,
+      };
+    }
+    const label = specId || name;
+    return { verb: "Ran", target: label, activeLabel: `Running ${label}` };
+  }
+  return { verb: "Ran", target: name || "tool", activeLabel: `Running ${name || "tool"}` };
+}
+
+export function describeActiveToolStep(call) {
+  return describeToolStep(call).activeLabel;
+}
+
+/**
+ * Folds an ordered list of tool calls into one plain-language line, merging
+ * consecutive calls with the same verb:
+ * "Read bench.md and post.md, edited post.md".
+ */
+export function summarizeToolSteps(calls) {
+  if (!Array.isArray(calls) || calls.length === 0) return "";
+  const groups = [];
+  for (const call of calls) {
+    const step = describeToolStep(call);
+    const prev = groups[groups.length - 1];
+    if (prev && prev.verb === step.verb) {
+      if (step.target && !prev.targets.includes(step.target)) {
+        prev.targets.push(step.target);
+      }
+      prev.count += 1;
+    } else {
+      groups.push({
+        verb: step.verb,
+        targets: step.target ? [step.target] : [],
+        count: 1,
+      });
+    }
+  }
+
+  return groups
+    .map((g, idx) => {
+      const verb = idx === 0 ? g.verb : g.verb.charAt(0).toLowerCase() + g.verb.slice(1);
+      if (g.targets.length === 0) {
+        return g.count > 1 ? `${verb} (${g.count}x)` : verb;
+      }
+      if (g.targets.length === 1) {
+        return `${verb} ${g.targets[0]}`;
+      }
+      if (g.targets.length === 2) {
+        return `${verb} ${g.targets[0]} and ${g.targets[1]}`;
+      }
+      if (g.targets.length === 3) {
+        return `${verb} ${g.targets[0]}, ${g.targets[1]}, and ${g.targets[2]}`;
+      }
+      return `${verb} ${g.targets[0]}, ${g.targets[1]}, and ${g.targets.length - 2} more`;
+    })
+    .join(", ");
+}
+
+/** Builds a compact unified-style diff string for expanded edit/write tool cards. */
+export function buildCompactDiff(beforeText, afterText, maxLines = 48) {
+  const before = String(beforeText ?? "").replace(/\r\n/g, "\n").split("\n");
+  const after = String(afterText ?? "").replace(/\r\n/g, "\n").split("\n");
+  let start = 0;
+  while (start < before.length && start < after.length && before[start] === after[start]) {
+    start++;
+  }
+  let endBefore = before.length - 1;
+  let endAfter = after.length - 1;
+  while (endBefore >= start && endAfter >= start && before[endBefore] === after[endAfter]) {
+    endBefore--;
+    endAfter--;
+  }
+  if (start > endBefore && start > endAfter) return "";
+
+  const out = [];
+  const ctxStart = Math.max(0, start - 2);
+  for (let i = ctxStart; i < start; i++) out.push(`  ${before[i]}`);
+  for (let i = start; i <= endBefore; i++) out.push(`- ${before[i]}`);
+  for (let i = start; i <= endAfter; i++) out.push(`+ ${after[i]}`);
+  const ctxEnd = Math.min(after.length - 1, endAfter + 2);
+  for (let i = endAfter + 1; i <= ctxEnd; i++) out.push(`  ${after[i]}`);
+
+  if (out.length > maxLines) {
+    const omitted = out.length - maxLines;
+    return out.slice(0, maxLines).join("\n") + `\n... (${omitted} more lines)`;
+  }
+  return out.join("\n");
 }
 
 /** Recursive-descent arithmetic evaluator, so model input never reaches eval or Function. */
@@ -20863,6 +22116,12 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     pending.resolve(decision);
   }
 
+  function resolvePendingPlan(planId, decision) {
+    if (!internal.pendingResolver || internal.pendingResolver.planId !== planId) return false;
+    resolvePending(decision);
+    return true;
+  }
+
   async function handleUndo() {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     if (!doc || !doc.editId) return;
@@ -21160,6 +22419,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     openFile,
     focusPath,
     reviewPlan,
+    resolvePendingPlan,
     showAppliedPlan,
     markDocStatus,
   };
