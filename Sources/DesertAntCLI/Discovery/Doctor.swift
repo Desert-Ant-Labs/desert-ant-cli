@@ -56,6 +56,8 @@ struct Doctor: AsyncParsableCommand {
         let backends: BackendsInfo
         let disk: DiskInfo
         let downloadsDir: String
+        let schedulesFile: String
+        let cronActiveDir: String
         let llmReadiness: LLMReadiness
         let downloaded: [String]
         let runnable: [String]
@@ -83,6 +85,8 @@ struct Doctor: AsyncParsableCommand {
         specs: LLMSystemSpecs? = nil,
         cachePath: String = CacheLocation.root,
         downloadsDir: String = DownloadState.defaultDirectory(),
+        schedulesFile: String = CronStore.defaultSchedulesFile.path,
+        cronActiveDir: String = CronStore.activeDirectory().path,
         cacheUsedBytes: Int64 = CacheLocation.sizeBytes,
         freeDiskBytes: UInt64? = CacheLocation.freeDiskBytes,
         downloadedSpecialists: [String] = CacheLocation.downloadedSpecialists,
@@ -177,6 +181,8 @@ struct Doctor: AsyncParsableCommand {
             backends: backends,
             disk: disk,
             downloadsDir: downloadsDir,
+            schedulesFile: schedulesFile,
+            cronActiveDir: cronActiveDir,
             llmReadiness: readiness,
             downloaded: downloadedSpecialists,
             runnable: runnable,

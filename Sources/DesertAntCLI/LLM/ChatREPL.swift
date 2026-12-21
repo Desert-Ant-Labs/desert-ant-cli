@@ -2446,6 +2446,137 @@ enum ChatREPL {
                     }
                     continue
 
+                case "/cron", "/schedule":
+                    let cronParts = arg.split(separator: " ", maxSplits: 1).map(String.init)
+                    let sub = cronParts.first?.lowercased() ?? "list"
+                    let rest = cronParts.count > 1 ? cronParts[1].trimmingCharacters(in: .whitespaces) : ""
+                    switch sub {
+                    case "", "list", "ls":
+                        let jobs = CronStore.loadAll()
+                        if jobs.isEmpty {
+                            Terminal.writeError("  \(p.dim("No scheduled tasks yet."))\n")
+                            Terminal.writeError("  \(p.faint("Try: /cron add \"daily at 09:00\" Summarize recent git changes"))\n")
+                            Terminal.writeError("  \(p.faint("  or /cron add \"in 15m\" Remind me to check tests"))\n\n")
+                        } else {
+                            for j in jobs {
+                                let active = CronStore.activeState(for: j.id)
+                                let dot = active != nil ? p.model("●") : (!j.enabled ? p.faint("○") : (j.lastStatus == "error" ? p.err("●") : p.ok("●")))
+                                let when = active != nil ? "running now" : (!j.enabled ? "paused" : CronScheduleSpec.formatRelative(until: j.nextRunAt.map { Date(timeIntervalSince1970: $0) }))
+                                Terminal.writeError("  \(dot) \(p.model(j.id))  \(p.ink(j.name))  \(p.faint("· \(j.scheduleSummary) · \(when)"))\n")
+                                if let s = j.lastSummary, !s.isEmpty {
+                                    let clip = s.count > 88 ? String(s.prefix(85)) + "..." : s
+                                    Terminal.writeError("    \(p.dim(clip))\n")
+                                }
+                            }
+                            Terminal.writeError("  \(p.faint("Commands: /cron add \"<when>\" <prompt> · /cron run <id> · /cron cancel <id> · /cron rm <id>"))\n\n")
+                        }
+
+                    case "add":
+                        let addArgs = LLMRun.splitQuotedTwoArgs(rest)
+                        guard addArgs.count == 2, !addArgs[0].isEmpty, !addArgs[1].isEmpty else {
+                            Terminal.writeError("  \(p.dim("Usage: /cron add \"<schedule>\" <prompt>"))\n")
+                            Terminal.writeError("  \(p.faint("Examples: /cron add \"every 30m\" Check notes for TODOs  ·  /cron add \"daily at 09:00\" Git digest"))\n\n")
+                            continue
+                        }
+                        do {
+                            let job = try CronStore.add(
+                                schedule: addArgs[0],
+                                prompt: addArgs[1],
+                                model: activeModelID(),
+                                edition: editionSlug(activeEdition()),
+                                dir: activeWorkspace?.rootURL.path,
+                                readOnly: true,
+                                tools: toolsEnabled
+                            )
+                            let nextIn = CronScheduleSpec.formatRelative(until: job.nextRunAt.map { Date(timeIntervalSince1970: $0) })
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Scheduled \(job.id): \(job.name) (\(job.scheduleSummary), next \(nextIn))."))\n\n")
+                        } catch {
+                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                        }
+
+                    case "run":
+                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                            Terminal.writeError("  \(p.dim("Usage: /cron run <id|name>"))\n\n")
+                            continue
+                        }
+                        Terminal.writeError("  \(p.dim("Running \(job.id) (\(job.name))..."))\n")
+                        do {
+                            let rec = try await CronRunner.runJob(
+                                job,
+                                preferredServerURL: activeServerURL(),
+                                source: "chat"
+                            )
+                            let badge = rec.status == "ok" ? p.ok("✓") : (rec.status == "cancelled" ? p.warn("■") : p.err("✗"))
+                            Terminal.writeError("  \(badge) \(p.dim("Finished (\(rec.status)) in \(String(format: "%.1fs", rec.durationMs / 1000.0)):"))\n")
+                            Terminal.writeError("  \(p.ink(rec.summary))\n\n")
+                        } catch {
+                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                        }
+
+                    case "pause":
+                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                            Terminal.writeError("  \(p.dim("Usage: /cron pause <id|name>"))\n\n")
+                            continue
+                        }
+                        _ = try? CronStore.update(id: job.id) { j in j.enabled = false; j.nextRunAt = nil }
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Paused \(job.id) (\(job.name))."))\n\n")
+
+                    case "resume":
+                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                            Terminal.writeError("  \(p.dim("Usage: /cron resume <id|name>"))\n\n")
+                            continue
+                        }
+                        if let updated = try? CronStore.update(id: job.id, mutate: { j in
+                            j.enabled = true
+                            j.nextRunAt = j.recomputedNextRunAt(after: Date())
+                        }) {
+                            let nextIn = CronScheduleSpec.formatRelative(until: updated.nextRunAt.map { Date(timeIntervalSince1970: $0) })
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Resumed \(updated.id) (next \(nextIn))."))\n\n")
+                        }
+
+                    case "cancel", "stop":
+                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                            Terminal.writeError("  \(p.dim("Usage: /cron cancel <id|name>"))\n\n")
+                            continue
+                        }
+                        let stopped = CronRunner.cancel(jobId: job.id)
+                        if !stopped {
+                            _ = try? CronStore.update(id: job.id) { j in j.enabled = false; j.nextRunAt = nil }
+                        }
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim(stopped ? "Cancelled active run for \(job.id)." : "Paused \(job.id) (no active run)."))\n\n")
+
+                    case "rm", "remove", "delete":
+                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                            Terminal.writeError("  \(p.dim("Usage: /cron rm <id|name>"))\n\n")
+                            continue
+                        }
+                        _ = CronRunner.cancel(jobId: job.id)
+                        _ = try? CronStore.remove(idOrName: job.id)
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed \(job.id) (\(job.name))."))\n\n")
+
+                    case "logs":
+                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                            Terminal.writeError("  \(p.dim("Usage: /cron logs <id|name>"))\n\n")
+                            continue
+                        }
+                        let hist = CronStore.readRunHistory(for: job.id, limit: 8)
+                        if hist.isEmpty {
+                            Terminal.writeError("  \(p.dim("No runs recorded for \(job.id) yet."))\n\n")
+                        } else {
+                            let fmt = DateFormatter()
+                            fmt.dateFormat = "yyyy-MM-dd HH:mm"
+                            for rec in hist {
+                                let badge = rec.status == "ok" ? p.ok("✓") : (rec.status == "cancelled" ? p.warn("■") : p.err("✗"))
+                                Terminal.writeError("  \(badge) \(p.faint(fmt.string(from: Date(timeIntervalSince1970: rec.startedAt))))  \(p.dim(rec.summary))\n")
+                            }
+                            Terminal.writeError("\n")
+                        }
+
+                    default:
+                        Terminal.writeError("  \(p.dim("Usage: /cron [list|add \"<when>\" <prompt>|run|pause|resume|cancel|rm|logs]"))\n\n")
+                    }
+                    continue
+
                 case "/history":
                     guard activeWorkspace != nil else {
                         Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")

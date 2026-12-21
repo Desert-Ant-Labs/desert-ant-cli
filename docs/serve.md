@@ -24,7 +24,7 @@ Inside Web Chat:
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
 - **Slash commands with autocomplete:** Type `/` in the composer to open a floating command menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/new`, `/clear`, `/files`, `/agents`, `/folder`, `/web [on|off]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`.
-- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine (including via its own Tailscale address). On other devices over Tailscale or a LAN host, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
+- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine or from another device signed into your own Tailscale account over `--tailscale-https`. On other users' devices or plain HTTP LAN/tailnet access, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
 - **Live terminal shortcuts:** While `da serve` is running in a terminal, press `o` to open the browser, `m` to switch models, `e` to toggle Silver / Standard, `f` to change or toggle the working folder, `s` to switch model storage (local drive, external SSD, or custom folder), `h` for status, or `q` to stop.
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
@@ -56,7 +56,7 @@ Default `da serve` binds only to `127.0.0.1` and guards every route before execu
 - **DNS rebinding protection:** Rejects requests whose `Host` header does not match loopback, this machine's hostname, active Tailscale names, or `DESERTANT_ALLOWED_HOSTS` (`403 Forbidden`).
 - **Cross-origin protection:** Blocks cross-origin browser requests (`Origin` mismatch) on every workspace, web fetch, tool, catalog, and model download route. OpenAI and Anthropic inference routes (`/v1/chat/completions`, `/v1/messages`, `/v1/models`, `/api/tags`, `/health`) remain reachable by local web apps, matching standard local servers.
 - **No direct file-write endpoint:** `POST /v1/workspace/workspace_edit_file` and `workspace_write_file` return `403`. Writes from Web Chat only happen when you click **Apply** on a staged diff plan or save directly in the inline editor.
-- **Off-host restrictions:** When exposed beyond loopback (`--tailscale`, `--tailscale-https`, or `--host` other than `127.0.0.1`/`localhost`/`::1`), changing the working folder (`POST /v1/workspace`), opening the host folder picker (`POST /v1/workspace/browse`), and downloading models (`POST /api/pull`) all return `403`, and specialist file paths stay jailed to session uploads and the mounted folder.
+- **Off-host restrictions:** When exposed with `--tailscale-https`, access is restricted to the host machine and other devices signed into your **same** Tailscale user account by default (verified from the `Tailscale-User-Login` identity header injected by local `tailscale serve`). Your own phone, iPad, or laptop gets full Web Chat features (model switching, downloads, folder switching, and Cron management; only the native host OS folder picker stays host-only). Other users on a shared tailnet receive `403` unless you explicitly pass `--public`. With `--public`, `--tailscale` (plain HTTP), or a non-loopback `--host`, other devices can chat while folder switching, Cron management, and model downloads stay restricted (`403`).
 
 ## Tailscale and remote access
 
@@ -64,12 +64,13 @@ Reach your Mac or Linux workstation from a laptop, iPad, or phone over your tail
 
 ```sh
 da serve qwen3.5-4b --tailscale-https --dir ~/Notes
+da serve qwen3.5-4b --tailscale-https --public --dir ~/Notes --read-only
 da serve qwen3.5-4b --tailscale --dir ~/Notes --read-only
 ```
 
-- `--tailscale-https` sets up trusted HTTPS through `tailscale serve` and cleans up the mapping automatically on exit (`Ctrl+C`). HTTPS gives your browser a Secure Context so **Copy Image** for PNG Share Cards and Benchmark Scorecards works remotely.
-- `--tailscale` binds directly to your machine's Tailscale IPv4 over plain HTTP.
-- `da serve` has no login or API-key auth. On a shared tailnet or if you explicitly pass `--host 0.0.0.0`, anyone who can reach the port can chat, fetch URLs, and access the mounted folder, so pass `--read-only` or `--no-dir` on shared networks.
+- `--tailscale-https` sets up trusted HTTPS through `tailscale serve` and cleans up the mapping automatically on exit (`Ctrl+C`). By default, access is private to **your own Tailscale user account** (verified via the `Tailscale-User-Login` header injected by local `tailscale serve`), so your phone, iPad, or laptop gets full access (model downloads, switching folders, Cron, and Secure Context **Copy Image**) with zero URL tokens while other users on a shared tailnet receive `403`.
+- Pass `--public` (or `DESERTANT_PUBLIC=1` / `"public": true` in `config.json`) with `--tailscale-https` when you intentionally want other users on your tailnet to chat with the server. Combine with `--read-only` or `--no-dir` when sharing with teammates.
+- `--tailscale` binds directly to your machine's Tailscale IPv4 over plain HTTP. Because plain HTTP does not go through `tailscale serve`, there is no user header verification, so pass `--read-only` or `--no-dir` on shared tailnets.
 
 ## Default configuration
 
@@ -95,7 +96,7 @@ Settings resolve in order from lowest to highest priority:
 1. Built-in defaults (`127.0.0.1`, port `8080`, backend `auto`)
 2. `~/.config/desertant/config.json` (`"serve"` object)
 3. An explicit `--env-file <path>` (only when passed; `.env` in the current directory is never auto-loaded)
-4. Process environment variables: `DESERTANT_MODEL`, `DESERTANT_HOST`, `DESERTANT_PORT`, `DESERTANT_CONTEXT`, `DESERTANT_EDITION`, `DESERTANT_BACKEND`, `DESERTANT_MODEL_PATH`, `DESERTANT_MODEL_DIR`, `DESERTANT_DIR`, `DESERTANT_NO_DIR`, `DESERTANT_READ_ONLY`, `DESERTANT_OPEN`, `DESERTANT_NO_OPEN`, `DESERTANT_NO_UI`, `DESERTANT_NO_SPEC`, `DESERTANT_TAILSCALE`, `DESERTANT_TAILSCALE_HTTPS`, and `DESERTANT_ALLOWED_HOSTS`
+4. Process environment variables: `DESERTANT_MODEL`, `DESERTANT_HOST`, `DESERTANT_PORT`, `DESERTANT_CONTEXT`, `DESERTANT_EDITION`, `DESERTANT_BACKEND`, `DESERTANT_MODEL_PATH`, `DESERTANT_MODEL_DIR`, `DESERTANT_DIR`, `DESERTANT_NO_DIR`, `DESERTANT_READ_ONLY`, `DESERTANT_OPEN`, `DESERTANT_NO_OPEN`, `DESERTANT_NO_UI`, `DESERTANT_NO_SPEC`, `DESERTANT_TAILSCALE`, `DESERTANT_TAILSCALE_HTTPS`, `DESERTANT_PUBLIC`, and `DESERTANT_ALLOWED_HOSTS`
 5. CLI flags on `da serve`, which always win for one-off runs
 
 ## API routes and coding agents
@@ -110,6 +111,7 @@ Settings resolve in order from lowest to highest priority:
 | `POST /v1/specialists/<id>` | Direct specialist model execution |
 | `GET /v1/models`, `GET /api/tags` | Loaded and cached model listing |
 | `POST /api/pull` | Ollama-compatible model download stream (loopback only) |
+| `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (powers the Cron modal and built-in 15s live ticker) |
 | `GET /v1/tools`, `GET /health` | Active tool schemas and server health |
 
 Connect Pi, Claude Code, or OpenAI clients:

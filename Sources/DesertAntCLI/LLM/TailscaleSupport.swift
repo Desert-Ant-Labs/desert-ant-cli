@@ -4,6 +4,14 @@ struct TailscaleNode: Equatable, Sendable {
     let ipv4: String
     let dnsName: String?
     let hostName: String?
+    let ownerLogin: String?
+
+    init(ipv4: String, dnsName: String?, hostName: String?, ownerLogin: String? = nil) {
+        self.ipv4 = ipv4
+        self.dnsName = dnsName
+        self.hostName = hostName
+        self.ownerLogin = ownerLogin
+    }
 
     var preferredHost: String {
         dnsName ?? ipv4
@@ -112,10 +120,15 @@ enum TailscaleSupport {
             let HostName: String?
             let DNSName: String?
             let TailscaleIPs: [String]?
+            let UserID: Int64?
+        }
+        struct UserProfile: Decodable {
+            let LoginName: String?
         }
         let BackendState: String?
         let TailscaleIPs: [String]?
         let `Self`: SelfNode?
+        let User: [String: UserProfile]?
     }
 
     static func findBinary() -> String? {
@@ -148,7 +161,17 @@ enum TailscaleSupport {
         let rawDNS = decoded.`Self`?.DNSName?.trimmingCharacters(in: CharacterSet(charactersIn: ". "))
         let dns = (rawDNS?.isEmpty ?? true) ? nil : rawDNS
         let host = decoded.`Self`?.HostName
-        return TailscaleNode(ipv4: ipv4, dnsName: dns, hostName: host)
+        let ownerLogin: String? = {
+            guard let uid = decoded.`Self`?.UserID,
+                  let raw = decoded.User?[String(uid)]?.LoginName?
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                    .lowercased(),
+                  !raw.isEmpty else {
+                return nil
+            }
+            return raw
+        }()
+        return TailscaleNode(ipv4: ipv4, dnsName: dns, hostName: host, ownerLogin: ownerLogin)
     }
 
     static func detect(timeoutSeconds: Double? = nil) throws -> (binary: String, node: TailscaleNode) {

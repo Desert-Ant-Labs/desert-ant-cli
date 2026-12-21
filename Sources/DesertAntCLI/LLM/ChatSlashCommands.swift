@@ -41,6 +41,7 @@ enum ChatSlashCommands {
         let serverAutoDiscovery: Bool
         let noStartQuestions: Bool
         let autoCompaction: Bool
+        let cron: Bool
     }
 
     struct CapabilitiesPayload: Encodable, Equatable, Sendable {
@@ -70,6 +71,7 @@ enum ChatSlashCommands {
         Command(name: "/file", arguments: "<path|clear>", description: "Attach a local file to the next message", aliases: ["/attach"], category: "workspace"),
         Command(name: "/diff", arguments: "[path|git]", description: "Show recent edits or Git diff in the working folder", aliases: nil, category: "workspace"),
         Command(name: "/git", arguments: "[status|diff|log|branch|stash]", description: "Inspect Git status, diff, log, branches, or stashes", aliases: nil, category: "workspace"),
+        Command(name: "/cron", arguments: "[list|add|run|pause|resume|cancel|rm|logs]", description: "Schedule, run, or cancel recurring local tasks", aliases: ["/schedule"], category: "workspace"),
         Command(name: "/history", arguments: "[path]", description: "List saved on-disk backups for workspace edits", aliases: nil, category: "workspace"),
         Command(name: "/revert", arguments: "[path]", description: "Undo the most recent file edit", aliases: nil, category: "workspace"),
         Command(name: "/restore", arguments: "<snapshot-id> [before|after]", description: "Restore a file from a saved backup snapshot", aliases: nil, category: "workspace"),
@@ -159,7 +161,8 @@ enum ChatSlashCommands {
                 sharedServer: true,
                 serverAutoDiscovery: true,
                 noStartQuestions: true,
-                autoCompaction: true
+                autoCompaction: true,
+                cron: true
             )
         )
     }

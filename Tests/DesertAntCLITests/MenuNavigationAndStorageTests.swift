@@ -213,7 +213,7 @@ final class MenuNavigationAndStorageTests: XCTestCase {
 
     // MARK: - Same-Machine Tailscale Local Client Detection
 
-    func testIsLocalClientAllowsSameMachineOverTailscaleAndBlocksRemote() {
+    func testIsLocalClientAllowsSameMachineOverTailscaleAndBlocksRemote() throws {
         let localIPs: Set<String> = ["127.0.0.1", "::1", "100.64.0.10", "fd7a:115c:a1e0::10"]
 
         // Direct loopback
@@ -279,5 +279,79 @@ final class MenuNavigationAndStorageTests: XCTestCase {
             trustForwardedForFromLoopback: true,
             localIPs: localIPs
         ))
+
+        // Tailscale HTTPS same-account owner identity (`Tailscale-User-Login` injected by local `tailscale serve`).
+        XCTAssertTrue(ServeRequestGuard.isTailscaleOwner(
+            peerIP: "127.0.0.1",
+            headers: ["tailscale-user-login": "paul@example.com"],
+            trustTailscaleProxy: true,
+            ownerLogin: "paul@example.com"
+        ))
+        // Case-insensitive match over IPv6 loopback.
+        XCTAssertTrue(ServeRequestGuard.isTailscaleOwner(
+            peerIP: "::1",
+            headers: ["tailscale-user-login": "Paul@Example.com"],
+            trustTailscaleProxy: true,
+            ownerLogin: "paul@example.com"
+        ))
+        // Different Tailscale user on a shared tailnet stays restricted.
+        XCTAssertFalse(ServeRequestGuard.isTailscaleOwner(
+            peerIP: "127.0.0.1",
+            headers: ["tailscale-user-login": "teammate@example.com"],
+            trustTailscaleProxy: true,
+            ownerLogin: "paul@example.com"
+        ))
+        // Header spoofing rejected when NOT running behind local `tailscale serve` HTTPS proxy.
+        XCTAssertFalse(ServeRequestGuard.isTailscaleOwner(
+            peerIP: "127.0.0.1",
+            headers: ["tailscale-user-login": "paul@example.com"],
+            trustTailscaleProxy: false,
+            ownerLogin: "paul@example.com"
+        ))
+        // Header spoofing rejected from any non-loopback TCP peer.
+        XCTAssertFalse(ServeRequestGuard.isTailscaleOwner(
+            peerIP: "100.64.0.99",
+            headers: ["tailscale-user-login": "paul@example.com"],
+            trustTailscaleProxy: true,
+            ownerLogin: "paul@example.com"
+        ))
+
+        // Tailscale status JSON extracts ownerLogin from Self.UserID -> User[id].LoginName.
+        let statusJSON = Data("""
+        {
+          "BackendState": "Running",
+          "TailscaleIPs": ["100.64.0.10"],
+          "Self": {
+            "HostName": "pv-mini",
+            "DNSName": "pv-mini.tailnet.ts.net.",
+            "TailscaleIPs": ["100.64.0.10"],
+            "UserID": 42
+          },
+          "User": {
+            "42": { "LoginName": "Paul@Example.com" }
+          }
+        }
+        """.utf8)
+        let parsedNode = try TailscaleSupport.parseStatusJSON(statusJSON)
+        XCTAssertEqual(parsedNode.ownerLogin, "paul@example.com")
+
+        // Default single-user Tailscale gate blocks non-owner users unless --public is set.
+        XCTAssertEqual(
+            ServeRequestGuard.checkTailscaleAccess(restrictToOwner: true, isLocalClient: true, isTailscaleOwner: false),
+            .allow
+        )
+        XCTAssertEqual(
+            ServeRequestGuard.checkTailscaleAccess(restrictToOwner: true, isLocalClient: false, isTailscaleOwner: true),
+            .allow
+        )
+        if case .forbidden(let msg) = ServeRequestGuard.checkTailscaleAccess(restrictToOwner: true, isLocalClient: false, isTailscaleOwner: false) {
+            XCTAssertTrue(msg.contains("--public"))
+        } else {
+            XCTFail("Expected non-owner Tailscale client to be rejected when --public is not set")
+        }
+        XCTAssertEqual(
+            ServeRequestGuard.checkTailscaleAccess(restrictToOwner: false, isLocalClient: false, isTailscaleOwner: false),
+            .allow
+        )
     }
 }

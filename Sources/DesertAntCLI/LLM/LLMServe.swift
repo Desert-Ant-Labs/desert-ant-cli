@@ -1556,6 +1556,49 @@ enum ServeRequestGuard {
         return localIPs.contains(peer)
     }
 
+    /// True when the request arrived through this machine's local `tailscale serve` HTTPS proxy
+    /// from another device signed into the **same** Tailscale user account as the host machine.
+    ///
+    /// Security: `Tailscale-User-Login` is ONLY trusted when `trustTailscaleProxy` is true
+    /// (`--tailscale-https`, where `da serve` binds strictly to `127.0.0.1` and local `tailscaled`
+    /// strips client-supplied `Tailscale-User-*` headers before injecting the verified WireGuard
+    /// peer identity) AND the TCP peer itself is loopback.
+    static func isTailscaleOwner(
+        peerIP: String?,
+        headers: [String: String],
+        trustTailscaleProxy: Bool,
+        ownerLogin: String?
+    ) -> Bool {
+        guard trustTailscaleProxy,
+              let expected = ownerLogin?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+              !expected.isEmpty,
+              let rawPeer = peerIP else {
+            return false
+        }
+        let peer = normalizeIP(rawPeer)
+        guard peer == "::1" || peer.hasPrefix("127.") else { return false }
+        guard let actual = headers["tailscale-user-login"]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased(),
+            !actual.isEmpty else {
+            return false
+        }
+        return actual == expected
+    }
+
+    /// Enforces single-user Tailscale access by default on `--tailscale-https`:
+    /// only this host machine (`isLocalClient`) or another device signed into the same Tailscale
+    /// user account (`isTailscaleOwner`) may access the server unless `--public` is enabled.
+    static func checkTailscaleAccess(
+        restrictToOwner: Bool,
+        isLocalClient: Bool,
+        isTailscaleOwner: Bool
+    ) -> Verdict {
+        guard restrictToOwner else { return .allow }
+        if isLocalClient || isTailscaleOwner { return .allow }
+        return .forbidden("Access restricted to this machine's Tailscale account. Restart with `da serve --tailscale-https --public` to allow other users on your tailnet.")
+    }
+
     static func normalizeHost(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespaces).lowercased()
         if s.hasPrefix("[") && s.hasSuffix("]") {
@@ -2155,6 +2198,9 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .customLong("tailscale-https"), help: "Expose over trusted Tailscale HTTPS via `tailscale serve` (cleans up on exit).")
     var tailscaleHTTPS = false
 
+    @Flag(name: .customLong("public"), help: "Allow other users on your tailnet to access --tailscale-https (default restricts access to your own Tailscale account).")
+    var publicAccess = false
+
     @Option(name: .long, help: "Working folder path for scoped file tools and specialists (overrides saved folder).")
     var dir: String?
 
@@ -2262,6 +2308,7 @@ struct Serve: AsyncParsableCommand {
             noOpen: noOpen ? true : nil,
             tailscale: tailscale ? true : nil,
             tailscaleHTTPS: tailscaleHTTPS ? true : nil,
+            publicAccess: publicAccess ? true : nil,
             dir: dir,
             noDir: noDir ? true : nil,
             readOnly: readOnly ? true : nil
@@ -2405,9 +2452,15 @@ struct Serve: AsyncParsableCommand {
 
         let baseURL: String
         let tailscaleNote: String?
-        if let proxy = httpsProxy, tsInfo?.node != nil {
+        if let proxy = httpsProxy, let node = tsInfo?.node {
             baseURL = proxy.publicURL
-            tailscaleNote = "HTTPS, tailnet only"
+            if cfg.publicAccess {
+                tailscaleNote = "HTTPS, tailnet (public)"
+            } else if let owner = node.ownerLogin {
+                tailscaleNote = "HTTPS, \(owner) only (--public to share)"
+            } else {
+                tailscaleNote = "HTTPS, tailnet only"
+            }
         } else if cfg.tailscale, let node = tsInfo?.node {
             baseURL = "http://\(node.preferredHost):\(boundPort)"
             tailscaleNote = "plain HTTP, tailnet only; --tailscale-https for HTTPS"
@@ -2534,7 +2587,22 @@ struct Serve: AsyncParsableCommand {
         }()
         let localIPs = ServeRequestGuard.localInterfaceIPs(tailscale: tsInfo?.node)
         let trustLoopbackProxy = cfg.tailscaleHTTPS
+        let tailscaleOwnerLogin = cfg.tailscaleHTTPS ? tsInfo?.node.ownerLogin : nil
+        let restrictToTailscaleOwner = cfg.tailscaleHTTPS && !cfg.publicAccess && tailscaleOwnerLogin != nil
         let pulls = ServePull.Jobs()
+        let localServerURL: String = {
+            let norm = ServeRequestGuard.normalizeHost(bindHost)
+            if norm.isEmpty || norm == "0.0.0.0" || norm == "::" || norm == "localhost" || norm == "127.0.0.1" {
+                return "http://127.0.0.1:\(boundPort)"
+            }
+            if norm == "::1" {
+                return "http://[::1]:\(boundPort)"
+            }
+            return norm.contains(":") ? "http://[\(norm)]:\(boundPort)" : "http://\(norm):\(boundPort)"
+        }()
+        let cronTicker = CronServeTicker(serverURL: localServerURL)
+        cronTicker.start()
+        defer { cronTicker.stop() }
 
         #if !os(Windows)
         if interactiveKeys {
@@ -2565,9 +2633,12 @@ struct Serve: AsyncParsableCommand {
                             peerIP: accepted.peerIP,
                             engine: engine,
                             boundPort: boundPort,
+                            localServerURL: localServerURL,
                             allowedHosts: allowedHosts,
                             localIPs: localIPs,
                             trustLoopbackProxy: trustLoopbackProxy,
+                            tailscaleOwnerLogin: tailscaleOwnerLogin,
+                            restrictToTailscaleOwner: restrictToTailscaleOwner,
                             workspaceBox: workspaceBox,
                             isExposed: isExposed,
                             pulls: pulls,
@@ -3182,6 +3253,7 @@ struct Serve: AsyncParsableCommand {
             lock.unlock()
             if !already {
                 DownloadState.ActiveRegistry.shared.cancelAll()
+                CronActiveRegistry.shared.cancelAll()
                 ServeSocket.shutdownAndClose(serverFD)
             }
         }
@@ -3192,9 +3264,12 @@ struct Serve: AsyncParsableCommand {
         peerIP: String?,
         engine: ServeEngine,
         boundPort: UInt16,
+        localServerURL: String,
         allowedHosts: Set<String>,
         localIPs: Set<String>,
         trustLoopbackProxy: Bool,
+        tailscaleOwnerLogin: String?,
+        restrictToTailscaleOwner: Bool,
         workspaceBox: WorkspaceBox,
         isExposed: Bool,
         pulls: ServePull.Jobs,
@@ -3224,8 +3299,25 @@ struct Serve: AsyncParsableCommand {
             trustForwardedForFromLoopback: trustLoopbackProxy,
             localIPs: localIPs
         )
-        let requestIsRemote = isExposed && !isLocalClient
+        let isTailscaleOwner = ServeRequestGuard.isTailscaleOwner(
+            peerIP: peerIP,
+            headers: req.headers,
+            trustTailscaleProxy: trustLoopbackProxy,
+            ownerLogin: tailscaleOwnerLogin
+        )
+        if case .forbidden(let reason) = ServeRequestGuard.checkTailscaleAccess(
+            restrictToOwner: restrictToTailscaleOwner,
+            isLocalClient: isLocalClient,
+            isTailscaleOwner: isTailscaleOwner
+        ) {
+            let body = OpenAIFormat.encodeError(message: reason, type: "permission_error")
+            sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+            log.logEvent(route: "\(req.method) \(path)", status: 403, detail: "tailscale user not owner")
+            return
+        }
+        let requestIsRemote = isExposed && !isLocalClient && !isTailscaleOwner
         let allowWorkspaceSwitch = !requestIsRemote
+        let allowNativeFolderPicker = !isExposed || isLocalClient
         let workspace = workspaceBox.current
         // A browser request may carry a tool call a prompt injection wrote, so it only reaches
         // uploads and the working folder. Local non-browser clients can already read any file.
@@ -3351,6 +3443,172 @@ struct Serve: AsyncParsableCommand {
             let body = OpenAIFormat.encodeJSON(ToolListResponse(object: "list", data: defs))
             sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
             return
+        }
+
+        if (path == "/v1/cron" || path.hasPrefix("/v1/cron/")), uiEnabled {
+            if req.method == "GET", path == "/v1/cron" {
+                struct CronItem: Encodable {
+                    let job: CronJob
+                    let running: Bool
+                    let activePid: Int32?
+                    let nextIn: String
+                    let recentRuns: [CronRunRecord]
+                }
+                struct CronListResp: Encodable {
+                    let canManage: Bool
+                    let schedulesFile: String
+                    let jobs: [CronItem]
+                }
+                let jobs = CronStore.loadAll()
+                let items = jobs.map { j -> CronItem in
+                    let active = CronStore.activeState(for: j.id)
+                    let running = active != nil || CronActiveRegistry.shared.isRunningInProcess(jobId: j.id)
+                    let nextDate = j.nextRunAt.map { Date(timeIntervalSince1970: $0) }
+                    return CronItem(
+                        job: j,
+                        running: running,
+                        activePid: active?.pid,
+                        nextIn: running ? "running now" : (j.enabled ? CronScheduleSpec.formatRelative(until: nextDate) : "paused"),
+                        recentRuns: CronStore.readRunHistory(for: j.id, limit: 5)
+                    )
+                }
+                let body = OpenAIFormat.encodeJSON(CronListResp(
+                    canManage: allowWorkspaceSwitch,
+                    schedulesFile: CronStore.defaultSchedulesFile.path,
+                    jobs: items
+                ))
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+                return
+            }
+
+            if req.method == "POST", path == "/v1/cron" {
+                guard allowWorkspaceSwitch else {
+                    let body = OpenAIFormat.encodeError(
+                        message: "Scheduled tasks can only be created on the machine running `da serve`.",
+                        type: "permission_error"
+                    )
+                    sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                    return
+                }
+                struct CreateCronReq: Decodable {
+                    let schedule: String
+                    let prompt: String
+                    let name: String?
+                    let model: String?
+                    let edition: String?
+                    let dir: String?
+                    let readOnly: Bool?
+                    let tools: Bool?
+                }
+                guard let create = try? JSONDecoder().decode(CreateCronReq.self, from: req.body) else {
+                    let body = OpenAIFormat.encodeError(message: "Invalid JSON body for schedule.")
+                    sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                    return
+                }
+                let snap = engine.currentSnapshot()
+                let activeEd = snap.loaded.edition == .desertAnt ? "standard" : "silver"
+                let effectiveDir = (create.dir?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                    ?? workspace?.rootURL.path
+                do {
+                    let job = try CronStore.add(
+                        schedule: create.schedule,
+                        prompt: create.prompt,
+                        name: create.name,
+                        model: (create.model?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? snap.loaded.modelID,
+                        edition: create.edition ?? activeEd,
+                        dir: effectiveDir,
+                        readOnly: create.readOnly ?? true,
+                        tools: create.tools ?? true
+                    )
+                    sendResponse(fd: fd, status: "201 Created", contentType: "application/json", body: OpenAIFormat.encodeJSON(job))
+                    log.logEvent(route: "POST /v1/cron", status: 201, detail: "\(job.id) (\(job.scheduleSummary))")
+                } catch {
+                    let body = OpenAIFormat.encodeError(message: "\(error)")
+                    sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                }
+                return
+            }
+
+            let suffix = String(path.dropFirst("/v1/cron/".count))
+            let segs = suffix.split(separator: "/").map(String.init)
+            if let jobID = segs.first, !jobID.isEmpty {
+                let action = segs.count > 1 ? segs[1] : ""
+                if req.method == "GET", action == "runs" {
+                    let runs = CronStore.readRunHistory(for: jobID, limit: 20)
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(runs))
+                    return
+                }
+                guard allowWorkspaceSwitch else {
+                    let body = OpenAIFormat.encodeError(
+                        message: "Scheduled tasks can only be managed on the machine running `da serve`.",
+                        type: "permission_error"
+                    )
+                    sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                    return
+                }
+                if req.method == "POST", action == "run" {
+                    guard let job = CronStore.find(idOrName: jobID) else {
+                        sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Schedule not found."))
+                        return
+                    }
+                    if CronStore.activeState(for: job.id) != nil || CronActiveRegistry.shared.isRunningInProcess(jobId: job.id) {
+                        sendResponse(fd: fd, status: "409 Conflict", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Schedule is already running."))
+                        return
+                    }
+                    Task.detached {
+                        _ = try? await CronRunner.runJob(job, preferredServerURL: localServerURL, source: "web")
+                    }
+                    struct StartedResp: Encodable { let id: String; let started: Bool }
+                    sendResponse(fd: fd, status: "202 Accepted", contentType: "application/json", body: OpenAIFormat.encodeJSON(StartedResp(id: job.id, started: true)))
+                    log.logEvent(route: "POST /v1/cron/\(job.id)/run", status: 202, detail: job.name)
+                    return
+                }
+                if req.method == "POST", action == "cancel" {
+                    guard let job = CronStore.find(idOrName: jobID) else {
+                        sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Schedule not found."))
+                        return
+                    }
+                    let cancelledRun = CronRunner.cancel(jobId: job.id)
+                    struct CancelResp: Encodable { let id: String; let cancelledRun: Bool }
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(CancelResp(id: job.id, cancelledRun: cancelledRun)))
+                    log.logEvent(route: "POST /v1/cron/\(job.id)/cancel", status: 200, detail: cancelledRun ? "cancelled run" : "idle")
+                    return
+                }
+                if req.method == "POST", action == "toggle" {
+                    struct ToggleReq: Decodable { let enabled: Bool }
+                    guard let job = CronStore.find(idOrName: jobID) else {
+                        sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Schedule not found."))
+                        return
+                    }
+                    let wanted = (try? JSONDecoder().decode(ToggleReq.self, from: req.body))?.enabled ?? !job.enabled
+                    do {
+                        let updated = try CronStore.update(id: job.id) { j in
+                            j.enabled = wanted
+                            j.nextRunAt = wanted ? j.recomputedNextRunAt(after: Date()) : nil
+                        }
+                        sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(updated))
+                        log.logEvent(route: "POST /v1/cron/\(job.id)/toggle", status: 200, detail: wanted ? "enabled" : "paused")
+                    } catch {
+                        sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: "\(error)"))
+                    }
+                    return
+                }
+                if (req.method == "DELETE" && action.isEmpty) || (req.method == "POST" && action == "delete") {
+                    guard let job = CronStore.find(idOrName: jobID) else {
+                        sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Schedule not found."))
+                        return
+                    }
+                    _ = CronRunner.cancel(jobId: job.id)
+                    do {
+                        let removed = try CronStore.remove(idOrName: job.id)
+                        sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(removed))
+                        log.logEvent(route: "DELETE /v1/cron/\(job.id)", status: 200, detail: removed.name)
+                    } catch {
+                        sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: "\(error)"))
+                    }
+                    return
+                }
+            }
         }
 
         if req.method == "GET", path == "/v1/workspace", uiEnabled {
@@ -3597,7 +3855,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/workspace/browse", uiEnabled {
-            guard allowWorkspaceSwitch else {
+            guard allowNativeFolderPicker else {
                 let body = OpenAIFormat.encodeError(
                     message: "The native folder picker is only available on the machine running `da serve`.",
                     type: "permission_error"

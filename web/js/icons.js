@@ -48,4 +48,5 @@ export const ICONS = {
   video: icon(`<rect x="2.5" y="6" width="13.5" height="12" rx="2"/><path d="M16 10.5l5.5-3v9l-5.5-3"/>`),
   play: icon(`<polygon points="6,4 20,12 6,20"/>`),
   download: icon(`<path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M4 19h16"/>`),
+  clock: icon(`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`),
 };

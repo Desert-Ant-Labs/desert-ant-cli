@@ -4794,6 +4794,214 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   background: var(--chat-sunken);
 }
 
+/* Scheduled local tasks (Cron) */
+
+.chat-cron-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-cron-btn.is-cron-running {
+  border-color: color-mix(in srgb, var(--chat-ok) 55%, var(--chat-border));
+}
+
+.cron-btn-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-sunken);
+  color: var(--chat-ink);
+  font-family: var(--chat-font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.cron-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cron-create-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--chat-border);
+  border-radius: 14px;
+  background: var(--chat-sunken);
+}
+
+.cron-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cron-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.cron-prompt-input {
+  width: 100%;
+  min-height: 58px;
+  resize: vertical;
+}
+
+.cron-create-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cron-meta-hint {
+  font-size: 0.75rem;
+  color: var(--chat-ink-muted);
+}
+
+.cron-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cron-empty {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 0.82rem;
+  color: var(--chat-ink-muted);
+  border: 1px dashed var(--chat-border);
+  border-radius: 12px;
+}
+
+.cron-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--chat-border);
+  border-radius: 12px;
+  background: var(--chat-surface);
+}
+
+.cron-item.is-paused {
+  opacity: 0.76;
+}
+
+.cron-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cron-item-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cron-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--chat-ok);
+}
+
+.cron-status-dot.is-running {
+  background: var(--chat-info);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-info) 22%, transparent);
+}
+
+.cron-status-dot.is-paused {
+  background: var(--chat-ink-faint);
+}
+
+.cron-status-dot.is-error {
+  background: var(--chat-danger);
+}
+
+.cron-item-name {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+}
+
+.cron-item-id {
+  font-family: var(--chat-font-mono);
+  font-size: 0.7rem;
+  color: var(--chat-ink-faint);
+}
+
+.cron-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cron-act-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 0.74rem;
+}
+
+.cron-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+}
+
+.cron-item-prompt {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--chat-ink);
+}
+
+.cron-last-run {
+  margin-top: 4px;
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
+}
+
+.cron-last-run summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.cron-last-run pre {
+  margin-top: 6px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+@media (max-width: 640px) {
+  .cron-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .cron-create-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
 .ws-approval-copy {
   display: flex;
   flex-direction: column;

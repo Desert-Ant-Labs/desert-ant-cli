@@ -46,6 +46,7 @@
         <div class="chat-toolbar-extra" id="header-toolbar-extra">
           <span class="app-badge app-badge--outline chat-hw-badge" id="hw-badge">__HARDWARE__</span>
           <button class="app-btn app-btn--outline chat-files-btn" id="files-pane-btn" type="button" aria-pressed="false" title="Toggle split-pane file and diff viewer" aria-label="Toggle Files pane" hidden></button>
+          <button class="app-btn app-btn--outline chat-cron-btn" id="cron-btn" type="button" title="Scheduled local tasks (/cron)" aria-label="Scheduled local tasks"></button>
           <button class="app-btn app-btn--outline chat-bench-btn" id="bench-btn" type="button" aria-pressed="false" title="Open Benchmark" aria-label="Open Benchmark"></button>
           <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn chat-record-btn" id="record-btn" type="button" aria-pressed="false" title="Record next prompt as 1.0x speed video" aria-label="Record speed video"></button>
           <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="theme-btn" type="button" title="Theme" aria-label="Theme"></button>
@@ -443,6 +444,39 @@
         <button class="app-btn app-btn--outline" id="workspace-cancel-btn" type="button">Cancel</button>
         <button class="app-btn" id="workspace-save-btn" type="button">Connect Folder</button>
       </div>
+    </div>
+  </dialog>
+
+  <!-- Scheduled local tasks -->
+  <dialog class="app-modal app-modal--wide cron-modal" id="cron-modal">
+    <div class="app-modal-head">
+      <h2 class="app-modal-title">Scheduled Tasks</h2>
+      <button class="app-modal-close" id="cron-close" type="button" aria-label="Close"></button>
+    </div>
+    <div class="app-modal-body cron-modal-body">
+      <form class="cron-create-card" id="cron-create-form">
+        <div class="cron-presets" id="cron-presets" role="group" aria-label="Schedule presets">
+          <button class="composer-pill" type="button" data-cron-preset="every 15m" aria-pressed="false">Every 15m</button>
+          <button class="composer-pill" type="button" data-cron-preset="hourly" aria-pressed="false">Hourly</button>
+          <button class="composer-pill" type="button" data-cron-preset="daily at 09:00" aria-pressed="true">Daily 9am</button>
+          <button class="composer-pill" type="button" data-cron-preset="weekdays at 09:00" aria-pressed="false">Weekdays 9am</button>
+          <button class="composer-pill" type="button" data-cron-preset="in 10m" aria-pressed="false">In 10m</button>
+        </div>
+        <div class="cron-form-grid">
+          <input class="app-input" id="cron-schedule-input" type="text" value="daily at 09:00" placeholder="Schedule (e.g. every 30m, daily at 09:00, 0 9 * * 1-5)" aria-label="Schedule expression" required>
+          <input class="app-input" id="cron-name-input" type="text" placeholder="Optional title (e.g. Morning git digest)" aria-label="Task title">
+        </div>
+        <div class="cron-prompt-row">
+          <textarea class="app-textarea cron-prompt-input" id="cron-prompt-input" rows="2" placeholder="Prompt to run locally on schedule (uses active model and working folder, read-only by default)..." required></textarea>
+        </div>
+        <div class="cron-create-foot">
+          <span class="cron-meta-hint" id="cron-context-hint">Runs locally on this machine (read-only). Continues via OS scheduler when closed.</span>
+          <button class="app-btn" id="cron-submit-btn" type="submit">Schedule Task</button>
+        </div>
+        <p class="ws-note" id="cron-form-err" hidden></p>
+      </form>
+
+      <div class="cron-list" id="cron-list"></div>
     </div>
   </dialog>
 

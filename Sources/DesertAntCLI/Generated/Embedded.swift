@@ -3401,6 +3401,7 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 
 - [Open-weight LLMs](docs/llm.md): the nine language models, Silver and Standard editions, workspace editing with locks and AGENTS.md, the commands that run them, and backends.
 - [Chat transcripts and harness integration](docs/transcript.md): live JSONL transcripts, `--resume`, `-n/--name`, single-key `? ` approvals, narrow status line, Esc stop and queued input, shared `da serve` mode, and `--capabilities` / `--list-commands`.
+- [Scheduled local tasks (cron)](docs/cron.md): `da cron`, `/cron` in `da chat`, Web Chat Cron UI and `/v1/cron` routes, human shorthands and 5-field cron, OS scheduler sync, live cancellation, and Swarm transcript integration.
 - [Writing, targeted editing, locks, and AGENTS.md](docs/editing.md): single-folder jail, outline-first targeted edits, paragraph and line locks, inline lock markers, durable backup history and restore, and workspace AGENTS.md instructions.
 - [Local server, Web Chat, and web browsing](docs/serve.md): da serve, config.json and DESERTANT_* defaults, split-pane Document and Diff Canvas, opt-in web_fetch permissions and SSRF rules, browser isolation, Tailscale HTTPS, and OpenAI/Anthropic API routes.
 - [DiffusionGemma](docs/diffusion.md): DiffusionGemma 26B, its settings, and the chat presets.
@@ -3594,6 +3595,70 @@ Clips needs at least three sentences of speech. A recording with no audio track 
 ## Pipeline
 
 The pipeline is in `Sources/DesertAntCLI/Clipping/`. `ClipPipeline` orders the three steps and writes the report. `Transcriber` and `MediaCutter` are the seams: Voz behind the first everywhere, and AVFoundation behind the second on Apple platforms and ffmpeg on Linux and Windows. `Burn.swift` holds the caption shapes, timing, and both renderers.
+"""###),
+        (name: "cron", markdown: ###"""
+# Scheduled local tasks (cron)
+
+Run recurring or one-shot prompts on your own machine with `da cron`, `/cron` in `da chat`, or the Cron modal in Web Chat. Nothing leaves the device, and every run writes a standard JSONL chat transcript so you can inspect or continue it from `da chat --resume`, Web Chat, or Swarm.
+
+```sh
+da cron add "daily at 09:00" "Summarize git commits from the last 24 hours" --dir .
+da cron add "every 30m" "Check notes for open TODOs" --name "TODO check"
+da cron add "in 15m" "Review README.md opening for clarity" --dir .
+da cron list
+da cron run job_a1b2c3
+da cron cancel job_a1b2c3
+da cron rm job_a1b2c3
+```
+
+## Schedule formats
+
+Pass either a standard 5-field cron expression (`minute hour dom month dow`) or a plain phrase:
+
+| Input | Normalized | Meaning |
+| --- | --- | --- |
+| `every 15m` | `*/15 * * * *` | Every 15 minutes |
+| `hourly` or `@hourly` | `0 * * * *` | Every hour on the hour |
+| `every 2h` | `0 */2 * * *` | Every 2 hours |
+| `daily at 09:00` | `0 9 * * *` | Every day at 09:00 local time |
+| `weekdays at 09:00` or `@weekdays` | `0 9 * * 1-5` | Monday through Friday at 09:00 |
+| `every friday at 5pm` | `0 17 * * 5` | Fridays at 17:00 |
+| `in 10m` / `in 2h` | `once` | One-shot run after a relative delay |
+| `at 14:30` | `once` | One-shot run at the next 14:30 local time |
+| `0 9 * * 1-5` | `0 9 * * 1-5` | Standard 5-field cron (`*`, `*/n`, `a-b`, `a,b`, `mon..sun`, `jan..dec`) |
+
+One-shot tasks disable themselves automatically after running.
+
+## Commands
+
+- `da cron` / `da cron list [--json]`: list saved schedules, active running state, next fire time, and last run summary.
+- `da cron add <schedule> <prompt> [--name ...] [--model ...] [--edition silver|standard] [--dir ...] [--writable] [--no-tools] [--json]`: create a schedule and register the OS ticker.
+- `da cron run <id|name> [--server <url>] [--json]`: run a schedule immediately.
+- `da cron pause <id|name>` / `da cron resume <id|name>`: pause or resume without deleting.
+- `da cron cancel <id|name> [--remove]`: cancel an active run immediately (in-process or via `SIGTERM`), or pause if idle.
+- `da cron rm <id|name>`: cancel if active and delete the schedule.
+- `da cron logs <id|name> [--limit 10] [--json]`: show recent runs, durations, summaries, and transcript paths.
+
+## Terminal chat and Web Chat
+
+Inside `da chat`, run `/cron` (or `/schedule`) without leaving your session:
+
+- `/cron` or `/cron list`: show all schedules and live status.
+- `/cron add "daily at 09:00" Summarize git changes`: create a schedule using your active model and working folder.
+- `/cron run <id>`, `/cron pause <id>`, `/cron resume <id>`, `/cron cancel <id>`, `/cron rm <id>`, `/cron logs <id>`.
+
+Inside Web Chat (`da serve`), click **Cron** in the top toolbar or type `/cron`:
+
+- Pick a preset (`Every 15m`, `Hourly`, `Daily 9am`, `Weekdays 9am`, `In 10m`) or enter any cron expression.
+- Trigger **Run now**, click **Cancel** while a task is running, **Pause** / **Resume**, **Delete**, or expand the latest run output right in the modal.
+- While `da serve` is open, a built-in 15-second ticker runs due tasks directly against the already-loaded model with zero cold start.
+
+## Safety, OS scheduling, and Swarm
+
+- **Read-only by default:** unattended scheduled tasks open the working folder read-only and never block on interactive approval prompts. Pass `--writable` only when you explicitly want a task to write files.
+- **No extra daemon required:** when at least one schedule is enabled, `da cron` registers a 1-minute OS trigger (`launchd` LaunchAgent `com.desertant.cron` on macOS, user `crontab` on Linux, or `schtasks` `DesertAntCron` on Windows) that calls `da cron tick`. When the last enabled schedule is paused or removed, the OS trigger is cleaned up automatically.
+- **Shared model and deduplication:** before loading weights, a scheduled run checks for a running `da serve` instance to share the loaded model, and writes `~/.cache/desert-ant/cron/active/<id>.json` with its PID so `da serve` and the OS scheduler never double-run the same task.
+- **Files and Swarm integration:** schedules live in `~/.config/desertant/schedules.json`, run logs in `~/.cache/desert-ant/cron/runs/<id>.jsonl`, and full JSONL conversation transcripts in `~/.cache/desert-ant/sessions/` named `[Cron] <name>`. `da doctor --json` reports `schedulesFile` and `cronActiveDir`, and `da chat --list-commands --json` includes `/cron`.
 """###),
         (name: "diffusion", markdown: ###"""
 # DiffusionGemma
@@ -4697,7 +4762,8 @@ da chat qwen3.5-4b:standard
 
 ## Commands
 
-- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--resume <id>` reopens a specific chat on its model and folder with full tool history, `-n/--name <title>` names the chat, `--server <url>` (or automatic discovery of a running `da serve`) shares one loaded model across sessions, `--dir <folder>` connects a single working folder with targeted editing, durable disk backups, line locks, and automatic `AGENTS.md` loading, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it read public web pages. Chat writes a live JSONL transcript and asks single-key `? ` approvals before each file edit and each web request; see [transcript.md](transcript.md) for the format and `--capabilities` / `--list-commands`.
+- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--resume <id>` reopens a specific chat on its model and folder with full tool history, `-n/--name <title>` names the chat, `--server <url>` (or automatic discovery of a running `da serve`) shares one loaded model across sessions, `--dir <folder>` connects a single working folder with fast 3-tier search (`rg`, `git grep`, or multi-core raw-byte scanning with `symbols: true`), streaming large-file reads, targeted editing up to 4 MB, durable disk backups, line locks, `workspace_git`, and automatic `AGENTS.md` loading, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it read public web pages. Supports `/compact` auto-compaction, `/git`, `/diff`, and `/cron` (`/schedule`). Chat writes a live JSONL transcript and asks single-key `? ` approvals before each file edit, mutating Git action, and web request; see [transcript.md](transcript.md) for the format and `--capabilities` / `--list-commands`.
+- `da cron`: schedule recurring or one-shot local prompts (`da cron add`, `list`, `run`, `pause`, `resume`, `cancel`, `rm`, `logs`); see [cron.md](cron.md).
 - `da run <model> "<prompt>"`: print one reply. `-f` attaches a file, `--dir <folder>` grants scoped folder tools and loads `AGENTS.md`, and `--json-schema schema.json` makes the reply match a JSON schema.
 - `da serve <model>`: start an OpenAI- and Anthropic-compatible server and open the offline web chat (with a split-pane Markdown Preview, direct inline editor, paragraph locking, word-level diffs, durable snapshot History, and one-click `AGENTS.md` setup) in your browser. The browser stays closed over SSH, in CI, with `--tailscale`, `--tailscale-https`, or a `--host` other than loopback, and on Linux without `DISPLAY` or `WAYLAND_DISPLAY`. `--open` opens it anyway, and `--no-open` or `DESERTANT_NO_OPEN=1` keeps it closed.
 - `da bench <model>`: measure speed and memory. `da bench --all` measures every downloaded model.
@@ -4847,7 +4913,7 @@ Inside Web Chat:
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
 - **Slash commands with autocomplete:** Type `/` in the composer to open a floating command menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/new`, `/clear`, `/files`, `/agents`, `/folder`, `/web [on|off]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`.
-- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine (including via its own Tailscale address). On other devices over Tailscale or a LAN host, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
+- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine or from another device signed into your own Tailscale account over `--tailscale-https`. On other users' devices or plain HTTP LAN/tailnet access, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
 - **Live terminal shortcuts:** While `da serve` is running in a terminal, press `o` to open the browser, `m` to switch models, `e` to toggle Silver / Standard, `f` to change or toggle the working folder, `s` to switch model storage (local drive, external SSD, or custom folder), `h` for status, or `q` to stop.
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
@@ -4879,7 +4945,7 @@ Default `da serve` binds only to `127.0.0.1` and guards every route before execu
 - **DNS rebinding protection:** Rejects requests whose `Host` header does not match loopback, this machine's hostname, active Tailscale names, or `DESERTANT_ALLOWED_HOSTS` (`403 Forbidden`).
 - **Cross-origin protection:** Blocks cross-origin browser requests (`Origin` mismatch) on every workspace, web fetch, tool, catalog, and model download route. OpenAI and Anthropic inference routes (`/v1/chat/completions`, `/v1/messages`, `/v1/models`, `/api/tags`, `/health`) remain reachable by local web apps, matching standard local servers.
 - **No direct file-write endpoint:** `POST /v1/workspace/workspace_edit_file` and `workspace_write_file` return `403`. Writes from Web Chat only happen when you click **Apply** on a staged diff plan or save directly in the inline editor.
-- **Off-host restrictions:** When exposed beyond loopback (`--tailscale`, `--tailscale-https`, or `--host` other than `127.0.0.1`/`localhost`/`::1`), changing the working folder (`POST /v1/workspace`), opening the host folder picker (`POST /v1/workspace/browse`), and downloading models (`POST /api/pull`) all return `403`, and specialist file paths stay jailed to session uploads and the mounted folder.
+- **Off-host restrictions:** When exposed with `--tailscale-https`, access is restricted to the host machine and other devices signed into your **same** Tailscale user account by default (verified from the `Tailscale-User-Login` identity header injected by local `tailscale serve`). Your own phone, iPad, or laptop gets full Web Chat features (model switching, downloads, folder switching, and Cron management; only the native host OS folder picker stays host-only). Other users on a shared tailnet receive `403` unless you explicitly pass `--public`. With `--public`, `--tailscale` (plain HTTP), or a non-loopback `--host`, other devices can chat while folder switching, Cron management, and model downloads stay restricted (`403`).
 
 ## Tailscale and remote access
 
@@ -4887,12 +4953,13 @@ Reach your Mac or Linux workstation from a laptop, iPad, or phone over your tail
 
 ```sh
 da serve qwen3.5-4b --tailscale-https --dir ~/Notes
+da serve qwen3.5-4b --tailscale-https --public --dir ~/Notes --read-only
 da serve qwen3.5-4b --tailscale --dir ~/Notes --read-only
 ```
 
-- `--tailscale-https` sets up trusted HTTPS through `tailscale serve` and cleans up the mapping automatically on exit (`Ctrl+C`). HTTPS gives your browser a Secure Context so **Copy Image** for PNG Share Cards and Benchmark Scorecards works remotely.
-- `--tailscale` binds directly to your machine's Tailscale IPv4 over plain HTTP.
-- `da serve` has no login or API-key auth. On a shared tailnet or if you explicitly pass `--host 0.0.0.0`, anyone who can reach the port can chat, fetch URLs, and access the mounted folder, so pass `--read-only` or `--no-dir` on shared networks.
+- `--tailscale-https` sets up trusted HTTPS through `tailscale serve` and cleans up the mapping automatically on exit (`Ctrl+C`). By default, access is private to **your own Tailscale user account** (verified via the `Tailscale-User-Login` header injected by local `tailscale serve`), so your phone, iPad, or laptop gets full access (model downloads, switching folders, Cron, and Secure Context **Copy Image**) with zero URL tokens while other users on a shared tailnet receive `403`.
+- Pass `--public` (or `DESERTANT_PUBLIC=1` / `"public": true` in `config.json`) with `--tailscale-https` when you intentionally want other users on your tailnet to chat with the server. Combine with `--read-only` or `--no-dir` when sharing with teammates.
+- `--tailscale` binds directly to your machine's Tailscale IPv4 over plain HTTP. Because plain HTTP does not go through `tailscale serve`, there is no user header verification, so pass `--read-only` or `--no-dir` on shared tailnets.
 
 ## Default configuration
 
@@ -4918,7 +4985,7 @@ Settings resolve in order from lowest to highest priority:
 1. Built-in defaults (`127.0.0.1`, port `8080`, backend `auto`)
 2. `~/.config/desertant/config.json` (`"serve"` object)
 3. An explicit `--env-file <path>` (only when passed; `.env` in the current directory is never auto-loaded)
-4. Process environment variables: `DESERTANT_MODEL`, `DESERTANT_HOST`, `DESERTANT_PORT`, `DESERTANT_CONTEXT`, `DESERTANT_EDITION`, `DESERTANT_BACKEND`, `DESERTANT_MODEL_PATH`, `DESERTANT_MODEL_DIR`, `DESERTANT_DIR`, `DESERTANT_NO_DIR`, `DESERTANT_READ_ONLY`, `DESERTANT_OPEN`, `DESERTANT_NO_OPEN`, `DESERTANT_NO_UI`, `DESERTANT_NO_SPEC`, `DESERTANT_TAILSCALE`, `DESERTANT_TAILSCALE_HTTPS`, and `DESERTANT_ALLOWED_HOSTS`
+4. Process environment variables: `DESERTANT_MODEL`, `DESERTANT_HOST`, `DESERTANT_PORT`, `DESERTANT_CONTEXT`, `DESERTANT_EDITION`, `DESERTANT_BACKEND`, `DESERTANT_MODEL_PATH`, `DESERTANT_MODEL_DIR`, `DESERTANT_DIR`, `DESERTANT_NO_DIR`, `DESERTANT_READ_ONLY`, `DESERTANT_OPEN`, `DESERTANT_NO_OPEN`, `DESERTANT_NO_UI`, `DESERTANT_NO_SPEC`, `DESERTANT_TAILSCALE`, `DESERTANT_TAILSCALE_HTTPS`, `DESERTANT_PUBLIC`, and `DESERTANT_ALLOWED_HOSTS`
 5. CLI flags on `da serve`, which always win for one-off runs
 
 ## API routes and coding agents
@@ -4933,6 +5000,7 @@ Settings resolve in order from lowest to highest priority:
 | `POST /v1/specialists/<id>` | Direct specialist model execution |
 | `GET /v1/models`, `GET /api/tags` | Loaded and cached model listing |
 | `POST /api/pull` | Ollama-compatible model download stream (loopback only) |
+| `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (powers the Cron modal and built-in 15s live ticker) |
 | `GET /v1/tools`, `GET /health` | Active tool schemas and server health |
 
 Connect Pi, Claude Code, or OpenAI clients:
@@ -11511,6 +11579,214 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   background: var(--chat-sunken);
 }
 
+/* Scheduled local tasks (Cron) */
+
+.chat-cron-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-cron-btn.is-cron-running {
+  border-color: color-mix(in srgb, var(--chat-ok) 55%, var(--chat-border));
+}
+
+.cron-btn-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-sunken);
+  color: var(--chat-ink);
+  font-family: var(--chat-font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.cron-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cron-create-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 14px;
+  border: 1px solid var(--chat-border);
+  border-radius: 14px;
+  background: var(--chat-sunken);
+}
+
+.cron-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cron-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.cron-prompt-input {
+  width: 100%;
+  min-height: 58px;
+  resize: vertical;
+}
+
+.cron-create-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cron-meta-hint {
+  font-size: 0.75rem;
+  color: var(--chat-ink-muted);
+}
+
+.cron-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cron-empty {
+  padding: 20px 14px;
+  text-align: center;
+  font-size: 0.82rem;
+  color: var(--chat-ink-muted);
+  border: 1px dashed var(--chat-border);
+  border-radius: 12px;
+}
+
+.cron-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--chat-border);
+  border-radius: 12px;
+  background: var(--chat-surface);
+}
+
+.cron-item.is-paused {
+  opacity: 0.76;
+}
+
+.cron-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cron-item-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cron-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--chat-ok);
+}
+
+.cron-status-dot.is-running {
+  background: var(--chat-info);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-info) 22%, transparent);
+}
+
+.cron-status-dot.is-paused {
+  background: var(--chat-ink-faint);
+}
+
+.cron-status-dot.is-error {
+  background: var(--chat-danger);
+}
+
+.cron-item-name {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+}
+
+.cron-item-id {
+  font-family: var(--chat-font-mono);
+  font-size: 0.7rem;
+  color: var(--chat-ink-faint);
+}
+
+.cron-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cron-act-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 0.74rem;
+}
+
+.cron-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+}
+
+.cron-item-prompt {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--chat-ink);
+}
+
+.cron-last-run {
+  margin-top: 4px;
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
+}
+
+.cron-last-run summary {
+  cursor: pointer;
+  user-select: none;
+}
+
+.cron-last-run pre {
+  margin-top: 6px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+@media (max-width: 640px) {
+  .cron-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .cron-create-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
 .ws-approval-copy {
   display: flex;
   flex-direction: column;
@@ -12589,6 +12865,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
         <div class="chat-toolbar-extra" id="header-toolbar-extra">
           <span class="app-badge app-badge--outline chat-hw-badge" id="hw-badge">__HARDWARE__</span>
           <button class="app-btn app-btn--outline chat-files-btn" id="files-pane-btn" type="button" aria-pressed="false" title="Toggle split-pane file and diff viewer" aria-label="Toggle Files pane" hidden></button>
+          <button class="app-btn app-btn--outline chat-cron-btn" id="cron-btn" type="button" title="Scheduled local tasks (/cron)" aria-label="Scheduled local tasks"></button>
           <button class="app-btn app-btn--outline chat-bench-btn" id="bench-btn" type="button" aria-pressed="false" title="Open Benchmark" aria-label="Open Benchmark"></button>
           <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn chat-record-btn" id="record-btn" type="button" aria-pressed="false" title="Record next prompt as 1.0x speed video" aria-label="Record speed video"></button>
           <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="theme-btn" type="button" title="Theme" aria-label="Theme"></button>
@@ -12989,6 +13266,39 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
     </div>
   </dialog>
 
+  <!-- Scheduled local tasks -->
+  <dialog class="app-modal app-modal--wide cron-modal" id="cron-modal">
+    <div class="app-modal-head">
+      <h2 class="app-modal-title">Scheduled Tasks</h2>
+      <button class="app-modal-close" id="cron-close" type="button" aria-label="Close"></button>
+    </div>
+    <div class="app-modal-body cron-modal-body">
+      <form class="cron-create-card" id="cron-create-form">
+        <div class="cron-presets" id="cron-presets" role="group" aria-label="Schedule presets">
+          <button class="composer-pill" type="button" data-cron-preset="every 15m" aria-pressed="false">Every 15m</button>
+          <button class="composer-pill" type="button" data-cron-preset="hourly" aria-pressed="false">Hourly</button>
+          <button class="composer-pill" type="button" data-cron-preset="daily at 09:00" aria-pressed="true">Daily 9am</button>
+          <button class="composer-pill" type="button" data-cron-preset="weekdays at 09:00" aria-pressed="false">Weekdays 9am</button>
+          <button class="composer-pill" type="button" data-cron-preset="in 10m" aria-pressed="false">In 10m</button>
+        </div>
+        <div class="cron-form-grid">
+          <input class="app-input" id="cron-schedule-input" type="text" value="daily at 09:00" placeholder="Schedule (e.g. every 30m, daily at 09:00, 0 9 * * 1-5)" aria-label="Schedule expression" required>
+          <input class="app-input" id="cron-name-input" type="text" placeholder="Optional title (e.g. Morning git digest)" aria-label="Task title">
+        </div>
+        <div class="cron-prompt-row">
+          <textarea class="app-textarea cron-prompt-input" id="cron-prompt-input" rows="2" placeholder="Prompt to run locally on schedule (uses active model and working folder, read-only by default)..." required></textarea>
+        </div>
+        <div class="cron-create-foot">
+          <span class="cron-meta-hint" id="cron-context-hint">Runs locally on this machine (read-only). Continues via OS scheduler when closed.</span>
+          <button class="app-btn" id="cron-submit-btn" type="submit">Schedule Task</button>
+        </div>
+        <p class="ws-note" id="cron-form-err" hidden></p>
+      </form>
+
+      <div class="cron-list" id="cron-list"></div>
+    </div>
+  </dialog>
+
   <div class="chat-toast-wrap" id="toast-wrap" role="status" aria-live="polite">
     <div class="app-toast">
       <span class="app-toast-text" id="toast-text"></span>
@@ -13301,6 +13611,8 @@ function init() {
   el("empty-mark").innerHTML = MARK_SVG;
   el("model-chevron").innerHTML = ICONS.chevronDown;
   el("bench-btn").innerHTML = `${ICONS.gauge}<span class="bench-btn-label">Benchmark</span>`;
+  el("cron-btn").innerHTML = `${ICONS.clock}<span class="bench-btn-label">Cron</span><span class="cron-btn-count" id="cron-btn-count" hidden>0</span>`;
+  el("cron-close").innerHTML = ICONS.x;
   el("files-pane-btn").innerHTML = `${ICONS.folder}<span class="bench-btn-label">Files</span>`;
   el("ws-pane-close").innerHTML = ICONS.x;
   el("record-btn").innerHTML = ICONS.record;
@@ -13483,6 +13795,7 @@ function bindEvents() {
   el("settings-btn").addEventListener("click", openSettingsModal);
   el("settings-close").addEventListener("click", () => el("settings-modal").close());
   el("settings-save").addEventListener("click", saveSettingsModal);
+  initCronUI();
 
   el("tools-toggle").addEventListener("click", (e) => {
     e.stopPropagation();
@@ -16897,6 +17210,7 @@ const SLASH_COMMANDS = [
   { name: "/new", args: "", desc: "Start a fresh conversation" },
   { name: "/clear", args: "", desc: "Clear conversation" },
   { name: "/files", args: "", desc: "Toggle the file pane" },
+  { name: "/cron", args: "", desc: "Manage scheduled local tasks" },
   { name: "/git", args: "[status|diff|log|branch]", desc: "Inspect Git status, diff, or log" },
   { name: "/agents", args: "", desc: "View or edit AGENTS.md" },
   { name: "/folder", args: "", desc: "Choose working folder" },
@@ -16917,6 +17231,7 @@ const SLASH_ALIASES = {
   "/benchmark": "/bench",
   "/workspace": "/folder",
   "/dir": "/folder",
+  "/schedule": "/cron",
 };
 
 function closeSlashPopover() {
@@ -17271,6 +17586,10 @@ function runSlashCommand(cmd, arg) {
       return;
     }
 
+    case "/cron":
+      openCronModal();
+      return;
+
     case "/folder":
       openWorkspaceModal();
       return;
@@ -17410,6 +17729,243 @@ function runSlashCommand(cmd, arg) {
       return;
     }
   }
+}
+
+// --- Scheduled Local Tasks (Cron UI) ---
+
+let cronPollTimer = null;
+let cronCanManage = true;
+
+function initCronUI() {
+  const modal = el("cron-modal");
+  const btn = el("cron-btn");
+  if (!modal || !btn) return;
+
+  btn.addEventListener("click", openCronModal);
+  el("cron-close")?.addEventListener("click", closeCronModal);
+  modal.addEventListener("close", () => {
+    if (cronPollTimer) {
+      clearInterval(cronPollTimer);
+      cronPollTimer = null;
+    }
+  });
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) closeCronModal();
+  });
+
+  el("cron-presets")?.addEventListener("click", (e) => {
+    const pill = e.target.closest("[data-cron-preset]");
+    if (!pill) return;
+    const val = pill.dataset.cronPreset || "";
+    const inp = el("cron-schedule-input");
+    if (inp) inp.value = val;
+    for (const p of el("cron-presets").querySelectorAll("[data-cron-preset]")) {
+      p.setAttribute("aria-pressed", String(p === pill));
+    }
+  });
+
+  el("cron-schedule-input")?.addEventListener("input", () => {
+    const val = (el("cron-schedule-input")?.value || "").trim().toLowerCase();
+    for (const p of el("cron-presets")?.querySelectorAll("[data-cron-preset]") || []) {
+      p.setAttribute("aria-pressed", String((p.dataset.cronPreset || "").toLowerCase() === val));
+    }
+  });
+
+  el("cron-create-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const errEl = el("cron-form-err");
+    if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+    const schedule = (el("cron-schedule-input")?.value || "").trim();
+    const prompt = (el("cron-prompt-input")?.value || "").trim();
+    const name = (el("cron-name-input")?.value || "").trim();
+    if (!schedule || !prompt) return;
+    const submitBtn = el("cron-submit-btn");
+    if (submitBtn) submitBtn.disabled = true;
+    try {
+      const resp = await fetch("/v1/cron", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          schedule,
+          prompt,
+          name: name || null,
+          model: state.activeModel,
+          edition: state.activeEdition,
+          dir: state.workspace?.active ? state.workspace.path : null,
+          readOnly: true,
+          tools: true,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        if (errEl) {
+          errEl.textContent = data?.error?.message || "Could not create schedule.";
+          errEl.hidden = false;
+        }
+        return;
+      }
+      if (el("cron-prompt-input")) el("cron-prompt-input").value = "";
+      if (el("cron-name-input")) el("cron-name-input").value = "";
+      showToast(`Scheduled "${data.name || schedule}"`);
+      await refreshCronList();
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err?.message || "Failed to save schedule.";
+        errEl.hidden = false;
+      }
+    } finally {
+      if (submitBtn) submitBtn.disabled = false;
+    }
+  });
+
+  el("cron-list")?.addEventListener("click", async (e) => {
+    const actBtn = e.target.closest("[data-cron-act]");
+    if (!actBtn) return;
+    const id = actBtn.dataset.cronId;
+    const act = actBtn.dataset.cronAct;
+    if (!id || !act) return;
+    actBtn.disabled = true;
+    try {
+      if (act === "run") {
+        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/run`, { method: "POST" });
+        if (resp.ok) showToast("Started scheduled task");
+        else {
+          const d = await resp.json().catch(() => ({}));
+          showToast(d?.error?.message || "Could not start task");
+        }
+      } else if (act === "cancel") {
+        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+        if (resp.ok) showToast("Cancelled running task");
+      } else if (act === "pause" || act === "resume") {
+        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/toggle`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ enabled: act === "resume" }),
+        });
+        if (resp.ok) showToast(act === "resume" ? "Resumed schedule" : "Paused schedule");
+      } else if (act === "delete") {
+        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/delete`, { method: "POST" });
+        if (resp.ok) showToast("Removed schedule");
+      }
+      await refreshCronList();
+    } finally {
+      actBtn.disabled = false;
+    }
+  });
+
+  // Initial lightweight fetch to show count badge on toolbar.
+  void refreshCronList();
+}
+
+function openCronModal() {
+  const modal = el("cron-modal");
+  if (!modal) return;
+  const hint = el("cron-context-hint");
+  if (hint) {
+    const model = modelDisplayName(state.activeModel);
+    const folder = state.workspace?.active ? ` in ${state.workspace.displayName} (read-only)` : "";
+    hint.textContent = `Uses ${model}${folder}. Runs locally via OS scheduler even when Web Chat closes.`;
+  }
+  if (!modal.open) modal.showModal();
+  void refreshCronList();
+  if (cronPollTimer) clearInterval(cronPollTimer);
+  cronPollTimer = setInterval(() => {
+    if (modal.open) void refreshCronList();
+  }, 2500);
+}
+
+function closeCronModal() {
+  const modal = el("cron-modal");
+  if (modal?.open) modal.close();
+}
+
+async function refreshCronList() {
+  try {
+    const resp = await fetch("/v1/cron");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    cronCanManage = Boolean(data.canManage);
+    const items = Array.isArray(data.jobs) ? data.jobs : [];
+    const activeCount = items.filter((it) => it.job?.enabled || it.running).length;
+    const anyRunning = items.some((it) => it.running);
+
+    const badge = el("cron-btn-count");
+    const btn = el("cron-btn");
+    if (badge) {
+      badge.textContent = String(activeCount);
+      badge.hidden = activeCount === 0;
+    }
+    if (btn) {
+      btn.classList.toggle("is-cron-running", anyRunning);
+    }
+
+    const createForm = el("cron-create-form");
+    if (createForm) createForm.hidden = !cronCanManage;
+
+    const listEl = el("cron-list");
+    if (!listEl) return;
+    if (!items.length) {
+      const emptyHTML = `<div class="cron-empty">No scheduled tasks yet. Create one above, or run <code>da cron add</code> from your terminal.</div>`;
+      if (listEl.dataset.lastHtml !== emptyHTML) {
+        listEl.innerHTML = emptyHTML;
+        listEl.dataset.lastHtml = emptyHTML;
+      }
+      return;
+    }
+
+    const openDetailsIds = new Set();
+    for (const det of listEl.querySelectorAll("details.cron-last-run[open]")) {
+      if (det.dataset.cronDetailsId) openDetailsIds.add(det.dataset.cronDetailsId);
+    }
+
+    const rendered = items.map((item) => {
+      const j = item.job;
+      const running = Boolean(item.running);
+      const statusClass = running
+        ? "is-running"
+        : (!j.enabled ? "is-paused" : (j.lastStatus === "error" ? "is-error" : "is-ok"));
+      const statusLabel = running
+        ? "Running now"
+        : (!j.enabled ? "Paused" : (item.nextIn ? `Next ${item.nextIn}` : "Scheduled"));
+      const actions = cronCanManage
+        ? (running
+            ? `<button class="app-btn ws-btn-decline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="cancel">Cancel</button>`
+            : `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="run">Run now</button>` +
+              `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="${j.enabled ? "pause" : "resume"}">${j.enabled ? "Pause" : "Resume"}</button>` +
+              `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="delete">Delete</button>`)
+        : "";
+      const isOpenAttr = openDetailsIds.has(j.id) ? " open" : "";
+      const lastSummary = j.lastSummary
+        ? `<details class="cron-last-run" data-cron-details-id="${escapeHTML(j.id)}"${isOpenAttr}><summary>Last run (${escapeHTML(j.lastStatus || "done")}) · ${escapeHTML(j.lastSummary.slice(0, 90))}${j.lastSummary.length > 90 ? "..." : ""}</summary><pre class="tool-pre">${escapeHTML((item.recentRuns?.[0]?.output || j.lastSummary || "").trim())}</pre></details>`
+        : "";
+      return (
+        `<div class="cron-item ${statusClass}">` +
+          `<div class="cron-item-head">` +
+            `<div class="cron-item-title-row">` +
+              `<span class="cron-status-dot ${statusClass}" aria-hidden="true"></span>` +
+              `<strong class="cron-item-name">${escapeHTML(j.name)}</strong>` +
+              `<code class="cron-item-id">${escapeHTML(j.id)}</code>` +
+            `</div>` +
+            `<div class="cron-item-actions">${actions}</div>` +
+          `</div>` +
+          `<div class="cron-item-meta">` +
+            `<span>${escapeHTML(j.scheduleSummary || j.schedule)}</span>` +
+            `<span>·</span>` +
+            `<span>${escapeHTML(statusLabel)}</span>` +
+            (j.model ? `<span>·</span><span>${escapeHTML(j.model)}</span>` : "") +
+          `</div>` +
+          `<p class="cron-item-prompt">${escapeHTML(j.prompt)}</p>` +
+          lastSummary +
+        `</div>`
+      );
+    }).join("");
+
+    // Skip DOM replacement when nothing changed so open details, text selection, and focus stay stable.
+    if (listEl.dataset.lastHtml !== rendered) {
+      listEl.innerHTML = rendered;
+      listEl.dataset.lastHtml = rendered;
+    }
+  } catch {}
 }
 
 init();
@@ -18777,6 +19333,7 @@ export const ICONS = {
   video: icon(`<rect x="2.5" y="6" width="13.5" height="12" rx="2"/><path d="M16 10.5l5.5-3v9l-5.5-3"/>`),
   play: icon(`<polygon points="6,4 20,12 6,20"/>`),
   download: icon(`<path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M4 19h16"/>`),
+  clock: icon(`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`),
 };
 """###,
         "js/markdown.js": ###"""
