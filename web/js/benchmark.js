@@ -1214,11 +1214,12 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
       const canvas = $("bench-scorecard-canvas");
       if (!canvas) return;
       try {
-        const blob = await canvasToPNGBlob(canvas);
-        if (navigator.clipboard && window.ClipboardItem) {
-          await navigator.clipboard.write([new ClipboardItem({ "image/png": blob })]);
+        if (navigator.clipboard?.write && window.ClipboardItem) {
+          await navigator.clipboard.write([new ClipboardItem({ "image/png": canvasToPNGBlob(canvas) })]);
           const cur = state.results[state.activeCardIndex];
           showToast(`Copied ${cur?.target?.displayName || "Benchmark"} Card PNG`);
+        } else if (!window.isSecureContext) {
+          showToast("Image copy needs HTTPS on Tailscale (da serve --tailscale-https), or use Download PNG");
         } else {
           showToast("Clipboard image copy unsupported; use Download PNG");
         }
@@ -1239,46 +1240,59 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download = filename;
+      document.body.appendChild(a);
       a.click();
+      a.remove();
       setTimeout(() => URL.revokeObjectURL(a.href), 2000);
       showToast(`Saved ${cur?.target?.displayName || "Benchmark"} Card PNG`);
     });
 
+    let exportingAll = false;
     $("bench-download-all-png")?.addEventListener("click", async () => {
       const canvas = $("bench-scorecard-canvas");
-      if (!canvas || state.results.length < 2) return;
+      const btn = $("bench-download-all-png");
+      if (!canvas || state.results.length < 2 || exportingAll) return;
+      exportingAll = true;
+      if (btn) btn.disabled = true;
       const savedIdx = state.activeCardIndex;
-      const opts = { hardware: state.hardware, format: state.exportFormat, theme: state.exportTheme };
-      const bases = state.results.map((r) => buildScorecardBaseName(r?.target, opts));
-      const baseCounts = new Map();
-      for (const b of bases) baseCounts.set(b, (baseCounts.get(b) || 0) + 1);
+      try {
+        const opts = { hardware: state.hardware, format: state.exportFormat, theme: state.exportTheme };
+        const bases = state.results.map((r) => buildScorecardBaseName(r?.target, opts));
+        const baseCounts = new Map();
+        for (const b of bases) baseCounts.set(b, (baseCounts.get(b) || 0) + 1);
 
-      for (let i = 0; i < state.results.length; i++) {
-        renderScorecardCanvas(canvas, {
-          hardware: state.hardware,
-          presetLabel: currentPreset().label,
-          results: state.results,
-          activeIndex: i,
-        }, { format: state.exportFormat, theme: state.exportTheme, dpr: 2 });
-        const blob = await canvasToPNGBlob(canvas);
-        const base = bases[i];
-        const filename = (baseCounts.get(base) || 0) > 1 ? `${base}-${i + 1}.png` : `${base}.png`;
-        const a = document.createElement("a");
-        a.href = URL.createObjectURL(blob);
-        a.download = filename;
-        a.click();
-        await new Promise((res) => setTimeout(res, 140));
-        setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+        for (let i = 0; i < state.results.length; i++) {
+          renderScorecardCanvas(canvas, {
+            hardware: state.hardware,
+            presetLabel: currentPreset().label,
+            results: state.results,
+            activeIndex: i,
+          }, { format: state.exportFormat, theme: state.exportTheme, dpr: 2 });
+          const blob = await canvasToPNGBlob(canvas);
+          const base = bases[i];
+          const filename = (baseCounts.get(base) || 0) > 1 ? `${base}-${i + 1}.png` : `${base}.png`;
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = filename;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          await new Promise((res) => setTimeout(res, 140));
+          setTimeout(() => URL.revokeObjectURL(a.href), 3000);
+        }
+        selectCardIndex(savedIdx);
+        showToast(`Saved ${state.results.length} Benchmark Card PNGs`);
+      } finally {
+        exportingAll = false;
+        if (btn) btn.disabled = false;
       }
-      selectCardIndex(savedIdx);
-      showToast(`Saved ${state.results.length} Benchmark Card PNGs`);
     });
 
     document.addEventListener("keydown", (e) => {
-      if (!state.open) return;
+      if (!state.open || document.querySelector("dialog[open]")) return;
       if (e.key === "Escape" && !state.running) {
         close();
-      } else if (state.results.length > 1 && document.activeElement?.tagName !== "INPUT") {
+      } else if (state.results.length > 1 && !document.activeElement?.matches?.("input, textarea, select")) {
         if (e.key === "ArrowLeft") {
           e.preventDefault();
           selectCardIndex(state.activeCardIndex - 1);

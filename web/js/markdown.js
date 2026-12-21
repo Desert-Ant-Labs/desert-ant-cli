@@ -25,7 +25,8 @@ export function sanitizeURL(raw, { allowDataImage = false } = {}) {
   }
   if (/^www\./i.test(s)) return "https://" + s;
   try {
-    const u = new URL(s, window.location.origin);
+    const base = typeof window !== "undefined" ? window.location.origin : "http://localhost";
+    const u = new URL(s, base);
     if (u.protocol === "http:" || u.protocol === "https:" || u.protocol === "mailto:") {
       return s;
     }
@@ -209,8 +210,109 @@ export function extractThinkingStatus(rawThinking, maxChars = 140) {
   return "";
 }
 
-/** Renders inline Markdown: code, images, links, bold, italic, strikethrough, bare URLs. */
-export function renderInline(text) {
+/** Lightweight zero-dependency syntax highlighter for common languages.
+ *  Tokenizes strings and comments in a single left-to-right pass on raw text before escaping HTML,
+ *  so URLs inside strings and HTML entities (like &#39;) are never corrupted. */
+export function highlightCode(rawCode, lang = "") {
+  const l = String(lang || "").toLowerCase();
+  const raw = String(rawCode || "");
+  const supported = new Set([
+    "swift", "js", "javascript", "ts", "typescript", "tsx", "jsx",
+    "py", "python", "sh", "bash", "zsh", "shell", "console",
+    "json", "yaml", "yml", "toml", "css",
+    "rs", "rust", "go", "c", "cpp", "h", "hpp", "java", "kt", "kotlin", "sql",
+  ]);
+  if (!supported.has(l) || raw.length > 24000) return escapeHTML(raw);
+
+  const slots = [];
+  const encodeSlot = (idx) => {
+    // Encode digits into Private Use Area codepoints (U+E010..U+E019) so no ASCII
+    // letter, digit, or word-boundary regex can ever match a placeholder.
+    const digits = String(idx).split("").map((d) => String.fromCharCode(0xe010 + Number(d))).join("");
+    return `\ue000${digits}\ue001`;
+  };
+  const decodeSlot = (encoded) => {
+    let n = 0;
+    for (let i = 0; i < encoded.length; i++) {
+      n = n * 10 + (encoded.charCodeAt(i) - 0xe010);
+    }
+    return n;
+  };
+  const holdRaw = (cls, text) => {
+    const idx = slots.length;
+    slots.push(cls ? `<span class="tok-${cls}">${escapeHTML(text)}</span>` : escapeHTML(text));
+    return encodeSlot(idx);
+  };
+  const holdEscaped = (cls, escapedText) => {
+    const idx = slots.length;
+    slots.push(cls ? `<span class="tok-${cls}">${escapedText}</span>` : escapedText);
+    return encodeSlot(idx);
+  };
+
+  let s = raw;
+  if (l === "json") {
+    s = s.replace(/"(?:\\.|[^"\\])*"(?=\s*:)|"(?:\\.|[^"\\])*"/g, (m, _off, str) => {
+      const end = _off + m.length;
+      const isKey = /^\s*:/.test(str.slice(end));
+      return holdRaw(isKey ? "key" : "str", m);
+    });
+    s = escapeHTML(s);
+    s = s.replace(/\b(true|false|null)\b/g, (m) => holdEscaped("kw", m));
+    s = s.replace(/(?<![&#\w])-?\b\d+(?:\.\d+)?\b/g, (m) => holdEscaped("num", m));
+  } else if (l === "yaml" || l === "yml" || l === "toml") {
+    s = s.replace(/"(?:\\.|[^"\\\n])*"|'(?:[^'\n]|'')*'|#[^\n]*/g, (m) =>
+      holdRaw(m.startsWith("#") ? "com" : "str", m)
+    );
+    s = escapeHTML(s);
+    s = s.replace(/&(?:#\d+|#x[\da-fA-F]+|[a-zA-Z]+);/g, (m) => holdEscaped(null, m));
+    s = s.replace(/^(\s*[\w.-]+)(?=\s*[:=])/gm, (_, k) => holdEscaped("key", k));
+    s = s.replace(/\b(true|false|null)\b/g, (m) => holdEscaped("kw", m));
+    s = s.replace(/\b-?\d+(?:\.\d+)?\b/g, (m) => holdEscaped("num", m));
+  } else if (l === "sh" || l === "bash" || l === "zsh" || l === "shell" || l === "console") {
+    s = s.replace(/"(?:\\.|[^"\\])*"|'[^']*'|(?<=^|\s)#[^\n]*/gm, (m) =>
+      holdRaw(m.startsWith("#") ? "com" : "str", m)
+    );
+    s = escapeHTML(s);
+    s = s.replace(/&(?:#\d+|#x[\da-fA-F]+|[a-zA-Z]+);/g, (m) => holdEscaped(null, m));
+    s = s.replace(/^(\$\s+)/gm, (m) => holdEscaped("com", m));
+    s = s.replace(/\b(if|then|else|fi|for|do|done|while|case|esac|export|local|return|echo|cd|set|curl|brew|git|swift|da|desertant)\b/g, (m) => holdEscaped("kw", m));
+    s = s.replace(/(\s--?[a-zA-Z0-9-]+)/g, (m) => holdEscaped("flag", m));
+  } else if (l === "css") {
+    s = s.replace(/\/\*[\s\S]*?\*\/|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g, (m) =>
+      holdRaw(m.startsWith("/*") ? "com" : "str", m)
+    );
+    s = escapeHTML(s);
+    s = s.replace(/&(?:#\d+|#x[\da-fA-F]+|[a-zA-Z]+);/g, (m) => holdEscaped(null, m));
+    s = s.replace(/(--[\w-]+|@[a-zA-Z-]+)/g, (m) => holdEscaped("kw", m));
+    s = s.replace(/\b(\d+(?:\.\d+)?(?:px|rem|em|vh|vw|%|ms|s)?)\b/g, (m) => holdEscaped("num", m));
+  } else if (l === "py" || l === "python") {
+    s = s.replace(/"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|#[^\n]*/g, (m) =>
+      holdRaw(m.startsWith("#") ? "com" : "str", m)
+    );
+    s = escapeHTML(s);
+    s = s.replace(/&(?:#\d+|#x[\da-fA-F]+|[a-zA-Z]+);/g, (m) => holdEscaped(null, m));
+    const pyKwRe = /\b(import|from|as|def|class|async|await|try|except|finally|raise|return|if|elif|else|for|while|in|break|continue|pass|with|yield|lambda|and|or|not|is|True|False|None|self)\b/g;
+    s = s.replace(pyKwRe, (m) => holdEscaped("kw", m));
+    s = s.replace(/\b([A-Z][A-Za-z0-9_]{1,})\b/g, (m) => holdEscaped("type", m));
+    s = s.replace(/\b(\d+(?:\.\d+)?)\b/g, (m) => holdEscaped("num", m));
+  } else {
+    // C-like / Swift / JS / TS / Rust / Go / Java / Kotlin / SQL: single-pass comments + strings.
+    s = s.replace(/\/\*[\s\S]*?\*\/|\/\/[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\.|[^`\\])*`/g, (m) =>
+      holdRaw(m.startsWith("/*") || m.startsWith("//") ? "com" : "str", m)
+    );
+    s = escapeHTML(s);
+    s = s.replace(/&(?:#\d+|#x[\da-fA-F]+|[a-zA-Z]+);/g, (m) => holdEscaped(null, m));
+    const kwRe = /\b(import|export|from|default|as|const|let|var|func|function|def|fn|class|struct|enum|actor|protocol|interface|type|extension|impl|trait|pub|public|private|internal|fileprivate|static|final|async|await|try|catch|throw|throws|return|if|else|guard|switch|case|for|while|in|break|continue|new|true|false|nil|null|undefined|None|True|False|self|Self|this|super|mut|where|defer|yield|SELECT|FROM|WHERE|JOIN|ORDER|GROUP|LIMIT|INSERT|UPDATE|DELETE)\b/g;
+    s = s.replace(kwRe, (m) => holdEscaped("kw", m));
+    s = s.replace(/\b([A-Z][A-Za-z0-9_]{1,})\b/g, (m) => holdEscaped("type", m));
+    s = s.replace(/\b(\d+(?:\.\d+)?)\b/g, (m) => holdEscaped("num", m));
+  }
+
+  return s.replace(/\ue000([\ue010-\ue019]+)\ue001/g, (_, enc) => slots[decodeSlot(enc)] || "");
+}
+
+/** Renders inline Markdown: code, images, links, reference links, bold, italic, strikethrough, bare URLs. */
+export function renderInline(text, refLinks = null) {
   const placeholders = [];
   const hold = (html) => {
     const idx = placeholders.length;
@@ -226,7 +328,7 @@ export function renderInline(text) {
   // 2. Inline images: ![alt](url)
   s = s.replace(/!\[([^\]]*)\]\(([^)\s]+)(?:\s+"([^"]*)")?\)/g, (_, alt, rawURL, title) => {
     const url = sanitizeURL(rawURL, { allowDataImage: true });
-    if (!url) return escapeHTML(alt || rawURL);
+    if (!url) return alt || rawURL;
     return hold(renderImageFigure(url, alt || title || ""));
   });
 
@@ -234,20 +336,30 @@ export function renderInline(text) {
   // URLs may contain one level of balanced parentheses, e.g. Wikipedia links or javascript:f(1).
   s = s.replace(/\[([^\]]+)\]\(((?:[^()\s]|\([^()\s]*\))+)(?:\s+"([^"]*)")?\)/g, (_, label, rawURL, title) => {
     const url = sanitizeURL(rawURL);
-    if (!url) return escapeHTML(label);
+    if (!url) return label;
     const titleAttr = title ? ` title="${escapeHTML(title)}"` : "";
     const inner = renderInlineFormatting(escapeHTML(label));
     return hold(`<a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer"${titleAttr}>${inner}${ICONS.externalLink}</a>`);
   });
 
-  // Escape remaining raw HTML before bare URL detection and inline formatting.
-  s = escapeHTML(s);
+  // 3b. Reference links: [label][ref] or [label][]
+  if (refLinks && refLinks.size > 0) {
+    s = s.replace(/\[([^\]]+)\]\[([^\]]*)\]/g, (full, label, refId) => {
+      const key = (refId || label).trim().toLowerCase();
+      const rawURL = refLinks.get(key);
+      if (!rawURL) return full;
+      const url = sanitizeURL(rawURL);
+      if (!url) return label;
+      const inner = renderInlineFormatting(escapeHTML(label));
+      return hold(`<a href="${escapeHTML(url)}" target="_blank" rel="noopener noreferrer">${inner}${ICONS.externalLink}</a>`);
+    });
+  }
 
-  // 4. Bare URLs, minus trailing sentence punctuation.
+  // 4. Bare URLs before HTML-escaping so query `&` and surrounding quotes are never double-escaped.
   s = s.replace(BARE_URL_RE, (match) => {
     let url = match;
     let trail = "";
-    while (/[.,;:!?)]$/.test(url)) {
+    while (/[.,;:!?)"'<>]$/.test(url)) {
       if (url.endsWith(")") && (url.match(/\(/g) || []).length >= (url.match(/\)/g) || []).length) break;
       trail = url.slice(-1) + trail;
       url = url.slice(0, -1);
@@ -257,11 +369,17 @@ export function renderInline(text) {
     return hold(`<a href="${escapeHTML(safe)}" target="_blank" rel="noopener noreferrer">${escapeHTML(url)}${ICONS.externalLink}</a>`) + trail;
   });
 
+  // Escape remaining raw HTML before inline formatting.
+  s = escapeHTML(s);
+
   // 5. Formatting (bold, italic, strikethrough).
   s = renderInlineFormatting(s);
 
-  // Restore placeholders.
-  s = s.replace(/\u0000P(\d+)\u0000/g, (_, idx) => placeholders[Number(idx)] || "");
+  // Restore placeholders iteratively so nested inline code inside links resolves cleanly.
+  let guard = 0;
+  while (/\u0000P\d+\u0000/.test(s) && guard++ < 4) {
+    s = s.replace(/\u0000P(\d+)\u0000/g, (_, idx) => placeholders[Number(idx)] || "");
+  }
   return s;
 }
 
@@ -294,19 +412,34 @@ function renderImageFigure(url, alt) {
 
 /** Auto-links bare URLs inside plain user bubbles without interpreting Markdown syntax. */
 export function renderUserText(text) {
-  const escaped = escapeHTML(text);
-  return escaped.replace(BARE_URL_RE, (match) => {
-    let url = match;
+  const raw = String(text || "");
+  const out = [];
+  let lastIndex = 0;
+  BARE_URL_RE.lastIndex = 0;
+  let m;
+  while ((m = BARE_URL_RE.exec(raw)) !== null) {
+    if (m.index > lastIndex) {
+      out.push(escapeHTML(raw.slice(lastIndex, m.index)));
+    }
+    let url = m[0];
     let trail = "";
-    while (/[.,;:!?)]$/.test(url)) {
+    while (/[.,;:!?)"'<>]$/.test(url)) {
       if (url.endsWith(")") && (url.match(/\(/g) || []).length >= (url.match(/\)/g) || []).length) break;
       trail = url.slice(-1) + trail;
       url = url.slice(0, -1);
     }
     const safe = sanitizeURL(url);
-    if (!safe) return match;
-    return `<a href="${escapeHTML(safe)}" target="_blank" rel="noopener noreferrer">${escapeHTML(url)}</a>${trail}`;
-  });
+    if (safe) {
+      out.push(`<a href="${escapeHTML(safe)}" target="_blank" rel="noopener noreferrer">${escapeHTML(url)}</a>${escapeHTML(trail)}`);
+    } else {
+      out.push(escapeHTML(m[0]));
+    }
+    lastIndex = m.index + m[0].length;
+  }
+  if (lastIndex < raw.length) {
+    out.push(escapeHTML(raw.slice(lastIndex)));
+  }
+  return out.join("");
 }
 
 function parseTableRow(line) {
@@ -332,7 +465,7 @@ function leadingSpaces(line) {
 /** Renders a (possibly nested) list starting at lines[start]. Items own every following
  *  line indented deeper than their marker, so nested lists and indented code fences
  *  inside list items render as children instead of flattening. */
-function renderList(lines, start) {
+function renderList(lines, start, refLinks = null) {
   const first = lines[start].match(LIST_ITEM_RE);
   const baseIndent = first[1].length;
   const ordered = /\d/.test(first[2]);
@@ -381,7 +514,7 @@ function renderList(lines, start) {
   const html = items.map((body) => {
     const task = body[0].match(/^\[( |x|X)\]\s+(.*)$/);
     if (task) body = [task[2], ...body.slice(1)];
-    let inner = renderMarkdown(body.join("\n"));
+    let inner = renderMarkdown(body.join("\n"), refLinks);
     if (!loose || !inner.includes("\n")) inner = inner.replace(/^<p>([\s\S]*?)<\/p>/, "$1");
     if (task) {
       const checked = task[1].toLowerCase() === "x" ? " checked" : "";
@@ -396,8 +529,22 @@ function renderList(lines, start) {
 }
 
 /** Renders a full Markdown document to safe HTML. */
-export function renderMarkdown(source) {
-  const lines = String(source || "").replace(/\r\n/g, "\n").split("\n");
+export function renderMarkdown(source, inheritedRefs = null) {
+  const rawLines = String(source || "").replace(/\r\n/g, "\n").split("\n");
+  const refLinks = new Map(inheritedRefs || []);
+  const lines = [];
+  let inRefFence = false;
+  for (const l of rawLines) {
+    if (FENCE_OPEN_RE.test(l)) inRefFence = !inRefFence;
+    if (!inRefFence) {
+      const refM = l.match(/^\s{0,3}\[([^\]]+)\]:\s*(\S+)(?:\s+.*)?$/);
+      if (refM) {
+        refLinks.set(refM[1].trim().toLowerCase(), refM[2].trim().replace(/^<|>$/g, ""));
+        continue;
+      }
+    }
+    lines.push(l);
+  }
   const out = [];
   let i = 0;
 
@@ -426,14 +573,14 @@ export function renderMarkdown(source) {
       }
       if (i < lines.length) i++;
       const rawCode = codeLines.join("\n");
-      const escapedCode = escapeHTML(rawCode);
+      const highlightedCode = highlightCode(rawCode, lang);
       out.push(
         `<div class="md-code">` +
           `<div class="md-code-head">` +
             `<span class="md-code-lang">${escapeHTML(lang)}</span>` +
             `<button class="app-copy-btn" type="button" data-copy-code>${ICONS.copy}<span>Copy</span></button>` +
           `</div>` +
-          `<pre><code>${escapedCode}</code></pre>` +
+          `<pre><code>${highlightedCode}</code></pre>` +
         `</div>`
       );
       continue;
@@ -470,8 +617,8 @@ export function renderMarkdown(source) {
 
     const heading = line.match(/^(#{1,6})\s+(.+)$/);
     if (heading) {
-      const level = Math.min(4, heading[1].length);
-      out.push(`<h${level}>${renderInline(heading[2].trim())}</h${level}>`);
+      const level = Math.min(6, heading[1].length);
+      out.push(`<h${level}>${renderInline(heading[2].trim(), refLinks)}</h${level}>`);
       i++;
       continue;
     }
@@ -485,8 +632,8 @@ export function renderMarkdown(source) {
         rows.push(parseTableRow(lines[i]));
         i++;
       }
-      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInline(h)}</th>`).join("")}</tr></thead>`;
-      const tbody = `<tbody>${rows.map((r) => `<tr>${headers.map((_, idx) => `<td>${renderInline(r[idx] || "")}</td>`).join("")}</tr>`).join("")}</tbody>`;
+      const thead = `<thead><tr>${headers.map((h) => `<th>${renderInline(h, refLinks)}</th>`).join("")}</tr></thead>`;
+      const tbody = `<tbody>${rows.map((r) => `<tr>${headers.map((_, idx) => `<td>${renderInline(r[idx] || "", refLinks)}</td>`).join("")}</tr>`).join("")}</tbody>`;
       out.push(`<div class="md-table-wrap"><table class="md-table">${thead}${tbody}</table></div>`);
       continue;
     }
@@ -506,17 +653,17 @@ export function renderMarkdown(source) {
         out.push(
           `<div class="md-callout md-callout--${kind}">` +
             `<div class="md-callout-title">${escapeHTML(title)}</div>` +
-            `<div class="md-callout-body">${renderMarkdown(restLines.join("\n"))}</div>` +
+            `<div class="md-callout-body">${renderMarkdown(restLines.join("\n"), refLinks)}</div>` +
           `</div>`
         );
       } else {
-        out.push(`<blockquote>${renderMarkdown(quoteLines.join("\n"))}</blockquote>`);
+        out.push(`<blockquote>${renderMarkdown(quoteLines.join("\n"), refLinks)}</blockquote>`);
       }
       continue;
     }
 
     if (LIST_ITEM_RE.test(line)) {
-      const list = renderList(lines, i);
+      const list = renderList(lines, i, refLinks);
       out.push(list.html);
       i = list.next;
       continue;
@@ -539,7 +686,7 @@ export function renderMarkdown(source) {
       para.push(lines[i]);
       i++;
     }
-    out.push(`<p>${para.map((l) => renderInline(l)).join("<br>")}</p>`);
+    out.push(`<p>${para.map((l) => renderInline(l, refLinks)).join("<br>")}</p>`);
   }
 
   return out.join("\n");

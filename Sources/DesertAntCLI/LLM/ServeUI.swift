@@ -30,6 +30,7 @@ enum ServeUI {
         let workspaceWritable: Bool
         let workspacePath: String?
         let defaultWorkspacePath: String
+        let titleSpecialistReady: Bool
         let swiftSDK: String
         let versions: String
     }
@@ -45,7 +46,8 @@ enum ServeUI {
         isDiffusion: Bool = false,
         workspace: String? = nil,
         workspaceWritable: Bool = false,
-        workspacePath: String? = nil
+        workspacePath: String? = nil,
+        titleSpecialistReady: Bool = false
     ) -> String {
         let safeDisplay = escapeHTML(displayName)
         let safeEdition = escapeHTML(edition)
@@ -66,6 +68,7 @@ enum ServeUI {
             workspaceWritable: workspaceWritable,
             workspacePath: workspacePath,
             defaultWorkspacePath: WorkspaceConfig.defaultDisplayPath,
+            titleSpecialistReady: titleSpecialistReady,
             swiftSDK: swiftSnippet,
             versions: "Desert Ant CLI \(Version.cli) · SDK \(Version.core)"
         )

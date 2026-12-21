@@ -1186,6 +1186,14 @@ enum ServeSocket {
             }
         }
         guard clientFD != INVALID_SOCKET else { return nil }
+        var recvTimeout: DWORD = 30_000
+        withUnsafeBytes(of: &recvTimeout) { raw in
+            _ = WinSDK.setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(raw.count))
+        }
+        var sendTimeout: DWORD = 60_000
+        withUnsafeBytes(of: &sendTimeout) { raw in
+            _ = WinSDK.setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(raw.count))
+        }
         return clientFD
         #else
         var addr = sockaddr_storage()
@@ -1218,7 +1226,11 @@ enum ServeSocket {
         #else
         return buffer.withUnsafeMutableBytes { raw -> Int in
             guard let base = raw.baseAddress else { return -1 }
-            return recv(fd, base, raw.count, 0)
+            while true {
+                let n = recv(fd, base, raw.count, 0)
+                if n < 0 && errno == EINTR { continue }
+                return n
+            }
         }
         #endif
     }
@@ -1229,9 +1241,17 @@ enum ServeSocket {
         let cptr = base.assumingMemoryBound(to: CChar.self)
         return Int(WinSDK.send(fd, cptr, len, 0))
         #elseif os(Linux)
-        return send(fd, base, count, Int32(MSG_NOSIGNAL))
+        while true {
+            let n = send(fd, base, count, Int32(MSG_NOSIGNAL))
+            if n < 0 && errno == EINTR { continue }
+            return n
+        }
         #else
-        return send(fd, base, count, 0)
+        while true {
+            let n = send(fd, base, count, 0)
+            if n < 0 && errno == EINTR { continue }
+            return n
+        }
         #endif
     }
 
@@ -1372,6 +1392,10 @@ enum ServeRequestGuard {
     /// True when a browser sent the request from a page on another origin. Non-browser
     /// clients and same-origin navigations send no Origin header.
     static func isCrossOrigin(headers: [String: String]) -> Bool {
+        if let fetchSite = headers["sec-fetch-site"]?.trimmingCharacters(in: .whitespaces).lowercased(),
+           fetchSite == "cross-site" {
+            return true
+        }
         guard let origin = headers["origin"] else { return false }
         guard let rawHost = headers["host"], let host = parseAuthority(rawHost),
               let comps = URLComponents(string: origin),
@@ -1425,8 +1449,11 @@ enum ServeRequestGuard {
     static func isAllowedHost(_ name: String, extra: Set<String>) -> Bool {
         if name.isEmpty { return false }
         if name == "localhost" || extra.contains(name) { return true }
-        // DNS rebinding always arrives under a DNS name, so a literal address is safe.
-        if name.contains(":") { return true }
+        // DNS rebinding always arrives under a DNS name, so a valid IPv4/IPv6 literal is safe.
+        if name.contains(":") {
+            var addr6 = in6_addr()
+            return name.withCString { inet_pton(AF_INET6, $0, &addr6) == 1 }
+        }
         let octets = name.split(separator: ".", omittingEmptySubsequences: false)
         return octets.count == 4 && octets.allSatisfy { o in
             !o.isEmpty && o.count <= 3 && o.allSatisfy(\.isNumber) && (Int(o) ?? 256) <= 255
@@ -1905,11 +1932,11 @@ struct Serve: AsyncParsableCommand {
     @Argument(help: "The language model id or alias, such as qwen3.5-4b or gemma4-e2b.")
     var model: String?
 
-    @Option(name: .long, help: "Bind address. Defaults to 127.0.0.1.")
-    var host: String = "127.0.0.1"
+    @Option(name: .long, help: "Bind address. Defaults to 127.0.0.1 (or DESERTANT_HOST / config.json).")
+    var host: String?
 
-    @Option(name: .long, help: "Port number. Defaults to 8080.")
-    var port: UInt16 = 8080
+    @Option(name: .long, help: "Port number. Defaults to 8080 (or DESERTANT_PORT / config.json).")
+    var port: UInt16?
 
     @Option(name: .long, help: "Context window in tokens. Defaults to the model and memory recommendation.")
     var context: Int?
@@ -1924,7 +1951,7 @@ struct Serve: AsyncParsableCommand {
     var noSpec = false
 
     @Option(name: .long, help: "Compute backend: auto (default), gpu, metal, cuda, vulkan, or cpu.")
-    var backend: LLMBackendPreference = .auto
+    var backend: LLMBackendPreference?
 
     @Flag(name: .customLong("no-hardware-check"), help: "Skip memory and hardware preflight checks when loading weights.")
     var noHardwareCheck = false
@@ -1959,8 +1986,11 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .customLong("no-dir"), help: "Disable working folder access for this server session.")
     var noDir = false
 
-    @Flag(name: .customLong("read-only"), help: "Mount the working folder read-only (disables workspace_write_file).")
+    @Flag(name: .customLong("read-only"), help: "Mount the working folder read-only (disables workspace_edit_file and workspace_write_file).")
     var readOnly = false
+
+    @Option(name: .customLong("env-file"), help: "Load DESERTANT_* defaults from an explicit .env file (overridden by shell env and CLI flags).")
+    var envFile: String?
 
     @OptionGroup var global: GlobalOptions
 
@@ -1973,6 +2003,9 @@ struct Serve: AsyncParsableCommand {
     static func direct(model: String?, open: Bool, global: GlobalOptions) throws -> Serve {
         var cmd = try Serve.parse([])
         cmd.model = model
+        cmd.host = "127.0.0.1"
+        cmd.port = 8080
+        cmd.backend = .auto
         cmd.open = open
         cmd.global = global
         return cmd
@@ -2016,17 +2049,51 @@ struct Serve: AsyncParsableCommand {
         if open && noOpen {
             throw RunError("Cannot combine --open with --no-open.")
         }
+
+        let cliLayer = ServeConfig.Layer(
+            model: model,
+            host: host,
+            port: port,
+            context: context,
+            edition: edition,
+            standard: standard ? true : nil,
+            noSpec: noSpec ? true : nil,
+            backend: backend,
+            noHardwareCheck: noHardwareCheck ? true : nil,
+            modelPath: modelPath,
+            modelDir: modelDir,
+            noUI: noUI ? true : nil,
+            open: open ? true : nil,
+            noOpen: noOpen ? true : nil,
+            tailscale: tailscale ? true : nil,
+            tailscaleHTTPS: tailscaleHTTPS ? true : nil,
+            dir: dir,
+            noDir: noDir ? true : nil,
+            readOnly: readOnly ? true : nil
+        )
+        let cfg = try ServeConfig.resolve(cli: cliLayer, envFilePath: envFile)
+
+        if let ctx = cfg.context, ctx < 64 {
+            throw RunError("--context must be at least 64.")
+        }
+        if cfg.open && cfg.noUI {
+            throw RunError("Cannot combine --open with --no-ui.")
+        }
+        if cfg.open && cfg.noOpen {
+            throw RunError("Cannot combine --open with --no-open.")
+        }
+
         let out = Output(options: global)
         let stderrPalette = Palette(
             enabled: !global.noColor && ProcessInfo.processInfo.environment["NO_COLOR"] == nil && Terminal.isTTY(STDERR_FILENO)
         )
 
-        var chosenModel = model
-        if chosenModel == nil && modelPath == nil {
+        var chosenModel = cfg.model
+        if chosenModel == nil && cfg.modelPath == nil {
             if Terminal.isTTY(STDIN_FILENO) && Terminal.isTTY(STDERR_FILENO) && !global.json {
                 guard let picked = ModelPicker.pickLLM(
                     title: "Choose a language model to serve",
-                    extraDir: modelDir,
+                    extraDir: cfg.modelDir,
                     palette: stderrPalette
                 ) else {
                     return
@@ -2037,13 +2104,13 @@ struct Serve: AsyncParsableCommand {
             }
         }
 
-        let initialWorkspace = try WorkspaceConfig.resolveForSession(explicitDir: dir, noDir: noDir, readOnly: readOnly)
+        let initialWorkspace = try WorkspaceConfig.resolveForSession(explicitDir: cfg.dir, noDir: cfg.noDir, readOnly: cfg.readOnly)
         let workspaceBox = WorkspaceBox(initialWorkspace)
         // Anything that isn't loopback can be reached from other machines, so it gets the
         // same limits as a tailnet.
-        let isExposed = tailscale || tailscaleHTTPS || !ServeRequestGuard.isLoopbackBind(host)
+        let isExposed = cfg.tailscale || cfg.tailscaleHTTPS || !ServeRequestGuard.isLoopbackBind(cfg.host)
 
-        let effectiveEdition: LLMEditionPreference? = edition ?? (standard ? .standard : nil)
+        let effectiveEdition: LLMEditionPreference? = cfg.edition
         let quietLoader = out.options.quiet || !Terminal.isTTY(STDERR_FILENO)
         let progress = Progress(palette: out.palette, quiet: quietLoader)
         progress.update(nil, label: "loading \(chosenModel ?? "model")")
@@ -2052,24 +2119,24 @@ struct Serve: AsyncParsableCommand {
         do {
             loaded = try await LLMRuntime.load(
                 modelQuery: chosenModel,
-                modelPath: modelPath,
-                modelDir: modelDir,
+                modelPath: cfg.modelPath,
+                modelDir: cfg.modelDir,
                 editionPreference: effectiveEdition,
-                context: context,
-                backend: backend,
-                checkHardware: !noHardwareCheck,
+                context: cfg.context,
+                backend: cfg.backend,
+                checkHardware: !cfg.noHardwareCheck,
                 progress: progress,
                 quiet: out.options.quiet,
                 palette: out.palette
             )
             engine = try ServeEngine(
                 loaded: loaded,
-                context: context,
-                noSpec: noSpec,
-                backend: backend,
-                modelDir: modelDir,
+                context: cfg.context,
+                noSpec: cfg.noSpec,
+                backend: cfg.backend,
+                modelDir: cfg.modelDir,
                 editionPreference: effectiveEdition,
-                checkHardware: !noHardwareCheck
+                checkHardware: !cfg.noHardwareCheck
             )
             progress.finish()
         } catch {
@@ -2078,25 +2145,25 @@ struct Serve: AsyncParsableCommand {
         }
 
         var tsInfo: (binary: String, node: TailscaleNode)? = nil
-        if tailscale || tailscaleHTTPS {
+        if cfg.tailscale || cfg.tailscaleHTTPS {
             tsInfo = try TailscaleSupport.detect()
         }
         let bindHost: String
-        if tailscale && !tailscaleHTTPS, let node = tsInfo?.node {
+        if cfg.tailscale && !cfg.tailscaleHTTPS, let node = tsInfo?.node {
             bindHost = node.ipv4
         } else {
-            bindHost = host
+            bindHost = cfg.host
         }
 
         try ServeSocket.startup()
         defer { ServeSocket.cleanup() }
 
-        let (serverFD, boundPort) = try Self.bindWithFallback(host: bindHost, preferredPort: port, quiet: out.options.quiet, palette: stderrPalette)
+        let (serverFD, boundPort) = try Self.bindWithFallback(host: bindHost, preferredPort: cfg.port, quiet: out.options.quiet, palette: stderrPalette)
         var serverOwnedByStopBox = false
         defer { if !serverOwnedByStopBox { ServeSocket.close(serverFD) } }
 
         var httpsProxy: TailscaleHTTPSProxy? = nil
-        if tailscaleHTTPS, let ts = tsInfo {
+        if cfg.tailscaleHTTPS, let ts = tsInfo {
             httpsProxy = try TailscaleSupport.startHTTPSProxy(
                 binary: ts.binary,
                 node: ts.node,
@@ -2110,7 +2177,7 @@ struct Serve: AsyncParsableCommand {
         if let proxy = httpsProxy, tsInfo?.node != nil {
             baseURL = proxy.publicURL
             tailscaleNote = "HTTPS, tailnet only"
-        } else if tailscale, let node = tsInfo?.node {
+        } else if cfg.tailscale, let node = tsInfo?.node {
             baseURL = "http://\(node.preferredHost):\(boundPort)"
             tailscaleNote = "plain HTTP, tailnet only; --tailscale-https for HTTPS"
         } else {
@@ -2124,18 +2191,18 @@ struct Serve: AsyncParsableCommand {
                 baseURL: baseURL,
                 activeModelID: loaded.modelID,
                 contextWindow: engine.session.contextLength,
-                extraDir: modelDir
+                extraDir: cfg.modelDir
             )
         }
 
         let openDecision = ServeBrowserOpen.decide(
-            open: open,
-            noOpen: noOpen,
-            uiEnabled: !noUI,
+            open: cfg.open,
+            noOpen: cfg.noOpen,
+            uiEnabled: !cfg.noUI,
             isExposed: isExposed,
             stdinIsTTY: Terminal.isTTY(STDIN_FILENO),
             stderrIsTTY: Terminal.isTTY(STDERR_FILENO),
-            environment: ProcessInfo.processInfo.environment
+            environment: cfg.envOverrides
         )
 
         LLMRuntime.warnIfBackendFallback(engine.session, palette: stderrPalette, quiet: out.options.quiet)
@@ -2147,8 +2214,9 @@ struct Serve: AsyncParsableCommand {
                 contextLength: engine.session.contextLength,
                 baseURL: baseURL,
                 tailscaleNote: tailscaleNote,
+                isExposed: isExposed,
                 workspace: workspaceBox.current,
-                uiEnabled: !noUI,
+                uiEnabled: !cfg.noUI,
                 autoOpened: openDecision == .auto,
                 piConfigPath: piConfigPath,
                 palette: stderrPalette
@@ -2176,8 +2244,14 @@ struct Serve: AsyncParsableCommand {
         #endif
 
         let workerQueue = DispatchQueue(label: "desertant.serve.conn", attributes: .concurrent)
-        let serveUI = !noUI
-        let allowedHosts = ServeRequestGuard.defaultExtraHosts(bindHost: bindHost, tailscale: tsInfo?.node)
+        let serveUI = !cfg.noUI
+        var allowedHosts = ServeRequestGuard.defaultExtraHosts(bindHost: bindHost, tailscale: tsInfo?.node)
+        if let extra = cfg.envOverrides["DESERTANT_ALLOWED_HOSTS"] {
+            for item in extra.split(separator: ",") {
+                let host = item.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if !host.isEmpty { allowedHosts.insert(host) }
+            }
+        }
         let pulls = ServePull.Jobs()
 
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
@@ -2289,6 +2363,7 @@ struct Serve: AsyncParsableCommand {
         contextLength: Int,
         baseURL: String,
         tailscaleNote: String?,
+        isExposed: Bool,
         workspace: WorkspaceScope?,
         uiEnabled: Bool,
         autoOpened: Bool,
@@ -2303,7 +2378,7 @@ struct Serve: AsyncParsableCommand {
         let machine = LLMMemory.hardwareSummary() + cpuSuffix
         let ctxK = contextLength >= 1024 ? "\(contextLength / 1024)K ctx" : "\(contextLength) ctx"
         let mem = LLMMemory.formatBytes(LLMMemory.currentDirtyBytes())
-        let toolCount = SpecialistToolRegistry.definitions().count + (workspace.map { $0.writable ? 4 : 3 } ?? 0)
+        let toolCount = SpecialistToolRegistry.definitions().count + (workspace.map { $0.writable ? 5 : 3 } ?? 0)
         let clickableURL = p.enabled
             ? "\u{1B}]8;;\(baseURL)\u{1B}\\\(p.bold(p.ok(baseURL)))\u{1B}]8;;\u{1B}\\"
             : baseURL
@@ -2325,6 +2400,12 @@ struct Serve: AsyncParsableCommand {
         if let ws = workspace {
             let mode = ws.writable ? "read & write" : "read-only"
             Terminal.writeError("  \(p.dim("Folder".padding(toLength: 14, withPad: " ", startingAt: 0)))\(p.ink(ws.shortPath))  \(p.faint("(\(mode))"))\n")
+        }
+        if isExposed {
+            let note = (workspace?.writable == true)
+                ? "No auth. Anyone on this network can chat and edit this folder (--read-only or --no-dir)."
+                : "No auth. Anyone on this network can use this server."
+            Terminal.writeError("  \(p.dim("Access".padding(toLength: 14, withPad: " ", startingAt: 0)))\(p.faint(note))\n")
         }
         Terminal.writeError("  \(p.dim("OpenAI".padding(toLength: 14, withPad: " ", startingAt: 0)))POST /v1/chat/completions  \(p.faint("tools, streaming, diffusion"))\n")
         Terminal.writeError("  \(p.dim("Anthropic".padding(toLength: 14, withPad: " ", startingAt: 0)))POST /v1/messages          \(p.faint("tools, streaming"))\n")
@@ -2526,7 +2607,9 @@ struct Serve: AsyncParsableCommand {
         let allowModelSwap = !ServeRequestGuard.isCrossOrigin(headers: req.headers)
 
         if req.method == "OPTIONS" {
-            sendResponse(fd: fd, status: "204 No Content", contentType: "text/plain", body: Data())
+            let isOpenPath = ServeRequestGuard.isOpenInferenceRoute(method: "POST", path: path)
+                || ServeRequestGuard.isOpenInferenceRoute(method: "GET", path: path)
+            sendResponse(fd: fd, status: "204 No Content", contentType: "text/plain", body: Data(), allowCrossOrigin: isOpenPath)
             return
         }
 
@@ -2540,7 +2623,8 @@ struct Serve: AsyncParsableCommand {
                 isDiffusion: snap.loaded.llm.info.isDiffusion,
                 workspace: workspace?.displayName,
                 workspaceWritable: workspace?.writable ?? false,
-                workspacePath: workspace?.shortPath
+                workspacePath: workspace?.shortPath,
+                titleSpecialistReady: Runners.runner(for: "title")?.isDownloaded() ?? false
             )
             sendResponse(fd: fd, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8))
             log.logEvent(route: "GET  /", status: 200, detail: "web chat (\(snap.loaded.displayName))")
@@ -2649,9 +2733,19 @@ struct Serve: AsyncParsableCommand {
                 let writable: Bool
                 let canConfigure: Bool
                 let defaultPath: String
+                let hasAgentsFile: Bool
+                let agentsPath: String?
+                let agentsWords: Int?
+                let agentsContent: String?
+                let locksSummary: [String]
                 let files: [WorkspaceScope.FileEntry]
             }
             let files = (try? workspace?.listFiles()) ?? []
+            let agents = workspace.flatMap { WorkspaceAgents.load(in: $0) }
+            let lockSummaries = workspaceBox.planStore.locks.allUserLocks().prefix(20).map { item -> String in
+                let preview = item.anchorText.isEmpty ? "" : " (\"\(item.anchorText)\")"
+                return "\(item.relativePath) \(item.shortRangeLabel)\(preview)"
+            }
             let resp = WorkspaceStateResp(
                 active: workspace != nil,
                 displayName: workspace?.displayName,
@@ -2659,7 +2753,12 @@ struct Serve: AsyncParsableCommand {
                 writable: workspace?.writable ?? false,
                 canConfigure: allowWorkspaceSwitch,
                 defaultPath: WorkspaceConfig.defaultDisplayPath,
-                files: Array(files.prefix(30))
+                hasAgentsFile: agents != nil,
+                agentsPath: agents?.relativePath,
+                agentsWords: agents?.wordCount,
+                agentsContent: agents?.content,
+                locksSummary: Array(lockSummaries),
+                files: Array(files.prefix(WorkspaceScope.maxListEntries))
             )
             sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
             return
@@ -2688,7 +2787,7 @@ struct Serve: AsyncParsableCommand {
             if upd.action == "clear" {
                 WorkspaceConfig.clear()
                 workspaceBox.set(nil)
-                let body = Data(#"{"active":false,"writable":false,"files":[]}"#.utf8)
+                let body = Data(#"{"active":false,"writable":false,"hasAgentsFile":false,"files":[]}"#.utf8)
                 sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
                 log.logEvent(route: "POST /v1/workspace", status: 200, detail: "folder disconnected")
                 return
@@ -2699,11 +2798,16 @@ struct Serve: AsyncParsableCommand {
             do {
                 let scope = try WorkspaceConfig.save(path: targetPath, writable: writable, createIfMissing: true)
                 workspaceBox.set(scope)
+                let agents = WorkspaceAgents.load(in: scope)
                 struct Resp: Encodable {
                     let active: Bool
                     let displayName: String
                     let path: String
                     let writable: Bool
+                    let hasAgentsFile: Bool
+                    let agentsPath: String?
+                    let agentsWords: Int?
+                    let agentsContent: String?
                     let files: [WorkspaceScope.FileEntry]
                 }
                 let files = (try? scope.listFiles()) ?? []
@@ -2712,13 +2816,943 @@ struct Serve: AsyncParsableCommand {
                     displayName: scope.displayName,
                     path: scope.shortPath,
                     writable: scope.writable,
-                    files: Array(files.prefix(30))
+                    hasAgentsFile: agents != nil,
+                    agentsPath: agents?.relativePath,
+                    agentsWords: agents?.wordCount,
+                    agentsContent: agents?.content,
+                    files: Array(files.prefix(WorkspaceScope.maxListEntries))
                 ))
                 sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
                 log.logEvent(route: "POST /v1/workspace", status: 200, detail: "\(scope.shortPath) (\(scope.modeLabel))")
             } catch {
                 let body = OpenAIFormat.encodeError(message: "\(error)")
                 sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "POST", path == "/v1/web/fetch", uiEnabled {
+            struct WebFetchReq: Decodable {
+                let url: String
+                let allowedHosts: [String]?
+            }
+            guard let fetchReq = try? JSONDecoder().decode(WebFetchReq.self, from: req.body),
+                  !fetchReq.url.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                let body = OpenAIFormat.encodeError(message: "Missing required 'url' argument.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+            let start = Date().timeIntervalSinceReferenceDate
+            let url: URL
+            do {
+                url = try WebFetchTool.checkURL(fetchReq.url)
+            } catch let error as WebFetchTool.FetchError {
+                let body = OpenAIFormat.encodeError(message: error.message)
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+
+            var approved = Set((fetchReq.allowedHosts ?? []).map { $0.lowercased() })
+            if let initialHost = url.host?.lowercased() {
+                approved.insert(initialHost)
+            }
+            let approvedHosts = approved
+
+            final class FetchBox: @unchecked Sendable {
+                var page: WebFetchTool.Page?
+                var redirectURL: URL?
+                var errorMessage: String?
+            }
+            let box = FetchBox()
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    box.page = try await WebFetchTool.fetch(url, authorizeRedirect: { next in
+                        let nextHost = next.host?.lowercased() ?? ""
+                        if approvedHosts.contains(nextHost) {
+                            return .allowed
+                        }
+                        box.redirectURL = next
+                        let act = ToolAction(
+                            kind: .network,
+                            tool: WebFetchTool.name,
+                            summary: "Follow redirect to \(next.absoluteString)",
+                            scope: nextHost
+                        )
+                        return .declined(act)
+                    })
+                } catch is WebFetchTool.RedirectDeclinedError {
+                    // Handled via box.redirectURL below.
+                } catch let error as WebFetchTool.FetchError {
+                    box.errorMessage = error.message
+                } catch {
+                    box.errorMessage = "\(error)"
+                }
+                sem.signal()
+            }
+            sem.wait()
+
+            let elapsedMs = (Date().timeIntervalSinceReferenceDate - start) * 1000.0
+            if let redirectURL = box.redirectURL {
+                struct RedirectResp: Encodable {
+                    let ok: Bool
+                    let redirectNeedsApproval: Bool
+                    let redirectUrl: String
+                    let host: String
+                }
+                let resp = RedirectResp(
+                    ok: false,
+                    redirectNeedsApproval: true,
+                    redirectUrl: redirectURL.absoluteString,
+                    host: redirectURL.host?.lowercased() ?? redirectURL.absoluteString
+                )
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+                log.logEvent(route: "POST /v1/web/fetch", status: 200, detail: "redirect needs approval: \(resp.host)", elapsedMs: elapsedMs)
+                return
+            }
+            if let errMsg = box.errorMessage {
+                let body = OpenAIFormat.encodeError(message: errMsg)
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/web/fetch", status: 400, detail: errMsg, elapsedMs: elapsedMs)
+                return
+            }
+            guard let page = box.page else {
+                let body = OpenAIFormat.encodeError(message: "Could not read web page.")
+                sendResponse(fd: fd, status: "502 Bad Gateway", contentType: "application/json", body: body)
+                return
+            }
+            let host = page.url.host ?? page.url.absoluteString
+            guard (200..<300).contains(page.status) else {
+                let msg = "\(host) answered \(page.status)."
+                let body = OpenAIFormat.encodeError(message: msg)
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/web/fetch", status: 400, detail: msg, elapsedMs: elapsedMs)
+                return
+            }
+            struct FetchResp: Encodable {
+                let ok: Bool
+                let url: String
+                let status: Int
+                let contentType: String
+                let title: String?
+                let truncated: Bool
+                let content: String
+            }
+            let resp = FetchResp(
+                ok: true,
+                url: page.url.absoluteString,
+                status: page.status,
+                contentType: page.contentType,
+                title: page.title,
+                truncated: page.truncated,
+                content: page.content
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+            log.logEvent(route: "POST /v1/web/fetch", status: 200, detail: "\(host) (\(page.content.count) chars)", elapsedMs: elapsedMs)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/browse", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "The native folder picker is only available on the machine running `da serve`.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            struct BrowseResp: Encodable {
+                let cancelled: Bool
+                let path: String?
+            }
+            do {
+                if let picked = try Self.pickNativeFolder() {
+                    let home = URL(fileURLWithPath: userHomeDirectory(), isDirectory: true).resolvingSymlinksInPath().path
+                    let normPicked = WorkspaceScope.normalizedPathKey(picked)
+                    let normHome = WorkspaceScope.normalizedPathKey(home)
+                    let display: String
+                    if normPicked == normHome {
+                        display = "~"
+                    } else if normPicked.hasPrefix(normHome + "/") {
+                        #if os(Windows)
+                        let sep = "\\"
+                        #else
+                        let sep = "/"
+                        #endif
+                        display = "~" + sep + String(picked.dropFirst(home.count + 1))
+                    } else {
+                        display = picked
+                    }
+                    let body = OpenAIFormat.encodeJSON(BrowseResp(cancelled: false, path: display))
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+                    log.logEvent(route: "POST /v1/workspace/browse", status: 200, detail: display)
+                } else {
+                    let body = OpenAIFormat.encodeJSON(BrowseResp(cancelled: true, path: nil))
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+                }
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "501 Not Implemented", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/agents/init", uiEnabled {
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            struct InitReq: Decodable { let template: String? }
+            let initReq = try? JSONDecoder().decode(InitReq.self, from: req.body)
+            let template = WorkspaceAgents.Template(rawValue: (initReq?.template ?? "writing").lowercased()) ?? .writing
+            do {
+                let created = try WorkspaceAgents.createStarter(in: ws, template: template)
+                let url = try ws.resolve(created.relativePath)
+                let data = Data(created.content.utf8)
+                let preview = WorkspaceDiff.previewCreate(content: created.content)
+                _ = workspaceBox.planStore.history.recordDirect(
+                    url: url,
+                    relativePath: created.relativePath,
+                    toolName: "agents_init",
+                    summary: "created \(created.relativePath) (\(template.title))",
+                    existedBefore: false,
+                    beforeBytes: nil,
+                    afterBytes: data,
+                    addedLines: preview.added,
+                    removedLines: 0
+                )
+                let outline = WorkspaceOutline.extract(from: created.content, pathExtension: "md")
+                let stats = WorkspaceOutline.documentStats(for: created.content)
+                let locks = workspaceBox.planStore.locks.locks(for: created.relativePath, content: created.content)
+                let history = workspaceBox.planStore.history.summaries(for: created.relativePath, limit: 30)
+                struct InitResp: Encodable {
+                    let ok: Bool
+                    let path: String
+                    let content: String
+                    let totalLines: Int
+                    let wordCount: Int
+                    let readingMinutes: Int
+                    let isMarkdown: Bool
+                    let outline: [WorkspaceOutline.Entry]
+                    let locks: [WorkspaceLock]
+                    let history: [WorkspaceEditHistory.SnapshotSummary]
+                }
+                let resp = InitResp(
+                    ok: true,
+                    path: created.relativePath,
+                    content: created.content,
+                    totalLines: stats.lines,
+                    wordCount: stats.words,
+                    readingMinutes: stats.readingMinutes,
+                    isMarkdown: true,
+                    outline: outline,
+                    locks: locks,
+                    history: history
+                )
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+                log.logEvent(route: "POST /v1/workspace/agents/init", status: 200, detail: "created AGENTS.md (\(template.rawValue))")
+            } catch {
+                let msg = "\(error)"
+                let status = msg.contains("already exists") ? "409 Conflict" : "400 Bad Request"
+                let body = OpenAIFormat.encodeError(message: msg)
+                sendResponse(fd: fd, status: status, contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/save", uiEnabled {
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            struct SaveReq: Decodable {
+                let path: String
+                let content: String
+            }
+            guard let saveReq = try? JSONDecoder().decode(SaveReq.self, from: req.body),
+                  !saveReq.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                let body = OpenAIFormat.encodeError(message: "Missing required 'path' and 'content' fields.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+            do {
+                let (rel, content, editId, outline, stats, locks, history, isMarkdown, isAgents) = try workspaceBox.mutationLock.withLock {
+                    guard let activeWS = workspaceBox.current, activeWS.writable else {
+                        throw RunError("Working folder is read-only or disconnected.")
+                    }
+                    let url = try activeWS.resolveForWrite(saveReq.path)
+                    let rel = activeWS.relativePath(for: url)
+                    let newBytes = Data(saveReq.content.utf8)
+                    guard newBytes.count <= WorkspaceScope.maxWriteBytes else {
+                        throw RunError("File exceeds the 512 KB save limit.")
+                    }
+                    let fm = FileManager.default
+                    var isDir: ObjCBool = false
+                    let existed = fm.fileExists(atPath: url.path, isDirectory: &isDir)
+                    if existed && isDir.boolValue {
+                        throw RunError("'\(rel)' is a directory and cannot be overwritten.")
+                    }
+                    let beforeBytes: Data? = existed
+                        ? try WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB save")
+                        : nil
+                    let beforeText = beforeBytes.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                    try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    try WorkspaceScope.writeAtomically(newBytes, to: url)
+
+                    var editId: String? = nil
+                    if beforeBytes != newBytes {
+                        let preview = existed
+                            ? WorkspaceDiff.previewEdit(before: beforeText, after: saveReq.content)
+                            : WorkspaceDiff.previewCreate(content: saveReq.content)
+                        let rec = workspaceBox.planStore.history.recordDirect(
+                            url: url,
+                            relativePath: rel,
+                            toolName: "manual_edit",
+                            summary: "edited \(rel) (\(preview.statsLabel))",
+                            existedBefore: existed,
+                            beforeBytes: beforeBytes,
+                            afterBytes: newBytes,
+                            addedLines: preview.added,
+                            removedLines: preview.removed
+                        )
+                        editId = rec.id
+                        if existed {
+                            workspaceBox.planStore.locks.adjustLocksAfterEdit(
+                                relativePath: rel,
+                                beforeText: beforeText,
+                                afterText: saveReq.content
+                            )
+                        }
+                    }
+                    let ext = url.pathExtension.lowercased()
+                    let isMarkdown = ext == "md" || ext == "markdown" || ext == "txt"
+                    let outline = WorkspaceOutline.extract(from: saveReq.content, pathExtension: ext)
+                    let stats = WorkspaceOutline.documentStats(for: saveReq.content)
+                    let locks = workspaceBox.planStore.locks.locks(for: rel, content: saveReq.content)
+                    let history = workspaceBox.planStore.history.summaries(for: rel, limit: 30)
+                    let isAgents = WorkspaceAgents.candidateNames.contains(rel)
+                    return (rel, saveReq.content, editId, outline, stats, locks, history, isMarkdown, isAgents)
+                }
+                struct SaveResp: Encodable {
+                    let ok: Bool
+                    let editId: String?
+                    let path: String
+                    let content: String
+                    let totalLines: Int
+                    let wordCount: Int
+                    let readingMinutes: Int
+                    let isMarkdown: Bool
+                    let isAgentsFile: Bool
+                    let outline: [WorkspaceOutline.Entry]
+                    let locks: [WorkspaceLock]
+                    let history: [WorkspaceEditHistory.SnapshotSummary]
+                }
+                let resp = SaveResp(
+                    ok: true,
+                    editId: editId,
+                    path: rel,
+                    content: content,
+                    totalLines: stats.lines,
+                    wordCount: stats.words,
+                    readingMinutes: stats.readingMinutes,
+                    isMarkdown: isMarkdown,
+                    isAgentsFile: isAgents,
+                    outline: outline,
+                    locks: locks,
+                    history: history
+                )
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+                log.logEvent(route: "POST /v1/workspace/save", status: 200, detail: "saved \(rel)")
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "GET", path == "/v1/workspace/file", uiEnabled {
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(
+                    message: "No working folder connected.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            guard let filePath = Self.queryParam("path", in: req.path), !filePath.isEmpty else {
+                let body = OpenAIFormat.encodeError(message: "Missing or invalid 'path' query parameter.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+            do {
+                let url = try ws.resolve(filePath)
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+                    let body = OpenAIFormat.encodeError(message: "File not found: \(filePath)")
+                    sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
+                    return
+                }
+                let handle = try FileHandle(forReadingFrom: url)
+                defer { try? handle.close() }
+                let data = (try handle.read(upToCount: WorkspaceScope.maxWriteBytes + 1)) ?? Data()
+                guard data.count <= WorkspaceScope.maxWriteBytes else {
+                    let body = OpenAIFormat.encodeError(message: "File exceeds the 512 KB preview limit.")
+                    sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: body)
+                    return
+                }
+                guard let content = String(data: data, encoding: .utf8) else {
+                    let body = OpenAIFormat.encodeError(message: "'\(filePath)' is binary and cannot be previewed as text.")
+                    sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                    return
+                }
+                let ext = url.pathExtension.lowercased()
+                let isMarkdown = ext == "md" || ext == "markdown" || ext == "txt"
+                let outline = WorkspaceOutline.extract(from: content, pathExtension: ext)
+                let stats = WorkspaceOutline.documentStats(for: content)
+                let rel = ws.relativePath(for: url)
+                let fileLocks = workspaceBox.planStore.locks.locks(for: rel, content: content)
+                let history = workspaceBox.planStore.history.summaries(for: rel, limit: 30)
+                struct FileViewResp: Encodable {
+                    let path: String
+                    let bytes: Int
+                    let totalLines: Int
+                    let wordCount: Int
+                    let readingMinutes: Int
+                    let isMarkdown: Bool
+                    let outline: [WorkspaceOutline.Entry]
+                    let locks: [WorkspaceLock]
+                    let history: [WorkspaceEditHistory.SnapshotSummary]
+                    let content: String
+                }
+                let resp = FileViewResp(
+                    path: rel,
+                    bytes: data.count,
+                    totalLines: stats.lines,
+                    wordCount: stats.words,
+                    readingMinutes: stats.readingMinutes,
+                    isMarkdown: isMarkdown,
+                    outline: outline,
+                    locks: fileLocks,
+                    history: history,
+                    content: content
+                )
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "GET", path == "/v1/workspace/locks", uiEnabled {
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            let filePath = Self.queryParam("path", in: req.path) ?? ""
+            let list: [WorkspaceLock]
+            if !filePath.isEmpty {
+                let resolved = try? ws.resolve(filePath)
+                let rel = resolved.map { ws.relativePath(for: $0) } ?? filePath
+                let text = resolved
+                    .flatMap { try? WorkspaceScope.readBounded(from: $0, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB") }
+                    .flatMap { String(data: $0, encoding: .utf8) }
+                list = workspaceBox.planStore.locks.locks(for: rel, content: text)
+            } else {
+                list = workspaceBox.planStore.locks.allUserLocks()
+            }
+            struct LocksResp: Encodable { let locks: [WorkspaceLock] }
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(LocksResp(locks: list)))
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/locks", uiEnabled {
+            guard let ws = workspace, ws.writable else {
+                let body = OpenAIFormat.encodeError(message: "Working folder is read-only or not connected.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            struct AddLockReq: Decodable {
+                let path: String
+                let startLine: Int
+                let endLine: Int?
+                let label: String?
+            }
+            guard let addReq = try? JSONDecoder().decode(AddLockReq.self, from: req.body) else {
+                let body = OpenAIFormat.encodeError(message: "Invalid lock request JSON.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+            do {
+                let url = try ws.resolve(addReq.path)
+                let rel = ws.relativePath(for: url)
+                let raw = try WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB lock")
+                guard let content = String(data: raw, encoding: .utf8) else {
+                    throw RunError("'\(rel)' is binary and cannot be locked by line.")
+                }
+                let added = workspaceBox.planStore.locks.addLock(
+                    relativePath: rel,
+                    startLine: addReq.startLine,
+                    endLine: addReq.endLine ?? addReq.startLine,
+                    label: addReq.label,
+                    fileContent: content
+                )
+                let all = workspaceBox.planStore.locks.locks(for: rel, content: content)
+                struct AddLockResp: Encodable {
+                    let ok: Bool
+                    let lock: WorkspaceLock
+                    let locks: [WorkspaceLock]
+                }
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(AddLockResp(ok: true, lock: added, locks: all)))
+                log.logEvent(route: "POST /v1/workspace/locks", status: 200, detail: "locked \(rel) \(added.shortRangeLabel)")
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/unlock", uiEnabled {
+            guard let ws = workspace, ws.writable else {
+                let body = OpenAIFormat.encodeError(message: "Working folder is read-only or not connected.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            struct UnlockReq: Decodable {
+                let path: String
+                let id: String?
+                let startLine: Int?
+                let endLine: Int?
+                let all: Bool?
+            }
+            guard let uReq = try? JSONDecoder().decode(UnlockReq.self, from: req.body) else {
+                let body = OpenAIFormat.encodeError(message: "Invalid unlock request JSON.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+            do {
+                let url = try ws.resolve(uReq.path)
+                let rel = ws.relativePath(for: url)
+                let removed: Int
+                if let id = uReq.id, !id.isEmpty {
+                    removed = workspaceBox.planStore.locks.removeLock(id: id, relativePath: rel) ? 1 : 0
+                } else if uReq.all == true {
+                    removed = workspaceBox.planStore.locks.unlock(relativePath: rel)
+                } else if let s = uReq.startLine {
+                    removed = workspaceBox.planStore.locks.unlock(relativePath: rel, startLine: s, endLine: uReq.endLine ?? s)
+                } else {
+                    removed = workspaceBox.planStore.locks.unlock(relativePath: rel)
+                }
+                let text = (try? WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB"))
+                    .flatMap { String(data: $0, encoding: .utf8) }
+                let remaining = workspaceBox.planStore.locks.locks(for: rel, content: text)
+                struct UnlockResp: Encodable {
+                    let ok: Bool
+                    let removed: Int
+                    let locks: [WorkspaceLock]
+                }
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(UnlockResp(ok: true, removed: removed, locks: remaining)))
+                log.logEvent(route: "POST /v1/workspace/unlock", status: 200, detail: "unlocked \(removed) in \(rel)")
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "GET", path == "/v1/workspace/history", uiEnabled {
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            let rawFilePath = Self.queryParam("path", in: req.path) ?? ""
+            let normalizedFilter: String? = rawFilePath.isEmpty
+                ? nil
+                : ((try? ws.resolve(rawFilePath)).map { ws.relativePath(for: $0) } ?? rawFilePath)
+            let snapshots = workspaceBox.planStore.history.summaries(for: normalizedFilter, limit: 50)
+            struct HistoryResp: Encodable {
+                let backupDir: String?
+                let snapshots: [WorkspaceEditHistory.SnapshotSummary]
+            }
+            sendResponse(
+                fd: fd,
+                status: "200 OK",
+                contentType: "application/json",
+                body: OpenAIFormat.encodeJSON(HistoryResp(
+                    backupDir: isExposed ? nil : workspaceBox.planStore.history.backupDirectoryPath,
+                    snapshots: snapshots
+                ))
+            )
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/restore", uiEnabled {
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            struct RestoreReq: Decodable {
+                let editId: String
+                let state: String?
+            }
+            guard let rReq = try? JSONDecoder().decode(RestoreReq.self, from: req.body) else {
+                let body = OpenAIFormat.encodeError(message: "Invalid restore request JSON.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+            do {
+                let (restored, content, outline, stats, locks, history) = try workspaceBox.mutationLock.withLock {
+                    guard let activeWS = workspaceBox.current, activeWS.writable else {
+                        throw RunError("Working folder is read-only or disconnected.")
+                    }
+                    let r = try workspaceBox.planStore.history.restore(
+                        id: rReq.editId,
+                        state: rReq.state ?? "before",
+                        in: activeWS
+                    )
+                    let c = r.restoredText ?? ""
+                    if r.removedCreatedFile {
+                        _ = workspaceBox.planStore.locks.unlock(relativePath: r.relativePath)
+                    } else if let prev = r.previousText {
+                        workspaceBox.planStore.locks.adjustLocksAfterEdit(
+                            relativePath: r.relativePath,
+                            beforeText: prev,
+                            afterText: c
+                        )
+                    }
+                    let ext = (r.relativePath as NSString).pathExtension.lowercased()
+                    let ol = c.isEmpty ? [] : WorkspaceOutline.extract(from: c, pathExtension: ext)
+                    let st = WorkspaceOutline.documentStats(for: c)
+                    let lk = workspaceBox.planStore.locks.locks(for: r.relativePath, content: c)
+                    let hi = workspaceBox.planStore.history.summaries(for: r.relativePath, limit: 30)
+                    return (r, c, ol, st, lk, hi)
+                }
+                struct RestoreResp: Encodable {
+                    let ok: Bool
+                    let editId: String
+                    let safetyRecordId: String?
+                    let path: String
+                    let removedCreatedFile: Bool
+                    let content: String
+                    let wordCount: Int
+                    let readingMinutes: Int
+                    let outline: [WorkspaceOutline.Entry]
+                    let locks: [WorkspaceLock]
+                    let history: [WorkspaceEditHistory.SnapshotSummary]
+                }
+                let resp = RestoreResp(
+                    ok: true,
+                    editId: restored.id,
+                    safetyRecordId: restored.safetyRecordId,
+                    path: restored.relativePath,
+                    removedCreatedFile: restored.removedCreatedFile,
+                    content: content,
+                    wordCount: stats.words,
+                    readingMinutes: stats.readingMinutes,
+                    outline: outline,
+                    locks: locks,
+                    history: history
+                )
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+                log.logEvent(route: "POST /v1/workspace/restore", status: 200, detail: "restored \(restored.relativePath) from \(rReq.editId)")
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "409 Conflict", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/plan", uiEnabled {
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(
+                    message: "No working folder connected. Connect one in Web Chat Settings or pass `da serve --dir <folder>`.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            struct PlanReq: Decodable {
+                let tool: String
+                let arguments: ToolJSONValue?
+            }
+            guard let planReq = try? JSONDecoder().decode(PlanReq.self, from: req.body) else {
+                let body = OpenAIFormat.encodeError(message: "Invalid plan request JSON.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+            let call = ParsedToolCall(
+                id: "plan_\(UUID().uuidString.prefix(8))",
+                name: planReq.tool,
+                arguments: planReq.arguments ?? .object([:])
+            )
+            do {
+                guard let mutation = try ws.planMutation(for: call, locks: workspaceBox.planStore.locks) else {
+                    let body = OpenAIFormat.encodeError(message: "Tool '\(planReq.tool)' does not produce a staged edit plan.")
+                    sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                    return
+                }
+                let entry = workspaceBox.planStore.store(toolName: planReq.tool, mutation: mutation)
+                struct DiffLineDTO: Encodable {
+                    let kind: String
+                    let lineNumber: Int?
+                    let text: String
+                }
+                struct PlanResp: Encodable {
+                    let planId: String
+                    let tool: String
+                    let kind: String
+                    let path: String
+                    let summary: String
+                    let statsLabel: String
+                    let added: Int
+                    let removed: Int
+                    let isMarkdown: Bool
+                    let totalLines: Int
+                    let wordCount: Int
+                    let readingMinutes: Int
+                    let matchedBy: String?
+                    let forcePrompt: Bool
+                    let touchedLocks: [WorkspaceLock]
+                    let warningLines: [String]
+                    let lockDeclineMessage: String?
+                    let locks: [WorkspaceLock]
+                    let beforeContent: String
+                    let afterContent: String
+                    let outline: [WorkspaceOutline.Entry]
+                    let diffLines: [DiffLineDTO]
+                }
+
+                let kindLabel: String
+                let relPath: String
+                let preview: WorkspaceDiff.Preview
+                let beforeStr: String
+                let afterStr: String
+                let matchedBy: String?
+                let url: URL
+                switch mutation {
+                case .edit(let plan):
+                    kindLabel = "edit"
+                    relPath = plan.relativePath
+                    preview = plan.preview
+                    beforeStr = String(data: plan.originalBytes, encoding: .utf8) ?? ""
+                    afterStr = String(data: plan.finalBytes, encoding: .utf8) ?? ""
+                    matchedBy = plan.matchedBy
+                    url = plan.url
+                case .write(let plan):
+                    kindLabel = plan.appended ? "append" : (plan.existed ? "overwrite" : "create")
+                    relPath = plan.relativePath
+                    preview = plan.preview
+                    beforeStr = plan.originalBytes.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                    afterStr = String(data: plan.finalBytes, encoding: .utf8) ?? ""
+                    matchedBy = nil
+                    url = plan.url
+                }
+                let ext = url.pathExtension.lowercased()
+                let isMarkdown = ext == "md" || ext == "markdown" || ext == "txt"
+                let outline = WorkspaceOutline.extract(from: afterStr, pathExtension: ext)
+                let stats = WorkspaceOutline.documentStats(for: afterStr)
+                let fileLocks = workspaceBox.planStore.locks.locks(for: relPath, content: beforeStr)
+                let diffDTOs = preview.allLines.map { line -> DiffLineDTO in
+                    let k: String
+                    switch line.kind {
+                    case .meta: k = "meta"
+                    case .context: k = "context"
+                    case .added: k = "added"
+                    case .removed: k = "removed"
+                    case .plain: k = "plain"
+                    }
+                    return DiffLineDTO(kind: k, lineNumber: line.lineNumber, text: line.text)
+                }
+                let resp = PlanResp(
+                    planId: entry.id,
+                    tool: planReq.tool,
+                    kind: kindLabel,
+                    path: relPath,
+                    summary: mutation.action.summary,
+                    statsLabel: preview.statsLabel,
+                    added: preview.added,
+                    removed: preview.removed,
+                    isMarkdown: isMarkdown,
+                    totalLines: stats.lines,
+                    wordCount: stats.words,
+                    readingMinutes: stats.readingMinutes,
+                    matchedBy: matchedBy,
+                    forcePrompt: mutation.action.forcePrompt,
+                    touchedLocks: mutation.touchedLocks,
+                    warningLines: mutation.action.warningLines,
+                    lockDeclineMessage: mutation.action.customDeclineMessage,
+                    locks: fileLocks,
+                    beforeContent: beforeStr,
+                    afterContent: afterStr,
+                    outline: outline,
+                    diffLines: diffDTOs
+                )
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+                log.logEvent(route: "POST /v1/workspace/plan", status: 200, detail: mutation.action.summary)
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/apply", uiEnabled {
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            struct ApplyReq: Decodable { let planId: String }
+            guard let applyReq = try? JSONDecoder().decode(ApplyReq.self, from: req.body),
+                  let entry = workspaceBox.planStore.take(id: applyReq.planId) else {
+                let body = OpenAIFormat.encodeError(message: "Edit plan not found or already applied.")
+                sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
+                return
+            }
+            let (result, recOpt): (ToolExecutionResult, WorkspaceEditHistory.Record?) = workspaceBox.mutationLock.withLock {
+                guard let activeWS = workspaceBox.current, activeWS.writable, activeWS.rootURL == ws.rootURL else {
+                    return (
+                        ToolExecutionResult(
+                            toolName: entry.toolName,
+                            specialistID: entry.toolName,
+                            summary: "Working folder changed or became read-only while waiting for approval.",
+                            jsonPayload: "{\"error\":\"Working folder changed or became read-only while waiting for approval.\"}",
+                            elapsedMs: 0,
+                            isError: true
+                        ),
+                        nil
+                    )
+                }
+                let r = activeWS.executePlannedMutation(entry.mutation, toolName: entry.toolName, locks: workspaceBox.planStore.locks)
+                if r.isError { return (r, nil) }
+                let rec = workspaceBox.planStore.history.record(
+                    mutation: entry.mutation,
+                    toolName: entry.toolName,
+                    summary: r.summary
+                )
+                return (r, rec)
+            }
+            if result.isError || recOpt == nil {
+                sendResponse(fd: fd, status: "409 Conflict", contentType: "application/json", body: Data(result.jsonPayload.utf8))
+                log.logEvent(route: "POST /v1/workspace/apply", status: 409, detail: result.summary, elapsedMs: result.elapsedMs)
+                return
+            }
+            let rec = recOpt!
+            let updatedText = String(data: rec.afterBytes, encoding: .utf8) ?? ""
+            let ext = rec.url.pathExtension.lowercased()
+            let outline = WorkspaceOutline.extract(from: updatedText, pathExtension: ext)
+            let stats = WorkspaceOutline.documentStats(for: updatedText)
+            let updatedLocks = workspaceBox.planStore.locks.locks(for: rec.relativePath, content: updatedText)
+            let history = workspaceBox.planStore.history.summaries(for: rec.relativePath, limit: 30)
+            struct ApplyResp: Encodable {
+                let ok: Bool
+                let editId: String
+                let path: String
+                let summary: String
+                let result: String
+                let content: String
+                let wordCount: Int
+                let readingMinutes: Int
+                let outline: [WorkspaceOutline.Entry]
+                let locks: [WorkspaceLock]
+                let history: [WorkspaceEditHistory.SnapshotSummary]
+            }
+            let resp = ApplyResp(
+                ok: true,
+                editId: rec.id,
+                path: rec.relativePath,
+                summary: result.summary,
+                result: result.jsonPayload,
+                content: updatedText,
+                wordCount: stats.words,
+                readingMinutes: stats.readingMinutes,
+                outline: outline,
+                locks: updatedLocks,
+                history: history
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+            log.logEvent(route: "POST /v1/workspace/apply", status: 200, detail: result.summary, elapsedMs: result.elapsedMs)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/discard", uiEnabled {
+            struct DiscardReq: Decodable { let planId: String }
+            if let discardReq = try? JSONDecoder().decode(DiscardReq.self, from: req.body) {
+                workspaceBox.planStore.discard(id: discardReq.planId)
+            }
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: Data(#"{"ok":true}"#.utf8))
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/revert", uiEnabled {
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            struct RevertReq: Decodable { let editId: String? }
+            let revReq = try? JSONDecoder().decode(RevertReq.self, from: req.body)
+            do {
+                let (reverted, content, outline, stats, locks, history) = try workspaceBox.mutationLock.withLock {
+                    guard let activeWS = workspaceBox.current, activeWS.writable else {
+                        throw RunError("Working folder is read-only or disconnected.")
+                    }
+                    let r = try workspaceBox.planStore.history.revert(id: revReq?.editId, in: activeWS)
+                    let c = r.restoredText ?? ""
+                    if r.removedCreatedFile {
+                        _ = workspaceBox.planStore.locks.unlock(relativePath: r.relativePath)
+                    } else if let prev = r.previousText {
+                        workspaceBox.planStore.locks.adjustLocksAfterEdit(
+                            relativePath: r.relativePath,
+                            beforeText: prev,
+                            afterText: c
+                        )
+                    }
+                    let ext = (r.relativePath as NSString).pathExtension.lowercased()
+                    let ol = c.isEmpty ? [] : WorkspaceOutline.extract(from: c, pathExtension: ext)
+                    let st = WorkspaceOutline.documentStats(for: c)
+                    let lk = workspaceBox.planStore.locks.locks(for: r.relativePath, content: c)
+                    let hi = workspaceBox.planStore.history.summaries(for: r.relativePath, limit: 30)
+                    return (r, c, ol, st, lk, hi)
+                }
+                struct RevertResp: Encodable {
+                    let ok: Bool
+                    let editId: String
+                    let path: String
+                    let removedCreatedFile: Bool
+                    let content: String
+                    let wordCount: Int
+                    let readingMinutes: Int
+                    let outline: [WorkspaceOutline.Entry]
+                    let locks: [WorkspaceLock]
+                    let history: [WorkspaceEditHistory.SnapshotSummary]
+                }
+                let resp = RevertResp(
+                    ok: true,
+                    editId: reverted.id,
+                    path: reverted.relativePath,
+                    removedCreatedFile: reverted.removedCreatedFile,
+                    content: content,
+                    wordCount: stats.words,
+                    readingMinutes: stats.readingMinutes,
+                    outline: outline,
+                    locks: locks,
+                    history: history
+                )
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+                log.logEvent(route: "POST /v1/workspace/revert", status: 200, detail: "reverted \(reverted.relativePath)")
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "409 Conflict", contentType: "application/json", body: body)
             }
             return
         }
@@ -2734,9 +3768,18 @@ struct Serve: AsyncParsableCommand {
                 log.logEvent(route: "POST /v1/workspace/\(toolName)", status: 403, detail: "no --dir granted")
                 return
             }
+            if toolName == "workspace_edit_file" || toolName == "workspace_write_file" {
+                let body = OpenAIFormat.encodeError(
+                    message: "File edits must be planned with POST /v1/workspace/plan and confirmed with POST /v1/workspace/apply.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/workspace/\(toolName)", status: 403, detail: "direct write blocked; use plan+apply")
+                return
+            }
             let args: ToolJSONValue = (try? JSONDecoder().decode(ToolJSONValue.self, from: req.body)) ?? .object([:])
             let call = ParsedToolCall(id: "ws_\(UUID().uuidString.prefix(8))", name: toolName, arguments: args)
-            let result = ws.execute(call: call)
+            let result = ws.execute(call: call, locks: workspaceBox.planStore.locks)
             let status = result.isError ? "400 Bad Request" : "200 OK"
             sendResponse(fd: fd, status: status, contentType: "application/json", body: Data(result.jsonPayload.utf8))
             log.logEvent(route: "POST /v1/workspace/\(toolName)", status: result.isError ? 400 : 200, detail: result.summary, elapsedMs: result.elapsedMs)
@@ -2912,6 +3955,11 @@ struct Serve: AsyncParsableCommand {
             log.logEvent(route: "POST /v1/specialists/\(specialistID)", status: 404, detail: "unknown specialist")
             return
         }
+        let cachedOnly = req.headers["x-desertant-cached-only"] == "1"
+        if cachedOnly && Runners.runner(for: resolved)?.isDownloaded() != true {
+            sendResponse(fd: fd, status: "204 No Content", contentType: "text/plain", body: Data())
+            return
+        }
         let args: ToolJSONValue = (try? JSONDecoder().decode(ToolJSONValue.self, from: req.body)) ?? .object([:])
         var call = ParsedToolCall(id: "http_\(UUID().uuidString.prefix(8))", name: resolved, arguments: args)
         if restrictPaths {
@@ -2927,7 +3975,12 @@ struct Serve: AsyncParsableCommand {
         let box = ResultBox<ToolExecutionResult>()
         let sem = DispatchSemaphore(value: 0)
         Task {
-            box.value = await SpecialistToolRegistry.execute(call: call, maxPayloadChars: 256_000, quiet: true)
+            box.value = await SpecialistToolRegistry.execute(
+                call: call,
+                maxPayloadChars: 256_000,
+                quiet: true,
+                allowDownload: !cachedOnly
+            )
             sem.signal()
         }
         sem.wait()
@@ -3612,11 +4665,23 @@ struct Serve: AsyncParsableCommand {
         let path = String(parts[1])
 
         var headers: [String: String] = [:]
+        let singleValueHeaders: Set<String> = ["host", "origin", "content-length"]
         for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
             let val = line[line.index(after: colon)...].trimmingCharacters(in: .whitespaces)
+            if singleValueHeaders.contains(key), headers[key] != nil {
+                let msg = OpenAIFormat.encodeError(message: "Duplicate \(key) header.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: msg)
+                return nil
+            }
             headers[key] = val
+        }
+
+        if headers["transfer-encoding"] != nil && headers["content-length"] != nil {
+            let msg = OpenAIFormat.encodeError(message: "Conflicting Transfer-Encoding and Content-Length headers.")
+            sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: msg)
+            return nil
         }
 
         var body = Data(buffer[range.upperBound...])
@@ -3655,9 +4720,15 @@ struct Serve: AsyncParsableCommand {
         contentType: String,
         body: Data,
         cacheControl: String? = nil,
-        extraHeaders: [String] = []
+        extraHeaders: [String] = [],
+        allowCrossOrigin: Bool = true
     ) {
         let cacheHeader = cacheControl.map { "Cache-Control: \($0)\r\n" } ?? ""
+        let hasCSP = extraHeaders.contains { $0.lowercased().hasPrefix("content-security-policy:") }
+        let frameHeader = hasCSP ? "" : "X-Frame-Options: DENY\r\nContent-Security-Policy: frame-ancestors 'none'\r\n"
+        let corsHeaders = allowCrossOrigin
+            ? "Access-Control-Allow-Origin: *\r\nAccess-Control-Allow-Headers: *\r\nAccess-Control-Allow-Methods: GET, POST, OPTIONS\r\n"
+            : ""
         let extra = extraHeaders.map { $0 + "\r\n" }.joined()
         let head = """
         HTTP/1.1 \(status)\r
@@ -3665,17 +4736,29 @@ struct Serve: AsyncParsableCommand {
         Content-Length: \(body.count)\r
         X-Content-Type-Options: nosniff\r
         X-Desert-Ant-Server: 1\r
-        \(extra)\(cacheHeader)Connection: close\r
-        Access-Control-Allow-Origin: *\r
-        Access-Control-Allow-Headers: *\r
-        Access-Control-Allow-Methods: GET, POST, OPTIONS\r
-        \r
+        \(frameHeader)\(extra)\(cacheHeader)Connection: close\r
+        \(corsHeaders)\r
 
         """
         _ = writeAll(fd: fd, data: Data(head.utf8))
         if !body.isEmpty {
             _ = writeAll(fd: fd, data: body)
         }
+    }
+
+    /// Decodes a query parameter (`+` -> space, rejects `%00` and malformed percent sequences).
+    private static func queryParam(_ name: String, in rawPath: String) -> String? {
+        guard let qIdx = rawPath.firstIndex(of: "?") else { return nil }
+        let rawQuery = rawPath[rawPath.index(after: qIdx)...]
+        for pair in rawQuery.split(separator: "&") {
+            let kv = pair.split(separator: "=", maxSplits: 1)
+            guard kv.count == 2, kv[0] == name else { continue }
+            let plusFixed = String(kv[1]).replacingOccurrences(of: "+", with: "%20")
+            guard let decoded = plusFixed.removingPercentEncoding else { return nil }
+            if decoded.unicodeScalars.contains(where: { $0.value == 0 }) { return nil }
+            return decoded
+        }
+        return nil
     }
 
     private static func writeAll(fd: ServeSocket.Handle, data: Data) -> Bool {
@@ -3689,5 +4772,91 @@ struct Serve: AsyncParsableCommand {
             }
             return true
         }
+    }
+
+    private static let folderPickerLock = NSLock()
+
+    /// Opens the host OS native folder picker (macOS Finder, Linux zenity/kdialog, Windows
+    /// FolderBrowserDialog). Returns nil when the user cancels, or throws if no picker exists.
+    private static func pickNativeFolder() throws -> String? {
+        guard folderPickerLock.try() else {
+            throw RunError("A folder picker dialog is already open.")
+        }
+        defer { folderPickerLock.unlock() }
+        let trimNewlines: (String) -> String = { s in
+            s.trimmingCharacters(in: CharacterSet(charactersIn: "\r\n"))
+        }
+        #if os(macOS)
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+        proc.arguments = [
+            "-e",
+            #"try"#,
+            "-e",
+            #"POSIX path of (choose folder with prompt "Choose a working folder for Desert Ant")"#,
+            "-e",
+            #"on error number -128"#,
+            "-e",
+            #"return """#,
+            "-e",
+            #"end try"#,
+        ]
+        let out = Pipe()
+        let err = Pipe()
+        proc.standardOutput = out
+        proc.standardError = err
+        try proc.run()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else {
+            let msg = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
+                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            throw RunError(msg.isEmpty ? "Could not open macOS folder picker." : msg)
+        }
+        var picked = trimNewlines(String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+        while picked.count > 1 && picked.hasSuffix("/") { picked.removeLast() }
+        return picked.isEmpty ? nil : picked
+        #elseif os(Windows)
+        let script = """
+        Add-Type -AssemblyName System.Windows.Forms
+        $d = New-Object System.Windows.Forms.FolderBrowserDialog
+        $d.Description = 'Choose a working folder for Desert Ant'
+        if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }
+        """
+        let sysRoot = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
+        let psPath = sysRoot + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: psPath)
+        proc.arguments = ["-NoProfile", "-NonInteractive", "-STA", "-Command", script]
+        let out = Pipe()
+        proc.standardOutput = out
+        proc.standardError = FileHandle.nullDevice
+        try proc.run()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { return nil }
+        let picked = trimNewlines(String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+        return picked.isEmpty ? nil : picked
+        #else
+        let candidates: [(String, [String])] = [
+            ("/usr/bin/zenity", ["--file-selection", "--directory", "--title=Choose a working folder for Desert Ant"]),
+            ("/usr/bin/kdialog", ["--getexistingdirectory", userHomeDirectory(), "--title", "Choose a working folder for Desert Ant"]),
+        ]
+        for (bin, args) in candidates where FileManager.default.isExecutableFile(atPath: bin) {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: bin)
+            proc.arguments = args
+            let out = Pipe()
+            proc.standardOutput = out
+            proc.standardError = FileHandle.nullDevice
+            try proc.run()
+            proc.waitUntilExit()
+            if proc.terminationStatus == 1 { return nil }
+            if proc.terminationStatus == 0 {
+                var picked = trimNewlines(String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
+                while picked.count > 1 && picked.hasSuffix("/") { picked.removeLast() }
+                return picked.isEmpty ? nil : picked
+            }
+        }
+        throw RunError("No graphical folder picker found (install zenity or kdialog, or type a folder path).")
+        #endif
     }
 }

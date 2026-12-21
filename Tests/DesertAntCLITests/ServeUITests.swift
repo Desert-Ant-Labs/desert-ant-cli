@@ -268,9 +268,9 @@ final class ServeUITests: XCTestCase {
         let resolvedNone = try WorkspaceConfig.resolveForSession(explicitDir: nil, noDir: true, readOnly: false, configURL: cfgURL)
         XCTAssertNil(resolvedNone)
 
-        // Tool definitions expose workspace_write_file only when writable
+        // Tool definitions expose workspace_edit_file and workspace_write_file only when writable
         XCTAssertEqual(WorkspaceScope.toolDefinitions(for: savedScope).map(\.name), [
-            "workspace_list_files", "workspace_read_file", "workspace_search_files", "workspace_write_file",
+            "workspace_list_files", "workspace_read_file", "workspace_search_files", "workspace_edit_file", "workspace_write_file",
         ])
         XCTAssertEqual(WorkspaceScope.toolDefinitions(for: resolvedRO!).map(\.name), [
             "workspace_list_files", "workspace_read_file", "workspace_search_files",
