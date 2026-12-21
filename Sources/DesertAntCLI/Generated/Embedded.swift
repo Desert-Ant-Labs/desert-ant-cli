@@ -2,7 +2,7 @@
 // templates/, and web/. Do not edit by hand.
 
 enum Embedded {
-    static let version = "1.0.9"
+    static let version = "1.1.0"
 
     static let manifest = ###"""
 {
