@@ -733,6 +733,24 @@ function switchPickerEdition(editionKey) {
   }
 }
 
+function remoteCatalogRowHTML(m, editionKey) {
+  const tooLarge = m.fit === "too large";
+  const size = m.download_bytes ? formatGB(m.download_bytes) : "";
+  const cmd = editionKey === "standard" ? `da pull ${m.id} --standard` : `da pull ${m.id}`;
+  if (tooLarge) {
+    return `<li class="app-option chat-pull-row" data-remote-row="true" aria-disabled="true" title="${escapeHTML(m.reason || "")}">` +
+      `<div class="chat-pull-head"><span class="app-option-label">${escapeHTML(m.display_name)}</span><span class="app-option-hint">Too large</span></div>` +
+      `<div class="chat-pull-note">${escapeHTML(m.reason || "Too large for this machine")}</div>` +
+    `</li>`;
+  }
+  return `<li class="app-option chat-pull-row" data-remote-row="true">` +
+    `<div class="chat-pull-head">` +
+      `<span class="app-option-label">${escapeHTML(m.display_name)}</span>` +
+      `<button type="button" class="app-btn app-btn--outline chat-pull-btn" data-copy-pull-cmd="${escapeHTML(cmd)}" title="Copy command to run on the host">Copy cmd${size ? ` <span class="chat-pull-size">${size}</span>` : ""}</button>` +
+    `</div>` +
+  `</li>`;
+}
+
 function renderModelOptions() {
   const list = el("model-options");
   const ed = state.pickerEdition;
@@ -775,7 +793,7 @@ function renderModelOptions() {
     return 0;
   });
 
-  const available = state.canDownload ? catalogEntries.filter((m) => !m.downloaded) : [];
+  const notDownloaded = catalogEntries.filter((m) => !m.downloaded);
   const editionSwitchHTML =
     `<li class="chat-edition-bar" role="presentation">` +
       `<div class="chat-edition-switch" role="tablist" aria-label="Model edition">` +
@@ -799,16 +817,25 @@ function renderModelOptions() {
     `</li>`;
   }).join("");
 
-  const emptyNoteHTML = !downloadedRows.length && !available.length
-    ? `<li class="chat-edition-empty" role="presentation">No ${escapeHTML(edLabel)} models cached yet.${ed === "standard" ? " Run <code>da pull &lt;model&gt; --standard</code> on this machine." : ""}</li>`
-    : "";
+  let availableHTML = "";
+  if (state.canDownload && notDownloaded.length) {
+    availableHTML =
+      `<li class="chat-pull-heading" role="presentation">${downloadedRows.length ? "Available to download" : `Download ${edLabel} models`}</li>` +
+      notDownloaded.map((m) => downloadRowHTML(m, ed)).join("");
+  } else if (!state.canDownload && notDownloaded.length) {
+    const sampleCmd = ed === "standard" ? "da pull <model> --standard" : "da pull <model>";
+    availableHTML =
+      `<li class="chat-edition-empty" role="presentation">` +
+        `<div class="chat-edition-empty-title">Downloads are off over the network</div>` +
+        `<div class="chat-edition-empty-sub">Run on the host to add ${escapeHTML(edLabel)} models:</div>` +
+        `<code class="chat-edition-cmd">${escapeHTML(sampleCmd)}</code>` +
+      `</li>` +
+      notDownloaded.map((m) => remoteCatalogRowHTML(m, ed)).join("");
+  } else if (!downloadedRows.length) {
+    availableHTML = `<li class="chat-edition-empty" role="presentation">No ${escapeHTML(edLabel)} models available.</li>`;
+  }
 
-  const availableHTML = available.length
-    ? `<li class="chat-pull-heading" role="presentation">${downloadedRows.length ? "Available to download" : `Download ${edLabel} models`}</li>` +
-      available.map((m) => downloadRowHTML(m, ed)).join("")
-    : "";
-
-  list.innerHTML = editionSwitchHTML + downloadedHTML + emptyNoteHTML + availableHTML;
+  list.innerHTML = editionSwitchHTML + downloadedHTML + availableHTML;
 
   list.onclick = (e) => {
     const tab = e.target.closest("[data-edition-tab]");
@@ -817,13 +844,21 @@ function renderModelOptions() {
       switchPickerEdition(tab.dataset.editionTab);
       return;
     }
+    const copyCmdBtn = e.target.closest("[data-copy-pull-cmd]");
+    if (copyCmdBtn) {
+      e.stopPropagation();
+      const cmd = copyCmdBtn.dataset.copyPullCmd;
+      copyText(cmd, copyCmdBtn);
+      showToast(`Copied: ${cmd}`);
+      return;
+    }
     const pullBtn = e.target.closest("[data-pull-model]");
     if (pullBtn) {
       e.stopPropagation();
       pullModel(pullBtn.dataset.pullModel, pullBtn.dataset.pullEdition || state.pickerEdition);
       return;
     }
-    if (e.target.closest("[data-pull-id], .chat-pull-heading, .chat-edition-bar, .chat-edition-empty")) {
+    if (e.target.closest("[data-pull-id], [data-remote-row], .chat-pull-heading, .chat-edition-bar, .chat-edition-empty")) {
       e.stopPropagation();
       return;
     }

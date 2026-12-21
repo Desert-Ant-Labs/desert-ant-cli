@@ -373,15 +373,35 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 
 .chat-edition-empty {
   list-style: none;
-  padding: 10px 12px;
-  font-size: 0.74rem;
-  line-height: 1.45;
+  padding: 8px 10px 6px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.72rem;
+  line-height: 1.4;
   color: var(--chat-ink-muted);
 }
 
-.chat-edition-empty code {
+.chat-edition-empty-title {
+  font-weight: 600;
+  color: var(--chat-ink-secondary);
+}
+
+.chat-edition-empty-sub {
+  color: var(--chat-ink-muted);
+}
+
+.chat-edition-cmd {
+  display: inline-block;
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--chat-fill);
+  color: var(--chat-ink);
   font-family: var(--chat-font-mono);
-  font-size: 0.7rem;
+  font-size: 0.69rem;
+  white-space: nowrap;
 }
 
 /* Models to download, under the downloaded ones in the model picker. */
