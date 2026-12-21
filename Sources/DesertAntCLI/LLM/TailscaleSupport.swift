@@ -8,6 +8,70 @@ struct TailscaleNode: Equatable, Sendable {
     var preferredHost: String {
         dnsName ?? ipv4
     }
+
+    var preferredExposure: ServeExposureChoice {
+        (dnsName?.isEmpty == false) ? .tailscaleHTTPS : .tailscaleHTTP
+    }
+
+    var preferredAccessLabel: String {
+        if let dns = dnsName, !dns.isEmpty {
+            return "https://\(dns)"
+        }
+        return "http://\(ipv4)"
+    }
+}
+
+enum ServeExposureChoice: Equatable, Sendable {
+    case localOnly
+    case tailscaleHTTPS
+    case tailscaleHTTP
+
+    var isTailscale: Bool {
+        self != .localOnly
+    }
+
+    var cliFlag: String? {
+        switch self {
+        case .localOnly: return nil
+        case .tailscaleHTTPS: return "--tailscale-https"
+        case .tailscaleHTTP: return "--tailscale"
+        }
+    }
+}
+
+/// Non-blocking handle for an early Tailscale availability check.
+/// Start it before interactive menus so `tailscale status --json` finishes while the user reads.
+final class TailscaleProbe: @unchecked Sendable {
+    private let group = DispatchGroup()
+    private let lock = NSLock()
+    private var node: TailscaleNode?
+
+    init(resolved: TailscaleNode?) {
+        self.node = resolved
+    }
+
+    init(detector: @escaping @Sendable () -> TailscaleNode?) {
+        group.enter()
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let detected = detector()
+            guard let self else { return }
+            self.lock.lock()
+            self.node = detected
+            self.lock.unlock()
+            self.group.leave()
+        }
+    }
+
+    /// Returns the detected node if the background probe finished within `maxWaitSeconds`, or `nil` otherwise.
+    func result(maxWaitSeconds: Double = 0.15) -> TailscaleNode? {
+        let clamped = max(0, maxWaitSeconds)
+        guard group.wait(timeout: .now() + clamped) == .success else {
+            return nil
+        }
+        lock.lock()
+        defer { lock.unlock() }
+        return node
+    }
 }
 
 final class TailscaleHTTPSProxy: @unchecked Sendable {
@@ -87,11 +151,11 @@ enum TailscaleSupport {
         return TailscaleNode(ipv4: ipv4, dnsName: dns, hostName: host)
     }
 
-    static func detect() throws -> (binary: String, node: TailscaleNode) {
+    static func detect(timeoutSeconds: Double? = nil) throws -> (binary: String, node: TailscaleNode) {
         guard let bin = findBinary() else {
             throw RunError("Tailscale CLI was not found. Install Tailscale from https://tailscale.com and run `tailscale up`.")
         }
-        let result = runProcess(bin, arguments: ["status", "--json"])
+        let result = runProcess(bin, arguments: ["status", "--json"], timeoutSeconds: timeoutSeconds)
         guard result.exitCode == 0, !result.stdout.isEmpty else {
             let detail = String(data: result.stderr, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             let suffix = detail.isEmpty ? "" : " (\(detail))"
@@ -99,6 +163,65 @@ enum TailscaleSupport {
         }
         let node = try parseStatusJSON(result.stdout)
         return (bin, node)
+    }
+
+    /// Starts an asynchronous Tailscale check that never blocks startup.
+    /// Returns an immediately resolved `nil` probe when the `tailscale` binary is absent.
+    static func startBackgroundProbe(timeoutSeconds: Double = 2.0) -> TailscaleProbe {
+        guard let bin = findBinary() else {
+            return TailscaleProbe(resolved: nil)
+        }
+        return TailscaleProbe {
+            let result = runProcess(bin, arguments: ["status", "--json"], timeoutSeconds: timeoutSeconds)
+            guard result.exitCode == 0, !result.stdout.isEmpty else { return nil }
+            return try? parseStatusJSON(result.stdout)
+        }
+    }
+
+    static func isSSHSession(environment: [String: String] = ProcessInfo.processInfo.environment) -> Bool {
+        environment["SSH_CONNECTION"] != nil
+            || environment["SSH_TTY"] != nil
+            || environment["SSH_CLIENT"] != nil
+    }
+
+    static func exposureChoices(
+        for node: TailscaleNode,
+        isSSH: Bool
+    ) -> (choices: [PromptChoice<ServeExposureChoice>], defaultIndex: Int) {
+        let tailnetChoice = PromptChoice(
+            value: node.preferredExposure,
+            title: "Tailnet",
+            subtitle: "\(node.preferredAccessLabel) · no login"
+        )
+        let localChoice = PromptChoice(
+            value: ServeExposureChoice.localOnly,
+            title: "Local",
+            subtitle: "127.0.0.1"
+        )
+        let choices = isSSH ? [tailnetChoice, localChoice] : [localChoice, tailnetChoice]
+        return (choices, 0)
+    }
+
+    /// Asks whether to expose Web Chat over Tailscale when a connected node was detected.
+    /// Returns `.localOnly` without prompting if Tailscale is unavailable or exposure is already configured.
+    /// Returns `nil` only if the user cancels the prompt.
+    static func promptInteractiveExposure(
+        probe: TailscaleProbe,
+        alreadyConfigured: Bool,
+        isSSH: Bool = isSSHSession(),
+        palette: Palette
+    ) -> ServeExposureChoice? {
+        guard !alreadyConfigured, let node = probe.result() else {
+            return .localOnly
+        }
+        Terminal.writeError("\n")
+        let plan = exposureChoices(for: node, isSSH: isSSH)
+        return TerminalPrompt.choose(
+            "Serve Web Chat on:",
+            choices: plan.choices,
+            defaultIndex: plan.defaultIndex,
+            palette: palette
+        )
     }
 
     static func startHTTPSProxy(
@@ -125,7 +248,11 @@ enum TailscaleSupport {
     }
 
     @discardableResult
-    static func runProcess(_ path: String, arguments: [String]) -> (exitCode: Int32, stdout: Data, stderr: Data) {
+    static func runProcess(
+        _ path: String,
+        arguments: [String],
+        timeoutSeconds: Double? = nil
+    ) -> (exitCode: Int32, stdout: Data, stderr: Data) {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: path)
         proc.arguments = arguments
@@ -135,6 +262,21 @@ enum TailscaleSupport {
         proc.standardError = errPipe
         do {
             try proc.run()
+            let stateLock = NSLock()
+            var finished = false
+            var timer: DispatchWorkItem?
+            if let timeoutSeconds, timeoutSeconds > 0 {
+                let item = DispatchWorkItem {
+                    stateLock.lock()
+                    let shouldTerminate = !finished && proc.isRunning
+                    stateLock.unlock()
+                    if shouldTerminate {
+                        proc.terminate()
+                    }
+                }
+                timer = item
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + timeoutSeconds, execute: item)
+            }
             final class Box: @unchecked Sendable { var data = Data() }
             let errBox = Box()
             let group = DispatchGroup()
@@ -146,6 +288,10 @@ enum TailscaleSupport {
             let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
             group.wait()
             proc.waitUntilExit()
+            stateLock.lock()
+            finished = true
+            stateLock.unlock()
+            timer?.cancel()
             return (proc.terminationStatus, outData, errBox.data)
         } catch {
             return (-1, Data(), Data("\(error)".utf8))

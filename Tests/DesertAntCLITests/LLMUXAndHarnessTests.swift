@@ -677,6 +677,49 @@ final class LLMUXAndHarnessTests: XCTestCase {
 
         let serveTSHTTPS = try XCTUnwrap(try DesertAnt.parseAsRoot(["serve", "qwen4", "--tailscale-https"]) as? Serve)
         XCTAssertTrue(serveTSHTTPS.tailscaleHTTPS)
+
+        // Interactive Tailscale probe and SSH-aware exposure defaults
+        let immediateProbe = TailscaleProbe(resolved: node)
+        XCTAssertEqual(immediateProbe.result(maxWaitSeconds: 0), node)
+
+        let asyncProbe = TailscaleProbe { node }
+        XCTAssertEqual(asyncProbe.result(maxWaitSeconds: 1.0), node)
+
+        let slowProbe = TailscaleProbe {
+            Thread.sleep(forTimeInterval: 0.25)
+            return node
+        }
+        XCTAssertNil(slowProbe.result(maxWaitSeconds: 0.02))
+
+        // Local desk session defaults to loopback first; SSH session defaults to Tailscale HTTPS first.
+        let localPlan = TailscaleSupport.exposureChoices(for: node, isSSH: false)
+        XCTAssertEqual(localPlan.defaultIndex, 0)
+        XCTAssertEqual(localPlan.choices.map(\.value), [.localOnly, .tailscaleHTTPS])
+
+        let sshPlan = TailscaleSupport.exposureChoices(for: node, isSSH: true)
+        XCTAssertEqual(sshPlan.defaultIndex, 0)
+        XCTAssertEqual(sshPlan.choices.map(\.value), [.tailscaleHTTPS, .localOnly])
+
+        // Without MagicDNS, Tailscale option falls back cleanly to plain tailnet HTTP (--tailscale).
+        let ipOnlyNode = TailscaleNode(ipv4: "100.64.0.10", dnsName: nil, hostName: "workstation")
+        let ipOnlyPlan = TailscaleSupport.exposureChoices(for: ipOnlyNode, isSSH: true)
+        XCTAssertEqual(ipOnlyPlan.choices.map(\.value), [.tailscaleHTTP, .localOnly])
+        XCTAssertEqual(ipOnlyNode.preferredAccessLabel, "http://100.64.0.10")
+
+        XCTAssertFalse(TailscaleSupport.isSSHSession(environment: [:]))
+        XCTAssertTrue(TailscaleSupport.isSSHSession(environment: ["SSH_CONNECTION": "1.2.3.4 5 6.7.8.9 22"]))
+        XCTAssertTrue(TailscaleSupport.isSSHSession(environment: ["SSH_TTY": "/dev/ttys001"]))
+
+        // Already configured or absent Tailscale skips prompting and returns .localOnly.
+        let palette = Palette(enabled: false)
+        XCTAssertEqual(
+            TailscaleSupport.promptInteractiveExposure(probe: immediateProbe, alreadyConfigured: true, palette: palette),
+            .localOnly
+        )
+        XCTAssertEqual(
+            TailscaleSupport.promptInteractiveExposure(probe: TailscaleProbe(resolved: nil), alreadyConfigured: false, palette: palette),
+            .localOnly
+        )
     }
 
     func testUnclosedThinkingAndToolCallReasoning() throws {
