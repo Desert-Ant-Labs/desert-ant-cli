@@ -625,7 +625,7 @@ enum LLMRun {
         let allowedToolNames: Set<String>? = toolDefs.isEmpty ? nil : executor.allowedToolNames()
         if let ws = req.workspace {
             let mode = ws.writable ? "read and write" : "read-only"
-            let folderNote = "You have access to a single local working folder '\(ws.displayName)' (\(mode)) via workspace_* tools. Always read the outline first on large files and prefer workspace_edit_file over full rewrites."
+            let folderNote = "You have access to a single local working folder '\(ws.displayName)' (\(mode)) via workspace_* tools. Always read the outline first on large files. When asked to edit or suggest a change to a file, call workspace_edit_file directly (the user reviews a diff before disk is touched) instead of pasting a diff in chat and asking first."
             var extraSys = folderNote
             if let locks = oneShotLocks {
                 let lockedItems = locks.allUserLocks()
@@ -1174,7 +1174,7 @@ enum LLMRun {
                     let folderNote: String = {
                         if let ws = activeWorkspace {
                             if ws.writable {
-                                return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files, workspace_search_files, workspace_read_file (pass outline: true first on long documents or code files), workspace_edit_file for targeted changes to existing files, and workspace_write_file for new files. Keep untouched paragraphs and author voice intact. If workspace_read_file reports lockedRanges, do not modify locked lines unless the user explicitly asks you to."
+                                return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files, workspace_search_files, workspace_read_file (pass outline: true first on long documents or code files), workspace_edit_file directly whenever proposing or making targeted changes to existing files (the user previews the diff and approves before disk is touched, so do not paste a diff block and ask first), and workspace_write_file for new files. Keep untouched paragraphs and author voice intact. If workspace_read_file reports lockedRanges, do not modify locked lines unless the user explicitly asks you to."
                             }
                             return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files, workspace_search_files, and workspace_read_file (pass outline: true first on long files) to inspect files inside that folder."
                         }

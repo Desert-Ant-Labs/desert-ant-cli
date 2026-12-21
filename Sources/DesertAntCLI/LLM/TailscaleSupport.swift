@@ -211,17 +211,42 @@ enum TailscaleSupport {
         isSSH: Bool = isSSHSession(),
         palette: Palette
     ) -> ServeExposureChoice? {
+        switch promptInteractiveExposureStep(
+            probe: probe,
+            alreadyConfigured: alreadyConfigured,
+            isSSH: isSSH,
+            allowBack: false,
+            palette: palette
+        ) {
+        case .selected(let choice): return choice
+        case .back, .cancelled: return nil
+        }
+    }
+
+    static func promptInteractiveExposureStep(
+        probe: TailscaleProbe,
+        alreadyConfigured: Bool,
+        isSSH: Bool = isSSHSession(),
+        allowBack: Bool = false,
+        palette: Palette
+    ) -> PromptOutcome<ServeExposureChoice> {
         guard !alreadyConfigured, let node = probe.result() else {
-            return .localOnly
+            return .selected(.localOnly)
         }
         Terminal.writeError("\n")
         let plan = exposureChoices(for: node, isSSH: isSSH)
-        return TerminalPrompt.choose(
+        let outcome = TerminalPrompt.chooseStep(
             "Serve Web Chat on:",
             choices: plan.choices,
             defaultIndex: plan.defaultIndex,
+            allowBack: allowBack,
             palette: palette
         )
+        if case .back = outcome {
+            // Erase the leading blank line emitted before this prompt.
+            TerminalPrompt.erasePreviousSummary(lines: 1)
+        }
+        return outcome
     }
 
     static func startHTTPSProxy(

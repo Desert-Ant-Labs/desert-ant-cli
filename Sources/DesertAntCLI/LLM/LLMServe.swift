@@ -1187,6 +1187,10 @@ enum ServeSocket {
     }
 
     static func acceptClient(_ serverFD: Handle) -> Handle? {
+        acceptClientWithPeer(serverFD)?.fd
+    }
+
+    static func acceptClientWithPeer(_ serverFD: Handle) -> (fd: Handle, peerIP: String?)? {
         #if os(Windows)
         var addr = SOCKADDR_STORAGE()
         var len = Int32(MemoryLayout<SOCKADDR_STORAGE>.size)
@@ -1196,6 +1200,7 @@ enum ServeSocket {
             }
         }
         guard clientFD != INVALID_SOCKET else { return nil }
+        let peerIP = extractIPAddress(&addr)
         var recvTimeout: DWORD = 30_000
         withUnsafeBytes(of: &recvTimeout) { raw in
             _ = WinSDK.setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(raw.count))
@@ -1204,7 +1209,7 @@ enum ServeSocket {
         withUnsafeBytes(of: &sendTimeout) { raw in
             _ = WinSDK.setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, raw.baseAddress?.assumingMemoryBound(to: CChar.self), Int32(raw.count))
         }
-        return clientFD
+        return (clientFD, peerIP)
         #else
         var addr = sockaddr_storage()
         var len = socklen_t(MemoryLayout<sockaddr_storage>.size)
@@ -1214,6 +1219,7 @@ enum ServeSocket {
             }
         }
         guard clientFD >= 0 else { return nil }
+        let peerIP = extractIPAddress(&addr)
         #if canImport(Darwin)
         var one: Int32 = 1
         setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &one, socklen_t(MemoryLayout<Int32>.size))
@@ -1223,9 +1229,56 @@ enum ServeSocket {
         setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &recvTimeout, socklen_t(MemoryLayout<timeval>.size))
         var sendTimeout = timeval(tv_sec: 60, tv_usec: 0)
         setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &sendTimeout, socklen_t(MemoryLayout<timeval>.size))
-        return clientFD
+        return (clientFD, peerIP)
         #endif
     }
+
+    #if os(Windows)
+    private static func extractIPAddress(_ storage: inout SOCKADDR_STORAGE) -> String? {
+        var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        if Int32(storage.ss_family) == AF_INET {
+            return withUnsafePointer(to: &storage) { ptr in
+                ptr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
+                    var a = sin.pointee.sin_addr
+                    guard inet_ntop(AF_INET, &a, &buf, buf.count) != nil else { return nil }
+                    return String(cString: buf)
+                }
+            }
+        } else if Int32(storage.ss_family) == AF_INET6 {
+            return withUnsafePointer(to: &storage) { ptr in
+                ptr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { sin6 in
+                    var a = sin6.pointee.sin6_addr
+                    guard inet_ntop(AF_INET6, &a, &buf, buf.count) != nil else { return nil }
+                    return String(cString: buf)
+                }
+            }
+        }
+        return nil
+    }
+    #else
+    private static func extractIPAddress(_ storage: inout sockaddr_storage) -> String? {
+        var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+        let family = Int32(storage.ss_family)
+        if family == AF_INET {
+            return withUnsafePointer(to: &storage) { ptr in
+                ptr.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { sin in
+                    var a = sin.pointee.sin_addr
+                    guard inet_ntop(AF_INET, &a, &buf, socklen_t(buf.count)) != nil else { return nil }
+                    return String(cString: buf)
+                }
+            }
+        } else if family == AF_INET6 {
+            return withUnsafePointer(to: &storage) { ptr in
+                ptr.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { sin6 in
+                    var a = sin6.pointee.sin6_addr
+                    guard inet_ntop(AF_INET6, &a, &buf, socklen_t(buf.count)) != nil else { return nil }
+                    return String(cString: buf)
+                }
+            }
+        }
+        return nil
+    }
+    #endif
 
     static func recvBytes(_ fd: Handle, into buffer: inout [UInt8]) -> Int {
         #if os(Windows)
@@ -1424,6 +1477,85 @@ enum ServeRequestGuard {
         return name == "localhost" || name == "::1" || name.hasPrefix("127.")
     }
 
+    static func normalizeIP(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if s.hasPrefix("[") && s.hasSuffix("]") {
+            s = String(s.dropFirst().dropLast())
+        }
+        if let pct = s.firstIndex(of: "%") {
+            s = String(s[..<pct])
+        }
+        if s.hasPrefix("::ffff:") {
+            s = String(s.dropFirst("::ffff:".count))
+        }
+        return s
+    }
+
+    /// All IP literals assigned to interfaces on this machine (loopback, LAN, Tailscale IPv4/IPv6).
+    static func localInterfaceIPs(tailscale: TailscaleNode? = nil) -> Set<String> {
+        var ips: Set<String> = ["127.0.0.1", "::1"]
+        if let ts = tailscale {
+            let v4 = normalizeIP(ts.ipv4)
+            if !v4.isEmpty { ips.insert(v4) }
+        }
+        #if !os(Windows)
+        var ifaddr: UnsafeMutablePointer<ifaddrs>? = nil
+        if getifaddrs(&ifaddr) == 0, let first = ifaddr {
+            defer { freeifaddrs(first) }
+            var cur: UnsafeMutablePointer<ifaddrs>? = first
+            var buf = [CChar](repeating: 0, count: Int(INET6_ADDRSTRLEN))
+            while let ptr = cur {
+                if let sa = ptr.pointee.ifa_addr {
+                    let family = Int32(sa.pointee.sa_family)
+                    if family == AF_INET {
+                        var sin = sa.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee.sin_addr }
+                        if inet_ntop(AF_INET, &sin, &buf, socklen_t(buf.count)) != nil {
+                            ips.insert(normalizeIP(String(cString: buf)))
+                        }
+                    } else if family == AF_INET6 {
+                        var sin6 = sa.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { $0.pointee.sin6_addr }
+                        if inet_ntop(AF_INET6, &sin6, &buf, socklen_t(buf.count)) != nil {
+                            ips.insert(normalizeIP(String(cString: buf)))
+                        }
+                    }
+                }
+                cur = ptr.pointee.ifa_next
+            }
+        }
+        #endif
+        return ips
+    }
+
+    /// True when the HTTP request originated from this same machine, even when reached through
+    /// this machine's own Tailscale IP or local `tailscale serve` HTTPS proxy.
+    ///
+    /// Security: `X-Forwarded-For` is ONLY inspected when `trustForwardedForFromLoopback` is true
+    /// (local `tailscale serve` proxy) AND the TCP peer itself is loopback, and we inspect the
+    /// rightmost entry added by the proxy so a remote client cannot spoof it.
+    static func isLocalClient(
+        peerIP: String?,
+        headers: [String: String],
+        trustForwardedForFromLoopback: Bool,
+        localIPs: Set<String>
+    ) -> Bool {
+        guard let rawPeer = peerIP else { return false }
+        let peer = normalizeIP(rawPeer)
+        guard !peer.isEmpty else { return false }
+        let peerIsLoopback = peer == "::1" || peer.hasPrefix("127.")
+        if peerIsLoopback {
+            if trustForwardedForFromLoopback,
+               let xff = headers["x-forwarded-for"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+               !xff.isEmpty {
+                // Take the rightmost hop appended by the local Tailscale proxy.
+                let hops = xff.split(separator: ",").map { normalizeIP(String($0)) }.filter { !$0.isEmpty }
+                guard let lastHop = hops.last else { return false }
+                return lastHop == "::1" || lastHop.hasPrefix("127.") || localIPs.contains(lastHop)
+            }
+            return true
+        }
+        return localIPs.contains(peer)
+    }
+
     static func normalizeHost(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespaces).lowercased()
         if s.hasPrefix("[") && s.hasSuffix("]") {
@@ -1479,14 +1611,26 @@ final class ServeEngine: @unchecked Sendable {
     let context: Int?
     let backend: LLMBackendPreference
     let modelDir: String?
-    let editionPreference: LLMEditionPreference?
+    private var _editionPreference: LLMEditionPreference?
     let checkHardware: Bool
     private let lock = NSLock()
-    /// Guards `snapshot` and `loading` only, so health checks and page loads never wait on a
+    /// Guards `snapshot`, `loading`, and `_editionPreference` so health checks and page loads never wait on a
     /// running generation or a model load.
     private let snapshotLock = NSLock()
     private var snapshot: (loaded: LoadedLLM, backendName: String, contextLength: Int)
     private var loading: ModelLoad?
+
+    var editionPreference: LLMEditionPreference? {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        return _editionPreference
+    }
+
+    func setEditionPreference(_ pref: LLMEditionPreference?) {
+        snapshotLock.lock()
+        _editionPreference = pref
+        snapshotLock.unlock()
+    }
 
     struct ModelLoad {
         let modelID: String
@@ -1516,7 +1660,7 @@ final class ServeEngine: @unchecked Sendable {
         self.context = context
         self.backend = backend
         self.modelDir = modelDir
-        self.editionPreference = editionPreference
+        self._editionPreference = editionPreference
         self.checkHardware = checkHardware
     }
 
@@ -2122,24 +2266,44 @@ struct Serve: AsyncParsableCommand {
                 let tailscaleProbe = (!exposureAlreadySet && !cfg.noUI)
                     ? TailscaleSupport.startBackgroundProbe()
                     : TailscaleProbe(resolved: nil)
-                guard let picked = ModelPicker.pickLLM(
-                    title: "Choose a language model to serve",
-                    extraDir: cfg.modelDir,
-                    palette: stderrPalette
-                ) else {
-                    return
-                }
-                chosenModel = picked.id
-                if !exposureAlreadySet && !cfg.noUI {
-                    guard let exposure = TailscaleSupport.promptInteractiveExposure(
-                        probe: tailscaleProbe,
-                        alreadyConfigured: false,
+                var lastModelID: String?
+                while true {
+                    let picked: CuratedLLM
+                    switch ModelPicker.pickLLMStep(
+                        title: "Choose a language model to serve",
+                        extraDir: cfg.modelDir,
+                        defaultModelID: lastModelID,
+                        allowBack: false,
                         palette: stderrPalette
-                    ) else {
+                    ) {
+                    case .selected(let model):
+                        picked = model
+                        lastModelID = model.id
+                    case .back, .cancelled:
+                        try TerminalPrompt.throwIfInterrupted()
                         return
                     }
-                    cfg.tailscale = exposure == .tailscaleHTTP
-                    cfg.tailscaleHTTPS = exposure == .tailscaleHTTPS
+                    chosenModel = picked.id
+                    if !exposureAlreadySet && !cfg.noUI {
+                        switch TailscaleSupport.promptInteractiveExposureStep(
+                            probe: tailscaleProbe,
+                            alreadyConfigured: false,
+                            allowBack: true,
+                            palette: stderrPalette
+                        ) {
+                        case .selected(let exposure):
+                            cfg.tailscale = exposure == .tailscaleHTTP
+                            cfg.tailscaleHTTPS = exposure == .tailscaleHTTPS
+                            break
+                        case .back:
+                            TerminalPrompt.erasePreviousSummary(lines: 1)
+                            continue
+                        case .cancelled:
+                            try TerminalPrompt.throwIfInterrupted()
+                            return
+                        }
+                    }
+                    break
                 }
             } else {
                 throw RunError("Specify a language model to serve (for example: `da serve qwen3.5-4b`).")
@@ -2249,6 +2413,13 @@ struct Serve: AsyncParsableCommand {
 
         LLMRuntime.warnIfBackendFallback(engine.session, palette: stderrPalette, quiet: out.options.quiet)
         let serveLog = ServeLog(palette: stderrPalette, quiet: out.options.quiet)
+        let interactiveKeys: Bool = {
+            #if os(Windows)
+            return false
+            #else
+            return !out.options.quiet && !global.json && Terminal.isTTY(STDIN_FILENO) && Terminal.isTTY(STDERR_FILENO)
+            #endif
+        }()
         if !out.options.quiet {
             Self.printStartupPanel(
                 loaded: loaded,
@@ -2261,6 +2432,7 @@ struct Serve: AsyncParsableCommand {
                 uiEnabled: !cfg.noUI,
                 autoOpened: openDecision == .auto,
                 piConfigPath: piConfigPath,
+                interactiveKeys: interactiveKeys,
                 palette: stderrPalette
             )
         }
@@ -2297,24 +2469,43 @@ struct Serve: AsyncParsableCommand {
             }
             return hosts
         }()
+        let localIPs = ServeRequestGuard.localInterfaceIPs(tailscale: tsInfo?.node)
+        let trustLoopbackProxy = cfg.tailscaleHTTPS
         let pulls = ServePull.Jobs()
+
+        #if !os(Windows)
+        if interactiveKeys {
+            Self.startTerminalControls(
+                stopBox: stopBox,
+                engine: engine,
+                workspaceBox: workspaceBox,
+                baseURL: baseURL,
+                uiEnabled: serveUI,
+                out: out,
+                palette: stderrPalette,
+                log: serveLog
+            )
+        }
+        #endif
 
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 while !stopBox.isStopped {
-                    guard let clientFD = ServeSocket.acceptClient(serverFD) else {
+                    guard let accepted = ServeSocket.acceptClientWithPeer(serverFD) else {
                         if stopBox.isStopped { break }
                         Thread.sleep(forTimeInterval: 0.05)
                         continue
                     }
                     workerQueue.async {
                         Self.handleClient(
-                            fd: clientFD,
+                            fd: accepted.fd,
+                            peerIP: accepted.peerIP,
                             engine: engine,
                             boundPort: boundPort,
                             allowedHosts: allowedHosts,
+                            localIPs: localIPs,
+                            trustLoopbackProxy: trustLoopbackProxy,
                             workspaceBox: workspaceBox,
-                            allowWorkspaceSwitch: !isExposed,
                             isExposed: isExposed,
                             pulls: pulls,
                             uiEnabled: serveUI,
@@ -2413,6 +2604,7 @@ struct Serve: AsyncParsableCommand {
         uiEnabled: Bool,
         autoOpened: Bool,
         piConfigPath: String?,
+        interactiveKeys: Bool = false,
         palette p: Palette
     ) {
         let width = min(max(66, Terminal.columns - 4), 88)
@@ -2467,8 +2659,323 @@ struct Serve: AsyncParsableCommand {
         Terminal.writeError("  \(p.faint("OpenAI apps   OPENAI_BASE_URL=\(baseURL)/v1 OPENAI_API_KEY=local"))\n")
         Terminal.writeError("  \(p.faint("MCP Server    da mcp  (or: da skills --mcp)"))\n")
         Terminal.writeError("  \(p.rule(width - 2))\n")
-        Terminal.writeError("  \(p.faint("Live requests (Ctrl+C to stop)"))\n\n")
+        if interactiveKeys {
+            Terminal.writeError("  \(p.dim("Keys          "))\(p.ink("o")) \(p.faint("open"))  \(p.faint("·"))  \(p.ink("m")) \(p.faint("model"))  \(p.faint("·"))  \(p.ink("e")) \(p.faint("edition"))  \(p.faint("·"))  \(p.ink("f")) \(p.faint("folder"))  \(p.faint("·"))  \(p.ink("s")) \(p.faint("storage"))  \(p.faint("·"))  \(p.ink("q")) \(p.faint("quit"))\n")
+        } else {
+            Terminal.writeError("  \(p.faint("Live requests (Ctrl+C to stop)"))\n")
+        }
+        Terminal.writeError("\n")
     }
+
+    #if !os(Windows)
+    private enum ServeFolderAction {
+        case defaultFolder
+        case customFolder
+        case toggleMode
+        case disconnect
+    }
+
+    /// Runs a lightweight non-blocking raw-TTY key listener while `da serve` is running so
+    /// users can open the browser, switch models/editions, change working folder, or change
+    /// model storage directly from the terminal.
+    private static func startTerminalControls(
+        stopBox: StopFlag,
+        engine: ServeEngine,
+        workspaceBox: WorkspaceBox,
+        baseURL: String,
+        uiEnabled: Bool,
+        out: Output,
+        palette p: Palette,
+        log: ServeLog
+    ) {
+        DispatchQueue.global(qos: .userInteractive).async {
+            var original = termios()
+            guard tcgetattr(STDIN_FILENO, &original) == 0 else { return }
+
+            func enterRaw() -> Bool {
+                var raw = original
+                raw.c_lflag &= ~tcflag_t(ICANON | ECHO | ISIG)
+                withUnsafeMutableBytes(of: &raw.c_cc) { bytes in
+                    bytes[Int(VMIN)] = 1
+                    bytes[Int(VTIME)] = 0
+                }
+                return tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0
+            }
+
+            func leaveRaw() {
+                _ = tcsetattr(STDIN_FILENO, TCSANOW, &original)
+            }
+
+            guard enterRaw() else { return }
+            defer { leaveRaw() }
+
+            while !stopBox.isStopped {
+                var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+                let ready = poll(&pfd, 1, 150)
+                if ready <= 0 { continue }
+                if (pfd.revents & Int16(POLLHUP | POLLERR | POLLNVAL)) != 0 { break }
+                var byte: UInt8 = 0
+                let n = read(STDIN_FILENO, &byte, 1)
+                guard n == 1 else { break }
+
+                switch byte {
+                case 0x03, 0x04, 0x71, 0x51: // Ctrl+C, Ctrl+D, q, Q
+                    leaveRaw()
+                    stopBox.stop()
+                    return
+
+                case 0x6F, 0x4F: // o, O -> open browser
+                    if uiEnabled {
+                        Self.openInBrowser(baseURL)
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Opened")) \(p.ink(baseURL))\n")
+                    } else {
+                        Terminal.writeError("  \(p.dim("Web UI is disabled (--no-ui). Server URL:")) \(p.ink(baseURL))\n")
+                    }
+
+                case 0x6D, 0x4D: // m, M -> switch active model
+                    leaveRaw()
+                    Self.handleTerminalModelSwitch(engine: engine, palette: p, log: log)
+                    guard !stopBox.isStopped, enterRaw() else { return }
+
+                case 0x65, 0x45: // e, E -> toggle Silver / Standard edition
+                    leaveRaw()
+                    Self.handleTerminalEditionToggle(engine: engine, palette: p, log: log)
+                    guard !stopBox.isStopped, enterRaw() else { return }
+
+                case 0x66, 0x46: // f, F -> change working folder
+                    leaveRaw()
+                    Self.handleTerminalFolderMenu(workspaceBox: workspaceBox, palette: p)
+                    guard !stopBox.isStopped, enterRaw() else { return }
+
+                case 0x73, 0x53: // s, S -> change model storage
+                    leaveRaw()
+                    Terminal.writeError("\n")
+                    do {
+                        _ = try ModelStoragePicker.chooseAndSave(
+                            allowBack: false,
+                            out: out,
+                            palette: p
+                        )
+                    } catch {
+                        Terminal.writeError("  \(p.warn("\(error)"))\n")
+                    }
+                    Terminal.writeError("\n")
+                    guard !stopBox.isStopped, enterRaw() else { return }
+
+                case 0x68, 0x48, 0x3F: // h, H, ? -> status + keys
+                    let snap = engine.currentSnapshot()
+                    let wsText = workspaceBox.current.map { "\($0.shortPath) (\($0.writable ? "read & write" : "read-only"))" } ?? "none"
+                    Terminal.writeError("\n")
+                    Terminal.writeError("  \(p.dim("Active        "))\(p.model(snap.loaded.displayName)) \(p.faint("(\(snap.loaded.edition.shortLabel))"))  \(p.faint("·"))  \(p.ink(baseURL))\n")
+                    Terminal.writeError("  \(p.dim("Folder        "))\(p.ink(wsText))\n")
+                    Terminal.writeError("  \(p.dim("Storage       "))\(p.ink(CacheLocation.displayPath(CacheLocation.root)))\n")
+                    Terminal.writeError("  \(p.dim("Keys          "))\(p.ink("o")) \(p.faint("open"))  \(p.faint("·"))  \(p.ink("m")) \(p.faint("model"))  \(p.faint("·"))  \(p.ink("e")) \(p.faint("edition"))  \(p.faint("·"))  \(p.ink("f")) \(p.faint("folder"))  \(p.faint("·"))  \(p.ink("s")) \(p.faint("storage"))  \(p.faint("·"))  \(p.ink("q")) \(p.faint("quit"))\n\n")
+
+                case 0x1B: // Drain stray escape sequence (arrow keys, etc.)
+                    var drainPfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+                    while poll(&drainPfd, 1, 15) > 0 {
+                        var discard: UInt8 = 0
+                        if read(STDIN_FILENO, &discard, 1) <= 0 { break }
+                    }
+
+                default:
+                    break
+                }
+            }
+        }
+    }
+
+    private static func runBlockingDownload(
+        entry: CuratedLLM,
+        edition: LLMEditionPreference?,
+        modelDir: String?,
+        backend: LLMBackendPreference,
+        checkHardware: Bool
+    ) throws {
+        let sem = DispatchSemaphore(value: 0)
+        final class ErrorBox: @unchecked Sendable { var error: Error? }
+        let box = ErrorBox()
+        Task.detached {
+            do {
+                _ = try await LLMRuntime.ensureDownloaded(
+                    entry: entry,
+                    editionPreference: edition,
+                    modelDir: modelDir,
+                    backend: backend,
+                    checkHardware: checkHardware,
+                    quiet: false
+                )
+            } catch {
+                box.error = error
+            }
+            sem.signal()
+        }
+        sem.wait()
+        if let err = box.error { throw err }
+    }
+
+    private static func handleTerminalModelSwitch(
+        engine: ServeEngine,
+        palette p: Palette,
+        log: ServeLog
+    ) {
+        Terminal.writeError("\n")
+        let snap = engine.currentSnapshot()
+        let caps = LLMDeviceCapabilities.current(cacheRoot: CacheLocation.cacheRootOverride)
+        guard case .selected(let picked) = ModelPicker.pickLLMStep(
+            title: "Switch active model",
+            capabilities: caps,
+            extraDir: engine.modelDir,
+            defaultModelID: snap.loaded.modelID,
+            allowBack: false,
+            palette: p
+        ) else {
+            Terminal.writeError("\n")
+            return
+        }
+        let targetEdition = engine.editionPreference ?? picked.defaultEdition
+        do {
+            if LLMCatalog.findLocal(for: picked, edition: targetEdition, extraDir: engine.modelDir) == nil {
+                try Self.runBlockingDownload(
+                    entry: picked,
+                    edition: targetEdition,
+                    modelDir: engine.modelDir,
+                    backend: engine.backend,
+                    checkHardware: engine.checkHardware
+                )
+            }
+            try engine.ensureModel(
+                requestedID: "\(picked.id):\(targetEdition.rawValue)",
+                quiet: false,
+                palette: p,
+                log: log
+            )
+        } catch {
+            Terminal.writeError("  \(p.warn("Could not switch model: \(error)"))\n")
+        }
+        Terminal.writeError("\n")
+    }
+
+    private static func handleTerminalEditionToggle(
+        engine: ServeEngine,
+        palette p: Palette,
+        log: ServeLog
+    ) {
+        let snap = engine.currentSnapshot()
+        guard let entry = LLMCatalog.resolve(snap.loaded.modelID) else {
+            Terminal.writeError("  \(p.dim("Edition switching is only available for catalog models."))\n")
+            return
+        }
+        let target: LLMEditionPreference = snap.loaded.edition == .desertAntSilver ? .standard : .silver
+        let label = target == .silver ? "Silver" : "Standard (4-bit)"
+        Terminal.writeError("\n")
+        do {
+            if LLMCatalog.findLocal(for: entry, edition: target, extraDir: engine.modelDir) == nil {
+                let confirmed = TerminalPrompt.confirm(
+                    "Download \(entry.displayName) \(label) now?",
+                    defaultYes: true,
+                    palette: p
+                )
+                guard confirmed else {
+                    Terminal.writeError("  \(p.dim("Kept \(entry.displayName) (\(snap.loaded.edition.shortLabel))."))\n\n")
+                    return
+                }
+                try Self.runBlockingDownload(
+                    entry: entry,
+                    edition: target,
+                    modelDir: engine.modelDir,
+                    backend: engine.backend,
+                    checkHardware: engine.checkHardware
+                )
+            }
+            engine.setEditionPreference(target)
+            try engine.ensureModel(
+                requestedID: "\(entry.id):\(target.rawValue)",
+                quiet: false,
+                palette: p,
+                log: log
+            )
+        } catch {
+            Terminal.writeError("  \(p.warn("Could not switch edition: \(error)"))\n")
+        }
+        Terminal.writeError("\n")
+    }
+
+    private static func handleTerminalFolderMenu(
+        workspaceBox: WorkspaceBox,
+        palette p: Palette
+    ) {
+        Terminal.writeError("\n")
+        let current = workspaceBox.current
+        var choices: [PromptChoice<ServeFolderAction>] = [
+            PromptChoice(
+                value: .defaultFolder,
+                title: "Use \(WorkspaceConfig.defaultDisplayPath)",
+                subtitle: "Dedicated local folder (read & write)"
+            ),
+            PromptChoice(
+                value: .customFolder,
+                title: "Choose another folder",
+                subtitle: "Enter any local folder path on this machine"
+            ),
+        ]
+        if let ws = current {
+            choices.append(PromptChoice(
+                value: .toggleMode,
+                title: ws.writable ? "Switch to read-only" : "Switch to read & write",
+                subtitle: ws.shortPath
+            ))
+            choices.append(PromptChoice(
+                value: .disconnect,
+                title: "Disconnect folder",
+                subtitle: "Chat without local folder access"
+            ))
+        }
+        let hint = current.map { "Current: \($0.shortPath) (\($0.writable ? "read & write" : "read-only"))" }
+            ?? "No working folder connected"
+        guard let picked = TerminalPrompt.choose(
+            "Working folder",
+            hint: hint,
+            choices: choices,
+            defaultIndex: 0,
+            palette: p
+        ) else {
+            Terminal.writeError("\n")
+            return
+        }
+        do {
+            switch picked {
+            case .defaultFolder:
+                let scope = try WorkspaceConfig.save(path: WorkspaceConfig.defaultFolderURL.path, writable: true, createIfMissing: true)
+                workspaceBox.set(scope)
+                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working folder:")) \(p.ink(scope.shortPath)) \(p.faint("(read & write)"))\n")
+            case .customFolder:
+                Terminal.writeError("  \(p.dim("Folder path (e.g. ~/Documents/notes):")) ")
+                let line = TerminalPrompt.readLineInterruptible()?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                if !line.isEmpty {
+                    let scope = try WorkspaceConfig.save(path: line, writable: true, createIfMissing: true)
+                    workspaceBox.set(scope)
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working folder:")) \(p.ink(scope.shortPath)) \(p.faint("(read & write)"))\n")
+                }
+            case .toggleMode:
+                if let ws = current {
+                    let nextWritable = !ws.writable
+                    let scope = try WorkspaceConfig.save(path: ws.rootURL.path, writable: nextWritable, createIfMissing: false)
+                    workspaceBox.set(scope)
+                    let mode = nextWritable ? "read & write" : "read-only"
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working folder:")) \(p.ink(scope.shortPath)) \(p.faint("(\(mode))"))\n")
+                }
+            case .disconnect:
+                WorkspaceConfig.clear()
+                workspaceBox.set(nil)
+                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working folder disconnected."))\n")
+            }
+        } catch {
+            Terminal.writeError("  \(p.warn("Could not update folder: \(error)"))\n")
+        }
+        Terminal.writeError("\n")
+    }
+    #endif
 
     private static func logRequest(
         route: String,
@@ -2618,11 +3125,13 @@ struct Serve: AsyncParsableCommand {
 
     private static func handleClient(
         fd: ServeSocket.Handle,
+        peerIP: String?,
         engine: ServeEngine,
         boundPort: UInt16,
         allowedHosts: Set<String>,
+        localIPs: Set<String>,
+        trustLoopbackProxy: Bool,
         workspaceBox: WorkspaceBox,
-        allowWorkspaceSwitch: Bool,
         isExposed: Bool,
         pulls: ServePull.Jobs,
         uiEnabled: Bool,
@@ -2645,10 +3154,18 @@ struct Serve: AsyncParsableCommand {
             log.logEvent(route: "\(req.method) \(path)", status: 403, detail: reason)
             return
         }
+        let isLocalClient = ServeRequestGuard.isLocalClient(
+            peerIP: peerIP,
+            headers: req.headers,
+            trustForwardedForFromLoopback: trustLoopbackProxy,
+            localIPs: localIPs
+        )
+        let requestIsRemote = isExposed && !isLocalClient
+        let allowWorkspaceSwitch = !requestIsRemote
         let workspace = workspaceBox.current
         // A browser request may carry a tool call a prompt injection wrote, so it only reaches
         // uploads and the working folder. Local non-browser clients can already read any file.
-        let restrictSpecialistPaths = workspace != nil || isExposed || req.headers["origin"] != nil
+        let restrictSpecialistPaths = workspace != nil || requestIsRemote || req.headers["origin"] != nil
         let allowModelSwap = !ServeRequestGuard.isCrossOrigin(headers: req.headers)
 
         if req.method == "OPTIONS" {
@@ -2669,7 +3186,9 @@ struct Serve: AsyncParsableCommand {
                 workspace: workspace?.displayName,
                 workspaceWritable: workspace?.writable ?? false,
                 workspacePath: workspace?.shortPath,
-                titleSpecialistReady: Runners.runner(for: "title")?.isDownloaded() ?? false
+                // Keep browser tab titles instant and zero-cost: cold-loading the MLX `title`
+                // specialist on top of a large loaded Metal LLM causes brief GPU/audio hiccups.
+                titleSpecialistReady: false
             )
             sendResponse(fd: fd, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8))
             log.logEvent(route: "GET  /", status: 200, detail: "web chat (\(snap.loaded.displayName))")
@@ -3432,7 +3951,7 @@ struct Serve: AsyncParsableCommand {
                 status: "200 OK",
                 contentType: "application/json",
                 body: OpenAIFormat.encodeJSON(HistoryResp(
-                    backupDir: isExposed ? nil : workspaceBox.planStore.history.backupDirectoryPath,
+                    backupDir: requestIsRemote ? nil : workspaceBox.planStore.history.backupDirectoryPath,
                     snapshots: snapshots
                 ))
             )
@@ -3889,7 +4408,7 @@ struct Serve: AsyncParsableCommand {
             let requestedEdition = Self.queryParam("edition", in: req.path)
                 .flatMap { LLMEditionPreference(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
             let catalog = ServePull.catalog(
-                canDownload: !isExposed,
+                canDownload: !requestIsRemote,
                 edition: requestedEdition ?? engine.editionPreference,
                 capabilities: .current(cacheRoot: CacheLocation.cacheRootOverride),
                 extraDir: engine.modelDir,
@@ -3900,7 +4419,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/api/pull" {
-            handlePull(fd: fd, req: req, engine: engine, isExposed: isExposed, pulls: pulls, log: log)
+            handlePull(fd: fd, req: req, engine: engine, isExposed: requestIsRemote, pulls: pulls, log: log)
             return
         }
 

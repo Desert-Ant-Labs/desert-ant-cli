@@ -6,7 +6,7 @@ struct EarRunner: ModelRunner {
     let inputKind = RunInputKind.file
     let options = [RunOption(name: "top", help: "How many candidate languages to show. Default 3.")]
 
-    private let model = Ear()
+    private let model = Ear(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

@@ -25,6 +25,7 @@ struct Reset: ParsableCommand {
         case updateCache = "update-cache"
         case onboarding = "onboarding"
         case workspaceConfig = "workspace-config"
+        case cacheConfig = "cache-config"
         case skill = "skill"
         case modelCache = "model-cache"
     }
@@ -51,6 +52,7 @@ struct Reset: ParsableCommand {
         updateCacheFile: URL = UpdateCheck.file,
         onboardingFile: URL = OnboardingState.file,
         workspaceConfigFile: URL = WorkspaceConfig.file,
+        cacheConfigFile: URL = ModelCacheConfig.file,
         modelCacheRoot: String = CacheLocation.root,
         skillPaths: [(label: String, path: String, sectionOnly: Bool)]? = nil
     ) -> [Target] {
@@ -96,6 +98,17 @@ struct Reset: ParsableCommand {
                 kind: .workspaceConfig,
                 label: "Saved working folder setting (keeps your files)",
                 path: workspaceConfigFile.path,
+                sizeBytes: size,
+                sectionOnly: false
+            ))
+        }
+
+        if fm.fileExists(atPath: cacheConfigFile.path) {
+            let size = (try? fm.attributesOfItem(atPath: cacheConfigFile.path)[.size] as? Int64) ?? 0
+            targets.append(Target(
+                kind: .cacheConfig,
+                label: "Saved model storage location setting (keeps your models)",
+                path: cacheConfigFile.path,
                 sizeBytes: size,
                 sectionOnly: false
             ))

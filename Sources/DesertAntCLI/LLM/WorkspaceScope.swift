@@ -533,7 +533,7 @@ struct WorkspaceScope: Sendable, Equatable {
             defs.append(
                 ServeToolDefinition(
                     name: "workspace_edit_file",
-                    description: "Make targeted edits to an existing UTF-8 file (code, Markdown, or text) inside the user's working folder. Prefer this over workspace_write_file for existing files. Supports exact text replacement (old_text + new_text, optionally replace_all: true), compact line-range replacement (start_line + end_line + new_text, avoiding repeating old_text on large blocks), or atomic multi-hunk edits ([{old_text/start_line, new_text}]). The user previews the diff and approves before it writes. \(scopeNote)",
+                    description: "Make or propose targeted edits to an existing UTF-8 file (code, Markdown, or text) inside the user's working folder. Call this directly whenever suggesting or applying a file change instead of pasting a diff block in chat and asking whether to apply it: calling this opens a reviewable diff preview where the user approves or rejects before disk is touched. Prefer this over workspace_write_file for existing files. Supports exact text replacement (old_text + new_text, optionally replace_all: true), compact line-range replacement (start_line + end_line + new_text, avoiding repeating old_text on large blocks), or atomic multi-hunk edits ([{old_text/start_line, new_text}]). \(scopeNote)",
                     parameters: .object([
                         "type": .string("object"),
                         "properties": .object([

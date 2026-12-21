@@ -3686,11 +3686,9 @@ body.chat-shell.is-resizing-ws-pane .workspace-pane {
   width: var(--ws-pane-width);
   display: flex;
   flex-direction: column;
-  background: var(--chat-glass-bg-strong);
-  backdrop-filter: var(--chat-glass-blur);
-  -webkit-backdrop-filter: var(--chat-glass-blur);
+  background: var(--chat-pane-bg);
   border-radius: 20px;
-  box-shadow: var(--chat-pane-shadow), var(--chat-glass-rim);
+  box-shadow: var(--chat-pane-shadow);
   overflow: hidden;
   z-index: 10;
 }
@@ -3728,8 +3726,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-pane-head {
   display: flex;
   flex-direction: column;
-  border-bottom: 1px solid var(--chat-border);
-  background: var(--chat-sunken);
+  border-bottom: 1px solid var(--chat-pane-divider);
+  background: var(--chat-pane-head-bg);
   flex: none;
 }
 
@@ -3794,7 +3792,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 0 1px;
   border: 0;
   background: transparent;
-  color: var(--chat-ink-muted);
+  color: var(--chat-ink-secondary);
   font-family: var(--chat-font-ui);
   font-size: 0.78rem;
   font-weight: 500;
@@ -4110,8 +4108,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   align-items: stretch;
   gap: 11px;
   padding: 14px 16px 15px;
-  border-top: 1px solid var(--chat-border);
-  background: var(--chat-sunken);
+  border-top: 1px solid var(--chat-pane-divider);
+  background: var(--chat-pane-head-bg);
   flex: none;
 }
 
@@ -4140,15 +4138,15 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-approval-banner.is-applied {
-  background: var(--chat-sunken);
+  background: var(--chat-pane-head-bg);
 }
 
 .ws-approval-banner.is-reverted {
-  background: var(--chat-sunken);
+  background: var(--chat-pane-head-bg);
 }
 
 .ws-approval-banner.is-locked-warning {
-  background: var(--chat-sunken);
+  background: var(--chat-pane-head-bg);
   box-shadow: inset 3px 0 0 var(--chat-warn);
 }
 

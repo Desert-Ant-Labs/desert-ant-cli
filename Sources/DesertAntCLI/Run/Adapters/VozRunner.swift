@@ -21,7 +21,7 @@ struct VozRunner: ModelRunner {
     ]
 
     private let transcriber = VozTranscriber()
-    private let who = Who()
+    private let who = Who(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
 
     func isDownloaded() -> Bool { transcriber.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

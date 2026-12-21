@@ -17,7 +17,7 @@ struct WhoRunner: ModelRunner {
         RunOption(name: "force", help: "Replace an existing file instead of writing name-2.ext."),
     ]
 
-    private let model = Who()
+    private let model = Who(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

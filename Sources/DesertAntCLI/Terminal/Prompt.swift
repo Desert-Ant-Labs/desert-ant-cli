@@ -38,6 +38,12 @@ struct PromptChoice<Value> {
     }
 }
 
+enum PromptOutcome<Value> {
+    case selected(Value)
+    case back
+    case cancelled
+}
+
 enum TerminalPrompt {
     private static let interruptLock = NSLock()
     nonisolated(unsafe) private static var _didCancelWithInterrupt = false
@@ -82,21 +88,47 @@ enum TerminalPrompt {
         defaultIndex: Int = 0,
         palette: Palette
     ) -> Value? {
+        switch chooseStep(
+            title,
+            hint: hint,
+            choices: choices,
+            defaultIndex: defaultIndex,
+            allowBack: false,
+            palette: palette
+        ) {
+        case .selected(let value):
+            return value
+        case .back, .cancelled:
+            return nil
+        }
+    }
+
+    /// Presents a keyboard-navigable menu step that can optionally navigate back
+    /// to a previous step via Left arrow, Backspace, h, or Esc.
+    static func chooseStep<Value>(
+        _ title: String,
+        hint: String? = nil,
+        choices: [PromptChoice<Value>],
+        defaultIndex: Int = 0,
+        allowBack: Bool = false,
+        palette: Palette
+    ) -> PromptOutcome<Value> {
         resetInterruptState()
-        guard !choices.isEmpty else { return nil }
+        guard !choices.isEmpty else { return .cancelled }
         let startIdx = max(0, min(choices.count - 1, defaultIndex))
 
         #if !os(Windows)
-        // The outer optional is nil only when raw mode is unavailable; a cancel in the
-        // arrow-key menu is a nil choice and must not fall through to the numbered prompt.
+        // The outer optional is nil only when raw mode is unavailable; a cancel or back in the
+        // arrow-key menu must not fall through to the numbered prompt.
         if isInteractive, let outcome = chooseRawTTY(
             title,
             hint: hint,
             choices: choices,
             defaultIndex: startIdx,
+            allowBack: allowBack,
             palette: palette
         ) {
-            return outcome?.value
+            return outcome
         }
         #endif
 
@@ -105,8 +137,20 @@ enum TerminalPrompt {
             hint: hint,
             choices: choices,
             defaultIndex: startIdx,
+            allowBack: allowBack,
             palette: palette
-        )?.value
+        )
+    }
+
+    /// Erases previous confirmed step summary lines (and any blank spacer lines)
+    /// when stepping back to an earlier menu on an interactive terminal.
+    static func erasePreviousSummary(lines: Int = 1) {
+        guard isInteractive, lines > 0 else { return }
+        writeOut("\u{1B}[\(lines)A")
+        for _ in 0..<lines {
+            writeOut("\r\u{1B}[2K\n")
+        }
+        writeOut("\u{1B}[\(lines)A")
     }
 
     static func confirm(_ question: String, defaultYes: Bool = true, palette: Palette) -> Bool {
@@ -146,20 +190,61 @@ enum TerminalPrompt {
 
     // MARK: - Raw TTY Arrow-Key Menu (macOS / Linux)
 
-    #if !os(Windows)
-    private enum KeyEvent {
-        case up, down, enter, cancel, interrupt
+    enum KeyEvent: Equatable {
+        case up, down, enter, back, cancel, interrupt
         case digit(Int)
         case other
     }
 
+    static func decodeKeyEvent(bytes: [UInt8], allowBack: Bool) -> KeyEvent {
+        guard let b = bytes.first else { return .cancel }
+        switch b {
+        case 0x03: // Ctrl+C
+            return .interrupt
+        case 0x04: // Ctrl+D
+            return .cancel
+        case 0x0A, 0x0D: // LF, CR
+            return .enter
+        case 0x71, 0x51: // q, Q
+            return .cancel
+        case 0x6B, 0x4B: // k, K
+            return .up
+        case 0x6A, 0x4A: // j, J
+            return .down
+        case 0x6C, 0x4C: // l, L
+            return .enter
+        case 0x68, 0x48, 0x7F, 0x08: // h, H, Backspace
+            return allowBack ? .back : .other
+        case 0x31...0x39: // 1..9
+            return .digit(Int(b - 0x30))
+        case 0x1B: // Bare ESC or CSI/SS3 arrow sequence
+            guard bytes.count >= 2 else {
+                return allowBack ? .back : .cancel
+            }
+            guard bytes.count >= 3, bytes[1] == 0x5B || bytes[1] == 0x4F else {
+                return .other
+            }
+            switch bytes[2] {
+            case 0x41: return .up
+            case 0x42: return .down
+            case 0x43: return .enter // Right arrow selects / advances
+            case 0x44: return allowBack ? .back : .other // Left arrow goes back
+            default: return .other
+            }
+        default:
+            return .other
+        }
+    }
+
+    #if !os(Windows)
     private static func chooseRawTTY<Value>(
         _ title: String,
         hint: String?,
         choices: [PromptChoice<Value>],
         defaultIndex: Int,
+        allowBack: Bool,
         palette: Palette
-    ) -> PromptChoice<Value>?? {
+    ) -> PromptOutcome<Value>? {
         var original = termios()
         guard tcgetattr(STDIN_FILENO, &original) == 0 else {
             return nil
@@ -174,13 +259,13 @@ enum TerminalPrompt {
             bytes[Int(VMIN)] = 1
             bytes[Int(VTIME)] = 0
         }
-        guard tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0 else {
+        guard tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0 else {
             return nil
         }
 
         writeOut("\u{1B}[?25l")
         defer {
-            _ = tcsetattr(STDIN_FILENO, TCSAFLUSH, &original)
+            _ = tcsetattr(STDIN_FILENO, TCSANOW, &original)
             writeOut("\u{1B}[?25h")
         }
 
@@ -196,6 +281,7 @@ enum TerminalPrompt {
                 hint: hint,
                 choices: choices,
                 selected: selected,
+                allowBack: allowBack,
                 palette: palette
             )
             for line in lines {
@@ -217,7 +303,7 @@ enum TerminalPrompt {
         render(initial: true)
 
         while true {
-            switch readKey() {
+            switch readKey(allowBack: allowBack) {
             case .up:
                 selected = (selected - 1 + choices.count) % choices.count
                 render(initial: false)
@@ -230,61 +316,52 @@ enum TerminalPrompt {
                     clearMenu()
                     let pick = choices[selected]
                     writeOut("  \(palette.ok("✓")) \(palette.dim(title)) \(palette.model(pick.title))\n")
-                    return pick
+                    return .selected(pick.value)
                 }
             case .enter:
                 clearMenu()
                 let pick = choices[selected]
                 writeOut("  \(palette.ok("✓")) \(palette.dim(title)) \(palette.model(pick.title))\n")
-                return pick
+                return .selected(pick.value)
+            case .back:
+                clearMenu()
+                return .back
             case .interrupt:
                 markInterrupted()
                 clearMenu()
-                return .some(nil)
+                return .cancelled
             case .cancel:
                 clearMenu()
-                return .some(nil)
+                return .cancelled
             case .other:
                 break
             }
         }
     }
 
-    private static func readKey() -> KeyEvent {
+    private static func readKey(allowBack: Bool) -> KeyEvent {
         var b: UInt8 = 0
         guard read(STDIN_FILENO, &b, 1) == 1 else { return .cancel }
-        switch b {
-        case 0x03: // Ctrl+C
-            return .interrupt
-        case 0x04: // Ctrl+D
-            return .cancel
-        case 0x0A, 0x0D: // LF, CR
-            return .enter
-        case 0x71, 0x51: // q, Q
-            return .cancel
-        case 0x6B, 0x4B: // k, K
-            return .up
-        case 0x6A, 0x4A: // j, J
-            return .down
-        case 0x31...0x39: // 1..9
-            return .digit(Int(b - 0x30))
-        case 0x1B: // ESC or CSI arrow sequence
-            // Peek with a short poll so bare Escape cancels instead of blocking.
+        if b == 0x1B {
+            // Peek with a short poll so bare Escape acts immediately instead of blocking.
             var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-            guard poll(&pfd, 1, 25) > 0 else { return .cancel }
-            var b2: UInt8 = 0
-            guard read(STDIN_FILENO, &b2, 1) == 1 else { return .cancel }
-            guard b2 == 0x5B || b2 == 0x4F else { return .other } // '[' or 'O'
-            var b3: UInt8 = 0
-            guard read(STDIN_FILENO, &b3, 1) == 1 else { return .other }
-            switch b3 {
-            case 0x41: return .up
-            case 0x42: return .down
-            default: return .other
+            guard poll(&pfd, 1, 25) > 0 else {
+                return decodeKeyEvent(bytes: [b], allowBack: allowBack)
             }
-        default:
-            return .other
+            var b2: UInt8 = 0
+            guard read(STDIN_FILENO, &b2, 1) == 1 else {
+                return decodeKeyEvent(bytes: [b], allowBack: allowBack)
+            }
+            guard b2 == 0x5B || b2 == 0x4F else {
+                return decodeKeyEvent(bytes: [b, b2], allowBack: allowBack)
+            }
+            var b3: UInt8 = 0
+            guard read(STDIN_FILENO, &b3, 1) == 1 else {
+                return decodeKeyEvent(bytes: [b, b2], allowBack: allowBack)
+            }
+            return decodeKeyEvent(bytes: [b, b2, b3], allowBack: allowBack)
         }
+        return decodeKeyEvent(bytes: [b], allowBack: allowBack)
     }
 
     /// Double optional: outer `nil` means raw mode could not be enabled (fall back to `Swift.readLine`);
@@ -418,6 +495,7 @@ enum TerminalPrompt {
         hint: String?,
         choices: [PromptChoice<Value>],
         selected: Int,
+        allowBack: Bool = false,
         palette: Palette
     ) -> [String] {
         let maxTitle = choices.map(\.title.count).max() ?? 16
@@ -452,9 +530,16 @@ enum TerminalPrompt {
         }
 
         lines.append("")
-        let navHint = choices.count <= 9
-            ? "↑/↓ move · enter select · 1-\(choices.count) jump · q cancel"
-            : "↑/↓ move · enter select · q cancel"
+        var navParts = ["↑/↓ move"]
+        if allowBack {
+            navParts.append("← back")
+        }
+        navParts.append("→/enter select")
+        if choices.count <= 9 {
+            navParts.append("1-\(choices.count) jump")
+        }
+        navParts.append("q cancel")
+        let navHint = navParts.joined(separator: " · ")
         lines.append("  \(palette.faint(navHint))")
         return lines
     }
@@ -478,8 +563,9 @@ enum TerminalPrompt {
         hint: String?,
         choices: [PromptChoice<Value>],
         defaultIndex: Int,
+        allowBack: Bool,
         palette: Palette
-    ) -> PromptChoice<Value>? {
+    ) -> PromptOutcome<Value> {
         writeOut("\n  \(palette.heading(title))\n")
         if let hint, !hint.isEmpty {
             writeOut("  \(palette.dim(hint))\n")
@@ -500,17 +586,22 @@ enum TerminalPrompt {
             let tail = tailParts.joined(separator: "  ")
             writeOut("  \(marker) \(i + 1). \(paddedTitle)\(tail.isEmpty ? "" : " " + tail)\n")
         }
-        writeOut("\n  \(palette.dim("Choose 1-\(choices.count) [\(defaultIndex + 1)] (q to cancel): "))")
+        let actionPrompt = allowBack
+            ? "Choose 1-\(choices.count) [\(defaultIndex + 1)] (b back, q cancel): "
+            : "Choose 1-\(choices.count) [\(defaultIndex + 1)] (q to cancel): "
+        writeOut("\n  \(palette.dim(actionPrompt))")
 
         guard let raw = readLineInterruptible()?.trimmingCharacters(in: .whitespacesAndNewlines) else {
-            return nil
+            return .cancelled
         }
-        if raw.isEmpty { return choices[defaultIndex] }
-        if raw.lowercased() == "q" { return nil }
+        if raw.isEmpty { return .selected(choices[defaultIndex].value) }
+        let lower = raw.lowercased()
+        if allowBack && (lower == "b" || lower == "back") { return .back }
+        if lower == "q" { return .cancelled }
         if let n = Int(raw), n >= 1, n <= choices.count {
-            return choices[n - 1]
+            return .selected(choices[n - 1].value)
         }
-        return nil
+        return .cancelled
     }
 
     private static func writeOut(_ text: String) {

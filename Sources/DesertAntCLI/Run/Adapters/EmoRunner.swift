@@ -1,11 +1,11 @@
-import Emo
+@_spi(EmoBindings) import Emo
 
 struct EmoRunner: ModelRunner {
     let id = "emo"
     let inputKind = RunInputKind.text
     let options = [RunOption(name: "limit", help: "How many emoji to suggest. Default 3.")]
 
-    private let model = Emo()
+    private let model = Emo(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

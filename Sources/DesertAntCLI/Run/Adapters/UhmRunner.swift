@@ -1,12 +1,12 @@
 import Foundation
-import Uhm
+@_spi(UhmBindings) import Uhm
 
 struct UhmRunner: ModelRunner {
     let id = "uhm"
     let inputKind = RunInputKind.file
     let emits: String? = "spans"
 
-    private let model = Uhm()
+    private let model = Uhm(directory: nil, cacheRoot: CacheLocation.cacheRootOverride)
 
     func isDownloaded() -> Bool { model.isDownloaded() }
     func download(_ progress: @escaping @Sendable (Double) -> Void) async throws {

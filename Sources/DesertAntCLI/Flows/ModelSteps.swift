@@ -1,17 +1,17 @@
 import Align
 import Clear
 import Ear
-import Emo
+@_spi(EmoBindings) import Emo
 import Foundation
-import Gist
+@_spi(GistBindings) import Gist
 import Groove
-import Redact
+@_spi(RedactBindings) import Redact
 #if TITLE
 import Title
 #endif
 import Tongue
 import Transcript
-import Uhm
+@_spi(UhmBindings) import Uhm
 import Who
 
 enum ModelSteps {
@@ -56,7 +56,7 @@ enum ModelSteps {
         defaults: ["names": ""]
     ) { run in
         let media = try audio(run)
-        let model = await run.context.run.models.model("who") { Who() }
+        let model = await run.context.run.models.model("who") { Who(directory: nil, cacheRoot: CacheLocation.cacheRootOverride) }
         run.context.progress("finding the speakers")
         let result = try await model.labels(of: media)
         let names = Speakers.names(run.params["names"]?.string)
@@ -145,7 +145,7 @@ enum ModelSteps {
         outputs: [Port(id: "language", type: .text), Port(id: "reliable", type: .any), Port(id: "candidates", type: .any)]
     ) { run in
         let media = try audio(run)
-        let model = await run.context.run.models.model("ear") { Ear() }
+        let model = await run.context.run.models.model("ear") { Ear(directory: nil, cacheRoot: CacheLocation.cacheRootOverride) }
         run.context.progress("analyzing")
         let samples = try await Media.decodeMono(media, sampleRate: 16_000)
         let d = try await model.identify(samples: samples, sampleRate: 16_000)
@@ -179,7 +179,7 @@ enum ModelSteps {
         defaults: ["confidence": 0.6],
         noMap: true
     ) { run in
-        let model = await run.context.run.models.model("redact") { Redact() }
+        let model = await run.context.run.models.model("redact") { Redact(directory: nil, cacheRoot: CacheLocation.cacheRootOverride) }
         var options = Options()
         if let min = run.params["confidence"]?.number { options.minimumConfidence = min }
         var tags = Placeholders.Numbering()
@@ -214,7 +214,7 @@ enum ModelSteps {
         outputs: [Port(id: "top", type: .text), Port(id: "topics", type: .any)],
         defaults: ["limit": 3]
     ) { run in
-        let model = await run.context.run.models.model("gist") { Gist() }
+        let model = await run.context.run.models.model("gist") { Gist(directory: nil, cacheRoot: CacheLocation.cacheRootOverride) }
         let topics = try await model.classify(run.inputs["text"].asText, topK: max(1, run.params["limit"]?.int ?? 3))
         return [
             "top": .text(topics.first?.name ?? ""),
@@ -228,7 +228,7 @@ enum ModelSteps {
         outputs: [Port(id: "emoji", type: .text), Port(id: "list", type: .any)],
         defaults: ["limit": 3]
     ) { run in
-        let model = await run.context.run.models.model("emo") { Emo() }
+        let model = await run.context.run.models.model("emo") { Emo(directory: nil, cacheRoot: CacheLocation.cacheRootOverride) }
         let list = try await model.suggestions(for: run.inputs["text"].asText, limit: max(1, run.params["limit"]?.int ?? 3))
         return [
             "emoji": .text(list.map(\.emoji).joined()),
@@ -242,7 +242,7 @@ enum ModelSteps {
         inputs: [Port(id: "text", type: .text)],
         outputs: [Port(id: "toxic", type: .any), Port(id: "flags", type: .any), Port(id: "targets", type: .any)]
     ) { run in
-        let model = await run.context.run.models.model("toxic") { ToxicClassifier() }
+        let model = await run.context.run.models.model("toxic") { ToxicRunner.makeModel() }
         let result = try await ToxicRunner.check(run.inputs["text"].asText, with: model)
         return ["toxic": .bool(result.toxic), "flags": .list(result.flags.map { .text($0) }), "targets": .list(result.targets.map { .text($0) })]
     }
@@ -253,7 +253,7 @@ enum ModelSteps {
         outputs: [Port(id: "fillers", type: .any, each: true), Port(id: "count", type: .any)]
     ) { run in
         let media = try audio(run)
-        let model = await run.context.run.models.model("uhm") { Uhm() }
+        let model = await run.context.run.models.model("uhm") { Uhm(directory: nil, cacheRoot: CacheLocation.cacheRootOverride) }
         run.context.progress("reading audio")
         let samples = try await Media.decodeMono(media, sampleRate: 16_000)
         let result = try await model.analyze(samples: samples, sampleRate: 16_000) { run.context.progress("analyzing", $0) }
@@ -300,7 +300,7 @@ enum ModelSteps {
                   Port(id: "beats", type: .any), Port(id: "hits", type: .any)]
     ) { run in
         let media = try audio(run)
-        let model = await run.context.run.models.model("groove") { Groove() }
+        let model = await run.context.run.models.model("groove") { Groove(directory: nil, cacheRoot: CacheLocation.cacheRootOverride) }
         run.context.progress("reading audio")
         let samples = try await Media.decodeMono(media, sampleRate: GrooveReport.sampleRate)
         guard !samples.isEmpty else { throw StepError("\((media as NSString).lastPathComponent) has no audio.") }
@@ -325,7 +325,7 @@ enum ModelSteps {
     ) { run in
         let loading = await run.context.run.models.model("title") {
             Task {
-                let stored = try await TitleModel.resolve { _ in }
+                let stored = try await TitleModel.resolve(cacheRoot: CacheLocation.cacheRootOverride) { _ in }
                 return try await Titles(directory: URL(fileURLWithPath: stored.rootPath))
             }
         }

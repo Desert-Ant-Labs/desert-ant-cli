@@ -35,6 +35,10 @@ releases each keep their copy.
 
 - `desertant cache` shows the path, its size, and what is downloaded; `--path` prints
   only the directory.
+- `desertant cache location` opens a menu to store models on the local drive, a mounted
+  external SSD, or a custom folder (`desertant cache location <path>` sets it directly;
+  `desertant cache location --default` resets to the platform default; `DAL_CACHE_DIR`
+  overrides the saved setting for the current shell).
 - `desertant pull <id>` fetches a model before you need it, for an offline session.
 - `desertant rm <id>` deletes one model's files and prints the space freed. A file
   another model or edition still uses stays. For a language model, `--standard` or

@@ -122,6 +122,31 @@ enum ModelPicker {
         extraDir: String? = nil,
         palette: Palette
     ) -> CuratedLLM? {
+        switch pickLLMStep(
+            title: title,
+            hint: hint,
+            capabilities: capabilities,
+            extraDir: extraDir,
+            defaultModelID: nil,
+            allowBack: false,
+            palette: palette
+        ) {
+        case .selected(let entry):
+            return entry
+        case .back, .cancelled:
+            return nil
+        }
+    }
+
+    static func pickLLMStep(
+        title: String = "Choose a language model",
+        hint: String? = nil,
+        capabilities: LLMDeviceCapabilities = .current(cacheRoot: CacheLocation.cacheRootOverride),
+        extraDir: String? = nil,
+        defaultModelID: String? = nil,
+        allowBack: Bool = false,
+        palette: Palette
+    ) -> PromptOutcome<CuratedLLM> {
         let ranked = rankLLMs(capabilities: capabilities, extraDir: extraDir)
         let choices: [PromptChoice<CuratedLLM>] = ranked.compactMap { item in
             guard let entry = LLMCatalog.resolve(item.id) else { return nil }
@@ -164,13 +189,17 @@ enum ModelPicker {
             )
         }
 
+        let defaultIndex = defaultModelID.flatMap { id in
+            choices.firstIndex { $0.value.id == id }
+        } ?? 0
         let fitsCount = ranked.filter { $0.compatible && $0.fit != .tooLarge }.count
         let defaultHint = "\(fitsCount) of \(ranked.count) fit on \(LLMMemory.hardwareSummary()) · larger models give stronger answers"
-        return TerminalPrompt.choose(
+        return TerminalPrompt.chooseStep(
             title,
             hint: hint ?? defaultHint,
             choices: choices,
-            defaultIndex: 0,
+            defaultIndex: defaultIndex,
+            allowBack: allowBack,
             palette: palette
         )
     }
@@ -534,13 +563,14 @@ struct InitCommand: AsyncParsableCommand {
         out.line()
     }
 
-    private enum Goal {
+    private enum Goal: Equatable {
         case serve
         case chat
         case benchmark
         case specialist
         case skills
         case sdk
+        case storage
     }
 
     private enum BenchmarkMode {
@@ -549,13 +579,19 @@ struct InitCommand: AsyncParsableCommand {
         case terminalPlain
     }
 
+    private enum FlowResult {
+        case completed
+        case back
+        case cancelled
+    }
+
     static func runInteractive(out: Output, global: GlobalOptions) async throws {
         OnboardingState.markComplete()
         // Probe Tailscale in the background while the user moves through setup menus.
         let tailscaleProbe = TailscaleSupport.startBackgroundProbe()
         let p = out.palette
         let me = Invocation.name
-        let caps = LLMDeviceCapabilities.current(cacheRoot: CacheLocation.cacheRootOverride)
+        var caps = LLMDeviceCapabilities.current(cacheRoot: CacheLocation.cacheRootOverride)
         let report = buildReport(capabilities: caps)
         let width = min(max(72, Terminal.columns), 88)
 
@@ -576,219 +612,359 @@ struct InitCommand: AsyncParsableCommand {
             let mode = savedWS.writable ? "read & write" : "read-only"
             out.line("  \(p.dim("Working folder:")) \(p.ink(savedWS.path)) \(p.faint("(\(mode))"))")
         }
+        let storageRoot = CacheLocation.root
+        if let missingMount = CacheLocation.unmountedVolumePath(for: storageRoot) {
+            out.line("  \(p.dim("Model storage:"))  \(p.warn("\(CacheLocation.displayPath(storageRoot)) (volume \(missingMount) not mounted)"))")
+        } else {
+            let freeNote = CacheLocation.freeDiskBytes.map { " \(p.faint("(\(LLMMemory.formatBytes($0)) free)"))" } ?? ""
+            out.line("  \(p.dim("Model storage:"))  \(p.ink(CacheLocation.displayPath(storageRoot)))\(freeNote)")
+        }
         out.line()
 
         if WorkspaceConfig.load() == nil {
             try configureOptionalWorkspace(out: out, palette: p)
         }
 
+        let detectedVolumes = CacheLocation.discoverExternalVolumes()
+        if ModelCacheConfig.load() == nil && CacheLocation.envOverride() == nil && !detectedVolumes.isEmpty {
+            let storageChoice = try ModelStoragePicker.chooseAndSave(
+                title: "Where should downloaded models be stored?",
+                allowBack: false,
+                out: out,
+                palette: p
+            )
+            if case .selected = storageChoice {
+                caps = LLMDeviceCapabilities.current(cacheRoot: CacheLocation.cacheRootOverride)
+            }
+            out.line()
+        }
+
         let agentNote = report.detectedAgents.isEmpty
             ? "Configure Claude Code, Codex, Pi, or MCP"
             : "Detected: \(report.detectedAgents.joined(separator: ", "))"
 
-        let goalChoices: [PromptChoice<Goal>] = [
-            PromptChoice(
-                value: .serve,
-                title: "Open Web Chat + Benchmark",
-                subtitle: "Start local API server and open the browser UI",
-                badge: "recommended",
-                badgeStyle: .accent
-            ),
-            PromptChoice(
-                value: .chat,
-                title: "Chat in your terminal",
-                subtitle: "Pick a model for this machine and chat right here"
-            ),
-            PromptChoice(
-                value: .benchmark,
-                title: "Benchmark this machine",
-                subtitle: "Measure tok/s, first token, and memory on this machine"
-            ),
-            PromptChoice(
-                value: .specialist,
-                title: "Try an instant specialist demo",
-                subtitle: "Sub-second on-device demo: Redact PII, Emo, or Tongue"
-            ),
-            PromptChoice(
-                value: .skills,
-                title: "Connect your coding agent",
-                subtitle: agentNote
-            ),
-            PromptChoice(
-                value: .sdk,
-                title: "Add a model to an app",
-                subtitle: "Copy-paste Swift, Kotlin, or JavaScript SDK setup"
-            ),
-        ]
-
-        guard let goal = TerminalPrompt.choose(
-            "How would you like to get started?",
-            choices: goalChoices,
-            defaultIndex: 0,
-            palette: p
-        ) else {
-            try TerminalPrompt.throwIfInterrupted()
-            printQuickReference(out: out, palette: p, me: me)
-            return
-        }
-        out.line()
-
-        switch goal {
-        case .serve:
-            guard let entry = ModelPicker.pickLLM(
-                title: "Choose a model for Web Chat",
-                capabilities: caps,
-                palette: p
-            ) else {
-                try TerminalPrompt.throwIfInterrupted()
-                return
-            }
-            let existingServe = try? ServeConfig.resolve(cli: ServeConfig.Layer(), envFilePath: nil)
-            let alreadyConfigured = existingServe.map {
-                $0.tailscale || $0.tailscaleHTTPS || !ServeRequestGuard.isLoopbackBind($0.host)
-            } ?? false
-            guard let exposure = TailscaleSupport.promptInteractiveExposure(
-                probe: tailscaleProbe,
-                alreadyConfigured: alreadyConfigured,
-                palette: p
-            ) else {
-                try TerminalPrompt.throwIfInterrupted()
-                return
-            }
-            let useTailscaleHTTP = exposure == .tailscaleHTTP
-            let useTailscaleHTTPS = exposure == .tailscaleHTTPS
-            let openBrowser = !alreadyConfigured && !exposure.isTailscale
-            let launchFlag = exposure.cliFlag ?? (openBrowser ? "--open" : nil)
-            let launchCmd = [me, "serve", entry.id, launchFlag].compactMap { $0 }.joined(separator: " ")
-            out.line()
-            out.line("  \(p.dim("Running:")) \(p.ink(launchCmd))")
-            out.line()
-            try await Serve.runDirect(
-                model: entry.id,
-                open: openBrowser,
-                tailscale: useTailscaleHTTP,
-                tailscaleHTTPS: useTailscaleHTTPS,
-                global: global
+        var lastGoalIndex = 0
+        while true {
+            let currentVolumes = CacheLocation.discoverExternalVolumes()
+            let storageSubtitle = ModelStoragePicker.summaryHint(
+                volumes: currentVolumes,
+                defaultFreeBytes: DiskSpaceCheck.freeBytes(atPath: CacheLocation.defaultRoot)
             )
-
-        case .chat:
-            guard let entry = ModelPicker.pickLLM(
-                title: "Choose a model to chat with",
-                capabilities: caps,
-                palette: p
-            ) else {
-                try TerminalPrompt.throwIfInterrupted()
-                return
-            }
-            let activeWorkspace = try? WorkspaceConfig.resolveForSession(explicitDir: nil)
-            out.line()
-            out.line("  \(p.dim("Running:")) \(p.ink("\(me) chat \(entry.id)"))")
-            out.line()
-            try await LLMRun.execute(
-                LLMRun.Request(
-                    modelQuery: entry.id,
-                    modelPath: nil,
-                    modelDir: nil,
-                    editionPreference: nil,
-                    promptParts: [],
-                    explicitInput: nil,
-                    systemPrompt: nil,
-                    maxTokens: nil,
-                    temperature: 0.6,
-                    seed: 0,
-                    noSpec: false,
-                    hideThink: true,
-                    noThink: false,
-                    showStats: false,
-                    hideStats: false,
-                    liveCanvas: true,
-                    enableTools: activeWorkspace != nil,
-                    workspace: activeWorkspace
-                ),
-                out: out
-            )
-
-        case .benchmark:
-            guard let entry = ModelPicker.pickLLM(
-                title: "Choose a model to benchmark",
-                capabilities: caps,
-                palette: p
-            ) else {
-                try TerminalPrompt.throwIfInterrupted()
-                return
-            }
-            out.line()
-            let benchModeChoices: [PromptChoice<BenchmarkMode>] = [
+            let goalChoices: [PromptChoice<Goal>] = [
                 PromptChoice(
-                    value: .ui,
-                    title: "Open interactive Benchmark UI",
-                    subtitle: "Live scorecard and PNG export",
-                    badge: "browser",
+                    value: .serve,
+                    title: "Open Web Chat + Benchmark",
+                    subtitle: "Start local API server and open the browser UI",
+                    badge: "recommended",
                     badgeStyle: .accent
                 ),
                 PromptChoice(
-                    value: .terminalShare,
-                    title: "Run in terminal + save share card",
-                    subtitle: "Measures pp512 & tg128 and saves a shareable PNG"
+                    value: .chat,
+                    title: "Chat in your terminal",
+                    subtitle: "Pick a model for this machine and chat right here"
                 ),
                 PromptChoice(
-                    value: .terminalPlain,
-                    title: "Run in terminal only",
-                    subtitle: "Fast pp512 & tg128 printout with no files saved"
+                    value: .benchmark,
+                    title: "Benchmark this machine",
+                    subtitle: "Measure tok/s, first token, and memory on this machine"
+                ),
+                PromptChoice(
+                    value: .specialist,
+                    title: "Try an instant specialist demo",
+                    subtitle: "Sub-second on-device demo: Redact PII, Emo, or Tongue"
+                ),
+                PromptChoice(
+                    value: .skills,
+                    title: "Connect your coding agent",
+                    subtitle: agentNote
+                ),
+                PromptChoice(
+                    value: .sdk,
+                    title: "Add a model to an app",
+                    subtitle: "Copy-paste Swift, Kotlin, or JavaScript SDK setup"
+                ),
+                PromptChoice(
+                    value: .storage,
+                    title: "Choose model storage",
+                    subtitle: storageSubtitle
                 ),
             ]
-            guard let mode = TerminalPrompt.choose(
-                "How would you like to benchmark \(entry.id)?",
-                choices: benchModeChoices,
-                defaultIndex: 0,
+
+            let goal: Goal
+            switch TerminalPrompt.chooseStep(
+                "How would you like to get started?",
+                choices: goalChoices,
+                defaultIndex: lastGoalIndex,
+                allowBack: false,
                 palette: p
-            ) else {
+            ) {
+            case .selected(let picked):
+                goal = picked
+                lastGoalIndex = goalChoices.firstIndex { $0.value == picked } ?? 0
+            case .back, .cancelled:
                 try TerminalPrompt.throwIfInterrupted()
+                printQuickReference(out: out, palette: p, me: me)
                 return
             }
             out.line()
-            switch mode {
-            case .ui:
-                out.line("  \(p.dim("Running:")) \(p.ink("\(me) bench \(entry.id) --ui"))")
+
+            switch goal {
+            case .serve:
+                var lastModelID: String?
+                var steppedBackToRoot = false
+                serveLoop: while true {
+                    let entry: CuratedLLM
+                    switch ModelPicker.pickLLMStep(
+                        title: "Choose a model for Web Chat",
+                        capabilities: caps,
+                        defaultModelID: lastModelID,
+                        allowBack: true,
+                        palette: p
+                    ) {
+                    case .selected(let picked):
+                        entry = picked
+                        lastModelID = picked.id
+                    case .back:
+                        TerminalPrompt.erasePreviousSummary(lines: 2)
+                        steppedBackToRoot = true
+                        break serveLoop
+                    case .cancelled:
+                        try TerminalPrompt.throwIfInterrupted()
+                        return
+                    }
+
+                    let existingServe = try? ServeConfig.resolve(cli: ServeConfig.Layer(), envFilePath: nil)
+                    let alreadyConfigured = existingServe.map {
+                        $0.tailscale || $0.tailscaleHTTPS || !ServeRequestGuard.isLoopbackBind($0.host)
+                    } ?? false
+                    let exposure: ServeExposureChoice
+                    switch TailscaleSupport.promptInteractiveExposureStep(
+                        probe: tailscaleProbe,
+                        alreadyConfigured: alreadyConfigured,
+                        allowBack: true,
+                        palette: p
+                    ) {
+                    case .selected(let picked):
+                        exposure = picked
+                    case .back:
+                        TerminalPrompt.erasePreviousSummary(lines: 1)
+                        continue
+                    case .cancelled:
+                        try TerminalPrompt.throwIfInterrupted()
+                        return
+                    }
+                    let useTailscaleHTTP = exposure == .tailscaleHTTP
+                    let useTailscaleHTTPS = exposure == .tailscaleHTTPS
+                    let openBrowser = !alreadyConfigured && !exposure.isTailscale
+                    let launchFlag = exposure.cliFlag ?? (openBrowser ? "--open" : nil)
+                    let launchCmd = [me, "serve", entry.id, launchFlag].compactMap { $0 }.joined(separator: " ")
+                    out.line()
+                    out.line("  \(p.dim("Running:")) \(p.ink(launchCmd))")
+                    out.line()
+                    try await Serve.runDirect(
+                        model: entry.id,
+                        open: openBrowser,
+                        tailscale: useTailscaleHTTP,
+                        tailscaleHTTPS: useTailscaleHTTPS,
+                        global: global
+                    )
+                    return
+                }
+                if steppedBackToRoot { continue }
+
+            case .chat:
+                let entry: CuratedLLM
+                switch ModelPicker.pickLLMStep(
+                    title: "Choose a model to chat with",
+                    capabilities: caps,
+                    allowBack: true,
+                    palette: p
+                ) {
+                case .selected(let picked):
+                    entry = picked
+                case .back:
+                    TerminalPrompt.erasePreviousSummary(lines: 2)
+                    continue
+                case .cancelled:
+                    try TerminalPrompt.throwIfInterrupted()
+                    return
+                }
+                let activeWorkspace = try? WorkspaceConfig.resolveForSession(explicitDir: nil)
                 out.line()
-                try await Serve.runBenchmarkUI(
-                    model: entry.id,
-                    modelPath: nil,
-                    modelDir: nil,
-                    edition: nil,
-                    standard: false,
-                    noSpec: false,
-                    backend: .auto,
-                    context: nil,
-                    noHardwareCheck: false,
-                    global: global
-                )
-            case .terminalShare, .terminalPlain:
-                let shareCard = (mode == .terminalShare)
-                let flags = shareCard ? " --share" : ""
-                out.line("  \(p.dim("Running:")) \(p.ink("\(me) bench \(entry.id)\(flags)"))")
+                out.line("  \(p.dim("Running:")) \(p.ink("\(me) chat \(entry.id)"))")
                 out.line()
-                try await Bench.runDirect(
-                    model: entry.id,
-                    share: shareCard,
-                    global: global
+                try await LLMRun.execute(
+                    LLMRun.Request(
+                        modelQuery: entry.id,
+                        modelPath: nil,
+                        modelDir: nil,
+                        editionPreference: nil,
+                        promptParts: [],
+                        explicitInput: nil,
+                        systemPrompt: nil,
+                        maxTokens: nil,
+                        temperature: 0.6,
+                        seed: 0,
+                        noSpec: false,
+                        hideThink: true,
+                        noThink: false,
+                        showStats: false,
+                        hideStats: false,
+                        liveCanvas: true,
+                        enableTools: activeWorkspace != nil,
+                        workspace: activeWorkspace
+                    ),
+                    out: out
                 )
-            }
+                return
 
-        case .specialist:
-            try await runSpecialistDemo(out: out, palette: p)
-            printQuickReference(out: out, palette: p, me: me)
+            case .benchmark:
+                var lastModelID: String?
+                var steppedBackToRoot = false
+                benchLoop: while true {
+                    let entry: CuratedLLM
+                    switch ModelPicker.pickLLMStep(
+                        title: "Choose a model to benchmark",
+                        capabilities: caps,
+                        defaultModelID: lastModelID,
+                        allowBack: true,
+                        palette: p
+                    ) {
+                    case .selected(let picked):
+                        entry = picked
+                        lastModelID = picked.id
+                    case .back:
+                        TerminalPrompt.erasePreviousSummary(lines: 2)
+                        steppedBackToRoot = true
+                        break benchLoop
+                    case .cancelled:
+                        try TerminalPrompt.throwIfInterrupted()
+                        return
+                    }
 
-        case .sdk:
-            let outcome = try runSDKFlow(caps: caps, out: out, palette: p, width: width)
-            if outcome.completed {
-                try await offerPostInitBenchmark(modelID: outcome.llmID, caps: caps, out: out, global: global)
-            }
+                    out.line()
+                    let benchModeChoices: [PromptChoice<BenchmarkMode>] = [
+                        PromptChoice(
+                            value: .ui,
+                            title: "Open interactive Benchmark UI",
+                            subtitle: "Live scorecard and PNG export",
+                            badge: "browser",
+                            badgeStyle: .accent
+                        ),
+                        PromptChoice(
+                            value: .terminalShare,
+                            title: "Run in terminal + save share card",
+                            subtitle: "Measures pp512 & tg128 and saves a shareable PNG"
+                        ),
+                        PromptChoice(
+                            value: .terminalPlain,
+                            title: "Run in terminal only",
+                            subtitle: "Fast pp512 & tg128 printout with no files saved"
+                        ),
+                    ]
+                    let mode: BenchmarkMode
+                    switch TerminalPrompt.chooseStep(
+                        "How would you like to benchmark \(entry.id)?",
+                        choices: benchModeChoices,
+                        defaultIndex: 0,
+                        allowBack: true,
+                        palette: p
+                    ) {
+                    case .selected(let picked):
+                        mode = picked
+                    case .back:
+                        TerminalPrompt.erasePreviousSummary(lines: 2)
+                        continue
+                    case .cancelled:
+                        try TerminalPrompt.throwIfInterrupted()
+                        return
+                    }
+                    out.line()
+                    switch mode {
+                    case .ui:
+                        out.line("  \(p.dim("Running:")) \(p.ink("\(me) bench \(entry.id) --ui"))")
+                        out.line()
+                        try await Serve.runBenchmarkUI(
+                            model: entry.id,
+                            modelPath: nil,
+                            modelDir: nil,
+                            edition: nil,
+                            standard: false,
+                            noSpec: false,
+                            backend: .auto,
+                            context: nil,
+                            noHardwareCheck: false,
+                            global: global
+                        )
+                    case .terminalShare, .terminalPlain:
+                        let shareCard = (mode == .terminalShare)
+                        let flags = shareCard ? " --share" : ""
+                        out.line("  \(p.dim("Running:")) \(p.ink("\(me) bench \(entry.id)\(flags)"))")
+                        out.line()
+                        try await Bench.runDirect(
+                            model: entry.id,
+                            share: shareCard,
+                            global: global
+                        )
+                    }
+                    return
+                }
+                if steppedBackToRoot { continue }
 
-        case .skills:
-            let installed = try runSkillsFlow(detectedAgents: report.detectedAgents, out: out, palette: p)
-            if installed {
-                try await offerPostInitBenchmark(modelID: nil, caps: caps, out: out, global: global)
+            case .specialist:
+                switch try await runSpecialistDemo(out: out, palette: p) {
+                case .back:
+                    TerminalPrompt.erasePreviousSummary(lines: 2)
+                    continue
+                case .completed:
+                    printQuickReference(out: out, palette: p, me: me)
+                    return
+                case .cancelled:
+                    return
+                }
+
+            case .sdk:
+                let outcome = try runSDKFlow(caps: caps, out: out, palette: p, width: width)
+                switch outcome.result {
+                case .back:
+                    TerminalPrompt.erasePreviousSummary(lines: 2)
+                    continue
+                case .completed:
+                    try await offerPostInitBenchmark(modelID: outcome.llmID, caps: caps, out: out, global: global)
+                    return
+                case .cancelled:
+                    return
+                }
+
+            case .skills:
+                switch try runSkillsFlow(detectedAgents: report.detectedAgents, out: out, palette: p) {
+                case .back:
+                    TerminalPrompt.erasePreviousSummary(lines: 2)
+                    continue
+                case .completed:
+                    try await offerPostInitBenchmark(modelID: nil, caps: caps, out: out, global: global)
+                    return
+                case .cancelled:
+                    return
+                }
+
+            case .storage:
+                switch try ModelStoragePicker.chooseAndSave(
+                    allowBack: true,
+                    out: out,
+                    palette: p
+                ) {
+                case .back:
+                    TerminalPrompt.erasePreviousSummary(lines: 2)
+                    continue
+                case .selected:
+                    caps = LLMDeviceCapabilities.current(cacheRoot: CacheLocation.cacheRootOverride)
+                    out.line()
+                    lastGoalIndex = 0
+                    continue
+                case .cancelled:
+                    return
+                }
             }
         }
     }
@@ -870,20 +1046,27 @@ struct InitCommand: AsyncParsableCommand {
         case tongue
     }
 
-    private static func runSpecialistDemo(out: Output, palette p: Palette) async throws {
+    private static func runSpecialistDemo(out: Output, palette p: Palette) async throws -> FlowResult {
         let me = Invocation.name
         let choices: [PromptChoice<SpecialistDemo>] = [
             PromptChoice(value: .redact, title: "redact", subtitle: "Mask names, emails, and phone numbers on device"),
             PromptChoice(value: .emo, title: "emo", subtitle: "Suggest matching emoji for any message"),
             PromptChoice(value: .tongue, title: "tongue", subtitle: "Detect language across 84 languages (weights bundled)"),
         ]
-        guard let picked = TerminalPrompt.choose(
+        let picked: SpecialistDemo
+        switch TerminalPrompt.chooseStep(
             "Choose a specialist model to try",
             choices: choices,
+            allowBack: true,
             palette: p
-        ) else {
+        ) {
+        case .selected(let choice):
+            picked = choice
+        case .back:
+            return .back
+        case .cancelled:
             try TerminalPrompt.throwIfInterrupted()
-            return
+            return .cancelled
         }
         out.line()
 
@@ -900,6 +1083,7 @@ struct InitCommand: AsyncParsableCommand {
         out.line()
         out.line("  \(p.dim("Try any of the 18 specialist models with:")) \(p.ink("\(me) models"))")
         out.line()
+        return .completed
     }
 
     private static func offerPostInitBenchmark(
@@ -949,7 +1133,7 @@ struct InitCommand: AsyncParsableCommand {
         )
     }
 
-    private enum ModelKind {
+    private enum ModelKind: Equatable {
         case llm
         case specialist
     }
@@ -959,7 +1143,7 @@ struct InitCommand: AsyncParsableCommand {
         out: Output,
         palette p: Palette,
         width: Int
-    ) throws -> (completed: Bool, llmID: String?) {
+    ) throws -> (result: FlowResult, llmID: String?) {
         let kindChoices: [PromptChoice<ModelKind>] = [
             PromptChoice(
                 value: .llm,
@@ -976,76 +1160,116 @@ struct InitCommand: AsyncParsableCommand {
                 badgeStyle: .dim
             ),
         ]
-        guard let kind = TerminalPrompt.choose(
-            "Which kind of model are you adding?",
-            choices: kindChoices,
-            palette: p
-        ) else {
-            try TerminalPrompt.throwIfInterrupted()
-            return (false, nil)
-        }
-        out.line()
 
-        let snippet: SDKQuickstart.Snippet
+        var lastKindIndex = 0
+        var snippet: SDKQuickstart.Snippet? = nil
         var pickedLLMID: String? = nil
-        switch kind {
-        case .llm:
-            guard let entry = ModelPicker.pickLLM(
-                title: "Choose an open-weight LLM",
-                capabilities: caps,
-                palette: p
-            ) else {
-                try TerminalPrompt.throwIfInterrupted()
-                return (false, nil)
-            }
-            pickedLLMID = entry.id
-            snippet = SDKQuickstart.snippet(forLLM: entry)
 
-        case .specialist:
-            let shipping = Manifest.shared.byID.filter(\.ships)
-            let specChoices = shipping.map { m in
-                PromptChoice(
-                    value: m,
-                    title: m.id,
-                    subtitle: truncate(m.tagline, to: 46),
-                    badge: Group.of(m).rawValue,
-                    badgeStyle: .dim
-                )
-            }
-            guard let model = TerminalPrompt.choose(
-                "Choose a specialized model",
-                choices: specChoices,
+        while snippet == nil {
+            let kind: ModelKind
+            switch TerminalPrompt.chooseStep(
+                "Which kind of model are you adding?",
+                choices: kindChoices,
+                defaultIndex: lastKindIndex,
+                allowBack: true,
                 palette: p
-            ) else {
+            ) {
+            case .selected(let picked):
+                kind = picked
+                lastKindIndex = kindChoices.firstIndex { $0.value == picked } ?? 0
+            case .back:
+                return (.back, nil)
+            case .cancelled:
                 try TerminalPrompt.throwIfInterrupted()
-                return (false, nil)
+                return (.cancelled, nil)
             }
             out.line()
 
-            let sdks = SDKQuickstart.availableSDKs(forSpecialist: model)
-            let pickedSDK: SDKQuickstart.PlatformSDK
-            if sdks.count == 1, let only = sdks.first {
-                pickedSDK = only
-            } else {
-                let sdkChoices = sdks.map { sdk in
-                    PromptChoice(value: sdk, title: sdk.label)
-                }
-                guard let chosen = TerminalPrompt.choose(
-                    "Choose your platform SDK",
-                    choices: sdkChoices,
+            switch kind {
+            case .llm:
+                switch ModelPicker.pickLLMStep(
+                    title: "Choose an open-weight LLM",
+                    capabilities: caps,
+                    allowBack: true,
                     palette: p
-                ) else {
+                ) {
+                case .selected(let entry):
+                    pickedLLMID = entry.id
+                    snippet = SDKQuickstart.snippet(forLLM: entry)
+                case .back:
+                    TerminalPrompt.erasePreviousSummary(lines: 2)
+                    continue
+                case .cancelled:
                     try TerminalPrompt.throwIfInterrupted()
-                    return (false, nil)
+                    return (.cancelled, nil)
                 }
-                pickedSDK = chosen
-            }
 
-            guard let built = SDKQuickstart.snippet(forSpecialist: model, sdk: pickedSDK) else {
-                throw RunError("No SDK snippet available for \(model.id).")
+            case .specialist:
+                let shipping = Manifest.shared.byID.filter(\.ships)
+                let specChoices = shipping.map { m in
+                    PromptChoice(
+                        value: m,
+                        title: m.id,
+                        subtitle: truncate(m.tagline, to: 46),
+                        badge: Group.of(m).rawValue,
+                        badgeStyle: .dim
+                    )
+                }
+                var lastSpecIndex = 0
+                specLoop: while snippet == nil {
+                    let model: Model
+                    switch TerminalPrompt.chooseStep(
+                        "Choose a specialized model",
+                        choices: specChoices,
+                        defaultIndex: lastSpecIndex,
+                        allowBack: true,
+                        palette: p
+                    ) {
+                    case .selected(let picked):
+                        model = picked
+                        lastSpecIndex = specChoices.firstIndex { $0.value.id == picked.id } ?? 0
+                    case .back:
+                        TerminalPrompt.erasePreviousSummary(lines: 2)
+                        break specLoop
+                    case .cancelled:
+                        try TerminalPrompt.throwIfInterrupted()
+                        return (.cancelled, nil)
+                    }
+                    let sdks = SDKQuickstart.availableSDKs(forSpecialist: model)
+                    let pickedSDK: SDKQuickstart.PlatformSDK
+                    if sdks.count == 1, let only = sdks.first {
+                        pickedSDK = only
+                    } else {
+                        out.line()
+                        let sdkChoices = sdks.map { sdk in
+                            PromptChoice(value: sdk, title: sdk.label)
+                        }
+                        switch TerminalPrompt.chooseStep(
+                            "Choose your platform SDK",
+                            choices: sdkChoices,
+                            allowBack: true,
+                            palette: p
+                        ) {
+                        case .selected(let chosen):
+                            pickedSDK = chosen
+                        case .back:
+                            TerminalPrompt.erasePreviousSummary(lines: 2)
+                            continue
+                        case .cancelled:
+                            try TerminalPrompt.throwIfInterrupted()
+                            return (.cancelled, nil)
+                        }
+                    }
+
+                    guard let built = SDKQuickstart.snippet(forSpecialist: model, sdk: pickedSDK) else {
+                        throw RunError("No SDK snippet available for \(model.id).")
+                    }
+                    snippet = built
+                }
             }
-            snippet = built
         }
+
+        guard let snippet else { return (.cancelled, nil) }
 
         out.line()
         out.line(p.rule(width))
@@ -1070,7 +1294,7 @@ struct InitCommand: AsyncParsableCommand {
         out.line("  \(p.dim("More details:")) \(p.ink(snippet.docsCommand))")
         out.line(p.rule(width))
         out.line()
-        return (true, pickedLLMID)
+        return (.completed, pickedLLMID)
     }
 
     private enum SkillScope {
@@ -1082,24 +1306,12 @@ struct InitCommand: AsyncParsableCommand {
         detectedAgents: [String],
         out: Output,
         palette p: Palette
-    ) throws -> Bool {
+    ) throws -> FlowResult {
         var agentChoice: Skills.Agent? = nil
-        if detectedAgents.isEmpty {
-            let agentChoices = Skills.Agent.allCases.map { a in
-                PromptChoice(value: a, title: a.displayName, subtitle: a.destination(global: false))
-            }
-            guard let picked = TerminalPrompt.choose(
-                "No coding agent auto-detected. Which one do you use?",
-                choices: agentChoices,
-                palette: p
-            ) else {
-                try TerminalPrompt.throwIfInterrupted()
-                return false
-            }
-            agentChoice = picked
-            out.line()
+        var lastAgentIndex = 0
+        let agentChoices = Skills.Agent.allCases.map { a in
+            PromptChoice(value: a, title: a.displayName, subtitle: a.destination(global: false))
         }
-
         let scopeChoices: [PromptChoice<SkillScope>] = [
             PromptChoice(
                 value: .project,
@@ -1114,17 +1326,51 @@ struct InitCommand: AsyncParsableCommand {
                 subtitle: "Install in your home directory (--global)"
             ),
         ]
-        guard let scope = TerminalPrompt.choose(
-            "Where should the skills be installed?",
-            choices: scopeChoices,
-            palette: p
-        ) else {
-            try TerminalPrompt.throwIfInterrupted()
-            return false
+
+        while true {
+            if detectedAgents.isEmpty {
+                switch TerminalPrompt.chooseStep(
+                    "No coding agent auto-detected. Which one do you use?",
+                    choices: agentChoices,
+                    defaultIndex: lastAgentIndex,
+                    allowBack: true,
+                    palette: p
+                ) {
+                case .selected(let picked):
+                    agentChoice = picked
+                    lastAgentIndex = agentChoices.firstIndex { $0.value == picked } ?? 0
+                case .back:
+                    return .back
+                case .cancelled:
+                    try TerminalPrompt.throwIfInterrupted()
+                    return .cancelled
+                }
+                out.line()
+            }
+
+            let scope: SkillScope
+            switch TerminalPrompt.chooseStep(
+                "Where should the skills be installed?",
+                choices: scopeChoices,
+                allowBack: true,
+                palette: p
+            ) {
+            case .selected(let picked):
+                scope = picked
+            case .back:
+                if detectedAgents.isEmpty {
+                    TerminalPrompt.erasePreviousSummary(lines: 2)
+                    continue
+                }
+                return .back
+            case .cancelled:
+                try TerminalPrompt.throwIfInterrupted()
+                return .cancelled
+            }
+            out.line()
+            try Skills.install(agent: agentChoice, global: scope == .global, out: out)
+            out.line()
+            return .completed
         }
-        out.line()
-        try Skills.install(agent: agentChoice, global: scope == .global, out: out)
-        out.line()
-        return true
     }
 }
