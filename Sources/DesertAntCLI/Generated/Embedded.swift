@@ -3401,7 +3401,7 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 
 - [Open-weight LLMs](docs/llm.md): the nine language models, Silver and Standard editions, workspace editing with locks and AGENTS.md, the commands that run them, and backends.
 - [Writing, targeted editing, locks, and AGENTS.md](docs/editing.md): single-folder jail, outline-first targeted edits, paragraph and line locks, inline lock markers, durable backup history and restore, and workspace AGENTS.md instructions.
-- [Local server, Web Chat, and web browsing](docs/serve.md): da serve, split-pane Document and Diff Canvas, opt-in web_fetch permissions and SSRF rules, browser isolation, Tailscale HTTPS, and OpenAI/Anthropic API routes.
+- [Local server, Web Chat, and web browsing](docs/serve.md): da serve, config.json and DESERTANT_* defaults, split-pane Document and Diff Canvas, opt-in web_fetch permissions and SSRF rules, browser isolation, Tailscale HTTPS, and OpenAI/Anthropic API routes.
 - [DiffusionGemma](docs/diffusion.md): DiffusionGemma 26B, its settings, and the chat presets.
 - [Using desertant from an agent](docs/agents.md): the machine surface, `da mcp` stdio server, workspace `AGENTS.md`, what to call, what to expect on stdout and stderr, and what never to do.
 - [JSON contracts](docs/json.md): the exact shape every command emits under --json, with real examples.
@@ -3626,7 +3626,7 @@ On a terminal, `da chat` and `da run` show each block as it fills in. `--no-live
 
 ## SDK
 
-To run DiffusionGemma from your own app, see the [DiffusionGemma guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.2/docs/diffusion.md).
+To run DiffusionGemma from your own app, see the [DiffusionGemma guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.3/docs/diffusion.md).
 """###),
         (name: "editing", markdown: ###"""
 # Writing, targeted editing, locks, and AGENTS.md
@@ -3668,7 +3668,7 @@ Before an approved edit writes to disk, desertant checks that the file was not m
 ## Approvals in terminal chat and Web Chat
 
 - **In `da chat`:** Each edit prints a word-wrapped diff preview and asks: `y` approves that change once, `a` approves edits to that file for the rest of the session, `d` prints the full diff, and Enter or `n` declines.
-- **In `da serve` (Web Chat):** Direct tool writes are blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply** to write the change or **Discard** to cancel.
+- **In `da serve` (Web Chat):** Direct tool writes are blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply** to write the change or **Decline** to cancel.
 
 ## Protected line and paragraph locks
 
@@ -3676,7 +3676,7 @@ Lock headlines, opening paragraphs, quotes, or code blocks that you want the ass
 
 ### In Web Chat
 
-- In **Preview** view, hover any heading or paragraph and click the lock icon on the right.
+- In **Preview** view, hover any heading or paragraph and click the lock icon on the left.
 - In **Source** view, click a line number to lock that line, or Shift+click a second line number to lock the full range.
 - Click a locked indicator again to unlock it.
 
@@ -3735,7 +3735,7 @@ Open the **History** tab in the split-pane canvas to browse every saved snapshot
 
 ## Workspace `AGENTS.md` instructions
 
-Place an `AGENTS.md` (or `agents.md`) file at the root of your working folder with your voice rules, audience, formatting habits, or project build commands. `da chat`, `da run`, and `da serve` load it automatically into the system prompt on every turn (capped at 12 KB so small-context models keep room for your documents).
+Place an `AGENTS.md` (or `agents.md`) file at the root of your working folder with your voice rules, audience, formatting habits, or project build commands. `da chat`, `da run`, and `da serve` load it automatically into the system prompt on every turn (capped at 12KB so small-context models keep room for your documents).
 
 Three starter templates are built in:
 
@@ -4723,7 +4723,7 @@ Downloads work only while the server listens on this machine, at 127.0.0.1 by de
 
 ## SDK
 
-To run these models from your own app, see the [LLM guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.2/docs/llm.md).
+To run these models from your own app, see the [LLM guide in desert-ant-core](https://github.com/Desert-Ant-Labs/desert-ant-core/blob/v7.0.3/docs/llm.md).
 """###),
         (name: "performance", markdown: ###"""
 # Performance
@@ -4829,8 +4829,8 @@ When you start `da serve` at your desk, it opens the local Web Chat in your defa
 
 Inside Web Chat:
 
-- **Split-pane Document and Diff Canvas:** Open the file drawer with the **Files** button (or click any file from the working folder modal) to browse files, create a new file, read rendered Markdown Preview (with YAML frontmatter properties, syntax-highlighted code blocks, task lists, and callouts), inspect Source with line numbers, edit directly inline (`Cmd+S` / `Ctrl+S`), review word-level diffs with **Apply** / **Discard** (or toggle **Hide changes** for clean reading), lock paragraphs or lines, restore snapshots from **History**, and create or edit `AGENTS.md`.
-- **Collapsible toolbar:** Click the chevron next to `+ New` in the top-right bar to minimize the toolbar down to just expand and `+ New`. Your preference is saved in `localStorage`.
+- **Split-pane Document and Diff Canvas:** Open the file drawer with **Files** (or click any file from the working folder modal) to browse files, create a new file, read rendered Markdown Preview (with YAML frontmatter properties, a **Sections** jump menu, syntax-highlighted code blocks, task lists, and callouts), inspect Source with line numbers, edit directly inline (`Cmd+S` / `Ctrl+S`), review word-level diffs with **Apply** / **Decline** (or toggle **Hide changes** for clean reading), lock paragraphs or lines, restore snapshots from **History**, and create or edit `AGENTS.md`.
+- **Collapsible toolbar and tab titles:** Click the chevron next to `+ New` in the top-right bar to minimize the toolbar down to expand and `+ New` (saved in `localStorage`). The browser tab title updates from the first prompt and upgrades silently with the local `title` specialist when already cached.
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
 - **Model switching and downloads:** Switch between downloaded models in the top-left picker, or download new models that fit your machine right from the picker while running on `127.0.0.1`.
@@ -5088,7 +5088,7 @@ The `desertant` CLI (alias `da`) runs small Desert Ant Labs models on this machi
 - `desertant schema --json` is the tool catalog: every model, whether it runs here, its input, and its options, plus `flowSteps`, every step a flow file can use. Read it once per session instead of guessing flags.
 - `desertant models --json` lists the models that run on this machine, and `--all` the full catalog. `desertant info <id> --json` is one model's card.
 - `desertant flow templates --json` lists ready-made flows.
-- `desertant docs <page>` prints a page offline: `agents`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `files`.
+- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `diffusion`, `agents`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `files`.
 
 ## Run a model
 
@@ -5213,7 +5213,7 @@ These commands show what is available here.
 - `desertant schema --json` is the tool catalog: every model, whether it runs here, its input, and its options, plus `flowSteps`, every step a flow file can use. Read it once instead of guessing flags.
 - `desertant models --json` lists the models that run on this machine, and `--all` the full catalog.
 - `desertant flow templates --json` lists ready-made flows.
-- `desertant docs <page>` prints a page offline: `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`.
+- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `diffusion`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`.
 
 To run a model, call its command. Every command takes `--json` and reads stdin when given no argument. The exit code is 0 on success, 1 on a runtime error, and 64 on a usage error, with the message on stderr. Weights download on first use with progress on stderr; stdout stays clean JSON. When `tongue`, `toxic`, or `redact` returns `notes`, the text fell outside what the model reads best, such as a language it does not list; weigh the result less and tell the user why.
 

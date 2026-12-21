@@ -37,7 +37,7 @@ Before an approved edit writes to disk, desertant checks that the file was not m
 ## Approvals in terminal chat and Web Chat
 
 - **In `da chat`:** Each edit prints a word-wrapped diff preview and asks: `y` approves that change once, `a` approves edits to that file for the rest of the session, `d` prints the full diff, and Enter or `n` declines.
-- **In `da serve` (Web Chat):** Direct tool writes are blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply** to write the change or **Discard** to cancel.
+- **In `da serve` (Web Chat):** Direct tool writes are blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply** to write the change or **Decline** to cancel.
 
 ## Protected line and paragraph locks
 
@@ -45,7 +45,7 @@ Lock headlines, opening paragraphs, quotes, or code blocks that you want the ass
 
 ### In Web Chat
 
-- In **Preview** view, hover any heading or paragraph and click the lock icon on the right.
+- In **Preview** view, hover any heading or paragraph and click the lock icon on the left.
 - In **Source** view, click a line number to lock that line, or Shift+click a second line number to lock the full range.
 - Click a locked indicator again to unlock it.
 
@@ -104,7 +104,7 @@ Open the **History** tab in the split-pane canvas to browse every saved snapshot
 
 ## Workspace `AGENTS.md` instructions
 
-Place an `AGENTS.md` (or `agents.md`) file at the root of your working folder with your voice rules, audience, formatting habits, or project build commands. `da chat`, `da run`, and `da serve` load it automatically into the system prompt on every turn (capped at 12 KB so small-context models keep room for your documents).
+Place an `AGENTS.md` (or `agents.md`) file at the root of your working folder with your voice rules, audience, formatting habits, or project build commands. `da chat`, `da run`, and `da serve` load it automatically into the system prompt on every turn (capped at 12KB so small-context models keep room for your documents).
 
 Three starter templates are built in:
 

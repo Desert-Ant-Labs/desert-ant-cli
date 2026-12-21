@@ -8,7 +8,7 @@ A Swift command-line tool, local LLM server, offline web chat, and MCP server th
 - `Sources/DesertAntCLI/Discovery/` reads the catalog from `Embedded.swift`. All discovery is manifest-driven; do not hand-copy facts the manifest already states.
 - `Sources/DesertAntCLI/Run/` is the per-model specialist layer: `ModelRunner.swift` (protocol), `Registry.swift` (id-to-runner map), `Adapters/` (one file per model), `Execute.swift` (input, download, run), plus `run` and the ergonomic verbs. A runner declares its `options` once; `schema`, `run --option`, and the verbs all read that list.
 - `Sources/DesertAntCLI/LLM/` is the local language model, chat, server, benchmark, and workspace editing stack:
-  - `LLMCatalog.swift`, `LLMRuntime.swift`, `LLMRun.swift`, `LLMChatCommand.swift`, `LLMServe.swift`, `ServeUI.swift`, `LLMBenchmark.swift`, `LLMCode.swift`.
+  - `LLMCatalog.swift`, `LLMRuntime.swift`, `LLMRun.swift`, `LLMChatCommand.swift`, `LLMServe.swift`, `ServeConfig.swift`, `ServeUI.swift`, `LLMBenchmark.swift`, `LLMCode.swift`.
   - `WorkspaceScope.swift`: single-folder sandbox (`--dir`), symlink jailing, secret-file denylist, outline/sliced reads, search with context, and targeted edit/write planning and TOCTOU apply.
   - `WorkspaceDiff.swift`: O(N) prefix/suffix + Myers diff engine, line anchors, closest-match recovery hints, and exact changed line spans.
   - `WorkspaceOutline.swift`: Markdown heading outlines (with section end lines and word counts), document reading stats, and code declaration outlines.
@@ -22,7 +22,7 @@ A Swift command-line tool, local LLM server, offline web chat, and MCP server th
 - `Sources/DesertAntCLI/Clipping/` is the clips pipeline (`ClipPipeline`, `Transcriber`, `MediaCutter`). It shares only `Output`, `Progress`, and `Destination` with the CLI.
 - `Sources/DesertAntCLI/IO/Inputs.swift` expands paths and folders for file verbs; `Destination.swift` enforces the no-overwrite file policy (`name-2.ext` unless `--force`).
 - `Sources/DesertAntCLI/Schema/` emits the agent tool catalog (`desertant schema --json`).
-- `web/` holds the zero-dependency offline Web Chat ES modules (`index.html`, `chat.css`, `js/app.js`, `js/markdown.js`, `js/workspace-pane.js`, `js/tools.js`, `js/benchmark.js`, `js/share.js`, fonts, icons).
+- `web/` holds the zero-dependency offline Web Chat ES modules (`index.html`, `chat.css`, `theme.css`, `js/app.js`, `js/markdown.js`, `js/workspace-pane.js`, `js/tools.js`, `js/benchmark.js`, `js/share.js`, fonts, icons).
 - `integrations/` holds the Claude Code, Codex, and Pi adapters (`desertant skills`).
 
 ## Security and editing invariants (do not break)

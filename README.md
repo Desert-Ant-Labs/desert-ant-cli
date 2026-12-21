@@ -4,7 +4,7 @@
 
 ![Swift](https://img.shields.io/badge/Swift-macOS%20%7C%20Linux%20%7C%20Windows-F05138?logo=swift&logoColor=white) ![Release](https://img.shields.io/github/v/release/Desert-Ant-Labs/desert-ant-cli?color=ADB49C&label=release) ![License](https://img.shields.io/badge/license-Source--Available-ADB49C)
 
-Run open-weight language models and specialized models for audio, text, and vision from the terminal, with [Desert Ant Labs](https://desertant.com) models running on your own machine. The weights download once, and nothing leaves the device. `da` is short for `desertant`.
+Run open-weight language models and specialized models for audio, text, and vision from the terminal with [Desert Ant Labs](https://desertant.com). Weights download once, and nothing leaves the device. `da` is short for `desertant`.
 
 Install on macOS or Linux:
 
@@ -266,7 +266,11 @@ da serve qwen3.5-4b --no-ui
 da serve diffusion-gemma-26b
 ```
 
-The web chat makes zero external network requests by default and includes streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images (with a lightbox), an optional single working folder with live read/write controls, an opt-in Web button for per-URL-approved public page fetches, a resizable split-pane Document and Diff Canvas (Markdown Preview with YAML frontmatter properties, syntax-highlighted code blocks, direct inline editing, one-click paragraph locking, word-level diffs, durable snapshot History, and one-click `AGENTS.md` setup), live tok/s and TTFT readouts, tool calling with per-tool enable/disable controls, DiffusionGemma live canvas streaming, the built-in Benchmark view (`pp512 / tg128`, Coding, Prose, and 4-Prompt presets), and Share Cards. Click Share on any reply or Record in the top bar to export PNG share cards (1200x630, 16:9, 1:1, or 9:16 in light or dark mode) or record 1.0x real-time speed videos directly in the browser as MP4 or WebM.
+The web chat makes zero external network requests by default. It supports streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images, live tok/s and TTFT readouts, DiffusionGemma live canvas streaming, per-tool toggles, an opt-in Web button for per-URL-approved public page fetches, and automatic browser tab titles.
+
+When connected to a working folder, the resizable split-pane Document and Diff Canvas adds Markdown Preview (with YAML frontmatter, a Sections menu, and syntax-highlighted code blocks), direct inline editing, one-click paragraph locking, word-level diff review, durable snapshot History, and one-click `AGENTS.md` setup. The built-in Benchmark view compares local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets, and Share / Record exports PNG cards or 1.0x real-time speed videos directly in the browser.
+
+To save default `da serve` options (model, port, context, Tailscale HTTPS, or working folder), put them under `"serve"` in `~/.config/desertant/config.json`, pass `DESERTANT_*` environment variables, or pass an explicit `--env-file <path>`; see [docs/serve.md](docs/serve.md).
 
 To reach the web chat and API from your other devices over Tailscale without exposing the server on local Wi-Fi (specialist file paths stay jailed to session uploads and any granted folder, and remote browsers cannot change the host working folder):
 
@@ -501,7 +505,7 @@ Under `--json` the result is an array with one entry per file. A file that fails
 
 ## Docs
 
-`da docs` prints the docs offline. The same docs are in the repo, indexed by `llms.txt`: [open-weight LLMs](docs/llm.md), [writing, targeted editing, locks, and AGENTS.md](docs/editing.md), [local server, Web Chat, and web browsing](docs/serve.md), [DiffusionGemma](docs/diffusion.md), [using desertant from an agent](docs/agents.md), the [JSON contracts](docs/json.md), [files and the cache](docs/files.md), [speakers](docs/who.md), [photos and video](docs/eye.md), [clips](docs/clips.md), [flows](docs/flows.md), [pipelines](docs/pipelines.md), and [performance](docs/performance.md).
+`da docs` prints the docs offline. The same docs are in the repo, indexed by `llms.txt`: [open-weight LLMs](docs/llm.md), [writing, targeted editing, locks, and AGENTS.md](docs/editing.md), [local server, Web Chat, and web browsing](docs/serve.md), [DiffusionGemma](docs/diffusion.md), [using desertant from an agent](docs/agents.md), the [JSON contracts](docs/json.md), [files and the cache](docs/files.md), [transcripts and captions](docs/voz.md), [speakers](docs/who.md), [photos and video](docs/eye.md), [clips](docs/clips.md), [flows](docs/flows.md), [pipelines](docs/pipelines.md), and [performance](docs/performance.md).
 
 ## License
 
