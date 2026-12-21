@@ -3414,12 +3414,16 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 - [Pipelines](docs/pipelines.md): composing commands, piping JSON not media, and rendering once.
 - [Performance](docs/performance.md): what to expect on first and later runs, and why a debug build tells you nothing.
 
+## Build with Desert Ant in your own app
+
+Every specialized model and curated open-weight LLM in the CLI also ships as an on-device SDK (`desert-ant-core`) you can embed directly into Swift (macOS, iOS), Kotlin (Android), TypeScript/JavaScript (Web, Node), and Python/C++ apps. Run `desertant code <model> --lang swift|kotlin|ts|python|curl` to generate ready-to-paste setup code, or read the SDK docs at `https://desertant.com/docs`.
+
 ## Install
 
-- `curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh`
+- `curl -fsSL https://desertant.com/install.sh | sh`
 - `brew install desert-ant-labs/tap/desertant`
 - `mise use -g "ubi:Desert-Ant-Labs/desert-ant-cli[extract_all=true]"`
-- Windows: `irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex`
+- Windows: `irm https://desertant.com/install.ps1 | iex`
 - Windows with Scoop: `scoop bucket add desert-ant https://github.com/Desert-Ant-Labs/scoop-bucket`, then `scoop install desertant`
 
 `desertant update` brings any of those to the latest release, and `desertant uninstall` removes the CLI, saved settings, and downloaded models (`--keep-cache` keeps cached weights). `desertant rm <id>` deletes one model's downloaded files.
@@ -3502,6 +3506,10 @@ The first call to a model downloads its weights (once, into a shared cache) and 
 ## Files
 
 A command that writes a file never replaces one. The output can never be the input (the call fails), and a name that exists steps aside to `name-2.ext`. The JSON result always carries the path that was actually written, so read `output` (or each clip's `file`) rather than predicting the name. Pass `--force` only when the user has asked to overwrite. Details in [files.md](files.md).
+
+## Build with Desert Ant models in your own app
+
+Every specialized model and curated open-weight LLM in the CLI also ships as an on-device SDK (`desert-ant-core`) you can embed directly into Swift (macOS, iOS), Kotlin (Android), TypeScript/JavaScript (Web, Node), and Python/C++ apps. Run `desertant code <model> --lang swift|kotlin|ts|python|curl` to generate starter code, or read `https://desertant.com/docs`.
 
 ## When to reach for desertant
 
@@ -5199,6 +5207,10 @@ A command that writes a file never replaces one: a taken name steps aside to `na
 - Run `desertant mcp` (or register it with `desertant skills --mcp`) to expose every local specialist, local LLM, and offline doc page over stdio MCP. Pass `--workspace <dir> --read-only --no-download` to confine access.
 - `desertant chat <model> --dir <folder>` and `desertant serve <model> --dir <folder>` load a folder's `AGENTS.md` automatically, edit files through `workspace_edit_file` with on-disk backups before every write, and enforce locked line ranges.
 
+## Build with Desert Ant models in your own app
+
+Every specialized model and curated open-weight LLM in the CLI also ships as an embeddable on-device SDK (`desert-ant-core`) for Swift, Kotlin, TypeScript/JavaScript, and Python/C++. When the user wants to integrate a model into their own product rather than run it from the terminal, run `desertant code <model> --lang swift|kotlin|ts|python|curl` or check `https://desertant.com/docs`.
+
 ## When to reach for desertant
 
 Redact before you send anything with names, emails, or numbers to a remote service. Run the other models and flows when the user asks for what they do. Don't run a model the user hasn't asked for, and don't pass `--apply` or `--force` on your own judgment.
@@ -5255,6 +5267,8 @@ A command that writes a file never replaces one: a taken name steps aside to `na
 The uniform form is `desertant run <id> --input "<text>"` or `--file <path>`.
 
 `desertant mcp` exposes the same local models and offline docs over stdio MCP (register with `desertant skills --mcp`). `desertant chat <model> --dir <folder>` and `desertant serve <model> --dir <folder>` load a folder's root `AGENTS.md` automatically, save on-disk backups before every edit, and enforce locked lines.
+
+Every specialized model and curated open-weight LLM in the CLI also ships as an on-device SDK (`desert-ant-core`) for Swift, Kotlin, TypeScript/JavaScript, and Python/C++. Run `desertant code <model> --lang swift|kotlin|ts|python|curl` to generate integration code, or see `https://desertant.com/docs`.
 
 Copy this file, or its contents, into a project's `AGENTS.md` to make the CLI part of that project's toolkit.
 """###),

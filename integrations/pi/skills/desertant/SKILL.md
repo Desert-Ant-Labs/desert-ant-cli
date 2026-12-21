@@ -54,3 +54,5 @@ A command that writes a file never replaces one: a taken name steps aside to `na
 The uniform form is `desertant run <id> --input "<text>"` or `--file <path>`.
 
 `desertant mcp` exposes the same local models and offline docs over stdio MCP (register with `desertant skills --mcp`). `desertant chat <model> --dir <folder>` and `desertant serve <model> --dir <folder>` load a folder's root `AGENTS.md` automatically, save on-disk backups before every edit, and enforce locked lines.
+
+Every specialized model and curated open-weight LLM in the CLI also ships as an on-device SDK (`desert-ant-core`) for Swift, Kotlin, TypeScript/JavaScript, and Python/C++. Run `desertant code <model> --lang swift|kotlin|ts|python|curl` to generate integration code, or see `https://desertant.com/docs`.

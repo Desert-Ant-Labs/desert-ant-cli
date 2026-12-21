@@ -42,6 +42,7 @@ Discovery is driven entirely by `manifest.json`, vendored from the core ref in `
 
 - `llms.txt` is the index; `docs/` holds the pages written for both people and agents.
 - `Tools/embed` compiles `docs/`, `templates/`, `integrations/`, and `web/` into `Embedded.swift`. Always run `Tools/embed` after editing any of those files (`Tools/check` fails if `Embedded.swift` is stale).
+- After any code change that adds, removes, or changes a command, flag, API route, tool, or Web Chat control, review `README.md`, `llms.txt`, `docs/`, and `integrations/` (Claude, Codex, and Pi) to keep every doc and skill accurate, then re-run `Tools/embed`.
 - `docs/json.md` is a contract: when a command's `Encodable` result changes, update that page in the same commit, and never change an existing key's meaning or type within a major version.
 - When editing `web/js/*.js`, run `node --check web/js/*.js` before `Tools/embed` and keep zero external runtime dependencies (offline-first).
 

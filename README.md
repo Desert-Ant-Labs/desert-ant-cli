@@ -9,13 +9,13 @@ Run open-weight language models and specialized models for audio, text, and visi
 Install on macOS or Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
+curl -fsSL https://desertant.com/install.sh | sh
 ```
 
 On Windows, from PowerShell:
 
 ```powershell
-irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex
+irm https://desertant.com/install.ps1 | iex
 ```
 
 To install with Homebrew, mise, or Scoop, or for Linux and Windows system requirements, see [Install](#install).
@@ -26,12 +26,12 @@ Start with `da init` (launched automatically after running the install script, o
 $ da init
 ```
 
-Open the offline web chat and Benchmark view in your browser, or chat directly in your terminal:
+Open the offline web chat and Benchmark view in your browser, or chat directly in your terminal (each opens the model picker, or pass a model and folder like `da serve qwen3.5-4b --dir ~/Notes`):
 
 ```console
-$ da serve qwen3.5-4b
-$ da chat qwen3.5-4b
-$ da bench qwen3.5-4b --ui
+$ da serve
+$ da chat
+$ da bench --ui
 ```
 
 ## Gallery
@@ -124,7 +124,7 @@ Ran 5 steps in 2.6s.
 desertant runs on Apple silicon Macs with macOS 14 or later, on Linux on x86_64 and arm64, and on Windows 10 and 11 on x64. Install it with the script, Homebrew, or mise:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
+curl -fsSL https://desertant.com/install.sh | sh
 ```
 
 The installer walks straight into `da init` in interactive terminals so you can pick a model and start chatting or benchmarking right away. Pass `DESERTANT_NO_INIT=1` in CI or scripts to skip setup.
@@ -140,7 +140,7 @@ mise use -g "ubi:Desert-Ant-Labs/desert-ant-cli[extract_all=true]"
 On Windows, install it from PowerShell. desertant needs the Microsoft Visual C++ Redistributable, which the script checks for:
 
 ```powershell
-irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex
+irm https://desertant.com/install.ps1 | iex
 ```
 
 Or install it with Scoop. For the redistributable, Scoop suggests `extras/vcredist2022`, after `scoop bucket add extras`:
@@ -212,7 +212,7 @@ OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=local
 `desertant skills claude` sets up Claude Code alone, and `--global` sets up the agent for all your projects. To have an agent install desertant and set itself up, paste this into it:
 
 ```text
-Install the Desert Ant CLI with: curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
+Install the Desert Ant CLI with: curl -fsSL https://desertant.com/install.sh | sh
 Then run `desertant skills --mcp` in this project.
 ```
 

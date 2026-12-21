@@ -69,6 +69,10 @@ The first call to a model downloads its weights (once, into a shared cache) and 
 
 A command that writes a file never replaces one. The output can never be the input (the call fails), and a name that exists steps aside to `name-2.ext`. The JSON result always carries the path that was actually written, so read `output` (or each clip's `file`) rather than predicting the name. Pass `--force` only when the user has asked to overwrite. Details in [files.md](files.md).
 
+## Build with Desert Ant models in your own app
+
+Every specialized model and curated open-weight LLM in the CLI also ships as an on-device SDK (`desert-ant-core`) you can embed directly into Swift (macOS, iOS), Kotlin (Android), TypeScript/JavaScript (Web, Node), and Python/C++ apps. Run `desertant code <model> --lang swift|kotlin|ts|python|curl` to generate starter code, or read `https://desertant.com/docs`.
+
 ## When to reach for desertant
 
 Redact before sending text with names, emails, or numbers to any remote service; the placeholder map in the result restores the originals afterward. Run the other models when the task asks for them. Don't run a model the user hasn't asked for, and don't pass `--force` on your own judgment.

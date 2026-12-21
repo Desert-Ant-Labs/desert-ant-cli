@@ -1,6 +1,6 @@
 # Install desertant, the Desert Ant Labs CLI, on Windows from the latest GitHub release.
 #
-#   powershell -c "irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex"
+#   powershell -c "irm https://desertant.com/install.ps1 | iex"
 #
 # The release lands in DESERTANT_HOME (%LOCALAPPDATA%\Programs\desertant) with the DLLs
 # the binary needs beside it, and `da.exe` as a second name for `desertant.exe`. That

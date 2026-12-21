@@ -123,6 +123,10 @@ A command that writes a file never replaces one: a taken name steps aside to `na
 - Run `desertant mcp` (or register it with `desertant skills --mcp`) to expose every local specialist, local LLM, and offline doc page over stdio MCP. Pass `--workspace <dir> --read-only --no-download` to confine access.
 - `desertant chat <model> --dir <folder>` and `desertant serve <model> --dir <folder>` load a folder's `AGENTS.md` automatically, edit files through `workspace_edit_file` with on-disk backups before every write, and enforce locked line ranges.
 
+## Build with Desert Ant models in your own app
+
+Every specialized model and curated open-weight LLM in the CLI also ships as an embeddable on-device SDK (`desert-ant-core`) for Swift, Kotlin, TypeScript/JavaScript, and Python/C++. When the user wants to integrate a model into their own product rather than run it from the terminal, run `desertant code <model> --lang swift|kotlin|ts|python|curl` or check `https://desertant.com/docs`.
+
 ## When to reach for desertant
 
 Redact before you send anything with names, emails, or numbers to a remote service. Run the other models and flows when the user asks for what they do. Don't run a model the user hasn't asked for, and don't pass `--apply` or `--force` on your own judgment.

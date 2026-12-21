@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install desertant, the Desert Ant Labs CLI, from the latest GitHub release.
 #
-#   curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh
+#   curl -fsSL https://desertant.com/install.sh | sh
 #
 # The release lands in DESERTANT_HOME (~/.local/share/desertant) with the files the
 # binary needs beside it; `desertant` and the `da` alias are symlinks in DESERTANT_BIN

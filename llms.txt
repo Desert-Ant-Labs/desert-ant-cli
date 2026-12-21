@@ -23,12 +23,16 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 - [Pipelines](docs/pipelines.md): composing commands, piping JSON not media, and rendering once.
 - [Performance](docs/performance.md): what to expect on first and later runs, and why a debug build tells you nothing.
 
+## Build with Desert Ant in your own app
+
+Every specialized model and curated open-weight LLM in the CLI also ships as an on-device SDK (`desert-ant-core`) you can embed directly into Swift (macOS, iOS), Kotlin (Android), TypeScript/JavaScript (Web, Node), and Python/C++ apps. Run `desertant code <model> --lang swift|kotlin|ts|python|curl` to generate ready-to-paste setup code, or read the SDK docs at `https://desertant.com/docs`.
+
 ## Install
 
-- `curl -fsSL https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.sh | sh`
+- `curl -fsSL https://desertant.com/install.sh | sh`
 - `brew install desert-ant-labs/tap/desertant`
 - `mise use -g "ubi:Desert-Ant-Labs/desert-ant-cli[extract_all=true]"`
-- Windows: `irm https://raw.githubusercontent.com/Desert-Ant-Labs/desert-ant-cli/main/install.ps1 | iex`
+- Windows: `irm https://desertant.com/install.ps1 | iex`
 - Windows with Scoop: `scoop bucket add desert-ant https://github.com/Desert-Ant-Labs/scoop-bucket`, then `scoop install desertant`
 
 `desertant update` brings any of those to the latest release, and `desertant uninstall` removes the CLI, saved settings, and downloaded models (`--keep-cache` keeps cached weights). `desertant rm <id>` deletes one model's downloaded files.
