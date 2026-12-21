@@ -2245,13 +2245,16 @@ struct Serve: AsyncParsableCommand {
 
         let workerQueue = DispatchQueue(label: "desertant.serve.conn", attributes: .concurrent)
         let serveUI = !cfg.noUI
-        var allowedHosts = ServeRequestGuard.defaultExtraHosts(bindHost: bindHost, tailscale: tsInfo?.node)
-        if let extra = cfg.envOverrides["DESERTANT_ALLOWED_HOSTS"] {
-            for item in extra.split(separator: ",") {
-                let host = item.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                if !host.isEmpty { allowedHosts.insert(host) }
+        let allowedHosts: Set<String> = {
+            var hosts = ServeRequestGuard.defaultExtraHosts(bindHost: bindHost, tailscale: tsInfo?.node)
+            if let extra = cfg.envOverrides["DESERTANT_ALLOWED_HOSTS"] {
+                for item in extra.split(separator: ",") {
+                    let host = item.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    if !host.isEmpty { hosts.insert(host) }
+                }
             }
-        }
+            return hosts
+        }()
         let pulls = ServePull.Jobs()
 
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
