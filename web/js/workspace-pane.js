@@ -442,7 +442,9 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   const closeBtn = document.getElementById("ws-pane-close");
   const browseFilesBtn = document.getElementById("ws-browse-files-btn");
   const fileSelect = document.getElementById("ws-file-select");
+  const fileChevronEl = document.getElementById("ws-file-chevron");
   const agentsBtn = document.getElementById("ws-agents-btn");
+  const headBarEl = document.getElementById("ws-pane-head-bar");
   const tabsEl = document.getElementById("ws-pane-tabs");
   const modesEl = document.getElementById("ws-pane-modes");
   const subbarEl = document.getElementById("ws-pane-subbar");
@@ -465,6 +467,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   const dismissBannerBtn = document.getElementById("ws-banner-dismiss");
   const bodyEl = document.getElementById("ws-pane-body");
   if (browseFilesBtn) browseFilesBtn.innerHTML = FOLDER_ICON;
+  if (fileChevronEl) fileChevronEl.innerHTML = CHEVRON_DOWN_ICON;
   if (outlineIconEl) outlineIconEl.innerHTML = OUTLINE_ICON;
   if (outlineChevronEl) outlineChevronEl.innerHTML = CHEVRON_DOWN_ICON;
   if (hunkPrevBtn) hunkPrevBtn.innerHTML = CHEVRON_UP_ICON;
@@ -988,13 +991,15 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
 
   function renderTabs() {
     if (!tabsEl) return;
-    const entries = [...internal.recent.values()];
-    if (entries.length <= 1) {
+    // The header file picker already switches files cleanly; only surface tabs when
+    // multiple pending approvals are queued at once so nothing gets missed.
+    const pendingEntries = [...internal.recent.values()].filter((d) => d.status === "pending");
+    if (pendingEntries.length <= 1) {
       tabsEl.hidden = true;
       return;
     }
     tabsEl.hidden = false;
-    tabsEl.innerHTML = entries.map((doc) => {
+    tabsEl.innerHTML = pendingEntries.map((doc) => {
       const active = doc.path === internal.activePath && internal.mode !== "agents-setup" ? " is-active" : "";
       const name = doc.path.split("/").pop() || doc.path;
       const badge = doc.status === "pending"
@@ -1119,14 +1124,14 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
       } else {
         bannerTitleEl.textContent = doc.summary || `Edit ${doc.path}`;
         bannerSubEl.textContent = doc.matchedBy === "trimmed"
-          ? "Whitespace-normalized match · automatic backup saved before writing"
-          : "Review changes before writing · automatic backup saved on disk";
+          ? "Whitespace-normalized match · auto-backup saved"
+          : "Auto-backup saved before writing";
         approveOnceBtn.hidden = false;
         approveOnceBtn.innerHTML = `${CHECK_ICON}<span>Apply</span>`;
         approveFileBtn.hidden = false;
-        approveFileBtn.innerHTML = `${CHECK_ICON}<span>Allow ${escapeHTML(doc.path.split("/").pop())}</span>`;
+        approveFileBtn.innerHTML = `<span>Allow ${escapeHTML(doc.path.split("/").pop())}</span>`;
         declineBtn.hidden = false;
-        declineBtn.innerHTML = `${X_ICON}<span>Decline</span>`;
+        declineBtn.innerHTML = `<span>Decline</span>`;
         undoBtn.hidden = true;
       }
     } else if (doc.status === "applied") {
@@ -1718,6 +1723,12 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
       }
     }
 
+    if (headBarEl) {
+      const hasModes = Boolean(modesEl && modesEl.childElementCount > 0);
+      const hasStats = Boolean(statsEl && !statsEl.hidden);
+      headBarEl.hidden = !(hasModes || hasStats);
+    }
+
     if (browseFilesBtn) {
       browseFilesBtn.setAttribute("aria-pressed", String(internal.mode === "files"));
     }
@@ -2059,6 +2070,9 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
       setOpen(true);
       internal.mode = "files";
       render();
+    },
+    openAgents: () => {
+      openAgentsAction();
     },
     open: () => {
       setOpen(true);
