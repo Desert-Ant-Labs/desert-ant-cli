@@ -118,6 +118,11 @@ Transcribe once and reuse the transcript rather than letting another command tra
 
 A command that writes a file never replaces one: a taken name steps aside to `name-2.ext`, and the output is never the input. Read the paths from the JSON result instead of predicting them. Pass `--force` only when the user asks to overwrite.
 
+## Local MCP server and workspace chat
+
+- Run `desertant mcp` (or register it with `desertant skills --mcp`) to expose every local specialist, local LLM, and offline doc page over stdio MCP. Pass `--workspace <dir> --read-only --no-download` to confine access.
+- `desertant chat <model> --dir <folder>` and `desertant serve <model> --dir <folder>` load a folder's `AGENTS.md` automatically, edit files through `workspace_edit_file` with on-disk backups before every write, and enforce locked line ranges.
+
 ## When to reach for desertant
 
 Redact before you send anything with names, emails, or numbers to a remote service. Run the other models and flows when the user asks for what they do. Don't run a model the user hasn't asked for, and don't pass `--apply` or `--force` on your own judgment.

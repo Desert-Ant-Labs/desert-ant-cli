@@ -1,8 +1,8 @@
-<img src="docs/banner.png" width="1280" alt="Desert Ant CLI: Little brains in your terminal. Voz transcribes a recording and pipes it into Redact, then transcribes a folder of four.">
+<img src="docs/banner.png" width="1280" alt="Desert Ant CLI: Little brains on your machine. Serves Qwen3.5 4B locally with offline Web Chat and folder editing, and pipes Voz transcription into Redact.">
 
 # Desert Ant CLI
 
-![Swift](https://img.shields.io/badge/Swift-macOS%20%7C%20Linux%20%7C%20Windows-F05138?logo=swift&logoColor=white) ![Release](https://img.shields.io/github/v/release/Desert-Ant-Labs/desert-ant-cli?color=ADB49C&label=release) ![License](https://img.shields.io/badge/license-MIT-ADB49C)
+![Swift](https://img.shields.io/badge/Swift-macOS%20%7C%20Linux%20%7C%20Windows-F05138?logo=swift&logoColor=white) ![Release](https://img.shields.io/github/v/release/Desert-Ant-Labs/desert-ant-cli?color=ADB49C&label=release) ![License](https://img.shields.io/badge/license-Source--Available-ADB49C)
 
 Run open-weight language models and specialized models for audio, text, and vision from the terminal, with [Desert Ant Labs](https://desertant.com) models running on your own machine. The weights download once, and nothing leaves the device. `da` is short for `desertant`.
 
@@ -39,12 +39,22 @@ $ da bench qwen3.5-4b --ui
 <table>
   <tr>
     <td width="50%">
-      <img src="docs/screenshots/web-chat-light.png" alt="Desert Ant web chat in light mode with tool calls, tables, and floating glass composer">
-      <br><sub><b>Offline Web Chat (Light)</b> · floating glass UI, live tool calls, file drops, and a single working folder</sub>
+      <img src="docs/screenshots/web-chat-editing-light.png" alt="Offline Web Chat split-pane editing canvas in light mode with word-level diff review, AGENTS.md, and one-click Apply or Decline">
+      <br><sub><b>Targeted Editing &amp; Diff Canvas (Light)</b> · split-pane diff review, locked lines, automatic backups, and <code>AGENTS.md</code></sub>
     </td>
     <td width="50%">
-      <img src="docs/screenshots/web-chat-dark.png" alt="Desert Ant web chat in dark mode with inline charts, code blocks, and live tok/s metrics">
-      <br><sub><b>Offline Web Chat (Dark)</b> · inline charts, copyable code blocks, and one-click Share Cards</sub>
+      <img src="docs/screenshots/web-chat-editing-dark.png" alt="Offline Web Chat split-pane Markdown Preview in dark mode with YAML frontmatter, locked headline, and per-URL Web approval">
+      <br><sub><b>Markdown Preview &amp; Opt-In Web (Dark)</b> · YAML frontmatter, paragraph locks, and per-URL web fetch approval</sub>
+    </td>
+  </tr>
+  <tr>
+    <td width="50%">
+      <img src="docs/screenshots/web-chat-light.png" alt="Desert Ant web chat in light mode with local specialist tool calls, tables, and floating glass composer">
+      <br><sub><b>Offline Web Chat (Light)</b> · floating glass UI, local Redact and Title tools, and a single working folder</sub>
+    </td>
+    <td width="50%">
+      <img src="docs/screenshots/web-chat-dark.png" alt="Desert Ant web chat in dark mode with syntax-highlighted Swift code blocks and Markdown tables">
+      <br><sub><b>Offline Web Chat (Dark)</b> · syntax-highlighted code blocks, tables, collapsible toolbar, and Share Cards</sub>
     </td>
   </tr>
   <tr>
@@ -210,7 +220,7 @@ An agent with a shell can also use desertant without setup: every command return
 
 ## Language models
 
-desertant runs eight curated open-weight models on device with Metal, CUDA, Vulkan, and CPU kernels: `qwen4-35b-a3b`, `diffusion-gemma-26b`, `inkling-2-mini`, `qwen3.5-9b`, `gemma-4-e4b`, `qwen3.5-4b`, `ministral-3-3b`, and `gemma-4-e2b`. `chat`, `run`, `serve`, `bench`, `pull`, `info`, and `code` use Desert Ant Silver, the edition that fits in less memory. Pass `--standard`, `--edition standard`, or a `:standard` suffix for the Standard 4-bit edition.. On Linux with an NVIDIA driver, the install script adds the CUDA library beside the binary; `desertant doctor` shows whether it loaded. [docs/llm.md](docs/llm.md) lists the backends.
+desertant runs nine curated open-weight models on device with Metal, CUDA, Vulkan, and CPU kernels: `qwen4-35b-a3b`, `muse-glimmer-1.5`, `diffusion-gemma-26b`, `inkling-2-mini`, `qwen3.5-9b`, `gemma-4-e4b`, `qwen3.5-4b`, `ministral-3-3b`, and `gemma-4-e2b`. `chat`, `run`, `serve`, `bench`, `pull`, `info`, and `code` use Desert Ant Silver, the edition tuned for local speed and smaller memory footprints. Pass `--standard`, `--edition standard`, or a `:standard` suffix for the Standard 4-bit edition. On Linux with an NVIDIA driver, the install script adds the CUDA library beside the binary; `desertant doctor` shows whether it loaded. [docs/llm.md](docs/llm.md) lists all models and backends.
 
 Pass a local `.antk` file or folder directly to `da chat`, `da run`, `da serve`, or `da bench`, or set `DAL_LLM_DIR` to a folder of local weights:
 
@@ -225,11 +235,20 @@ da run qwen3.5-4b "Return name and date as JSON" --json-schema schema.json
 
 `da chat` renders streaming Markdown in the terminal with aligned tables, border-free code blocks that copy cleanly, clickable links, persistent input history, and `Ctrl-C` cancellation that stops only the current reply. Pass `--continue` to resume the last saved session, or run `/sessions` to pick one.
 
-Pass `--tools` (or run `/tools` inside chat) to let the local language model call Desert Ant specialist models on device during a conversation, such as transcribing a recording with Voz and redacting personal data with Redact in one turn. If you choose a working folder during `da init` (default `~/DesertAnt` on macOS and Linux, `%USERPROFILE%\DesertAnt` on Windows) or pass `--dir <folder>`, chat also gets strictly scoped tools inside that one folder (`workspace_list_files`, `workspace_read_file`, `workspace_search_files`, and `workspace_write_file` with symlinks jailed and secret files such as `.env` and private keys blocked). Pass `--read-only` to disallow writes, or `--no-dir` to disable the saved folder for one session.
+Pass `--tools` (or run `/tools` inside chat) to let the local language model call Desert Ant specialist models on device during a conversation, such as transcribing a recording with Voz and redacting personal data with Redact in one turn. If you choose a working folder during `da init` (default `~/DesertAnt` on macOS and Linux, `%USERPROFILE%\DesertAnt` on Windows) or pass `--dir <folder>`, chat also gets strictly scoped tools inside that one folder (`workspace_list_files`, `workspace_read_file` with optional outline and line ranges, `workspace_search_files`, `workspace_edit_file`, and `workspace_write_file` with symlinks jailed and secret files such as `.env` and private keys blocked). Every edit and write saves an automatic backup snapshot on disk before changing a file, shows a line-numbered diff preview, and asks for approval (`y` once, `a` for that file for the session, `d` for the full diff, anything else declines). Lock headlines, paragraphs, or line ranges with `/lock` (or click a paragraph in Web Chat) so the model cannot edit them without stopping to ask you explicitly. Pass `--read-only` to disallow writes, or `--no-dir` to disable the saved folder for one session.
 
 Pass `--web` (or run `/web` inside chat) to let the model read public web pages with `web_fetch`. Chat asks before each request: `y` opens that address, `a` opens any page on that host for the rest of the session, and anything else declines. With no terminal to ask on, such as when input is piped, every request is declined. The fetch sends no cookies, runs no JavaScript, and refuses this machine and the local network, including redirects that point there.
 
-Inside chat, slash commands control the session without restarting: `/model`, `/tools`, `/web`, `/dir [path|off]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, and `/clear`.
+Inside chat, slash commands control the session without restarting: `/model`, `/tools`, `/web`, `/dir [path|off]`, `/agents [init|edit]`, `/diff`, `/history [file]`, `/revert [id]`, `/restore <id>`, `/lock <file> <lines|heading>`, `/unlock <file> [lines|all]`, `/locks [file]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, and `/clear`.
+
+### Writing, targeted editing, locks, and `AGENTS.md`
+
+When you connect a single working folder (`--dir <folder>` or saved during `da init`), both `da chat` and `da serve` turn into a local writing and editing workspace built for small-context models and data safety:
+
+- **Outline-first targeted edits:** `workspace_read_file` supports `outline: true` (Markdown headings with word counts and line ranges, or code declarations) and `offset`/`limit` line slices. `workspace_search_files` supports single-file `path` and surrounding `context` lines. `workspace_edit_file` applies exact or whitespace-normalized unique edits, line-range edits with optional content anchors, and atomic multi-hunk updates while verifying the file did not change on disk while you reviewed the diff.
+- **Automatic on-disk backups and restore:** Before any approved edit or direct save writes a byte, desertant stores immutable `.before` and `.after` snapshots outside your folder (so `git status` and Obsidian vaults stay clean). Snapshots survive restarts and browser reloads. Inspect them with `/history` or the Web Chat **History** tab, undo the latest change with `/revert`, or restore any older snapshot with `/restore <id>` (which backs up your current copy first).
+- **Protected line and paragraph locks:** Lock a headline, paragraph, Markdown section, or code block so an assistant cannot modify it without stopping to ask you explicitly. In Web Chat, hover any heading or paragraph in Markdown Preview and click the lock icon (or click / Shift+click line numbers in Source view). In `da chat`, run `/lock draft.md 1-5` or `/lock draft.md "Opening"`, or add inline markers (`<!-- da:lock --> ... <!-- da:unlock -->`, `// da:lock`, or `# da:lock`). Locks shift automatically when lines are added or removed above them, and edits touching locked lines always force explicit confirmation even if the file has a session grant.
+- **Workspace `AGENTS.md` instructions:** Put an `AGENTS.md` file at the root of your working folder with your voice rules, audience, forbidden cliches, or project commands. `da chat`, `da run`, and `da serve` load it automatically into the system prompt on every turn. Create one from a starter template (Writing and voice, Notes and research, or Code project) with `/agents init` in chat or click `+ AGENTS.md` in Web Chat, and edit it inline at any time.
 
 For `diffusion-gemma-26b`, `da chat` and `da run` show a live multi-line denoising canvas on a terminal by default (pass `--no-live-canvas` to disable). Inside chat, tune diffusion settings live with `/preset fast|balanced|quality`, `/canvas 64|128|256`, `/entropy 0.10`, and `/steps 48`.
 
@@ -247,7 +266,7 @@ da serve qwen3.5-4b --no-ui
 da serve diffusion-gemma-26b
 ```
 
-The web chat runs with zero external network requests and includes streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images (with a lightbox), an optional single working folder with live read/write controls, live tok/s and TTFT readouts, tool calling with per-tool enable/disable controls, DiffusionGemma live canvas streaming, the built-in Benchmark view, and Share Cards. Click Share on any reply or Record in the top bar to export PNG share cards (1200x630, 16:9, 1:1, or 9:16 in light or dark mode) or record 1.0x real-time speed videos directly in the browser as MP4 or WebM.
+The web chat makes zero external network requests by default and includes streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images (with a lightbox), an optional single working folder with live read/write controls, an opt-in Web button for per-URL-approved public page fetches, a resizable split-pane Document and Diff Canvas (Markdown Preview with YAML frontmatter properties, syntax-highlighted code blocks, direct inline editing, one-click paragraph locking, word-level diffs, durable snapshot History, and one-click `AGENTS.md` setup), live tok/s and TTFT readouts, tool calling with per-tool enable/disable controls, DiffusionGemma live canvas streaming, the built-in Benchmark view (`pp512 / tg128`, Coding, Prose, and 4-Prompt presets), and Share Cards. Click Share on any reply or Record in the top bar to export PNG share cards (1200x630, 16:9, 1:1, or 9:16 in light or dark mode) or record 1.0x real-time speed videos directly in the browser as MP4 or WebM.
 
 To reach the web chat and API from your other devices over Tailscale without exposing the server on local Wi-Fi (specialist file paths stay jailed to session uploads and any granted folder, and remote browsers cannot change the host working folder):
 
@@ -482,8 +501,8 @@ Under `--json` the result is an array with one entry per file. A file that fails
 
 ## Docs
 
-`da docs` prints the docs offline. The same docs are in the repo, indexed by `llms.txt`: [open-weight LLMs](docs/llm.md), [DiffusionGemma](docs/diffusion.md), [using desertant from an agent](docs/agents.md), the [JSON contracts](docs/json.md), [files and the cache](docs/files.md), [speakers](docs/who.md), [photos and video](docs/eye.md), [clips](docs/clips.md), [flows](docs/flows.md), [pipelines](docs/pipelines.md), and [performance](docs/performance.md).
+`da docs` prints the docs offline. The same docs are in the repo, indexed by `llms.txt`: [open-weight LLMs](docs/llm.md), [writing, targeted editing, locks, and AGENTS.md](docs/editing.md), [local server, Web Chat, and web browsing](docs/serve.md), [DiffusionGemma](docs/diffusion.md), [using desertant from an agent](docs/agents.md), the [JSON contracts](docs/json.md), [files and the cache](docs/files.md), [speakers](docs/who.md), [photos and video](docs/eye.md), [clips](docs/clips.md), [flows](docs/flows.md), [pipelines](docs/pipelines.md), and [performance](docs/performance.md).
 
 ## License
 
-MIT for the CLI. The Desert Ant SDK, Ant Kernels runtime, and specialized models ship under the [Desert Ant Labs Source-Available License](https://license.desertant.com/). Each converted open-weight language model keeps its upstream Apache-2.0 license.
+The Desert Ant CLI, Desert Ant SDK, Ant Kernels runtime, and specialized models ship under the [Desert Ant Labs Source-Available License](https://license.desertant.com/). Each converted open-weight language model keeps its upstream Apache-2.0 license.

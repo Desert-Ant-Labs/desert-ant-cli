@@ -1,6 +1,6 @@
 # Open-weight LLMs
 
-Chat with, run, serve, and benchmark eight open-weight language models on your machine.
+Chat with, run, serve, and benchmark nine open-weight language models on your machine.
 
 ```sh
 da chat qwen3.5-4b
@@ -15,6 +15,7 @@ A model downloads on first run. `da pull <model>` downloads it ahead of time.
 | Model | Id | Silver / Standard download | Silver / Standard min memory |
 | --- | --- | --- | --- |
 | Qwen4-35B-A3B | `qwen4-35b-a3b` | 20.62GB / 27.40GB | 32GB / 32GB |
+| Muse Glimmer 1.5 | `muse-glimmer-1.5` | 16.25GB / 14.60GB | 24GB / 24GB |
 | Inkling-2-Mini | `inkling-2-mini` | 10.67GB / 17.78GB | 16GB / 24GB |
 | Qwen3.5-9B | `qwen3.5-9b` | 4.79GB / 5.19GB | 8GB / 12GB |
 | Qwen3.5-4B | `qwen3.5-4b` | 2.16GB / 2.44GB | 4GB / 6GB |
@@ -23,7 +24,7 @@ A model downloads on first run. `da pull <model>` downloads it ahead of time.
 | Ministral 3 3B | `ministral-3-3b` | 1.74GB / 2.06GB | 3GB / 4GB |
 | DiffusionGemma-26B-A4B-it | `diffusion-gemma-26b` | 11.37GB / 14.23GB | 16GB / 24GB |
 
-All eight use the Apache-2.0 license. `da models --group llm` lists the models this machine can run. `da info <model>` says whether a model fits and whether it's downloaded. [DiffusionGemma](diffusion.md) covers that model's settings.
+`da models --group llm` lists the models this machine can run. `da info <model>` says whether a model fits and whether it's downloaded. [DiffusionGemma](diffusion.md) covers that model's settings, [editing.md](editing.md) covers working folders, locks, backups, and `AGENTS.md`, and [serve.md](serve.md) covers Web Chat, opt-in web browsing, Tailscale, and the local API.
 
 ## Silver and Standard
 
@@ -41,9 +42,9 @@ da chat qwen3.5-4b:standard
 
 ## Commands
 
-- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it read public web pages. Chat asks before each web request; `/web` turns it on or off mid-chat.
-- `da run <model> "<prompt>"`: print one reply. `-f` attaches a file, and `--json-schema schema.json` makes the reply match a JSON schema.
-- `da serve <model>`: start an OpenAI- and Anthropic-compatible server and open the web chat in your browser. The browser stays closed over SSH, in CI, with `--tailscale`, `--tailscale-https`, or a `--host` other than loopback, and on Linux without `DISPLAY` or `WAYLAND_DISPLAY`. `--open` opens it anyway, and `--no-open` or `DESERTANT_NO_OPEN=1` keeps it closed.
+- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--dir <folder>` connects a single working folder with targeted editing, durable disk backups, line locks, and automatic `AGENTS.md` loading, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it read public web pages. Chat asks before each file edit and each web request.
+- `da run <model> "<prompt>"`: print one reply. `-f` attaches a file, `--dir <folder>` grants scoped folder tools and loads `AGENTS.md`, and `--json-schema schema.json` makes the reply match a JSON schema.
+- `da serve <model>`: start an OpenAI- and Anthropic-compatible server and open the offline web chat (with a split-pane Markdown Preview, direct inline editor, paragraph locking, word-level diffs, durable snapshot History, and one-click `AGENTS.md` setup) in your browser. The browser stays closed over SSH, in CI, with `--tailscale`, `--tailscale-https`, or a `--host` other than loopback, and on Linux without `DISPLAY` or `WAYLAND_DISPLAY`. `--open` opens it anyway, and `--no-open` or `DESERTANT_NO_OPEN=1` keeps it closed.
 - `da bench <model>`: measure speed and memory. `da bench --all` measures every downloaded model.
 - `da pull <model>`: download a model.
 - `da rm <model>`: delete a downloaded model. `--standard` or `--silver` deletes only that edition.
