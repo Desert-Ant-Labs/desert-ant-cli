@@ -334,6 +334,9 @@ struct Pull: AsyncParsableCommand {
                     palette: out.palette
                 )
                 progress.finish()
+            } catch is DownloadCancelledError {
+                progress.finish()
+                throw ExitCode(143)
             } catch {
                 progress.finish()
                 throw error

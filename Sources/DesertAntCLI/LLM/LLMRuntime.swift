@@ -321,6 +321,7 @@ enum LLMRuntime {
         progress: Progress? = nil,
         quiet: Bool = false,
         palette: Palette = Palette(enabled: false),
+        downloadsDirectory: String = DownloadState.defaultDirectory(),
         onBytes: (@Sendable (_ completed: Int64, _ total: Int64) -> Void)? = nil
     ) async throws -> (file: ResolvedLLMFile, alreadyDownloaded: Bool) {
         // With no edition named, Silver runs: a cached Standard file never stands in for it.
@@ -367,66 +368,186 @@ enum LLMRuntime {
             )
         }
 
-        let cacheOverride = CacheLocation.cacheRootOverride
-        let store = ModelStore(cacheRoot: cacheOverride)
-        let shaMap = descriptor.pinnedSHA256.map { [file: $0] } ?? [:]
-        let weightSpec = ModelSpec(repo: repo, revision: revision, files: [file], sha256: shaMap)
-        let cachedInStore = store.isDownloaded(weightSpec)
+        let editionSlug = DownloadState.editionSlug(wanted)
+        let lockKey = "llm-\(entry.id)-\(editionSlug)"
+        let waitStartedAt = Date()
 
-        let preflightResult = try preflight(
-            descriptor: descriptor,
-            backend: backend,
-            alreadyDownloaded: cachedInStore,
-            checkHardware: checkHardware,
-            cachePath: CacheLocation.root
-        )
-        emitWarnings(preflightResult.warnings, palette: palette, quiet: quiet)
-
-        let weightPath: String
-        var tokenizerPath: String? = nil
-        do {
-            if !cachedInStore {
-                progress?.update(0, label: "downloading \(entry.id)")
-            }
-            let stored = try await store.download(weightSpec) { p in
-                onBytes?(p.completedBytes, p.totalBytes)
-                if p.totalBytes > 0 {
-                    let done = LLMMemory.formatBytes(UInt64(max(0, p.completedBytes)))
-                    let total = LLMMemory.formatBytes(UInt64(p.totalBytes))
-                    progress?.update(p.fraction, label: "downloading \(entry.id) (\(done)/\(total))")
-                } else {
-                    progress?.update(nil, label: "downloading \(entry.id)")
+        return try await DownloadLock.withLockStatus(
+            key: lockKey,
+            onWaiting: {
+                guard let rec = DownloadState.read(
+                    model: entry.id,
+                    edition: editionSlug,
+                    directory: downloadsDirectory
+                ) else {
+                    progress?.update(nil, label: "Waiting for \(entry.displayName) download")
+                    return
+                }
+                if rec.state == .downloading || rec.state == .verifying {
+                    onBytes?(rec.completedBytes, rec.totalBytes)
+                    if rec.totalBytes > 0 {
+                        let done = LLMMemory.formatBytes(UInt64(max(0, rec.completedBytes)))
+                        let total = LLMMemory.formatBytes(UInt64(rec.totalBytes))
+                        let frac = min(1.0, Double(rec.completedBytes) / Double(rec.totalBytes))
+                        progress?.update(frac, label: "Downloading \(entry.displayName)  \(done) of \(total)")
+                    } else {
+                        progress?.update(nil, label: "Downloading \(entry.displayName)")
+                    }
                 }
             }
-            weightPath = URL(fileURLWithPath: stored.rootPath).appendingPathComponent(file).path
+        ) { didWait in
+            // Re-check disk now that we hold the lock: a concurrent pull may have just finished it.
+            let latestAvail = LLMCatalog.findLocalEditions(for: entry, extraDir: modelDir)
+            if let local = latestAvail.resolved(for: wanted) {
+                let check = try preflight(
+                    descriptor: descriptor,
+                    backend: backend,
+                    alreadyDownloaded: true,
+                    checkHardware: checkHardware
+                )
+                emitWarnings(check.warnings, palette: palette, quiet: quiet)
+                return (local, !didWait)
+            }
 
-            if let tf = descriptor.tokenizerFile, !tf.isEmpty {
-                let tokSpec = ModelSpec(repo: repo, revision: revision, files: [tf])
-                if let tokStored = try? await store.download(tokSpec) {
-                    tokenizerPath = URL(fileURLWithPath: tokStored.rootPath).appendingPathComponent(tf).path
+            let cacheOverride = CacheLocation.cacheRootOverride
+            let store = ModelStore(cacheRoot: cacheOverride)
+            let shaMap = descriptor.pinnedSHA256.map { [file: $0] } ?? [:]
+            let weightSpec = ModelSpec(repo: repo, revision: revision, files: [file], sha256: shaMap)
+            let cachedInStore = store.isDownloaded(weightSpec)
+
+            if cachedInStore {
+                let preflightResult = try preflight(
+                    descriptor: descriptor,
+                    backend: backend,
+                    alreadyDownloaded: true,
+                    checkHardware: checkHardware,
+                    cachePath: CacheLocation.root
+                )
+                emitWarnings(preflightResult.warnings, palette: palette, quiet: quiet)
+                let stored = store.storedModel(for: weightSpec)
+                let weightPath = URL(fileURLWithPath: stored.rootPath).appendingPathComponent(file).path
+                var tokenizerPath: String? = nil
+                if let tf = descriptor.tokenizerFile, !tf.isEmpty {
+                    let tokSpec = ModelSpec(repo: repo, revision: revision, files: [tf])
+                    if let tokStored = try? await store.download(tokSpec) {
+                        tokenizerPath = URL(fileURLWithPath: tokStored.rootPath).appendingPathComponent(tf).path
+                    }
+                }
+                let resolvedTok = tokenizerPath ?? LLMCatalog.findTokenizer(
+                    near: weightPath,
+                    entry: entry,
+                    searchDirs: LLMCatalog.searchDirectories(extraDir: modelDir)
+                )
+                let resolved = ResolvedLLMFile(
+                    weightPath: weightPath,
+                    tokenizerPath: resolvedTok,
+                    edition: wanted.edition,
+                    fileSizeBytes: LLMCatalog.fileSize(weightPath)
+                )
+                return (resolved, !didWait)
+            }
+
+            // If we waited for another downloader that ended in failure or cancellation,
+            // exit with its result rather than launching a second download behind it.
+            if didWait,
+               let prior = DownloadState.read(model: entry.id, edition: editionSlug, directory: downloadsDirectory),
+               let updated = DownloadState.parseISO8601(prior.updatedAt),
+               updated.timeIntervalSince(waitStartedAt) >= -1.0 {
+                if prior.state == .cancelled {
+                    throw DownloadCancelledError(model: entry.displayName)
+                }
+                if prior.state == .failed {
+                    throw RunError(prior.error ?? "Could not download \(entry.displayName).")
                 }
             }
-        } catch {
-            let failure = formatDownloadError(error, entry: entry, descriptor: descriptor)
-            // The other edition on disk is named, never run in place of the one asked for.
-            if wanted == .silver, avail.standard != nil {
-                throw RunError("\(failure.description) The Standard edition is on disk: pass --standard to run it.")
+
+            let tracker = DownloadState.Tracker(
+                model: entry.id,
+                edition: editionSlug,
+                displayName: entry.displayName,
+                totalBytes: Int64(descriptor.approximateBytes),
+                directory: downloadsDirectory
+            )
+
+            do {
+                let preflightResult = try preflight(
+                    descriptor: descriptor,
+                    backend: backend,
+                    alreadyDownloaded: false,
+                    checkHardware: checkHardware,
+                    cachePath: CacheLocation.root
+                )
+                emitWarnings(preflightResult.warnings, palette: palette, quiet: quiet)
+            } catch {
+                let msg = (error as? RunError)?.description ?? "\(error)"
+                tracker.finishFailed(msg)
+                throw error
             }
-            throw failure
+
+            tracker.start()
+            progress?.update(0, label: "Downloading \(entry.displayName)")
+
+            let weightPath: String
+            var tokenizerPath: String? = nil
+            do {
+                let downloaded = try await DownloadState.runTracked(tracker: tracker) {
+                    let stored = try await store.download(weightSpec) { p in
+                        tracker.update(completedBytes: p.completedBytes, totalBytes: p.totalBytes)
+                        onBytes?(p.completedBytes, p.totalBytes)
+                        if p.totalBytes > 0 {
+                            let done = LLMMemory.formatBytes(UInt64(max(0, p.completedBytes)))
+                            let total = LLMMemory.formatBytes(UInt64(p.totalBytes))
+                            progress?.update(p.fraction, label: "Downloading \(entry.displayName)  \(done) of \(total)")
+                        } else {
+                            progress?.update(nil, label: "Downloading \(entry.displayName)")
+                        }
+                    }
+                    let wPath = URL(fileURLWithPath: stored.rootPath).appendingPathComponent(file).path
+                    tracker.markVerifying()
+                    var tPath: String? = nil
+                    if let tf = descriptor.tokenizerFile, !tf.isEmpty {
+                        let tokSpec = ModelSpec(repo: repo, revision: revision, files: [tf])
+                        if let tokStored = try? await store.download(tokSpec) {
+                            tPath = URL(fileURLWithPath: tokStored.rootPath).appendingPathComponent(tf).path
+                        }
+                    }
+                    return (wPath, tPath)
+                }
+                weightPath = downloaded.0
+                tokenizerPath = downloaded.1
+            } catch let cancelled as DownloadCancelledError {
+                tracker.finishCancelled()
+                throw cancelled
+            } catch {
+                if tracker.isCancelled || error is CancellationError {
+                    tracker.finishCancelled()
+                    throw DownloadCancelledError(model: entry.displayName)
+                }
+                let failure = formatDownloadError(error, entry: entry, descriptor: descriptor)
+                tracker.finishFailed(failure.description)
+                // The other edition on disk is named, never run in place of the one asked for.
+                if wanted == .silver, latestAvail.standard != nil {
+                    throw RunError("\(failure.description) The Standard edition is on disk: pass --standard to run it.")
+                }
+                throw failure
+            }
+
+            let finalSize = LLMCatalog.fileSize(weightPath)
+            tracker.finishDone(finalBytes: Int64(finalSize))
+
+            let resolvedTok = tokenizerPath ?? LLMCatalog.findTokenizer(
+                near: weightPath,
+                entry: entry,
+                searchDirs: LLMCatalog.searchDirectories(extraDir: modelDir)
+            )
+            let resolved = ResolvedLLMFile(
+                weightPath: weightPath,
+                tokenizerPath: resolvedTok,
+                edition: wanted.edition,
+                fileSizeBytes: finalSize
+            )
+            return (resolved, false)
         }
-
-        let resolvedTok = tokenizerPath ?? LLMCatalog.findTokenizer(
-            near: weightPath,
-            entry: entry,
-            searchDirs: LLMCatalog.searchDirectories(extraDir: modelDir)
-        )
-        let resolved = ResolvedLLMFile(
-            weightPath: weightPath,
-            tokenizerPath: resolvedTok,
-            edition: wanted.edition,
-            fileSizeBytes: LLMCatalog.fileSize(weightPath)
-        )
-        return (resolved, cachedInStore)
     }
     static func formatError(_ error: Error, path: String? = nil) -> RunError {
         if let runError = error as? RunError {
@@ -589,7 +710,7 @@ enum LLMRuntime {
             fileSizeBytes = found.fileSizeBytes
         }
 
-        progress?.update(nil, label: "loading \(entry?.id ?? URL(fileURLWithPath: resolvedPath).deletingPathExtension().lastPathComponent)")
+        progress?.update(nil, label: "Loading \(entry?.displayName ?? URL(fileURLWithPath: resolvedPath).deletingPathExtension().lastPathComponent)")
 
         let llm: LLM
         do {
@@ -704,6 +825,7 @@ enum LLMRuntime {
         toolChoice: String? = nil,
         reasoningEffort: String? = nil,
         prefixCache: SessionPrefixCache? = nil,
+        onCompaction: ((_ tokensBefore: Int, _ tokensAfter: Int, _ droppedMessages: Int, _ contextWindow: Int) -> Void)? = nil,
         onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = nil,
         onChunk: @escaping (String) -> Bool
     ) throws -> LLMStreamResult {
@@ -762,6 +884,8 @@ enum LLMRuntime {
             let canvasLen = max(1, (clampedOptions.diffusion ?? .default).canvasLength)
             let maxPromptBudget = max(32, session.contextLength - canvasLen)
             if promptIDs.count > maxPromptBudget {
+                let tokensBefore = promptIDs.count
+                let msgsBefore = activeMessages.count
                 let fitted = fitMessagesToPromptBudget(messages: activeMessages, maxPromptTokens: maxPromptBudget) { candidate in
                     guard let str = try? renderFull(candidate) else { return [] }
                     return tokenizer.encode(str)
@@ -774,6 +898,9 @@ enum LLMRuntime {
                     }
                 } else {
                     promptIDs = Array(promptIDs.suffix(maxPromptBudget))
+                }
+                if promptIDs.count < tokensBefore {
+                    onCompaction?(tokensBefore, promptIDs.count, max(0, msgsBefore - activeMessages.count), session.contextLength)
                 }
             }
         }
@@ -793,6 +920,8 @@ enum LLMRuntime {
                 promptIDs = tokenizer.encode(formatted)
             }
             if promptIDs.count > maxPromptBudget {
+                let tokensBefore = promptIDs.count
+                let msgsBefore = activeMessages.count
                 if !isFollowUp || forceFreshGenerate || prefixCache != nil {
                     let fitted = fitMessagesToPromptBudget(messages: activeMessages, maxPromptTokens: maxPromptBudget) { candidate in
                         guard let str = try? renderFull(candidate) else { return [] }
@@ -809,6 +938,9 @@ enum LLMRuntime {
                     }
                 } else {
                     promptIDs = Array(promptIDs.suffix(maxPromptBudget))
+                }
+                if promptIDs.count < tokensBefore {
+                    onCompaction?(tokensBefore, promptIDs.count, max(0, msgsBefore - activeMessages.count), session.contextLength)
                 }
             }
         }

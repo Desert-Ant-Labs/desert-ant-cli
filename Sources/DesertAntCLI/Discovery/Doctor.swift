@@ -55,6 +55,7 @@ struct Doctor: AsyncParsableCommand {
         let system: SystemInfo
         let backends: BackendsInfo
         let disk: DiskInfo
+        let downloadsDir: String
         let llmReadiness: LLMReadiness
         let downloaded: [String]
         let runnable: [String]
@@ -81,6 +82,7 @@ struct Doctor: AsyncParsableCommand {
         capabilities: LLMDeviceCapabilities = .current(cacheRoot: CacheLocation.cacheRootOverride),
         specs: LLMSystemSpecs? = nil,
         cachePath: String = CacheLocation.root,
+        downloadsDir: String = DownloadState.defaultDirectory(),
         cacheUsedBytes: Int64 = CacheLocation.sizeBytes,
         freeDiskBytes: UInt64? = CacheLocation.freeDiskBytes,
         downloadedSpecialists: [String] = CacheLocation.downloadedSpecialists,
@@ -174,6 +176,7 @@ struct Doctor: AsyncParsableCommand {
             system: system,
             backends: backends,
             disk: disk,
+            downloadsDir: downloadsDir,
             llmReadiness: readiness,
             downloaded: downloadedSpecialists,
             runnable: runnable,

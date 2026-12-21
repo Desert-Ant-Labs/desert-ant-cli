@@ -273,7 +273,8 @@ enum ServePull {
         capabilities: LLMDeviceCapabilities,
         extraDir: String?,
         jobs: Jobs,
-        models: [CuratedLLM] = LLMCatalog.all
+        models: [CuratedLLM] = LLMCatalog.all,
+        downloadsDirectory: String? = DownloadState.defaultDirectory()
     ) -> Catalog {
         let resolvedEdition = edition ?? .silver
         let entries: [CatalogEntry] = models.compactMap { entry in
@@ -283,7 +284,19 @@ enum ServePull {
             guard local != nil || downloadable != nil else { return nil }
             let fit = LLMCatalog.fit(for: entry, edition: wanted, capabilities: capabilities)
             let bytes = downloadable?.approximateBytes ?? 0
-            let progress = jobs.job(for: entry.id, edition: wanted)?.snapshot()
+            let downloading: CatalogEntry.Downloading?
+            if let progress = jobs.job(for: entry.id, edition: wanted)?.snapshot() {
+                downloading = .init(completed: progress.completed, total: progress.total)
+            } else if let dir = downloadsDirectory,
+                      let ext = DownloadState.activeExternalDownload(
+                          model: entry.id,
+                          edition: DownloadState.editionSlug(wanted),
+                          directory: dir
+                      ) {
+                downloading = .init(completed: ext.completedBytes, total: ext.totalBytes)
+            } else {
+                downloading = nil
+            }
             return CatalogEntry(
                 id: entry.id,
                 display_name: entry.displayName,
@@ -292,7 +305,7 @@ enum ServePull {
                 download_bytes: bytes > 0 ? bytes : nil,
                 fit: fit.label.rawValue,
                 reason: fit.reason,
-                downloading: progress.map { .init(completed: $0.completed, total: $0.total) }
+                downloading: downloading
             )
         }
         return Catalog(can_download: canDownload, edition: resolvedEdition.rawValue, models: entries)
