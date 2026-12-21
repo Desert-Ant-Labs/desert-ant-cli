@@ -49,10 +49,12 @@ enum ServePull {
         "Downloads are off while this server is reachable from other machines. " +
         "Run `\(Invocation.name) pull <model>` on the machine running `\(Invocation.name) serve`."
 
-    /// The pulls running in this server, one per model.
+    /// The pulls running in this server, one per model and edition.
     final class Jobs: @unchecked Sendable {
         final class Job: @unchecked Sendable {
+            let key: String
             let modelID: String
+            let edition: LLMEditionPreference
             private let lock = NSLock()
             private let done = DispatchSemaphore(value: 0)
             private var completed: Int64 = 0
@@ -60,7 +62,11 @@ enum ServePull {
             private var finished = false
             private var error: String?
 
-            init(modelID: String) { self.modelID = modelID }
+            init(modelID: String, edition: LLMEditionPreference) {
+                self.modelID = modelID
+                self.edition = edition
+                self.key = Jobs.key(for: modelID, edition: edition)
+            }
 
             func update(completed: Int64, total: Int64) {
                 lock.lock()
@@ -96,26 +102,34 @@ enum ServePull {
         private let lock = NSLock()
         private var running: [String: Job] = [:]
 
-        /// Starts a pull of `modelID`, or returns nil while one is already running.
-        func begin(_ modelID: String) -> Job? {
+        static func key(for modelID: String, edition: LLMEditionPreference) -> String {
+            "\(modelID):\(edition.rawValue)"
+        }
+
+        /// Starts a pull of `modelID` in `edition`, or returns nil while that edition is already downloading.
+        func begin(_ modelID: String, edition: LLMEditionPreference = .silver) -> Job? {
             lock.lock()
             defer { lock.unlock() }
-            guard running[modelID] == nil else { return nil }
-            let job = Job(modelID: modelID)
-            running[modelID] = job
+            let k = Self.key(for: modelID, edition: edition)
+            guard running[k] == nil else { return nil }
+            let job = Job(modelID: modelID, edition: edition)
+            running[k] = job
             return job
         }
 
         func end(_ job: Job) {
             lock.lock()
-            if running[job.modelID] === job { running[job.modelID] = nil }
+            if running[job.key] === job { running[job.key] = nil }
             lock.unlock()
         }
 
-        func job(for modelID: String) -> Job? {
+        func job(for modelID: String, edition: LLMEditionPreference? = nil) -> Job? {
             lock.lock()
             defer { lock.unlock() }
-            return running[modelID]
+            if let edition {
+                return running[Self.key(for: modelID, edition: edition)]
+            }
+            return running.values.first { $0.modelID == modelID }
         }
     }
 
@@ -150,8 +164,9 @@ enum ServePull {
             )
         }
         let edition = suffixEdition ?? defaultEdition
-        guard let job = jobs.begin(entry.id) else {
-            return refuse(409, "409 Conflict", "\(entry.displayName) is already downloading.", connection)
+        let resolvedEdition = edition ?? entry.defaultEdition
+        guard let job = jobs.begin(entry.id, edition: resolvedEdition) else {
+            return refuse(409, "409 Conflict", "\(entry.displayName) (\(resolvedEdition.edition.shortLabel)) is already downloading.", connection)
         }
 
         Task.detached {
@@ -245,12 +260,13 @@ enum ServePull {
 
     struct Catalog: Encodable, Equatable {
         let can_download: Bool
+        let edition: String
         let models: [CatalogEntry]
     }
 
-    /// Every curated language model the web chat can switch to or download: the ones on disk in the server's
-    /// edition, and the ones published for download in it. A model too large for this machine comes with core's
-    /// reason, and the picker shows it disabled.
+    /// Every curated language model the web chat can switch to or download in the requested edition:
+    /// the ones on disk in that edition, and the ones published for download in it. A model too large
+    /// for this machine comes with core's reason, and the picker shows it disabled.
     static func catalog(
         canDownload: Bool,
         edition: LLMEditionPreference?,
@@ -259,6 +275,7 @@ enum ServePull {
         jobs: Jobs,
         models: [CuratedLLM] = LLMCatalog.all
     ) -> Catalog {
+        let resolvedEdition = edition ?? .silver
         let entries: [CatalogEntry] = models.compactMap { entry in
             let wanted = edition ?? entry.defaultEdition
             let local = LLMCatalog.findLocalEditions(for: entry, extraDir: extraDir).resolved(for: wanted)
@@ -266,7 +283,7 @@ enum ServePull {
             guard local != nil || downloadable != nil else { return nil }
             let fit = LLMCatalog.fit(for: entry, edition: wanted, capabilities: capabilities)
             let bytes = downloadable?.approximateBytes ?? 0
-            let progress = jobs.job(for: entry.id)?.snapshot()
+            let progress = jobs.job(for: entry.id, edition: wanted)?.snapshot()
             return CatalogEntry(
                 id: entry.id,
                 display_name: entry.displayName,
@@ -278,6 +295,6 @@ enum ServePull {
                 downloading: progress.map { .init(completed: $0.completed, total: $0.total) }
             )
         }
-        return Catalog(can_download: canDownload, models: entries)
+        return Catalog(can_download: canDownload, edition: resolvedEdition.rawValue, models: entries)
     }
 }

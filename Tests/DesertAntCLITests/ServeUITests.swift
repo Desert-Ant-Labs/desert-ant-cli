@@ -503,14 +503,14 @@ final class ServeUITests: XCTestCase {
         XCTAssertTrue(renderedInkling.hasSuffix("<|end_message|>"))
         XCTAssertFalse(renderedInkling.hasSuffix("\n"))
 
-        // 7. An explicit max_tokens clamps to the context left, less 16 tokens of speculative headroom.
+        // 7. Both uncapped and oversized explicit max_tokens clamp to the context left, less 16 tokens of speculative headroom.
         XCTAssertEqual(
             LLMRuntime.effectiveMaxTokens(requested: 32_000, sessionContextLength: 32_768, promptTokens: 1_153),
             31_599
         )
         XCTAssertEqual(
             LLMRuntime.effectiveMaxTokens(requested: nil, sessionContextLength: 32_768, promptTokens: 1_153),
-            16_384
+            31_599
         )
 
         // 8. Multi-turn overflow auto-compaction preserves system prompt + newest turns within budget

@@ -2316,7 +2316,7 @@ enum HarnessConfig {
                 "input": ["text"],
                 "cost": ["input": 0, "output": 0, "cacheRead": 0, "cacheWrite": 0],
                 "contextWindow": ctx,
-                "maxTokens": min(LLMRuntime.defaultMaxTokensCap, max(1024, ctx / 2)),
+                "maxTokens": LLMRuntime.usableContextBudget(ctx),
             ])
         }
 

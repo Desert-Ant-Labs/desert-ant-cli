@@ -210,8 +210,12 @@ enum OpenAIFormat {
             maxCompletionTokens ?? maxTokens
         }
 
-        var effectiveMaxTokens: Int {
-            requestedMaxTokens ?? LLMRuntime.defaultMaxTokensCap
+        func effectiveMaxTokens(contextWindow: Int, promptTokens: Int = 0) -> Int {
+            LLMRuntime.effectiveMaxTokens(
+                requested: requestedMaxTokens,
+                sessionContextLength: contextWindow,
+                promptTokens: promptTokens
+            )
         }
     }
 
@@ -606,7 +610,7 @@ enum OpenAIFormat {
         contextWindow: Int? = nil,
         extraDir: String? = nil
     ) -> Data {
-        let defaultMaxOut = contextWindow.map { min(LLMRuntime.defaultMaxTokensCap, max(256, $0 / 2)) }
+        let defaultMaxOut = contextWindow.map { LLMRuntime.usableContextBudget($0) }
         var entries: [ModelEntry] = [
             ModelEntry(
                 id: activeModelID,
@@ -841,7 +845,13 @@ enum AnthropicFormat {
         }
 
         var requestedMaxTokens: Int? { maxTokens }
-        var effectiveMaxTokens: Int { maxTokens ?? LLMRuntime.defaultMaxTokensCap }
+        func effectiveMaxTokens(contextWindow: Int, promptTokens: Int = 0) -> Int {
+            LLMRuntime.effectiveMaxTokens(
+                requested: maxTokens,
+                sessionContextLength: contextWindow,
+                promptTokens: promptTokens
+            )
+        }
     }
 
     struct Usage: Encodable, Equatable {
@@ -1540,27 +1550,31 @@ final class ServeEngine: @unchecked Sendable {
         snapshotLock.unlock()
     }
 
-    /// Hot-swaps to another locally cached curated model if `requestedID` resolves to one.
+    /// Hot-swaps to another locally cached curated model (or edition via `:silver` / `:standard`) if `requestedID` resolves to one.
     /// External aliases like `claude-sonnet-4-5` or `gpt-4o` silently reuse the active loaded model.
     func ensureModel(requestedID: String?, quiet: Bool, palette: Palette, log: Serve.ServeLog? = nil) throws {
         guard let raw = requestedID?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return
         }
-        guard let target = LLMCatalog.resolve(raw) else {
+        let (baseQuery, suffixEdition) = LLMCatalog.parseModelSpec(raw)
+        guard let target = LLMCatalog.resolve(baseQuery) else {
             return
         }
+        let targetEdition = suffixEdition ?? editionPreference ?? target.defaultEdition
         lock.lock()
         defer { lock.unlock() }
-        if target.id == loaded.modelID {
+        if target.id == loaded.modelID && targetEdition.edition == loaded.edition {
             return
         }
-        // A swap loads the edition the server was started with, Silver unless `--standard`, and only from disk. The
-        // other edition on disk doesn't stand in for it.
+        // Only swap to files already on disk in the requested edition; the other edition does not stand in for it.
         guard let local = LLMCatalog.findLocal(
             for: target,
-            edition: editionPreference ?? target.defaultEdition,
+            edition: targetEdition,
             extraDir: modelDir
         ) else {
+            if suffixEdition != nil {
+                throw RunError("\(target.displayName) (\(targetEdition.edition.shortLabel)) is not downloaded yet.")
+            }
             return
         }
         let started = Date()
@@ -1665,14 +1679,6 @@ final class ServeEngine: @unchecked Sendable {
         guard let tokenizer = loaded.llm.tokenizer else {
             throw RunError("Model has no tokenizer loaded.")
         }
-        let preOpts = LLMRuntime.makeOptions(
-            maxTokens: max(1, maxTokens ?? LLMRuntime.defaultMaxTokensCap),
-            temperature: temperature,
-            seed: seed,
-            noSpec: noSpec,
-            stopTokens: stops,
-            thinking: requestedThinking
-        )
         let usesNativeTools = ServeToolCodec.usesNativeToolTemplate(for: loaded.llm.chatFormat)
         let renderForMessages: ([LLMMessage]) throws -> String = { msgs in
             var s: String
@@ -1683,12 +1689,12 @@ final class ServeEngine: @unchecked Sendable {
                     messages: msgs,
                     tools: tools,
                     toolChoice: toolChoice,
-                    thinking: preOpts.thinking,
+                    thinking: requestedThinking,
                     reasoningEffort: reasoningEffort
                 )
             } else {
                 do {
-                    s = try self.loaded.llm.formatPrompt(messages: msgs, addGenerationPrompt: true, thinking: preOpts.thinking)
+                    s = try self.loaded.llm.formatPrompt(messages: msgs, addGenerationPrompt: true, thinking: requestedThinking)
                 } catch {
                     throw LLMRuntime.formatError(error)
                 }
@@ -3844,9 +3850,11 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "GET", path == "/v1/catalog", uiEnabled {
+            let requestedEdition = Self.queryParam("edition", in: req.path)
+                .flatMap { LLMEditionPreference(rawValue: $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()) }
             let catalog = ServePull.catalog(
                 canDownload: !isExposed,
-                edition: engine.editionPreference,
+                edition: requestedEdition ?? engine.editionPreference,
                 capabilities: .current(cacheRoot: CacheLocation.cacheRootOverride),
                 extraDir: engine.modelDir,
                 jobs: pulls

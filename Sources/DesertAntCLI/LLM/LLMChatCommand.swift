@@ -16,7 +16,7 @@ struct Chat: AsyncParsableCommand {
     @Option(name: .long, help: "System prompt for the conversation.")
     var system: String?
 
-    @Option(name: .customLong("max-tokens"), help: "Maximum tokens per reply. Defaults to 16384, clamped to the context window.")
+    @Option(name: .customLong("max-tokens"), help: "Maximum tokens per reply. Uncapped by default (uses the remaining context window).")
     var maxTokens: Int?
 
     @Option(name: .customLong("temp"), help: "Sampling temperature. Defaults to 0.6.")

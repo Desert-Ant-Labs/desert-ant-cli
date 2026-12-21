@@ -52,7 +52,7 @@ da chat qwen3.5-4b:standard
 
 To run a local `.antk` file, pass its path instead of an id, or set `DAL_LLM_DIR` to a folder of `.antk` files.
 
-`--temp` sets the temperature (default 0.6, 0 for greedy), `--seed` the seed, `--max-tokens` the reply length, and `--context` the context window.
+`--temp` sets the temperature (default 0.6, 0 for greedy), `--seed` the seed, `--max-tokens` an optional reply limit (uncapped by default, filling the remaining context window), and `--context` the context window.
 
 ## Backends
 

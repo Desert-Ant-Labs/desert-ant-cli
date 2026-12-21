@@ -651,11 +651,10 @@ enum LLMRun {
         // A schema answer is parsed, not read, so thinking would only spend the token budget.
         let wantsSchema = req.jsonSchema != nil
         let thinkingFlag: Bool? = (req.noThink || (wantsSchema && !req.think)) ? false : (req.think ? true : nil)
-        let estPromptTokens = max(16, prompt.count / 3)
         let effectiveMax = LLMRuntime.effectiveMaxTokens(
             requested: req.maxTokens,
             sessionContextLength: session.contextLength,
-            promptTokens: estPromptTokens
+            promptTokens: 0
         )
         let opts = LLMRuntime.makeOptions(
             maxTokens: effectiveMax,
@@ -824,7 +823,7 @@ enum LLMRun {
         }
 
         if out.isJSON {
-            try failIfThinkingAteTheAnswer(result, maxTokens: effectiveMax)
+            try failIfThinkingAteTheAnswer(result, maxTokens: effectiveMax, explicitCap: req.maxTokens != nil)
             let m = result.metrics
             let cleanText = schemaJSON ?? (suppressThink
                 ? ThinkStreamFilter.stripThinkBlocks(result.text)
@@ -853,7 +852,7 @@ enum LLMRun {
         if let last = lastPrintedChar, last != "\n" {
             writeStdout("\n")
         }
-        try failIfThinkingAteTheAnswer(result, maxTokens: effectiveMax)
+        try failIfThinkingAteTheAnswer(result, maxTokens: effectiveMax, explicitCap: req.maxTokens != nil)
 
         // The stats footer shows on a TTY by default and in a pipe only with --stats, so piped output stays clean.
         let showFooter: Bool
@@ -874,15 +873,21 @@ enum LLMRun {
 
     /// A run can spend its whole token budget inside a thinking block and emit no answer.
     /// Exiting 0 with empty output would read as success.
-    static func failIfThinkingAteTheAnswer(_ result: LLMStreamResult, maxTokens: Int) throws {
+    static func failIfThinkingAteTheAnswer(_ result: LLMStreamResult, maxTokens: Int, explicitCap: Bool = false) throws {
         let answer = ThinkStreamFilter.stripThinkBlocks(result.text)
             .trimmingCharacters(in: .whitespacesAndNewlines)
         guard answer.isEmpty, result.metrics.generatedTokens > 0 else { return }
         let sawThinking = !ServeToolCodec.extractThinkingText(from: result.text).isEmpty
         if sawThinking {
+            if explicitCap {
+                throw RunError(
+                    "The model spent \(result.metrics.generatedTokens) tokens thinking and gave no answer. "
+                        + "Raise --max-tokens (it was \(maxTokens)) or pass --no-think."
+                )
+            }
             throw RunError(
-                "The model spent \(result.metrics.generatedTokens) tokens thinking and gave no answer. "
-                    + "Raise --max-tokens (it was \(maxTokens)) or pass --no-think."
+                "The model spent \(result.metrics.generatedTokens) tokens thinking and filled the context window. "
+                    + "Pass a larger --context or use --no-think."
             )
         }
         throw RunError(
@@ -1121,11 +1126,10 @@ enum LLMRun {
             let stops = LLMRuntime.stopTokens(for: loaded.llm)
             let diffusionOpts = activeDiffusionOptions()
             let thinkingFlag: Bool? = noThink ? false : (req.think ? true : nil)
-            let estPrompt = max(16, userText.count / 3)
             let effectiveMax = LLMRuntime.effectiveMaxTokens(
                 requested: maxTokensOverride,
                 sessionContextLength: session.contextLength,
-                promptTokens: preTurnPosition + estPrompt
+                promptTokens: 0
             )
             let opts = LLMRuntime.makeOptions(
                 maxTokens: effectiveMax,
@@ -2208,13 +2212,13 @@ enum LLMRun {
 
                 case "/max-tokens":
                     if arg.isEmpty {
-                        let label = maxTokensOverride.map { "\($0)" } ?? "auto (up to \(LLMRuntime.defaultMaxTokensCap) / context)"
+                        let label = maxTokensOverride.map { "\($0)" } ?? "auto (uncapped, up to \(session.contextLength) context)"
                         Terminal.writeError(p.dim("Max tokens: \(label). Use `/max-tokens <n>` or `/max-tokens auto`.") + "\n\n")
                         continue
                     }
                     if arg.lowercased() == "auto" {
                         maxTokensOverride = nil
-                        Terminal.writeError(p.dim("Max tokens set to auto (up to \(LLMRuntime.defaultMaxTokensCap) or remaining context).") + "\n\n")
+                        Terminal.writeError(p.dim("Max tokens set to auto (uncapped, up to the remaining context window).") + "\n\n")
                     } else if let n = Int(arg), n >= 1 {
                         maxTokensOverride = n
                         Terminal.writeError(p.dim("Max tokens set to \(n).") + "\n\n")

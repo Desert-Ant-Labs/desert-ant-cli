@@ -459,7 +459,8 @@ final class LLMTests: XCTestCase {
         let req = try OpenAIFormat.parseChatRequest(payload)
         XCTAssertEqual(req.model, "qwen3.5-4b")
         XCTAssertEqual(req.stream, true)
-        XCTAssertEqual(req.effectiveMaxTokens, 128)
+        XCTAssertEqual(req.requestedMaxTokens, 128)
+        XCTAssertEqual(req.effectiveMaxTokens(contextWindow: 32768), 128)
         XCTAssertEqual(req.messages.count, 2)
         XCTAssertEqual(req.messages[1].content, "Hello world")
 
@@ -521,7 +522,8 @@ final class LLMTests: XCTestCase {
 
         let req = try AnthropicFormat.parseMessagesRequest(payload)
         XCTAssertEqual(req.model, "qwen3.5-4b")
-        XCTAssertEqual(req.effectiveMaxTokens, 256)
+        XCTAssertEqual(req.requestedMaxTokens, 256)
+        XCTAssertEqual(req.effectiveMaxTokens(contextWindow: 32768), 256)
         XCTAssertEqual(req.system, "Be terse.")
         XCTAssertEqual(req.messages.count, 1)
         XCTAssertEqual(req.messages[0].content, "Explain mmap.")

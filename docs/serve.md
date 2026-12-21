@@ -23,7 +23,7 @@ Inside Web Chat:
 - **Collapsible toolbar and tab titles:** Click the chevron next to `+ New` in the top-right bar to minimize the toolbar down to expand and `+ New` (saved in `localStorage`). The browser tab title updates from the first prompt and upgrades silently with the local `title` specialist when already cached.
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
-- **Model switching and downloads:** Switch between downloaded models in the top-left picker, or download new models that fit your machine right from the picker while running on `127.0.0.1`.
+- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while running on `127.0.0.1`.
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
 

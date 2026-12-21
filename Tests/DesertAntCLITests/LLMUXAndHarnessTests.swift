@@ -22,11 +22,18 @@ final class LLMUXAndHarnessTests: XCTestCase {
     }
 
     func testEffectiveMaxTokensClamping() {
-        XCTAssertEqual(LLMRuntime.defaultMaxTokensCap, 16384)
-        // Large context defaults to 16384 cap.
+        // Default is uncapped and fills the remaining context window (minus 16-token speculative headroom).
         XCTAssertEqual(
             LLMRuntime.effectiveMaxTokens(requested: nil, sessionContextLength: 32768, promptTokens: 200),
-            16384
+            32552
+        )
+        XCTAssertEqual(
+            LLMRuntime.effectiveMaxTokens(requested: nil, sessionContextLength: 65536, promptTokens: 500),
+            65020
+        )
+        XCTAssertEqual(
+            LLMRuntime.effectiveMaxTokens(requested: nil, sessionContextLength: 131072, promptTokens: 1000),
+            130056
         )
         // Smaller context clamps to remaining budget (with 16-token speculative headroom).
         XCTAssertEqual(
@@ -42,11 +49,70 @@ final class LLMUXAndHarnessTests: XCTestCase {
             LLMRuntime.effectiveMaxTokens(requested: 10000, sessionContextLength: 4096, promptTokens: 3000),
             1080
         )
-        // Never drops below 256 floor on default budget.
+        // Never drops below 256 floor on default budget when prompt exceeds context.
         XCTAssertEqual(
             LLMRuntime.effectiveMaxTokens(requested: nil, sessionContextLength: 128, promptTokens: 500),
             256
         )
+        // Unknown session context falls back cleanly when uncapped and honors explicit requests.
+        XCTAssertEqual(
+            LLMRuntime.effectiveMaxTokens(requested: nil, sessionContextLength: 0, promptTokens: 0),
+            LLMRuntime.defaultUnknownContextMaxTokens
+        )
+        XCTAssertEqual(
+            LLMRuntime.effectiveMaxTokens(requested: 4096, sessionContextLength: 0, promptTokens: 0),
+            4096
+        )
+    }
+
+    func testDiffusionMaxTokensCanvasClamping() {
+        // Uncapped diffusion request rounds down to whole canvases so `used + ceil(max/canvas)*canvas <= ctx`.
+        let clamped64k = LLMRuntime.clampedDiffusionMaxTokens(
+            requested: 65520,
+            sessionContextLength: 65536,
+            usedTokens: 100,
+            canvasLength: 128
+        )
+        XCTAssertEqual(clamped64k, 65408)
+        XCTAssertLessThanOrEqual(100 + ((clamped64k + 127) / 128) * 128, 65536)
+
+        // Works across 64, 128, and 256 canvas lengths.
+        let clamped256 = LLMRuntime.clampedDiffusionMaxTokens(
+            requested: 131056,
+            sessionContextLength: 131072,
+            usedTokens: 300,
+            canvasLength: 256
+        )
+        XCTAssertEqual(clamped256, 130560)
+        XCTAssertLessThanOrEqual(300 + ((clamped256 + 255) / 256) * 256, 131072)
+
+        // Explicit smaller request is preserved verbatim.
+        XCTAssertEqual(
+            LLMRuntime.clampedDiffusionMaxTokens(
+                requested: 500,
+                sessionContextLength: 65536,
+                usedTokens: 100,
+                canvasLength: 128
+            ),
+            500
+        )
+    }
+
+    func testFailIfThinkingAteTheAnswerMessages() {
+        let metrics = LLMGenerationMetrics(
+            promptTokens: 50, generatedTokens: 4096, prefillSeconds: 0.1, decodeSeconds: 10.0,
+            ttftMs: 100, promptTokPerSec: 500, decodeTokPerSec: 409.6, dirtyMemoryBytes: 0,
+            stopped: false, speculative: false, backend: "Metal"
+        )
+        let result = LLMStreamResult(text: "<think>still reasoning without closing", metrics: metrics)
+
+        XCTAssertThrowsError(try LLMRun.failIfThinkingAteTheAnswer(result, maxTokens: 4096, explicitCap: true)) { err in
+            XCTAssertTrue("\(err)".contains("--max-tokens (it was 4096)"))
+        }
+        XCTAssertThrowsError(try LLMRun.failIfThinkingAteTheAnswer(result, maxTokens: 32752, explicitCap: false)) { err in
+            XCTAssertTrue("\(err)".contains("filled the context window"))
+            XCTAssertTrue("\(err)".contains("--context"))
+        }
     }
 
     func testMarkdownStreamRendererFormatting() {
@@ -174,7 +240,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertEqual(oaReq.tools?.count, 1)
         XCTAssertEqual(oaReq.toolChoice, "auto")
         XCTAssertNil(oaReq.requestedMaxTokens)
-        XCTAssertEqual(oaReq.effectiveMaxTokens, 16384)
+        XCTAssertEqual(oaReq.effectiveMaxTokens(contextWindow: 32768, promptTokens: 200), 32552)
         let oaMsgs = OpenAIFormat.toLLMMessages(oaReq.messages, tools: oaReq.tools, toolChoice: oaReq.toolChoice)
         XCTAssertEqual(oaMsgs[0].role, .system)
         XCTAssertTrue(oaMsgs[0].content.contains("bash"))
@@ -205,7 +271,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
         let modelsJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: modelsData) as? [String: Any])
         let firstModel = try XCTUnwrap((modelsJSON["data"] as? [[String: Any]])?.first)
         XCTAssertEqual(firstModel["context_window"] as? Int, 32768)
-        XCTAssertEqual(firstModel["max_tokens"] as? Int, 16384)
+        XCTAssertEqual(firstModel["max_tokens"] as? Int, 32752)
 
         let tagsData = OpenAIFormat.encodeOllamaTags(activeModelID: "qwen4-35b-a3b", activeEdition: .desertAntSilver)
         let tagsJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: tagsData) as? [String: Any])
@@ -287,7 +353,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
         let models = try XCTUnwrap(da["models"] as? [[String: Any]])
         XCTAssertEqual(models.first?["id"] as? String, "qwen4-35b-a3b")
         XCTAssertEqual(models.first?["contextWindow"] as? Int, 32768)
-        XCTAssertEqual(models.first?["maxTokens"] as? Int, 16384)
+        XCTAssertEqual(models.first?["maxTokens"] as? Int, 32752)
     }
 
     func testInlineImageProtocolDetectionAndFormatting() {

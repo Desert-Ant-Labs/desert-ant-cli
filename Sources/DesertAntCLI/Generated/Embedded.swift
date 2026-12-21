@@ -4702,7 +4702,7 @@ da chat qwen3.5-4b:standard
 
 To run a local `.antk` file, pass its path instead of an id, or set `DAL_LLM_DIR` to a folder of `.antk` files.
 
-`--temp` sets the temperature (default 0.6, 0 for greedy), `--seed` the seed, `--max-tokens` the reply length, and `--context` the context window.
+`--temp` sets the temperature (default 0.6, 0 for greedy), `--seed` the seed, `--max-tokens` an optional reply limit (uncapped by default, filling the remaining context window), and `--context` the context window.
 
 ## Backends
 
@@ -4841,7 +4841,7 @@ Inside Web Chat:
 - **Collapsible toolbar and tab titles:** Click the chevron next to `+ New` in the top-right bar to minimize the toolbar down to expand and `+ New` (saved in `localStorage`). The browser tab title updates from the first prompt and upgrades silently with the local `title` specialist when already cached.
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
-- **Model switching and downloads:** Switch between downloaded models in the top-left picker, or download new models that fit your machine right from the picker while running on `127.0.0.1`.
+- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while running on `127.0.0.1`.
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
 
@@ -6444,25 +6444,6 @@ body.app.chat-shell::before {
   z-index: 8;
 }
 
-.chat-scroll::-webkit-scrollbar {
-  width: 9px;
-}
-.chat-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
-.chat-scroll::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--chat-ink) 16%, transparent);
-  border: 2.5px solid transparent;
-  background-clip: content-box;
-  border-radius: 999px;
-  corner-shape: round;
-}
-.chat-scroll::-webkit-scrollbar-thumb:hover {
-  background: color-mix(in srgb, var(--chat-ink) 28%, transparent);
-  border: 2.5px solid transparent;
-  background-clip: content-box;
-}
-
 /* --- Toolbar ------------------------------------------------------------- */
 
 .chat-header {
@@ -6682,6 +6663,15 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   color: var(--chat-info);
 }
 
+#edition-badge {
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+#edition-badge:hover {
+  background: color-mix(in srgb, var(--chat-info) 20%, transparent);
+}
+
 #edition-badge::before {
   display: none;
 }
@@ -6717,6 +6707,78 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 .chat-model-dropdown .app-option:hover,
 .chat-model-dropdown .app-option[aria-selected="true"] {
   background: var(--chat-fill);
+}
+
+/* Segmented Silver / Standard edition toggle at the top of the model picker. */
+.chat-model-dropdown .chat-edition-bar {
+  list-style: none;
+  padding: 4px 6px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--chat-border);
+}
+
+.chat-edition-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--chat-fill);
+}
+
+.chat-edition-tab {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--chat-ink-secondary);
+  border-radius: 8px;
+  padding: 5px 8px;
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  font-family: var(--chat-font-ui);
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.chat-edition-tab:hover {
+  color: var(--chat-ink);
+}
+
+.chat-edition-tab[aria-selected="true"] {
+  background: var(--chat-glass-bg-strong);
+  color: var(--chat-ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--chat-border);
+}
+
+.chat-edition-tab-name {
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.chat-edition-tab-sub {
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+}
+
+.chat-edition-tab[aria-selected="true"] .chat-edition-tab-sub {
+  color: var(--chat-info);
+}
+
+.chat-edition-empty {
+  list-style: none;
+  padding: 10px 12px;
+  font-size: 0.74rem;
+  line-height: 1.45;
+  color: var(--chat-ink-muted);
+}
+
+.chat-edition-empty code {
+  font-family: var(--chat-font-mono);
+  font-size: 0.7rem;
 }
 
 /* Models to download, under the downloaded ones in the model picker. */
@@ -6948,7 +7010,6 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-gutter: stable both-edges;
   scroll-behavior: auto;
   padding: 5.25rem var(--chat-gutter) 10.5rem;
 }
@@ -9124,22 +9185,7 @@ dialog.studio-modal {
   min-height: 0;
   overflow-y: auto;
   overflow-x: hidden;
-  scrollbar-gutter: stable both-edges;
   padding: 5.5rem var(--chat-gutter) 4rem;
-}
-
-.bench-view::-webkit-scrollbar {
-  width: 9px;
-}
-.bench-view::-webkit-scrollbar-track {
-  background: transparent;
-}
-.bench-view::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--chat-ink) 16%, transparent);
-  border: 2.5px solid transparent;
-  background-clip: content-box;
-  border-radius: 999px;
-  corner-shape: round;
 }
 
 .bench-inner {
@@ -11626,7 +11672,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
         </div>
         <div class="app-field">
           <label class="app-label" for="set-max-tokens">Max tokens</label>
-          <input class="app-input" id="set-max-tokens" type="number" min="64" max="65536" step="256" value="16384">
+          <input class="app-input" id="set-max-tokens" type="number" min="64" step="256" placeholder="Auto (context)">
         </div>
       </div>
       <div class="app-field">
@@ -11833,16 +11879,37 @@ function formatElapsed(seconds, { final = false } = {}) {
 
 // --- State -----------------------------------------------------------------
 
+function normalizeEditionKey(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "standard" || s === "desert ant") return "standard";
+  return "silver";
+}
+
+function editionDisplayLabel(key) {
+  return key === "standard" ? "Standard" : "Silver";
+}
+
+function modelWireSpec(id, editionKey) {
+  if (!id) return "";
+  return editionKey ? `${id}:${editionKey}` : id;
+}
+
+const initialEditionKey = normalizeEditionKey(BOOT.edition);
+
 const state = {
-  models: [{ id: BOOT.model, displayName: BOOT.displayName, edition: BOOT.edition }],
+  models: [{ id: BOOT.model, displayName: BOOT.displayName, edition: editionDisplayLabel(initialEditionKey), editionKey: initialEditionKey }],
   activeModel: BOOT.model,
-  loadedModel: BOOT.model,  // The model the server has in memory
-  loadingModel: null,       // The model a preload is bringing in, if any
-  catalog: [],              // Models this machine can download, from /v1/catalog
+  activeEdition: initialEditionKey,
+  pickerEdition: initialEditionKey,
+  loadedModel: modelWireSpec(BOOT.model, initialEditionKey),  // The model:edition the server has in memory
+  loadingModel: null,       // The model:edition a preload is bringing in, if any
+  catalog: [],              // Current picker edition catalog
+  catalogByEdition: { silver: [], standard: [] },
+  catalogLoaded: { silver: false, standard: false },
   canDownload: false,       // False when the server is reachable from other machines
   webEnabled: false,        // Opt-in per session; asks approval before each URL
   allowedWebHosts: new Set(),
-  pulls: {},                // Downloads in progress: { [id]: { completed, total, error } }
+  pulls: {},                // Downloads in progress: { ["id:edition"]: { completed, total, error } }
   isDiffusion: Boolean(BOOT.isDiffusion),
   runSeq: 0,
   chatSessionSeq: 0,
@@ -11880,30 +11947,38 @@ const state = {
 
 function loadSettings() {
   // 0.6 is what Qwen 3.5 asks for when it thinks; at 0.2 it repeats itself on long code answers.
+  // maxTokens null means uncapped (server uses the remaining context window).
   const defaults = {
     systemPrompt: "",
     temperature: 0.6,
-    maxTokens: 16384,
+    maxTokens: null,
     tools: true,
     disabledTools: [],
-    version: 3,
+    version: 4,
   };
   try {
     const raw = JSON.parse(localStorage.getItem(STORAGE.settings) || "null");
     if (!raw) return defaults;
     const merged = { ...defaults, ...raw };
-    if ((!raw.version || raw.version < 2) && Number(raw.maxTokens) <= 2048) {
-      merged.maxTokens = 16384;
+    // Settings saved before version 4 carried the old 2048 or 16384 default caps; move them to uncapped.
+    if ((!raw.version || raw.version < 4) && (raw.maxTokens === 16384 || raw.maxTokens === "16384" || Number(raw.maxTokens) <= 2048)) {
+      merged.maxTokens = null;
     }
     // Settings saved before version 3 kept the old 0.2 default; move them to the new one.
     if ((!raw.version || raw.version < 3) && Number(raw.temperature) === 0.2) {
       merged.temperature = 0.6;
     }
+    if (merged.maxTokens !== null && merged.maxTokens !== "" && merged.maxTokens !== undefined) {
+      const parsedMax = Math.floor(Number(merged.maxTokens));
+      merged.maxTokens = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.max(64, parsedMax) : null;
+    } else {
+      merged.maxTokens = null;
+    }
     merged.tools = typeof merged.tools === "boolean" ? merged.tools : true;
     merged.disabledTools = Array.isArray(merged.disabledTools)
       ? merged.disabledTools.filter((name) => typeof name === "string" && name.length > 0)
       : [];
-    merged.version = 3;
+    merged.version = 4;
     return merged;
   } catch {
     return defaults;
@@ -12076,13 +12151,19 @@ function bindEvents() {
 
   const modelBtn = el("model-btn");
   const modelList = el("model-options");
-  modelBtn.addEventListener("click", (e) => {
+  const toggleModelMenu = (e) => {
     e.stopPropagation();
     closeToolsPopover();
     const open = modelList.hidden;
+    if (open) {
+      state.pickerEdition = state.activeEdition;
+      renderModelOptions();
+    }
     modelList.hidden = !open;
     modelBtn.setAttribute("aria-expanded", String(open));
-  });
+  };
+  modelBtn.addEventListener("click", toggleModelMenu);
+  el("edition-badge")?.addEventListener("click", toggleModelMenu);
   document.addEventListener("click", (e) => {
     if (!modelList.hidden) {
       modelList.hidden = true;
@@ -12346,40 +12427,53 @@ function shortEditionLabel(raw) {
 async function fetchModels() {
   try {
     const resp = await fetch("/v1/models");
-    if (!resp.ok) return;
-    const data = await resp.json();
-    if (!Array.isArray(data.data) || !data.data.length) return;
-    // The server lists the loaded model first.
-    state.loadedModel = data.data[0].id;
-    state.models = data.data.map((m) => ({
-      id: m.id,
-      displayName: m.display_name || (m.id === BOOT.model ? BOOT.displayName : m.id),
-      edition: shortEditionLabel(m.edition || ""),
-    }));
-    renderModelOptions();
+    if (resp.ok) {
+      const data = await resp.json();
+      if (Array.isArray(data.data) && data.data.length) {
+        // The server lists the loaded model first.
+        const first = data.data[0];
+        const firstEditionKey = normalizeEditionKey(first.edition || BOOT.edition);
+        state.loadedModel = modelWireSpec(first.id, firstEditionKey);
+        state.models = data.data.map((m) => {
+          const edKey = normalizeEditionKey(m.edition || "");
+          return {
+            id: m.id,
+            displayName: m.display_name || (m.id === BOOT.model ? BOOT.displayName : m.id),
+            edition: shortEditionLabel(m.edition || "") || editionDisplayLabel(edKey),
+            editionKey: edKey,
+          };
+        });
+      }
+    }
   } catch {}
-  fetchCatalog();
+  await Promise.all([fetchCatalog("silver"), fetchCatalog("standard")]);
+  renderModelOptions();
 }
 
-// The models this machine can download, and any download already running, such as one started before a reload.
-async function fetchCatalog() {
+// The models this machine can download in a given edition, and any download already running.
+async function fetchCatalog(editionKey = state.pickerEdition) {
+  const ed = normalizeEditionKey(editionKey);
   try {
-    const resp = await fetch("/v1/catalog");
+    const resp = await fetch(`/v1/catalog?edition=${encodeURIComponent(ed)}`);
     if (!resp.ok) return;
     const data = await resp.json();
     state.canDownload = Boolean(data.can_download);
-    state.catalog = Array.isArray(data.models) ? data.models : [];
+    const list = Array.isArray(data.models) ? data.models : [];
+    state.catalogByEdition[ed] = list;
+    state.catalogLoaded[ed] = true;
+    if (ed === state.pickerEdition) state.catalog = list;
     let running = false;
-    for (const m of state.catalog) {
-      if (m.downloading && !state.pulls[m.id]?.streaming) {
-        state.pulls[m.id] = { completed: m.downloading.completed, total: m.downloading.total, polled: true };
+    for (const m of list) {
+      const pullKey = modelWireSpec(m.id, ed);
+      if (m.downloading && !state.pulls[pullKey]?.streaming) {
+        state.pulls[pullKey] = { completed: m.downloading.completed, total: m.downloading.total, polled: true };
         running = true;
-      } else if (!m.downloading && state.pulls[m.id]?.polled) {
-        delete state.pulls[m.id];
+      } else if (!m.downloading && state.pulls[pullKey]?.polled) {
+        delete state.pulls[pullKey];
       }
     }
     renderModelOptions();
-    if (running) setTimeout(fetchModels, 1000);
+    if (running) setTimeout(() => fetchCatalog(ed), 1000);
   } catch {}
 }
 
@@ -12387,11 +12481,12 @@ function formatGB(bytes) {
   return `${(Math.max(0, bytes) / 1073741824).toFixed(1)}GB`;
 }
 
-function downloadRowHTML(m) {
-  const pull = state.pulls[m.id];
+function downloadRowHTML(m, editionKey) {
+  const pullKey = modelWireSpec(m.id, editionKey);
+  const pull = state.pulls[pullKey];
   const tooLarge = m.fit === "too large";
   const size = m.download_bytes ? formatGB(m.download_bytes) : "";
-  const attrs = `class="app-option chat-pull-row" data-pull-id="${escapeHTML(m.id)}"` +
+  const attrs = `class="app-option chat-pull-row" data-pull-id="${escapeHTML(pullKey)}"` +
     (tooLarge ? ` aria-disabled="true" title="${escapeHTML(m.reason || "")}"` : "");
   let body;
   if (pull && !pull.error) {
@@ -12409,36 +12504,114 @@ function downloadRowHTML(m) {
     ? ""
     : tooLarge
       ? `<span class="app-option-hint">Too large</span>`
-      : `<button type="button" class="app-btn app-btn--outline chat-pull-btn" data-pull-model="${escapeHTML(m.id)}">${pull?.error ? "Retry" : "Download"}${size ? ` <span class="chat-pull-size">${size}</span>` : ""}</button>`;
+      : `<button type="button" class="app-btn app-btn--outline chat-pull-btn" data-pull-model="${escapeHTML(m.id)}" data-pull-edition="${escapeHTML(editionKey)}">${pull?.error ? "Retry" : "Download"}${size ? ` <span class="chat-pull-size">${size}</span>` : ""}</button>`;
   return `<li ${attrs}>` +
     `<div class="chat-pull-head"><span class="app-option-label">${escapeHTML(m.display_name)}</span>${action}</div>` +
     body +
   `</li>`;
 }
 
+function switchPickerEdition(editionKey) {
+  const ed = normalizeEditionKey(editionKey);
+  state.pickerEdition = ed;
+  state.catalog = state.catalogByEdition[ed] || [];
+  renderModelOptions();
+  if (!state.catalogLoaded[ed]) {
+    fetchCatalog(ed);
+  }
+}
+
 function renderModelOptions() {
   const list = el("model-options");
-  const downloaded = new Set(state.models.map((m) => m.id));
-  const available = state.canDownload ? state.catalog.filter((m) => !m.downloaded && !downloaded.has(m.id)) : [];
-  list.innerHTML = state.models.map((m) => {
-    const selected = m.id === state.activeModel;
-    return `<li role="option" class="app-option" aria-selected="${selected}" data-model-id="${escapeHTML(m.id)}">` +
+  const ed = state.pickerEdition;
+  const edLabel = editionDisplayLabel(ed);
+  const catalogEntries = state.catalogByEdition[ed] || [];
+  const catalogById = new Map(catalogEntries.map((m) => [m.id, m]));
+
+  const downloadedRows = [];
+  const seen = new Set();
+  for (const m of catalogEntries) {
+    if (!m.downloaded) continue;
+    seen.add(m.id);
+    downloadedRows.push({
+      id: m.id,
+      displayName: m.display_name || m.id,
+      edition: m.edition || edLabel,
+      editionKey: ed,
+      fit: m.fit,
+    });
+  }
+  // Keep any non-catalog local model (such as `--model-path`) visible in its edition.
+  for (const m of state.models) {
+    if (seen.has(m.id)) continue;
+    if (m.editionKey !== ed) continue;
+    if (catalogById.has(m.id) && !catalogById.get(m.id).downloaded) continue;
+    seen.add(m.id);
+    downloadedRows.push({
+      id: m.id,
+      displayName: m.displayName || m.id,
+      edition: m.edition || edLabel,
+      editionKey: ed,
+    });
+  }
+
+  // Show the currently selected model first when viewing its edition.
+  downloadedRows.sort((a, b) => {
+    const aActive = a.id === state.activeModel && a.editionKey === state.activeEdition;
+    const bActive = b.id === state.activeModel && b.editionKey === state.activeEdition;
+    if (aActive !== bActive) return aActive ? -1 : 1;
+    return 0;
+  });
+
+  const available = state.canDownload ? catalogEntries.filter((m) => !m.downloaded) : [];
+  const editionSwitchHTML =
+    `<li class="chat-edition-bar" role="presentation">` +
+      `<div class="chat-edition-switch" role="tablist" aria-label="Model edition">` +
+        `<button type="button" class="chat-edition-tab" role="tab" data-edition-tab="silver" aria-selected="${ed === "silver"}">` +
+          `<span class="chat-edition-tab-name">Silver</span>` +
+          `<span class="chat-edition-tab-sub">Faster</span>` +
+        `</button>` +
+        `<button type="button" class="chat-edition-tab" role="tab" data-edition-tab="standard" aria-selected="${ed === "standard"}">` +
+          `<span class="chat-edition-tab-name">Standard</span>` +
+          `<span class="chat-edition-tab-sub">4-bit</span>` +
+        `</button>` +
+      `</div>` +
+    `</li>`;
+
+  const downloadedHTML = downloadedRows.map((m) => {
+    const selected = m.id === state.activeModel && m.editionKey === state.activeEdition;
+    return `<li role="option" class="app-option" aria-selected="${selected}" data-model-id="${escapeHTML(m.id)}" data-model-edition="${escapeHTML(m.editionKey)}">` +
       `<svg class="app-option-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>` +
       `<span class="app-option-label">${escapeHTML(m.displayName)}</span>` +
-      (m.edition ? `<span class="app-option-hint">${escapeHTML(m.edition)}</span>` : "") +
+      `<span class="app-option-hint">${escapeHTML(m.edition)}</span>` +
     `</li>`;
-  }).join("") + (available.length
-    ? `<li class="chat-pull-heading" role="presentation">Available to download</li>` + available.map(downloadRowHTML).join("")
-    : "");
+  }).join("");
+
+  const emptyNoteHTML = !downloadedRows.length && !available.length
+    ? `<li class="chat-edition-empty" role="presentation">No ${escapeHTML(edLabel)} models cached yet.${ed === "standard" ? " Run <code>da pull &lt;model&gt; --standard</code> on this machine." : ""}</li>`
+    : "";
+
+  const availableHTML = available.length
+    ? `<li class="chat-pull-heading" role="presentation">${downloadedRows.length ? "Available to download" : `Download ${edLabel} models`}</li>` +
+      available.map((m) => downloadRowHTML(m, ed)).join("")
+    : "";
+
+  list.innerHTML = editionSwitchHTML + downloadedHTML + emptyNoteHTML + availableHTML;
 
   list.onclick = (e) => {
+    const tab = e.target.closest("[data-edition-tab]");
+    if (tab) {
+      e.stopPropagation();
+      switchPickerEdition(tab.dataset.editionTab);
+      return;
+    }
     const pullBtn = e.target.closest("[data-pull-model]");
     if (pullBtn) {
       e.stopPropagation();
-      pullModel(pullBtn.dataset.pullModel);
+      pullModel(pullBtn.dataset.pullModel, pullBtn.dataset.pullEdition || state.pickerEdition);
       return;
     }
-    if (e.target.closest("[data-pull-id], .chat-pull-heading")) {
+    if (e.target.closest("[data-pull-id], .chat-pull-heading, .chat-edition-bar, .chat-edition-empty")) {
       e.stopPropagation();
       return;
     }
@@ -12446,7 +12619,7 @@ function renderModelOptions() {
     if (!row) return;
     list.hidden = true;
     el("model-btn").setAttribute("aria-expanded", "false");
-    selectModel(row.dataset.modelId);
+    selectModel(row.dataset.modelId, row.dataset.modelEdition || state.pickerEdition);
   };
 }
 
@@ -12511,37 +12684,45 @@ async function maybeUpgradeChatTitle(promptText, answerText, sessionSeq) {
   }
 }
 
-function selectModel(id) {
-  const found = state.models.find((m) => m.id === id);
+function selectModel(id, editionKey = state.activeEdition) {
+  const ed = normalizeEditionKey(editionKey);
+  const edLabel = editionDisplayLabel(ed);
+  const displayName = modelDisplayName(id);
   state.activeModel = id;
-  el("model-label").textContent = found?.displayName || id;
-  if (found?.edition) el("edition-badge").textContent = found.edition;
-  el("input").placeholder = `Message ${found?.displayName || id}...`;
+  state.activeEdition = ed;
+  state.pickerEdition = ed;
+  el("model-label").textContent = displayName;
+  el("edition-badge").textContent = edLabel;
+  el("input").placeholder = `Message ${displayName}...`;
   renderModelOptions();
   syncDiffusionBar();
   applyPageTitle();
-  if (id !== state.loadedModel) preloadModel(id);
+  const spec = modelWireSpec(id, ed);
+  if (spec !== state.loadedModel) preloadModel(spec, displayName);
 }
 
-// Download a model through POST /api/pull, which streams Ollama's pull progress one JSON object per line,
-// then switch the chat to it.
-async function pullModel(id) {
-  const entry = state.catalog.find((m) => m.id === id);
-  const name = entry?.display_name || id;
-  state.pulls[id] = { completed: 0, total: 0, streaming: true };
+// Download a model in the requested edition through POST /api/pull, which streams Ollama's pull progress
+// one JSON object per line, then switch the chat to it.
+async function pullModel(id, editionKey = state.pickerEdition) {
+  const ed = normalizeEditionKey(editionKey);
+  const pullKey = modelWireSpec(id, ed);
+  const entry = (state.catalogByEdition[ed] || []).find((m) => m.id === id);
+  const name = entry?.display_name || modelDisplayName(id);
+  const edLabel = editionDisplayLabel(ed);
+  state.pulls[pullKey] = { completed: 0, total: 0, streaming: true };
   renderModelOptions();
-  el("model-options").querySelector(`[data-pull-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: "nearest" });
+  el("model-options").querySelector(`[data-pull-id="${CSS.escape(pullKey)}"]`)?.scrollIntoView({ block: "nearest" });
   let failure = null;
   let succeeded = false;
   try {
     const resp = await fetch("/api/pull", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: id }),
+      body: JSON.stringify({ model: pullKey }),
     });
     if (!resp.ok || !resp.body) {
       const body = await resp.json().catch(() => null);
-      failure = body?.error || `Could not download ${name}.`;
+      failure = body?.error || `Could not download ${name} (${edLabel}).`;
     } else {
       const reader = resp.body.getReader();
       const decoder = new TextDecoder();
@@ -12562,67 +12743,71 @@ async function pullModel(id) {
           } else if (event.status === "success") {
             succeeded = true;
           } else if (typeof event.total === "number" && event.total > 0) {
-            state.pulls[id] = { completed: event.completed || 0, total: event.total, streaming: true };
+            state.pulls[pullKey] = { completed: event.completed || 0, total: event.total, streaming: true };
             renderModelOptions();
           }
         }
       }
-      if (!succeeded && !failure) failure = `The download of ${name} stopped. Try again.`;
+      if (!succeeded && !failure) failure = `The download of ${name} (${edLabel}) stopped. Try again.`;
     }
   } catch {
-    failure = `Could not reach the server to download ${name}.`;
+    failure = `Could not reach the server to download ${name} (${edLabel}).`;
   }
   if (failure) {
-    state.pulls[id] = { error: failure };
+    state.pulls[pullKey] = { error: failure };
     renderModelOptions();
-    showToast(`Could not download ${name}`);
+    showToast(`Could not download ${name} (${edLabel})`);
     return;
   }
-  delete state.pulls[id];
+  delete state.pulls[pullKey];
   await fetchModels();
-  showToast(`${name} is downloaded`);
-  selectModel(id);
+  showToast(`${name} (${edLabel}) is downloaded`);
+  selectModel(id, ed);
 }
 
 function modelDisplayName(id) {
+  for (const list of [state.catalogByEdition.silver, state.catalogByEdition.standard]) {
+    const hit = list?.find((m) => m.id === id);
+    if (hit?.display_name) return hit.display_name;
+  }
   return state.models.find((m) => m.id === id)?.displayName || id;
 }
 
-// Load a model as soon as it is picked, so the wait happens while the user types,
+// Load a model:edition as soon as it is picked, so the wait happens while the user types,
 // not after they send. The server swaps models on any request that names one.
-async function preloadModel(id) {
-  if (state.loadingModel === id) return;
-  state.loadingModel = id;
+async function preloadModel(spec, displayName = modelDisplayName(spec.split(":")[0])) {
+  if (state.loadingModel === spec) return;
+  state.loadingModel = spec;
   syncModelLoading();
   try {
     const resp = await fetch("/v1/chat/completions", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ model: id, messages: [{ role: "user", content: "Hi" }], max_tokens: 1, temperature: 0, stream: false }),
+      body: JSON.stringify({ model: spec, messages: [{ role: "user", content: "Hi" }], max_tokens: 1, temperature: 0, stream: false }),
     });
     const body = await resp.json().catch(() => null);
     if (resp.ok) {
-      state.loadedModel = id;
+      state.loadedModel = spec;
     } else {
-      showToast(body?.error?.message || `Could not load ${modelDisplayName(id)}`);
+      showToast(body?.error?.message || `Could not load ${displayName}`);
     }
   } catch {
-    showToast(`Could not load ${modelDisplayName(id)}`);
+    showToast(`Could not load ${displayName}`);
   } finally {
-    if (state.loadingModel === id) state.loadingModel = null;
+    if (state.loadingModel === spec) state.loadingModel = null;
     syncModelLoading();
   }
 }
 
 function syncModelLoading() {
   const badge = el("edition-badge");
-  const loading = Boolean(state.loadingModel) && state.loadingModel === state.activeModel;
+  const activeSpec = modelWireSpec(state.activeModel, state.activeEdition);
+  const loading = Boolean(state.loadingModel) && state.loadingModel === activeSpec;
   el("model-btn").setAttribute("aria-busy", String(loading));
   if (loading) {
     badge.innerHTML = `${loaderHTML("chase", "loader--sm")}<span>Loading</span>`;
   } else {
-    const found = state.models.find((m) => m.id === state.activeModel);
-    badge.textContent = found?.edition || BOOT.edition || "";
+    badge.textContent = editionDisplayLabel(state.activeEdition);
   }
 }
 
@@ -13552,13 +13737,16 @@ async function runAssistantResponse() {
         });
       }
 
+      const activeSpec = modelWireSpec(state.activeModel, state.activeEdition);
       const payload = {
-        model: state.activeModel,
+        model: activeSpec,
         messages: apiMessages,
         stream: true,
         temperature: Number(state.settings.temperature),
-        max_tokens: Number(state.settings.maxTokens),
       };
+      if (state.settings.maxTokens) {
+        payload.max_tokens = Number(state.settings.maxTokens);
+      }
       if (tools.length) payload.tools = tools;
       if (isFinalSynthesisRound) payload.tool_choice = "none";
       if (state.isDiffusion) {
@@ -13578,7 +13766,7 @@ async function runAssistantResponse() {
       // The server loads the requested model before it replies. Say so while it does.
       const statusLabel = statusRow.querySelector(".turn-status-label");
       let awaitingReply = round === 0;
-      if (awaitingReply && (state.activeModel !== state.loadedModel || state.loadingModel)) {
+      if (awaitingReply && (activeSpec !== state.loadedModel || state.loadingModel)) {
         statusLabel.textContent = `Loading ${modelDisplayName(state.activeModel)}`;
       }
       const loadPoll = awaitingReply ? setInterval(async () => {
@@ -13603,7 +13791,7 @@ async function runAssistantResponse() {
       if (round === 0) {
         responseStartAt = performance.now();
         statusLabel.textContent = "Thinking";
-        if (resp.ok) state.loadedModel = state.activeModel;
+        if (resp.ok) state.loadedModel = activeSpec;
       }
 
       if (!resp.ok) {
@@ -13835,12 +14023,16 @@ async function runAssistantResponse() {
         if (lastFinishReason === "length") {
           const note = document.createElement("p");
           note.className = "app-alert app-alert--warning";
-          note.textContent = "Stopped at the Max tokens limit. Raise it in Settings, or ask the model to continue.";
+          note.textContent = state.settings.maxTokens
+            ? "Stopped at the Max tokens limit. Clear or raise it in Settings, or ask the model to continue."
+            : "Reached the active context window limit. Start a new chat or restart da serve with a larger --context.";
           stack.insertBefore(note, footEl);
         }
       } else if (parts.thinking && parts.thinkingOpen) {
         proseEl.innerHTML = renderMarkdown(
-          "> [!WARNING] Reached the Max tokens limit while thinking\n> Raise **Max tokens** in Settings, or expand **Thought** above to read the reasoning so far."
+          state.settings.maxTokens
+            ? "> [!WARNING] Reached the Max tokens limit while thinking\n> Clear or raise **Max tokens** in Settings, or expand **Thought** above to read the reasoning so far."
+            : "> [!WARNING] Reached the context window limit while thinking\n> Start a new chat or restart `da serve` with a larger `--context`, or expand **Thought** above to read the reasoning so far."
         );
       } else if (toolRuns.length > 0 && toolRuns.some((r) => !r.ok)) {
         const note = document.createElement("p");
@@ -14504,7 +14696,7 @@ function openSettingsModal() {
   closeToolsPopover();
   el("set-system").value = state.settings.systemPrompt;
   el("set-temp").value = String(state.settings.temperature);
-  el("set-max-tokens").value = String(state.settings.maxTokens);
+  el("set-max-tokens").value = state.settings.maxTokens ? String(state.settings.maxTokens) : "";
 
   const disabledSet = getDisabledToolsSet();
   const list = el("settings-tools");
@@ -14528,8 +14720,14 @@ function openSettingsModal() {
 function saveSettingsModal() {
   state.settings.systemPrompt = el("set-system").value;
   state.settings.temperature = Math.max(0, Math.min(2, Number(el("set-temp").value) || 0));
-  state.settings.maxTokens = Math.max(64, Math.min(65536, Number(el("set-max-tokens").value) || 16384));
-  state.settings.version = 3;
+  const rawMax = el("set-max-tokens").value.trim();
+  if (!rawMax) {
+    state.settings.maxTokens = null;
+  } else {
+    const parsedMax = Math.floor(Number(rawMax));
+    state.settings.maxTokens = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.max(64, parsedMax) : null;
+  }
+  state.settings.version = 4;
 
   const checked = new Set();
   for (const cb of el("settings-tools").querySelectorAll("input[type=checkbox]:checked")) {

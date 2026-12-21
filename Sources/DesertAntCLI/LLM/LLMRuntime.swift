@@ -103,9 +103,9 @@ final class SessionPrefixCache {
 }
 
 enum LLMRuntime {
-    /// Default generation ceiling when the caller does not pass `--max-tokens`:
-    /// up to 16,384 tokens or the active session's remaining context budget, whichever is smaller.
-    static let defaultMaxTokensCap = 16384
+    /// Fallback generation limit used only when the active session does not report a context length.
+    /// Whenever a context length is known, generation defaults to the full remaining context window.
+    static let defaultUnknownContextMaxTokens = 32768
 
     /// Headroom reserved inside `sessionContextLength` for speculative / MTP draft lookahead
     /// so generation never hits KV-capacity limits near the context boundary.
@@ -121,21 +121,35 @@ enum LLMRuntime {
         sessionContextLength: Int,
         promptTokens: Int
     ) -> Int {
-        let target: Int
-        if let requested, requested > 0 {
-            target = requested
-        } else {
-            target = defaultMaxTokensCap
-        }
         guard sessionContextLength > 0 else {
-            return max(1, target)
+            if let requested, requested > 0 { return requested }
+            return defaultUnknownContextMaxTokens
         }
         let usable = usableContextBudget(sessionContextLength)
         let remaining = usable - max(0, promptTokens)
         guard remaining > 0 else {
             return (requested ?? 0) > 0 ? 1 : 256
         }
-        return max(1, min(target, remaining))
+        if let requested, requested > 0 {
+            return max(1, min(requested, remaining))
+        }
+        return max(1, remaining)
+    }
+
+    /// Clamps a diffusion model's generation limit so the kernel's rounded-up canvas slots
+    /// (`ceil(maxTokens / canvasLength) * canvasLength`) stay within `sessionContextLength`.
+    static func clampedDiffusionMaxTokens(
+        requested: Int,
+        sessionContextLength: Int,
+        usedTokens: Int,
+        canvasLength: Int
+    ) -> Int {
+        guard sessionContextLength > 0 else { return max(1, requested) }
+        let canvas = max(1, canvasLength)
+        let available = sessionContextLength - max(0, usedTokens)
+        let wholeCanvases = max(0, available / canvas)
+        let maxAllowed = wholeCanvases > 0 ? wholeCanvases * canvas : max(1, available)
+        return max(1, min(requested, maxAllowed))
     }
 
     /// Trims older middle conversation turns (keeping any leading `.system` message and the newest messages)
@@ -744,6 +758,25 @@ enum LLMRuntime {
         var clampedOptions = options
         var forceFreshGenerate = false
         var activeMessages = messages
+        if llm.info.isDiffusion, session.contextLength > 0 {
+            let canvasLen = max(1, (clampedOptions.diffusion ?? .default).canvasLength)
+            let maxPromptBudget = max(32, session.contextLength - canvasLen)
+            if promptIDs.count > maxPromptBudget {
+                let fitted = fitMessagesToPromptBudget(messages: activeMessages, maxPromptTokens: maxPromptBudget) { candidate in
+                    guard let str = try? renderFull(candidate) else { return [] }
+                    return tokenizer.encode(str)
+                }
+                if !fitted.tokens.isEmpty {
+                    activeMessages = fitted.messages
+                    promptIDs = fitted.tokens
+                    if let rerendered = try? renderFull(activeMessages) {
+                        formatted = rerendered
+                    }
+                } else {
+                    promptIDs = Array(promptIDs.suffix(maxPromptBudget))
+                }
+            }
+        }
         if !llm.info.isDiffusion, session.contextLength > 0 {
             let usable = usableContextBudget(session.contextLength)
             let maxPromptBudget = max(32, usable - min(64, max(1, usable / 4)))
@@ -876,11 +909,21 @@ enum LLMRuntime {
             runTokens = suffix
         }
 
-        if !llm.info.isDiffusion, session.contextLength > 0 {
-            let usable = usableContextBudget(session.contextLength)
-            let usedBefore = useSend ? session.position : 0
-            let remaining = max(1, usable - (usedBefore + runTokens.count))
-            clampedOptions.maxTokens = max(1, min(clampedOptions.maxTokens, remaining))
+        if session.contextLength > 0 {
+            if llm.info.isDiffusion {
+                let canvasLen = max(1, (clampedOptions.diffusion ?? .default).canvasLength)
+                clampedOptions.maxTokens = clampedDiffusionMaxTokens(
+                    requested: clampedOptions.maxTokens,
+                    sessionContextLength: session.contextLength,
+                    usedTokens: runTokens.count,
+                    canvasLength: canvasLen
+                )
+            } else {
+                let usable = usableContextBudget(session.contextLength)
+                let usedBefore = useSend ? session.position : 0
+                let remaining = max(1, usable - (usedBefore + runTokens.count))
+                clampedOptions.maxTokens = max(1, min(clampedOptions.maxTokens, remaining))
+            }
         }
 
         var decoder = tokenizer.makeStreamDecoder(skipSpecialTokens: false)

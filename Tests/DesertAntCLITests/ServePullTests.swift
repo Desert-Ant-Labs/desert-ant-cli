@@ -229,10 +229,38 @@ final class ServePullTests: XCTestCase {
         XCTAssertFalse(exposed.can_download)
         let gemma = local.models.first { $0.id == "gemma-4-e2b" }
         XCTAssertNotNil(gemma)
+        XCTAssertEqual(local.edition, "silver")
         XCTAssertEqual(gemma?.edition, "Silver")
         XCTAssertTrue(["fits", "tight", "too large"].contains(gemma?.fit ?? ""))
         if gemma?.downloaded == false {
             XCTAssertGreaterThan(gemma?.download_bytes ?? 0, 0)
         }
+
+        let standard = ServePull.catalog(canDownload: true, edition: .standard, capabilities: caps, extraDir: nil, jobs: ServePull.Jobs())
+        XCTAssertEqual(standard.edition, "standard")
+        let gemmaStd = standard.models.first { $0.id == "gemma-4-e2b" }
+        XCTAssertEqual(gemmaStd?.edition, "Standard")
+        XCTAssertGreaterThan(gemmaStd?.download_bytes ?? 0, gemma?.download_bytes ?? 0)
+    }
+
+    func testPullJobsTrackSilverAndStandardSeparately() {
+        let jobs = ServePull.Jobs()
+        let silverJob = jobs.begin("qwen3.5-9b", edition: .silver)
+        XCTAssertNotNil(silverJob)
+        // Starting the same edition twice is rejected, while the other edition can run independently.
+        XCTAssertNil(jobs.begin("qwen3.5-9b", edition: .silver))
+        let standardJob = jobs.begin("qwen3.5-9b", edition: .standard)
+        XCTAssertNotNil(standardJob)
+        silverJob?.update(completed: 100, total: 1000)
+        standardJob?.update(completed: 500, total: 2000)
+
+        XCTAssertEqual(jobs.job(for: "qwen3.5-9b", edition: .silver)?.snapshot().completed, 100)
+        XCTAssertEqual(jobs.job(for: "qwen3.5-9b", edition: .standard)?.snapshot().completed, 500)
+
+        if let s = silverJob { jobs.end(s) }
+        XCTAssertNil(jobs.job(for: "qwen3.5-9b", edition: .silver))
+        XCTAssertNotNil(jobs.job(for: "qwen3.5-9b", edition: .standard))
+        if let st = standardJob { jobs.end(st) }
+        XCTAssertNil(jobs.job(for: "qwen3.5-9b"))
     }
 }
