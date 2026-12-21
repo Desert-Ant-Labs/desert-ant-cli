@@ -81,9 +81,13 @@ enum WorkspaceSearch {
         let caseInsensitiveASCII: Bool
         let skipTable: [Int]
 
-        static let asciiLower: [UInt8] = (0..<256).map { b in
-            (b >= 65 && b <= 90) ? UInt8(b + 32) : UInt8(b)
-        }
+        static let asciiLower: [UInt8] = {
+            var table = [UInt8](repeating: 0, count: 256)
+            for i in 0..<256 {
+                table[i] = (i >= 65 && i <= 90) ? UInt8(i + 32) : UInt8(i)
+            }
+            return table
+        }()
 
         /// Returns a fast byte-level pattern whenever the query can be matched in raw UTF-8 bytes
         /// (always for case-sensitive queries; for case-insensitive queries when purely ASCII).
