@@ -9938,13 +9938,24 @@ dialog.studio-modal {
 
 /* --- Responsive ---------------------------------------------------------- */
 
+@media (max-width: 860px) {
+  .chat-hw-badge {
+    display: none;
+  }
+}
+
 @media (max-width: 640px) {
   .chat-header {
-    padding: 10px 12px;
-    gap: 8px;
+    padding: 10px 10px;
+    gap: 6px;
+  }
+  .chat-header-left {
+    min-width: 0;
+    flex: 0 1 auto;
   }
   .chat-header-right-group {
-    gap: 6px;
+    gap: 5px;
+    flex: none;
   }
   .chat-header-left,
   .chat-header-right,
@@ -9961,8 +9972,16 @@ dialog.studio-modal {
     gap: 2px;
   }
   .chat-model-dropdown .app-filter {
-    max-width: 36vw;
-    padding: 0 8px;
+    max-width: 34vw;
+    padding: 0 6px;
+  }
+  #new-chat-btn {
+    width: 30px;
+    padding: 0;
+  }
+  #new-chat-btn span,
+  .chat-record-btn {
+    display: none;
   }
   .chat-scroll {
     padding: 5.5rem 14px 9.5rem;
