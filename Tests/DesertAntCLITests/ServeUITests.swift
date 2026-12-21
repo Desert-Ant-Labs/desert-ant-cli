@@ -550,4 +550,38 @@ final class ServeUITests: XCTestCase {
         XCTAssertEqual(mixedParsed.toolCalls.count, 2)
         XCTAssertEqual(mixedParsed.content, "")
     }
+
+    func testWebChatSlashCommandsAndCleanApprovalPane() {
+        let html = ServeUI.html(
+            activeModelID: "qwen3.5-4b",
+            displayName: "Qwen3.5 4B",
+            edition: "Silver",
+            hardware: "Apple M6",
+            isDiffusion: false
+        )
+        let appJS = String(decoding: ServeUI.asset(at: "js/app.js")?.data ?? Data(), as: UTF8.self)
+        let css = String(decoding: ServeUI.asset(at: "chat.css")?.data ?? Data(), as: UTF8.self)
+
+        // Slash command autocomplete popover + command dispatcher
+        XCTAssertTrue(html.contains("id=\"slash-popover\""))
+        XCTAssertTrue(appJS.contains("SLASH_COMMANDS"))
+        XCTAssertTrue(appJS.contains("tryHandleSlashInput"))
+        XCTAssertTrue(appJS.contains("\"/edition\""))
+        XCTAssertTrue(appJS.contains("\"/agents\""))
+        XCTAssertTrue(appJS.contains("\"/help\""))
+
+        // Two-row workspace pane header and neutral (non-amber) approval banner
+        XCTAssertTrue(html.contains("class=\"ws-pane-head-top\""))
+        XCTAssertTrue(html.contains("id=\"ws-pane-head-bar\""))
+        XCTAssertTrue(css.contains(".ws-pane-head-top"))
+        XCTAssertTrue(css.contains(".ws-pane-head-bar"))
+        if let start = css.range(of: ".ws-approval-banner {"),
+           let end = css[start.upperBound...].range(of: "}") {
+            let block = String(css[start.lowerBound..<end.upperBound])
+            XCTAssertTrue(block.contains("background: var(--chat-sunken);"))
+            XCTAssertFalse(block.contains("--chat-warn"))
+        } else {
+            XCTFail("Missing .ws-approval-banner rule in chat.css")
+        }
+    }
 }

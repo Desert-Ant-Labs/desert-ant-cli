@@ -570,10 +570,6 @@ struct InitCommand: AsyncParsableCommand {
             ? "ready to download your first model"
             : "\(report.cachedLLMs.count) cached locally"
         out.line("  \(p.ink("\(runnableCount) of \(report.rankedLLMs.count) local language models fit on this machine"))  \(p.faint("·"))  \(p.dim(cachedNote))")
-        if !report.fittingLLMs.isEmpty {
-            let preview = report.fittingLLMs.map { p.model($0) }.joined(separator: p.faint(" · "))
-            out.line("  \(preview)")
-        }
         if let savedWS = WorkspaceConfig.load() {
             let mode = savedWS.writable ? "read & write" : "read-only"
             out.line("  \(p.dim("Working folder:")) \(p.ink(savedWS.path)) \(p.faint("(\(mode))"))")
@@ -673,10 +669,10 @@ struct InitCommand: AsyncParsableCommand {
                     explicitInput: nil,
                     systemPrompt: nil,
                     maxTokens: nil,
-                    temperature: 0,
+                    temperature: 0.6,
                     seed: 0,
                     noSpec: false,
-                    hideThink: false,
+                    hideThink: true,
                     noThink: false,
                     showStats: false,
                     hideStats: false,

@@ -4841,7 +4841,8 @@ Inside Web Chat:
 - **Collapsible toolbar and tab titles:** Click the chevron next to `+ New` in the top-right bar to minimize the toolbar down to expand and `+ New` (saved in `localStorage`). The browser tab title updates from the first prompt and upgrades silently with the local `title` specialist when already cached.
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
-- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while running on `127.0.0.1`.
+- **Slash commands with autocomplete:** Type `/` in the composer to open a floating command menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/new`, `/clear`, `/files`, `/agents`, `/folder`, `/web [on|off]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`.
+- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while running on `127.0.0.1`. Over Tailscale or a LAN host, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
 
@@ -6425,6 +6426,43 @@ body.app.chat-shell {
   background-image: var(--chat-canvas-glow);
 }
 
+/* Unified button, close-button, and toggle-switch tokens across all Web Chat views */
+:where(body.chat-shell) .app-btn {
+  border-radius: 999px;
+  corner-shape: round;
+  font-family: var(--chat-font-ui);
+  font-weight: 500;
+  background: var(--chat-send-bg);
+  color: var(--chat-send-fg);
+  border: 1px solid var(--chat-send-bg);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+:where(body.chat-shell) .app-btn:hover:not(:disabled) {
+  opacity: 0.88;
+  background: var(--chat-send-bg);
+  border-color: var(--chat-send-bg);
+  color: var(--chat-send-fg);
+}
+
+:where(body.chat-shell) .app-btn--outline {
+  background: var(--chat-surface);
+  color: var(--chat-ink);
+  border: 1px solid var(--chat-border-strong);
+}
+
+:where(body.chat-shell) .app-btn--outline:hover:not(:disabled) {
+  opacity: 1;
+  background: var(--chat-fill-hover);
+  border-color: var(--chat-border-strong);
+  color: var(--chat-ink);
+}
+
+:where(body.chat-shell) .app-modal-close {
+  border-radius: 999px;
+  corner-shape: round;
+}
+
 /* Fade the thread out under the toolbar as it scrolls */
 body.app.chat-shell::before {
   content: "";
@@ -6722,7 +6760,8 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 3px;
   padding: 3px;
-  border-radius: 11px;
+  border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-fill);
 }
 
@@ -6732,8 +6771,10 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   border: 0;
   background: transparent;
   color: var(--chat-ink-secondary);
-  border-radius: 8px;
-  padding: 5px 8px;
+  border-radius: 999px;
+  corner-shape: round;
+  height: 28px;
+  padding: 0 10px;
   display: inline-flex;
   align-items: baseline;
   justify-content: center;
@@ -6859,6 +6900,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   height: 4px;
   overflow: hidden;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-fill-hover);
 }
 
@@ -6866,6 +6908,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   display: block;
   height: 100%;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-info);
   transition: width 240ms ease;
 }
@@ -7032,6 +7075,8 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   overflow-x: hidden;
   scroll-behavior: auto;
   padding: 5.25rem var(--chat-gutter) 10.5rem;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
 }
 
 .chat-thread {
@@ -8093,13 +8138,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   right: 0;
   bottom: 0;
   padding: 26px var(--chat-gutter) max(14px, env(safe-area-inset-bottom));
-  background: linear-gradient(
-    to top,
-    var(--chat-canvas) 0%,
-    var(--chat-canvas) 22%,
-    color-mix(in srgb, var(--chat-canvas) 54%, transparent) 58%,
-    transparent 100%
-  );
+  background: transparent;
   pointer-events: none;
   z-index: 11;
 }
@@ -8279,10 +8318,63 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 .ws-toggle-row {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 10px;
   font-size: 0.82rem;
   color: var(--chat-ink);
   cursor: pointer;
+}
+
+.ws-toggle-row input[type="checkbox"],
+.tools-item input[type="checkbox"] {
+  appearance: none;
+  -webkit-appearance: none;
+  position: relative;
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill-hover);
+  box-shadow: inset 0 0 0 1px var(--chat-border);
+  cursor: pointer;
+  flex: none;
+  transition: background-color 150ms ease, box-shadow 150ms ease;
+}
+
+.ws-toggle-row input[type="checkbox"]::after,
+.tools-item input[type="checkbox"]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--chat-popover-bg);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22);
+  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 150ms ease;
+}
+
+.ws-toggle-row input[type="checkbox"]:checked,
+.tools-item input[type="checkbox"]:checked {
+  background: var(--chat-info);
+  box-shadow: none;
+}
+
+.ws-toggle-row input[type="checkbox"]:checked::after,
+.tools-item input[type="checkbox"]:checked::after {
+  transform: translateX(14px);
+}
+
+html[data-theme="dark"] .ws-toggle-row input[type="checkbox"]:checked::after,
+html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
+  background: #101216;
+}
+
+.tools-item input[type="checkbox"] {
+  margin-top: 2px;
 }
 
 .ws-files-box {
@@ -8299,17 +8391,27 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: 10px;
   font-family: var(--chat-font-mono);
   font-size: 0.7rem;
   color: var(--chat-ink-muted);
 }
 
+#workspace-files-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .ws-files-mode {
-  padding: 1px 7px;
+  flex: none;
+  padding: 2px 8px;
   border-radius: 999px;
   corner-shape: round;
   background: color-mix(in srgb, var(--chat-info) 12%, transparent);
   color: var(--chat-info);
+  white-space: nowrap;
 }
 
 .ws-files-list {
@@ -8570,6 +8672,168 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   overflow: hidden;
   z-index: 25;
   animation: tools-popover-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+/* Slash command autocomplete popover + inline /help card */
+
+.slash-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 10px);
+  width: min(29rem, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  background: var(--chat-popover-bg);
+  border-radius: 16px;
+  corner-shape: round;
+  box-shadow: var(--chat-glass-shadow-hover), 0 0 0 1px var(--chat-border-strong);
+  overflow: hidden;
+  z-index: 26;
+  animation: tools-popover-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.slash-popover[hidden] {
+  display: none;
+}
+
+.slash-popover-list {
+  display: flex;
+  flex-direction: column;
+  padding: 6px;
+  max-height: 15.75rem;
+  overflow-y: auto;
+  gap: 2px;
+}
+
+.slash-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--chat-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease;
+}
+
+.slash-item:hover,
+.slash-item.is-active {
+  background: var(--chat-fill-hover);
+}
+
+.slash-item-left {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  flex: none;
+}
+
+.slash-item-name {
+  font-family: var(--chat-font-mono);
+  font-size: 0.79rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+}
+
+.slash-item-args {
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+}
+
+.slash-item-desc {
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.slash-popover-foot {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 7px 12px;
+  border-top: 1px solid var(--chat-border);
+  background: color-mix(in srgb, var(--chat-sunken) 55%, transparent);
+  font-family: var(--chat-font-mono);
+  font-size: 0.68rem;
+  color: var(--chat-ink-faint);
+}
+
+.slash-notice {
+  margin: 4px 0 18px;
+  padding: 14px 16px;
+  border: 1px solid var(--chat-border);
+  border-radius: 16px;
+  background: var(--chat-surface);
+}
+
+.slash-notice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.slash-notice-head strong {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+}
+
+.slash-notice-close {
+  width: 26px;
+  height: 26px;
+}
+
+.slash-help-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr));
+  gap: 4px 12px;
+}
+
+.slash-help-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--chat-ink);
+  text-align: left;
+  cursor: pointer;
+  transition: background 110ms ease;
+}
+
+.slash-help-row:hover {
+  background: var(--chat-fill);
+}
+
+.slash-help-row code {
+  background: transparent;
+  padding: 0;
+  font-family: var(--chat-font-mono);
+  font-size: 0.76rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  white-space: nowrap;
+}
+
+.slash-help-row span {
+  font-size: 0.75rem;
+  color: var(--chat-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 @keyframes tools-popover-in {
@@ -8888,9 +9152,11 @@ dialog.app-modal .app-modal-foot,
 
 dialog.app-modal .app-btn,
 dialog.app-modal .app-btn--outline {
+  height: 34px;
   border-radius: 999px;
   corner-shape: round;
   padding: 0 15px;
+  font-size: 0.8rem;
 }
 
 dialog.app-modal .app-modal-close {
@@ -9047,6 +9313,7 @@ dialog.lightbox {
   flex: none;
   padding: 5px 10px;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-surface);
   box-shadow: 0 0 0 1px var(--chat-border);
   font-size: 0.75rem;
@@ -9821,7 +10088,7 @@ body.chat-shell.is-resizing-ws-pane .workspace-pane {
   backdrop-filter: var(--chat-glass-blur);
   -webkit-backdrop-filter: var(--chat-glass-blur);
   border-radius: 20px;
-  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
+  box-shadow: var(--chat-pane-shadow), var(--chat-glass-rim);
   overflow: hidden;
   z-index: 10;
 }
@@ -9845,6 +10112,7 @@ body.chat-shell.is-resizing-ws-pane .workspace-pane {
   height: 36px;
   transform: translateY(-50%);
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-border-strong);
   opacity: 0;
   transition: opacity 140ms ease;
@@ -9857,13 +10125,19 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 
 .ws-pane-head {
   display: flex;
-  flex-wrap: wrap;
+  flex-direction: column;
+  border-bottom: 1px solid var(--chat-border);
+  background: var(--chat-sunken);
+  flex: none;
+}
+
+.ws-pane-head-top {
+  display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 6px 8px;
-  padding: 9px 10px 9px 12px;
-  border-bottom: 1px solid var(--chat-border);
-  flex: none;
+  gap: 10px;
+  height: 44px;
+  padding: 0 16px;
 }
 
 .ws-pane-head-left,
@@ -9875,19 +10149,32 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-pane-head-left {
-  flex: 1 1 10rem;
+  flex: 1 1 auto;
   min-width: 0;
-  overflow: hidden;
 }
 
 .ws-pane-head-right {
   flex: 0 0 auto;
-  margin-left: auto;
-  max-width: 100%;
+}
+
+.ws-pane-head-bar {
+  display: flex;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 12px;
+  height: 36px;
+  padding: 0 16px;
+}
+
+.ws-pane-head-bar[hidden] {
+  display: none;
 }
 
 .ws-pane-modes {
-  max-width: calc(100% - 34px);
+  display: inline-flex;
+  align-items: stretch;
+  gap: 18px;
+  max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
 }
@@ -9896,27 +10183,103 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   display: none;
 }
 
-.ws-file-select {
-  flex: 1 1 82px;
-  min-width: 76px;
-  max-width: 220px;
-  height: 30px;
-  padding: 0 8px;
-  border: 1px solid var(--chat-border-strong);
-  border-radius: 10px;
-  background: var(--chat-surface);
-  color: var(--chat-ink);
-  font-family: var(--chat-font-mono);
+.ws-mode-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 0 1px;
+  border: 0;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
   font-size: 0.78rem;
   font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 130ms ease;
+}
+
+.ws-mode-btn:hover {
+  color: var(--chat-ink);
+}
+
+.ws-mode-btn[aria-pressed="true"],
+.ws-mode-btn[aria-selected="true"] {
+  color: var(--chat-ink);
+  font-weight: 600;
+}
+
+.ws-mode-btn[aria-pressed="true"]::after,
+.ws-mode-btn[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--chat-ink);
+}
+
+.ws-file-select-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 280px;
+  border-radius: 8px;
+  transition: background 140ms ease;
+}
+
+.ws-file-select-wrap:hover {
+  background: var(--chat-fill);
+}
+
+.ws-file-select-wrap:focus-within {
+  box-shadow: var(--chat-composer-focus-shadow);
+}
+
+.ws-file-select {
+  appearance: none;
+  -webkit-appearance: none;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 24px 0 7px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--chat-ink);
+  font-family: var(--chat-font-mono);
+  font-size: 0.8125rem;
+  font-weight: 600;
   text-overflow: ellipsis;
+  cursor: pointer;
+  outline: none;
+}
+
+.ws-file-chevron {
+  position: absolute;
+  right: 7px;
+  display: inline-flex;
+  align-items: center;
+  color: var(--chat-ink-muted);
+  pointer-events: none;
+}
+
+.ws-file-chevron svg {
+  width: 12px;
+  height: 12px;
+  opacity: 0.72;
 }
 
 .ws-pane-stats {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
-  gap: 5px;
+  gap: 6px;
   font-family: var(--chat-font-mono);
   font-size: 0.72rem;
   font-weight: 600;
@@ -9936,30 +10299,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   font-weight: 500;
 }
 
-.ws-pane-modes {
-  display: inline-flex;
-  gap: 2px;
-}
-
-.ws-pane-modes .composer-pill {
-  height: 26px;
-  padding: 0 8px;
-  gap: 5px;
-  font-size: 0.735rem;
-}
-
-.ws-mode-icon {
-  display: inline-flex;
-  align-items: center;
-  opacity: 0.62;
-  transition: opacity 140ms ease;
-}
-
-.ws-mode-btn:hover .ws-mode-icon,
-.ws-mode-btn[aria-pressed="true"] .ws-mode-icon {
-  opacity: 0.96;
-}
-
 .ws-mode-count {
   display: inline-flex;
   align-items: center;
@@ -9968,6 +10307,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   height: 15px;
   padding: 0 4px;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-fill);
   color: var(--chat-ink-muted);
   font-family: var(--chat-font-mono);
@@ -9984,6 +10324,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-pane-close {
   width: 28px;
   height: 28px;
+  margin-right: -6px;
 }
 
 .ws-pane-tabs {
@@ -10004,6 +10345,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 10px;
   border: 1px solid transparent;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--chat-ink-muted);
   font-family: var(--chat-font-mono);
@@ -10028,6 +10370,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   width: 6px;
   height: 6px;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 
@@ -10065,6 +10408,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 8px 0 9px;
   border: 1px solid var(--chat-border-strong);
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-surface);
   color: var(--chat-ink-secondary);
   flex: 0 1 14.5rem;
@@ -10143,10 +10487,11 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
   border: 1px solid var(--chat-border-strong);
-  border-radius: 7px;
+  border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-surface);
   color: var(--chat-ink-secondary);
   cursor: pointer;
@@ -10159,13 +10504,12 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 
 .ws-approval-banner {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--chat-border-strong);
-  background: color-mix(in srgb, var(--chat-warn) 10%, var(--chat-surface));
+  flex-direction: column;
+  align-items: stretch;
+  gap: 11px;
+  padding: 14px 16px 15px;
+  border-top: 1px solid var(--chat-border);
+  background: var(--chat-sunken);
   flex: none;
 }
 
@@ -10177,7 +10521,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 #ws-approve-file {
-  max-width: 12.5rem;
+  max-width: 15.5rem;
+  background: var(--chat-surface);
 }
 
 #ws-approve-file span {
@@ -10193,7 +10538,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-approval-banner.is-applied {
-  background: color-mix(in srgb, var(--chat-ok) 10%, var(--chat-surface));
+  background: var(--chat-sunken);
 }
 
 .ws-approval-banner.is-reverted {
@@ -10201,8 +10546,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-approval-banner.is-locked-warning {
-  background: color-mix(in srgb, var(--chat-warn) 18%, var(--chat-surface));
-  border-bottom-color: color-mix(in srgb, var(--chat-warn) 48%, var(--chat-border));
+  background: var(--chat-sunken);
+  box-shadow: inset 3px 0 0 var(--chat-warn);
 }
 
 .ws-approval-banner.is-locked-warning .ws-btn-apply {
@@ -10223,6 +10568,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   gap: 3px;
   padding: 1px 6px;
   border-radius: 999px;
+  corner-shape: round;
   background: color-mix(in srgb, var(--chat-warn) 16%, transparent);
   color: var(--chat-ink);
   font-weight: 500;
@@ -10255,10 +10601,12 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   justify-content: center;
   width: 28px;
   height: 28px;
+  margin-left: -6px;
   padding: 0;
-  border: 1px solid var(--chat-border-strong);
-  border-radius: 8px;
-  background: var(--chat-surface);
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: transparent;
   color: var(--chat-ink-secondary);
   cursor: pointer;
   flex: none;
@@ -10267,7 +10615,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 
 .ws-browse-btn:hover,
 .ws-browse-btn[aria-pressed="true"] {
-  background: var(--chat-fill-hover);
+  background: var(--chat-fill);
   color: var(--chat-ink);
 }
 
@@ -10308,6 +10656,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 12px;
   font-size: 0.76rem;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 
@@ -10361,42 +10710,59 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-approval-copy {
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   min-width: 0;
 }
 
 .ws-approval-title {
-  font-size: 0.8125rem;
+  font-size: 0.84rem;
   font-weight: 600;
+  line-height: 1.38;
   color: var(--chat-ink);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
+  white-space: normal;
 }
 
 .ws-approval-sub {
   font-size: 0.74rem;
+  line-height: 1.35;
   color: var(--chat-ink-muted);
 }
 
 .ws-approval-actions {
-  display: inline-flex;
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  padding-top: 2px;
   flex: none;
 }
 
 .ws-approval-actions .app-btn {
-  height: 28px;
-  padding: 0 11px;
-  font-size: 0.76rem;
+  height: 30px;
+  padding: 0 13px;
+  font-size: 0.77rem;
+  font-weight: 500;
   border-radius: 999px;
+  corner-shape: round;
 }
 
 .ws-btn-apply {
   background: var(--chat-send-bg);
   color: var(--chat-send-fg);
-  border: 0;
+  border: 1px solid var(--chat-send-bg);
+}
+
+.ws-btn-decline {
+  background: transparent;
+  border-color: transparent;
+  color: var(--chat-ink-muted);
+  padding: 0 10px;
+}
+
+.ws-btn-decline:hover {
+  background: var(--chat-fill);
+  border-color: transparent;
+  color: var(--chat-ink);
 }
 
 .ws-pane-body {
@@ -10418,14 +10784,14 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-diff-table {
   font-family: var(--chat-font-mono);
   font-size: 0.76rem;
-  line-height: 1.55;
-  padding: 8px 0 20px;
+  line-height: 1.58;
+  padding: 0 0 24px;
 }
 
 .ws-diff-row {
   display: grid;
   grid-template-columns: 3.1rem 3.1rem 1.35rem minmax(0, 1fr);
-  padding: 0 12px 0 6px;
+  padding: 1px 16px 1px 8px;
   white-space: pre-wrap;
   word-break: break-word;
 }
@@ -10484,7 +10850,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-diff-fold {
   display: block;
   width: 100%;
-  padding: 5px 14px;
+  padding: 7px 16px;
   border: 0;
   border-top: 1px solid var(--chat-border);
   border-bottom: 1px solid var(--chat-border);
@@ -10494,6 +10860,10 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   font-size: 0.72rem;
   text-align: left;
   cursor: pointer;
+}
+
+.ws-diff-fold:first-child {
+  border-top: 0;
 }
 
 .ws-diff-fold:hover {
@@ -10572,12 +10942,13 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   gap: 5px;
   height: 26px;
   padding: 0 9px;
-  border: 1px solid var(--chat-border-strong);
+  border: 1px solid transparent;
   border-radius: 999px;
-  background: var(--chat-surface);
+  corner-shape: round;
+  background: transparent;
   color: var(--chat-ink-secondary);
   font-family: var(--chat-font-mono);
-  font-size: 0.7rem;
+  font-size: 0.72rem;
   font-weight: 500;
   cursor: pointer;
   white-space: nowrap;
@@ -10586,13 +10957,18 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-agents-btn:hover {
-  background: var(--chat-fill-hover);
+  background: var(--chat-fill);
   color: var(--chat-ink);
 }
 
 .ws-agents-btn.is-active {
-  border-color: color-mix(in srgb, var(--chat-ok) 45%, var(--chat-border));
-  background: color-mix(in srgb, var(--chat-ok) 9%, var(--chat-surface));
+  border-color: transparent;
+  background: transparent;
+  color: var(--chat-ink-secondary);
+}
+
+.ws-agents-btn.is-active:hover {
+  background: var(--chat-fill);
   color: var(--chat-ink);
 }
 
@@ -10653,14 +11029,15 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
   border: 1px solid var(--chat-border-strong);
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-surface);
   color: var(--chat-ink-secondary);
   font-family: var(--chat-font-ui);
-  font-size: 0.73rem;
+  font-size: 0.74rem;
   font-weight: 500;
   cursor: pointer;
   transition: background 140ms ease, color 140ms ease;
@@ -11009,6 +11386,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   gap: 4px;
   padding: 1px 7px;
   border-radius: 999px;
+  corner-shape: round;
   background: color-mix(in srgb, var(--chat-warn) 14%, var(--chat-surface));
   color: var(--chat-ink-muted);
   font-family: var(--chat-font-mono);
@@ -11069,10 +11447,11 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-editor-actions .app-btn {
-  height: 27px;
+  height: 28px;
   padding: 0 12px;
   font-size: 0.75rem;
   border-radius: 999px;
+  corner-shape: round;
 }
 
 .ws-inline-editor {
@@ -11152,6 +11531,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-agents-badge {
   padding: 2px 8px;
   border-radius: 999px;
+  corner-shape: round;
   background: color-mix(in srgb, var(--chat-ok) 15%, transparent);
   color: var(--chat-ink);
   font-size: 0.68rem;
@@ -11228,16 +11608,17 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-restore-btn {
-  height: 26px;
-  padding: 0 10px;
-  font-size: 0.72rem;
+  height: 28px;
+  padding: 0 11px;
+  font-size: 0.73rem;
   border-radius: 999px;
+  corner-shape: round;
 }
 
 /* Inline Tool Card enhancements */
 
 .tool-card.is-awaiting-approval {
-  border-color: color-mix(in srgb, var(--chat-warn) 55%, var(--chat-border));
+  border-color: var(--chat-border-strong);
 }
 
 .tool-approval-bar {
@@ -11246,9 +11627,9 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   justify-content: space-between;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border-top: 1px solid var(--chat-border);
-  background: color-mix(in srgb, var(--chat-warn) 10%, var(--chat-surface));
+  background: var(--chat-sunken);
 }
 
 .tool-approval-copy {
@@ -11281,10 +11662,11 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .tool-approval-actions .app-btn {
-  height: 26px;
-  padding: 0 10px;
-  font-size: 0.73rem;
+  height: 28px;
+  padding: 0 11px;
+  font-size: 0.74rem;
   border-radius: 999px;
+  corner-shape: round;
 }
 
 .composer-web-btn[aria-pressed="true"] .composer-pill-dot {
@@ -11301,6 +11683,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   margin-right: 4px;
   border: 1px solid var(--chat-border-strong);
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-surface);
   color: var(--chat-ink);
   font-family: var(--chat-font-ui);
@@ -11468,15 +11851,22 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   <aside class="workspace-pane" id="workspace-pane" aria-label="File and diff viewer" hidden>
     <div class="ws-pane-resize" id="ws-pane-resize" title="Drag to resize"></div>
     <div class="ws-pane-head">
-      <div class="ws-pane-head-left">
-        <button class="ws-browse-btn" id="ws-browse-files-btn" type="button" title="Browse all files in working folder" aria-label="Browse files"></button>
-        <select class="ws-file-select" id="ws-file-select" aria-label="Select file in working folder"></select>
-        <button class="ws-agents-btn" id="ws-agents-btn" type="button" title="Workspace instructions (AGENTS.md)" hidden></button>
-        <span class="ws-pane-stats" id="ws-pane-stats" hidden></span>
+      <div class="ws-pane-head-top">
+        <div class="ws-pane-head-left">
+          <button class="ws-browse-btn" id="ws-browse-files-btn" type="button" title="Browse all files in working folder" aria-label="Browse files"></button>
+          <div class="ws-file-select-wrap">
+            <select class="ws-file-select" id="ws-file-select" aria-label="Select file in working folder"></select>
+            <span class="ws-file-chevron" id="ws-file-chevron" aria-hidden="true"></span>
+          </div>
+        </div>
+        <div class="ws-pane-head-right">
+          <button class="ws-agents-btn" id="ws-agents-btn" type="button" title="Workspace instructions (AGENTS.md)" hidden></button>
+          <button class="app-modal-close ws-pane-close" id="ws-pane-close" type="button" aria-label="Close file pane"></button>
+        </div>
       </div>
-      <div class="ws-pane-head-right">
-        <div class="studio-pills ws-pane-modes" id="ws-pane-modes" role="group" aria-label="Document view mode"></div>
-        <button class="app-modal-close ws-pane-close" id="ws-pane-close" type="button" aria-label="Close file pane"></button>
+      <div class="ws-pane-head-bar" id="ws-pane-head-bar" hidden>
+        <div class="ws-pane-modes" id="ws-pane-modes" role="tablist" aria-label="Document view mode"></div>
+        <span class="ws-pane-stats" id="ws-pane-stats" hidden></span>
       </div>
     </div>
 
@@ -11495,21 +11885,21 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
       </div>
     </div>
 
+    <div class="ws-pane-body" id="ws-pane-body"></div>
+
     <div class="ws-approval-banner" id="ws-approval-banner" hidden>
       <div class="ws-approval-copy">
         <strong class="ws-approval-title" id="ws-approval-title"></strong>
         <span class="ws-approval-sub" id="ws-approval-sub"></span>
       </div>
       <div class="ws-approval-actions">
-        <button class="app-btn app-btn--outline ws-btn-decline" id="ws-approve-decline" type="button">Decline</button>
-        <button class="app-btn app-btn--outline ws-btn-allow-file" id="ws-approve-file" type="button">Allow file</button>
         <button class="app-btn ws-btn-apply" id="ws-approve-once" type="button">Apply</button>
+        <button class="app-btn app-btn--outline ws-btn-allow-file" id="ws-approve-file" type="button">Allow file</button>
+        <button class="app-btn app-btn--outline ws-btn-decline" id="ws-approve-decline" type="button">Decline</button>
         <button class="app-btn app-btn--outline ws-btn-undo" id="ws-undo-btn" type="button" hidden>Undo</button>
         <button class="app-btn app-btn--outline ws-btn-dismiss" id="ws-banner-dismiss" type="button" hidden>Done</button>
       </div>
     </div>
-
-    <div class="ws-pane-body" id="ws-pane-body"></div>
   </aside>
 
   <!-- Benchmark view, opened from the toolbar or `da bench --ui` -->
@@ -11609,8 +11999,9 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   <footer class="chat-composer-wrap">
     <form class="chat-composer" id="composer-form">
       <div id="composer">
+        <div class="slash-popover" id="slash-popover" role="listbox" aria-label="Slash commands" hidden></div>
         <div class="composer-attachments" id="composer-attachments"></div>
-        <textarea class="composer-input" id="input" rows="1" placeholder="Message..."></textarea>
+        <textarea class="composer-input" id="input" rows="1" placeholder="Message, or / for commands..."></textarea>
         <input id="file-input" type="file" accept="image/*,audio/*,video/*,.txt,.md,.swift,.py,.ts,.tsx,.js,.jsx,.json,.yaml,.yml,.toml,.csv,.html,.css,.sql,.sh,.rs,.go,.kt,.java,.c,.h,.cpp,.xml,.log" multiple hidden>
         <div class="composer-bar">
           <div class="composer-bar-left">
@@ -11939,6 +12330,9 @@ const state = {
   attachments: [],     // Pending composer uploads: [{ url, path, name, mime }]
   tools: [],           // Loaded from /v1/tools + built-ins
   toolsPopoverOpen: false,
+  slashOpen: false,
+  slashIndex: 0,
+  slashItems: [],
   workspace: {
     active: Boolean(BOOT.workspace),
     displayName: BOOT.workspace || null,
@@ -12192,6 +12586,9 @@ function bindEvents() {
     if (state.toolsPopoverOpen && !e.target.closest("#tools-wrap")) {
       closeToolsPopover();
     }
+    if (state.slashOpen && !e.target.closest("#composer")) {
+      closeSlashPopover();
+    }
   });
 
   el("new-chat-btn").addEventListener("click", clearChat);
@@ -12298,12 +12695,67 @@ function bindEvents() {
   });
 
   const input = el("input");
-  input.addEventListener("input", autoGrowInput);
+  input.addEventListener("input", () => {
+    autoGrowInput();
+    updateSlashPopover();
+  });
   input.addEventListener("keydown", (e) => {
+    if (state.slashOpen && state.slashItems.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        state.slashIndex = (state.slashIndex + 1) % state.slashItems.length;
+        renderSlashPopover();
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        state.slashIndex = (state.slashIndex - 1 + state.slashItems.length) % state.slashItems.length;
+        renderSlashPopover();
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const chosen = state.slashItems[state.slashIndex];
+        if (chosen) {
+          input.value = chosen.fill || (chosen.args ? `${chosen.name} ` : chosen.name);
+          autoGrowInput();
+          updateSlashPopover();
+        }
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        const chosen = state.slashItems[state.slashIndex];
+        closeSlashPopover();
+        if (chosen) {
+          input.value = "";
+          autoGrowInput();
+          runSlashCommand(chosen.cmd || chosen.name, chosen.runArg || "");
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeSlashPopover();
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       if (!state.busy) submitPrompt();
     }
+  });
+  el("slash-popover")?.addEventListener("mousedown", (e) => {
+    const row = e.target.closest("[data-slash-idx]");
+    if (!row) return;
+    e.preventDefault();
+    const chosen = state.slashItems[Number(row.dataset.slashIdx)];
+    if (!chosen) return;
+    closeSlashPopover();
+    input.value = "";
+    autoGrowInput();
+    runSlashCommand(chosen.cmd || chosen.name, chosen.runArg || "");
+    input.focus();
   });
   input.addEventListener("paste", (e) => {
     const items = e.clipboardData?.items;
@@ -12424,7 +12876,10 @@ function bindEvents() {
       e.preventDefault();
       clearChat();
     } else if (e.key === "Escape") {
-      if (state.toolsPopoverOpen) {
+      if (state.slashOpen) {
+        e.preventDefault();
+        closeSlashPopover();
+      } else if (state.toolsPopoverOpen) {
         e.preventDefault();
         closeToolsPopover({ restoreFocus: true });
       } else if (state.busy && !document.querySelector("dialog[open]")) {
@@ -13493,10 +13948,15 @@ async function submitPrompt(overrideText = null, overrideAttachments = null) {
   if (state.busy) return;
 
   if (overrideText === null) {
+    closeSlashPopover();
     input.value = "";
     autoGrowInput();
     state.attachments = [];
     renderComposerAttachments();
+  }
+
+  if (!atts.length && text.startsWith("/") && tryHandleSlashInput(text)) {
+    return;
   }
 
   const empty = el("empty");
@@ -14870,6 +15330,428 @@ function showToast(message) {
   clearTimeout(toastTimer);
   const ms = message.length > 50 ? 4200 : 2200;
   toastTimer = setTimeout(() => wrap.classList.remove("is-visible"), ms);
+}
+
+// --- Slash commands (/model, /edition, /new, /web, /help, ...) --------------
+
+const SLASH_COMMANDS = [
+  { name: "/model", args: "[id]", desc: "Switch model or open picker" },
+  { name: "/edition", args: "[silver|standard]", desc: "Silver or Standard" },
+  { name: "/new", args: "", desc: "Start a fresh conversation" },
+  { name: "/clear", args: "", desc: "Clear conversation" },
+  { name: "/files", args: "", desc: "Toggle the file pane" },
+  { name: "/agents", args: "", desc: "View or edit AGENTS.md" },
+  { name: "/folder", args: "", desc: "Choose working folder" },
+  { name: "/web", args: "[on|off]", desc: "Toggle web browsing" },
+  { name: "/tools", args: "[on|off]", desc: "Manage local tools" },
+  { name: "/bench", args: "", desc: "Open Benchmark view" },
+  { name: "/max-tokens", args: "[n|auto]", desc: "Set reply token limit" },
+  { name: "/temp", args: "[0-2]", desc: "Set sampling temperature" },
+  { name: "/settings", args: "", desc: "Open chat settings" },
+  { name: "/theme", args: "[system|light|dark]", desc: "Light, dark, or system" },
+  { name: "/help", args: "", desc: "Show slash commands" },
+];
+
+const SLASH_ALIASES = {
+  "/reset": "/new",
+  "/temperature": "/temp",
+  "/max": "/max-tokens",
+  "/benchmark": "/bench",
+  "/workspace": "/folder",
+  "/dir": "/folder",
+};
+
+function closeSlashPopover() {
+  state.slashOpen = false;
+  state.slashItems = [];
+  state.slashIndex = 0;
+  const pop = el("slash-popover");
+  if (pop) pop.hidden = true;
+}
+
+function slashArgumentCompletions(cmd, argQuery) {
+  const q = argQuery.toLowerCase();
+  const filter = (items) => (q ? items.filter((it) => it.runArg.toLowerCase().includes(q) || it.name.toLowerCase().includes(q)) : items);
+  switch (cmd) {
+    case "/model": {
+      const items = state.models.map((m) => {
+        const isCurrent = m.id === state.model;
+        const eds = Array.isArray(m.editions)
+          ? m.editions.map((e) => shortEditionLabel(e.label || e.key)).join(" · ")
+          : "";
+        const meta = [isCurrent ? "active" : "", eds].filter(Boolean).join(" · ") || "cached";
+        return {
+          cmd: "/model",
+          runArg: m.id,
+          name: m.id,
+          args: "",
+          desc: `${m.displayName || m.id} (${meta})`,
+          fill: `/model ${m.id}`,
+        };
+      });
+      return filter(items);
+    }
+    case "/edition":
+      return filter([
+        {
+          cmd: "/edition",
+          runArg: "silver",
+          name: "silver",
+          args: "",
+          desc: state.activeEdition === "silver" ? "Faster · active" : "Faster",
+          fill: "/edition silver",
+        },
+        {
+          cmd: "/edition",
+          runArg: "standard",
+          name: "standard",
+          args: "",
+          desc: state.activeEdition === "standard" ? "4-bit quality · active" : "4-bit quality",
+          fill: "/edition standard",
+        },
+      ]);
+    case "/web":
+      return filter([
+        { cmd: "/web", runArg: "on", name: "on", args: "", desc: state.webEnabled ? "Active" : "Enable web browsing", fill: "/web on" },
+        { cmd: "/web", runArg: "off", name: "off", args: "", desc: !state.webEnabled ? "Active" : "Disable web browsing", fill: "/web off" },
+      ]);
+    case "/tools":
+      return filter([
+        { cmd: "/tools", runArg: "on", name: "on", args: "", desc: "Enable all local tools", fill: "/tools on" },
+        { cmd: "/tools", runArg: "off", name: "off", args: "", desc: "Turn off all local tools", fill: "/tools off" },
+      ]);
+    case "/max-tokens":
+      return filter([
+        { cmd: "/max-tokens", runArg: "auto", name: "auto", args: "", desc: "Use full context window", fill: "/max-tokens auto" },
+        { cmd: "/max-tokens", runArg: "4096", name: "4096", args: "", desc: "Cap replies at 4K tokens", fill: "/max-tokens 4096" },
+        { cmd: "/max-tokens", runArg: "8192", name: "8192", args: "", desc: "Cap replies at 8K tokens", fill: "/max-tokens 8192" },
+        { cmd: "/max-tokens", runArg: "16384", name: "16384", args: "", desc: "Cap replies at 16K tokens", fill: "/max-tokens 16384" },
+      ]);
+    case "/theme":
+      return filter([
+        { cmd: "/theme", runArg: "system", name: "system", args: "", desc: state.theme === "system" ? "Active" : "Follow macOS appearance", fill: "/theme system" },
+        { cmd: "/theme", runArg: "light", name: "light", args: "", desc: state.theme === "light" ? "Active" : "Light appearance", fill: "/theme light" },
+        { cmd: "/theme", runArg: "dark", name: "dark", args: "", desc: state.theme === "dark" ? "Active" : "Dark appearance", fill: "/theme dark" },
+      ]);
+    default:
+      return [];
+  }
+}
+
+function updateSlashPopover() {
+  const input = el("input");
+  const raw = input?.value || "";
+  if (!raw.startsWith("/") || raw.includes("\n")) {
+    closeSlashPopover();
+    return;
+  }
+  const spaceIdx = raw.indexOf(" ");
+  let matches;
+  if (spaceIdx === -1) {
+    const q = raw.toLowerCase();
+    matches = SLASH_COMMANDS
+      .filter((c) => c.name.startsWith(q))
+      .map((c) => ({ ...c, cmd: c.name, runArg: "", fill: c.args ? `${c.name} ` : c.name }));
+  } else {
+    const rawCmd = raw.slice(0, spaceIdx).toLowerCase();
+    const canonical = SLASH_ALIASES[rawCmd] || rawCmd;
+    const argQuery = raw.slice(spaceIdx + 1).trim();
+    matches = slashArgumentCompletions(canonical, argQuery);
+  }
+  if (!matches.length) {
+    closeSlashPopover();
+    return;
+  }
+  state.slashItems = matches;
+  if (state.slashIndex >= matches.length) state.slashIndex = 0;
+  state.slashOpen = true;
+  renderSlashPopover();
+}
+
+function renderSlashPopover() {
+  const pop = el("slash-popover");
+  if (!pop) return;
+  if (!state.slashOpen || !state.slashItems.length) {
+    pop.hidden = true;
+    return;
+  }
+  pop.innerHTML =
+    `<div class="slash-popover-list">` +
+    state.slashItems.map((cmd, idx) => {
+      const active = idx === state.slashIndex ? " is-active" : "";
+      const argsHTML = cmd.args ? `<span class="slash-item-args">${escapeHTML(cmd.args)}</span>` : "";
+      return (
+        `<button class="slash-item${active}" type="button" role="option" aria-selected="${idx === state.slashIndex}" data-slash-idx="${idx}">` +
+          `<span class="slash-item-left"><span class="slash-item-name">${escapeHTML(cmd.name)}</span>${argsHTML}</span>` +
+          `<span class="slash-item-desc">${escapeHTML(cmd.desc)}</span>` +
+        `</button>`
+      );
+    }).join("") +
+    `</div>` +
+    `<div class="slash-popover-foot"><span>↑↓ navigate</span><span>Tab fill</span><span>Enter run</span></div>`;
+  pop.hidden = false;
+  el("toast-wrap")?.classList.remove("is-visible");
+  const activeEl = pop.querySelector(".slash-item.is-active");
+  activeEl?.scrollIntoView({ block: "nearest" });
+}
+
+function tryHandleSlashInput(text) {
+  const match = text.match(/^\/([a-z0-9-]+)(?:\s+([\s\S]*))?$/i);
+  if (!match) return false;
+  const rawCmd = `/${match[1].toLowerCase()}`;
+  const canonical = SLASH_ALIASES[rawCmd] || rawCmd;
+  const arg = (match[2] || "").trim();
+  const known = SLASH_COMMANDS.some((c) => c.name === canonical);
+  if (known) {
+    runSlashCommand(canonical, arg);
+    return true;
+  }
+  if (!arg) {
+    showToast(`Unknown command ${rawCmd}. Type /help for commands.`);
+    return true;
+  }
+  return false;
+}
+
+function appendSlashHelpCard() {
+  const empty = el("empty");
+  if (empty) empty.hidden = true;
+  const thread = el("thread");
+  thread.querySelector(".slash-notice")?.remove();
+
+  const card = document.createElement("div");
+  card.className = "slash-notice";
+  const rows = SLASH_COMMANDS.map((c) => {
+    const label = c.args ? `${c.name} ${c.args}` : c.name;
+    return (
+      `<button class="slash-help-row" type="button" data-help-cmd="${escapeHTML(c.name)}" data-help-has-args="${Boolean(c.args)}">` +
+        `<code>${escapeHTML(label)}</code>` +
+        `<span>${escapeHTML(c.desc)}</span>` +
+      `</button>`
+    );
+  }).join("");
+  card.innerHTML =
+    `<div class="slash-notice-head">` +
+      `<strong>Slash commands</strong>` +
+      `<button class="app-modal-close slash-notice-close" type="button" aria-label="Dismiss">${ICONS.x}</button>` +
+    `</div>` +
+    `<div class="slash-help-grid">${rows}</div>`;
+
+  card.querySelector(".slash-notice-close")?.addEventListener("click", () => {
+    card.remove();
+    if (!state.messages.length && empty) empty.hidden = false;
+  });
+  card.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-help-cmd]");
+    if (!btn) return;
+    const name = btn.dataset.helpCmd;
+    const hasArgs = btn.dataset.helpHasArgs === "true";
+    if (name === "/help") return;
+    if (hasArgs) {
+      const input = el("input");
+      if (input) {
+        input.value = `${name} `;
+        input.focus();
+        autoGrowInput();
+      }
+    } else {
+      runSlashCommand(name, "");
+    }
+  });
+  thread.appendChild(card);
+  state.pinnedToBottom = true;
+  scrollToBottom(true);
+}
+
+function openModelPickerMenu() {
+  const modelBtn = el("model-btn");
+  const modelList = el("model-options");
+  if (!modelList || !modelBtn) return;
+  closeToolsPopover();
+  state.pickerEdition = state.activeEdition;
+  renderModelOptions();
+  modelList.hidden = false;
+  modelBtn.setAttribute("aria-expanded", "true");
+}
+
+function runSlashCommand(cmd, arg) {
+  switch (cmd) {
+    case "/help":
+      appendSlashHelpCard();
+      return;
+
+    case "/new":
+    case "/clear":
+      clearChat();
+      showToast("Started a new chat");
+      return;
+
+    case "/model": {
+      if (!arg) {
+        openModelPickerMenu();
+        return;
+      }
+      const parts = arg.split(":");
+      const queryId = parts[0].trim().toLowerCase();
+      const editionOverride = parts[1] ? normalizeEditionKey(parts[1]) : state.activeEdition;
+      const match =
+        state.models.find((m) => m.id.toLowerCase() === queryId) ||
+        state.models.find((m) => m.id.toLowerCase().startsWith(queryId)) ||
+        state.models.find((m) => (m.displayName || "").toLowerCase().includes(queryId));
+      if (!match) {
+        showToast(`Model "${arg}" not cached locally`);
+        openModelPickerMenu();
+        return;
+      }
+      selectModel(match.id, editionOverride);
+      showToast(`Switched to ${match.displayName || match.id} (${editionDisplayLabel(editionOverride)})`);
+      return;
+    }
+
+    case "/edition": {
+      let next;
+      if (!arg) {
+        next = state.activeEdition === "silver" ? "standard" : "silver";
+      } else if (/^(silver|fast|faster)$/i.test(arg)) {
+        next = "silver";
+      } else if (/^(standard|std|4-?bit|quality)$/i.test(arg)) {
+        next = "standard";
+      } else {
+        showToast("Use /edition silver or /edition standard");
+        return;
+      }
+      if (next === state.activeEdition) {
+        showToast(`Already using ${editionDisplayLabel(next)}`);
+        return;
+      }
+      const entry = state.models.find((m) => m.id === state.model);
+      const cached = Array.isArray(entry?.editions) && entry.editions.some((e) => normalizeEditionKey(e.key) === next);
+      if (cached) {
+        selectModel(state.model, next);
+        showToast(`Switched to ${modelDisplayName(state.model)} (${editionDisplayLabel(next)})`);
+      } else {
+        state.pickerEdition = next;
+        openModelPickerMenu();
+        showToast(`${editionDisplayLabel(next)} is not downloaded yet`);
+      }
+      return;
+    }
+
+    case "/web": {
+      let next = !state.webEnabled;
+      if (/^(on|true|1|enable)$/i.test(arg)) next = true;
+      else if (/^(off|false|0|disable)$/i.test(arg)) next = false;
+      state.webEnabled = next;
+      if (!state.webEnabled) state.allowedWebHosts.clear();
+      el("web-toggle-btn")?.setAttribute("aria-pressed", String(state.webEnabled));
+      syncToolsPill();
+      showToast(state.webEnabled ? "Web browsing on" : "Web browsing off");
+      return;
+    }
+
+    case "/tools": {
+      if (!arg) {
+        openToolsPopover();
+        return;
+      }
+      if (/^(on|all|enable)$/i.test(arg)) {
+        state.settings.tools = true;
+        state.settings.disabledTools = [];
+        saveSettings();
+        syncToolsPill();
+        showToast("All local tools enabled");
+      } else if (/^(off|none|disable)$/i.test(arg)) {
+        state.settings.tools = false;
+        saveSettings();
+        syncToolsPill();
+        showToast("Local tools turned off");
+      } else {
+        openToolsPopover();
+      }
+      return;
+    }
+
+    case "/folder":
+      openWorkspaceModal();
+      return;
+
+    case "/files":
+      if (!state.workspace.active) {
+        openWorkspaceModal();
+        showToast("Connect a working folder first");
+        return;
+      }
+      benchmark?.close();
+      workspacePane.toggle();
+      return;
+
+    case "/agents":
+      if (!state.workspace.active) {
+        openWorkspaceModal();
+        showToast("Connect a working folder to add AGENTS.md");
+        return;
+      }
+      benchmark?.close();
+      workspacePane.openAgents();
+      return;
+
+    case "/bench":
+      benchmark?.open();
+      return;
+
+    case "/settings":
+      openSettingsModal();
+      return;
+
+    case "/max-tokens": {
+      if (!arg) {
+        const cur = state.settings.maxTokens ? `${state.settings.maxTokens} tokens` : "auto (context)";
+        showToast(`Max tokens: ${cur}`);
+        return;
+      }
+      if (/^(auto|uncapped|default|none|0)$/i.test(arg)) {
+        state.settings.maxTokens = null;
+        saveSettings();
+        showToast("Max tokens set to auto (context)");
+        return;
+      }
+      const parsed = Math.floor(Number(arg));
+      if (!Number.isFinite(parsed) || parsed < 64) {
+        showToast("Use /max-tokens auto or a number >= 64");
+        return;
+      }
+      state.settings.maxTokens = parsed;
+      saveSettings();
+      showToast(`Max tokens set to ${parsed}`);
+      return;
+    }
+
+    case "/temp": {
+      if (!arg) {
+        showToast(`Temperature: ${state.settings.temperature}`);
+        return;
+      }
+      const parsed = Number(arg);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 2) {
+        showToast("Use a temperature between 0 and 2");
+        return;
+      }
+      state.settings.temperature = parsed;
+      saveSettings();
+      showToast(`Temperature set to ${parsed}`);
+      return;
+    }
+
+    case "/theme": {
+      const order = ["system", "light", "dark"];
+      const next = order.includes(arg.toLowerCase())
+        ? arg.toLowerCase()
+        : order[(order.indexOf(state.theme) + 1) % order.length];
+      applyTheme(next);
+      showToast(`Theme set to ${next}`);
+      return;
+    }
+  }
 }
 
 init();
@@ -18589,7 +19471,9 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   const closeBtn = document.getElementById("ws-pane-close");
   const browseFilesBtn = document.getElementById("ws-browse-files-btn");
   const fileSelect = document.getElementById("ws-file-select");
+  const fileChevronEl = document.getElementById("ws-file-chevron");
   const agentsBtn = document.getElementById("ws-agents-btn");
+  const headBarEl = document.getElementById("ws-pane-head-bar");
   const tabsEl = document.getElementById("ws-pane-tabs");
   const modesEl = document.getElementById("ws-pane-modes");
   const subbarEl = document.getElementById("ws-pane-subbar");
@@ -18612,6 +19496,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   const dismissBannerBtn = document.getElementById("ws-banner-dismiss");
   const bodyEl = document.getElementById("ws-pane-body");
   if (browseFilesBtn) browseFilesBtn.innerHTML = FOLDER_ICON;
+  if (fileChevronEl) fileChevronEl.innerHTML = CHEVRON_DOWN_ICON;
   if (outlineIconEl) outlineIconEl.innerHTML = OUTLINE_ICON;
   if (outlineChevronEl) outlineChevronEl.innerHTML = CHEVRON_DOWN_ICON;
   if (hunkPrevBtn) hunkPrevBtn.innerHTML = CHEVRON_UP_ICON;
@@ -19135,13 +20020,15 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
 
   function renderTabs() {
     if (!tabsEl) return;
-    const entries = [...internal.recent.values()];
-    if (entries.length <= 1) {
+    // The header file picker already switches files cleanly; only surface tabs when
+    // multiple pending approvals are queued at once so nothing gets missed.
+    const pendingEntries = [...internal.recent.values()].filter((d) => d.status === "pending");
+    if (pendingEntries.length <= 1) {
       tabsEl.hidden = true;
       return;
     }
     tabsEl.hidden = false;
-    tabsEl.innerHTML = entries.map((doc) => {
+    tabsEl.innerHTML = pendingEntries.map((doc) => {
       const active = doc.path === internal.activePath && internal.mode !== "agents-setup" ? " is-active" : "";
       const name = doc.path.split("/").pop() || doc.path;
       const badge = doc.status === "pending"
@@ -19192,9 +20079,9 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     modesEl.innerHTML = modes.map((m) => {
       const countBadge = m.count > 0 ? `<span class="ws-mode-count">${m.count}</span>` : "";
       const titleAttr = m.title ? ` title="${escapeHTML(m.title)}"` : "";
+      const active = m.id === internal.mode;
       return (
-        `<button class="composer-pill ws-mode-btn" type="button" data-ws-mode="${m.id}" aria-pressed="${m.id === internal.mode}"${titleAttr}>` +
-          `<span class="ws-mode-icon">${m.icon}</span>` +
+        `<button class="ws-mode-btn" type="button" role="tab" data-ws-mode="${m.id}" aria-pressed="${active}" aria-selected="${active}"${titleAttr}>` +
           `<span>${m.label}</span>` +
           countBadge +
         `</button>`
@@ -19266,14 +20153,14 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
       } else {
         bannerTitleEl.textContent = doc.summary || `Edit ${doc.path}`;
         bannerSubEl.textContent = doc.matchedBy === "trimmed"
-          ? "Whitespace-normalized match · automatic backup saved before writing"
-          : "Review changes before writing · automatic backup saved on disk";
+          ? "Whitespace-normalized match · auto-backup saved"
+          : "Auto-backup saved before writing";
         approveOnceBtn.hidden = false;
         approveOnceBtn.innerHTML = `${CHECK_ICON}<span>Apply</span>`;
         approveFileBtn.hidden = false;
-        approveFileBtn.innerHTML = `${CHECK_ICON}<span>Allow ${escapeHTML(doc.path.split("/").pop())}</span>`;
+        approveFileBtn.innerHTML = `<span>Allow ${escapeHTML(doc.path.split("/").pop())}</span>`;
         declineBtn.hidden = false;
-        declineBtn.innerHTML = `${X_ICON}<span>Decline</span>`;
+        declineBtn.innerHTML = `<span>Decline</span>`;
         undoBtn.hidden = true;
       }
     } else if (doc.status === "applied") {
@@ -19865,6 +20752,12 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
       }
     }
 
+    if (headBarEl) {
+      const hasModes = Boolean(modesEl && modesEl.childElementCount > 0);
+      const hasStats = Boolean(statsEl && !statsEl.hidden);
+      headBarEl.hidden = !(hasModes || hasStats);
+    }
+
     if (browseFilesBtn) {
       browseFilesBtn.setAttribute("aria-pressed", String(internal.mode === "files"));
     }
@@ -20207,6 +21100,9 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
       internal.mode = "files";
       render();
     },
+    openAgents: () => {
+      openAgentsAction();
+    },
     open: () => {
       setOpen(true);
       if (!internal.activePath && internal.files.length) {
@@ -20272,6 +21168,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.6);
   --chat-glass-shadow: 0 8px 28px -4px rgba(14, 17, 19, 0.085), 0 2px 6px -1px rgba(14, 17, 19, 0.045), 0 0 0 1px rgba(14, 17, 19, 0.065);
   --chat-glass-shadow-hover: 0 12px 34px -4px rgba(14, 17, 19, 0.12), 0 3px 8px -1px rgba(14, 17, 19, 0.055), 0 0 0 1px rgba(14, 17, 19, 0.10);
+  --chat-pane-shadow: 0 2px 12px -2px rgba(14, 17, 19, 0.06), 0 1px 3px rgba(14, 17, 19, 0.035), 0 0 0 1px rgba(14, 17, 19, 0.08);
 
   /* Surfaces */
   --chat-surface: rgba(255, 255, 255, 0.76);
@@ -20286,8 +21183,8 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   --chat-tool-bg: rgba(255, 255, 255, 0.68);
   --chat-tool-hover: rgba(14, 17, 19, 0.04);
   --chat-composer-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.84) 0%, rgba(251, 250, 244, 0.74) 100%);
-  --chat-composer-shadow: 0 14px 40px -6px rgba(14, 17, 19, 0.12), 0 3px 10px -2px rgba(14, 17, 19, 0.055), 0 0 0 1px rgba(14, 17, 19, 0.075), inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.65);
-  --chat-composer-focus-shadow: 0 18px 46px -6px rgba(14, 17, 19, 0.16), 0 4px 12px -2px rgba(14, 17, 19, 0.065), 0 0 0 1px rgba(14, 17, 19, 0.14), inset 0 1px 0 rgba(255, 255, 255, 1), inset 0 0 0 0.5px rgba(255, 255, 255, 0.82);
+  --chat-composer-shadow: 0 4px 16px -2px rgba(14, 17, 19, 0.075), 0 1px 3px rgba(14, 17, 19, 0.045), 0 0 0 1px rgba(14, 17, 19, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.65);
+  --chat-composer-focus-shadow: 0 6px 20px -2px rgba(14, 17, 19, 0.10), 0 2px 5px rgba(14, 17, 19, 0.05), 0 0 0 1px rgba(14, 17, 19, 0.14), inset 0 1px 0 rgba(255, 255, 255, 1), inset 0 0 0 0.5px rgba(255, 255, 255, 0.82);
   --chat-chip-bg: rgba(255, 255, 255, 0.72);
   --chat-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.82);
 
@@ -20343,6 +21240,7 @@ html[data-theme="dark"] {
   --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
   --chat-glass-shadow: 0 14px 36px -6px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.09);
   --chat-glass-shadow-hover: 0 18px 42px -6px rgba(0, 0, 0, 0.60), 0 3px 10px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.14);
+  --chat-pane-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.09);
 
   --chat-surface: rgba(27, 30, 35, 0.78);
   --chat-popover-bg: #1b1e23;
@@ -20356,8 +21254,8 @@ html[data-theme="dark"] {
   --chat-tool-bg: rgba(27, 30, 35, 0.76);
   --chat-tool-hover: rgba(255, 255, 255, 0.055);
   --chat-composer-bg: linear-gradient(180deg, rgba(36, 41, 50, 0.78) 0%, rgba(24, 27, 33, 0.70) 100%);
-  --chat-composer-shadow: 0 18px 46px -6px rgba(0, 0, 0, 0.56), 0 3px 10px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
-  --chat-composer-focus-shadow: 0 22px 52px -6px rgba(0, 0, 0, 0.66), 0 4px 12px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(173, 180, 156, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.20), inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  --chat-composer-shadow: 0 6px 18px -2px rgba(0, 0, 0, 0.36), 0 1px 4px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --chat-composer-focus-shadow: 0 8px 22px -2px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(173, 180, 156, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
   --chat-chip-bg: rgba(27, 30, 35, 0.74);
   --chat-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 

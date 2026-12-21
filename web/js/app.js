@@ -131,6 +131,9 @@ const state = {
   attachments: [],     // Pending composer uploads: [{ url, path, name, mime }]
   tools: [],           // Loaded from /v1/tools + built-ins
   toolsPopoverOpen: false,
+  slashOpen: false,
+  slashIndex: 0,
+  slashItems: [],
   workspace: {
     active: Boolean(BOOT.workspace),
     displayName: BOOT.workspace || null,
@@ -384,6 +387,9 @@ function bindEvents() {
     if (state.toolsPopoverOpen && !e.target.closest("#tools-wrap")) {
       closeToolsPopover();
     }
+    if (state.slashOpen && !e.target.closest("#composer")) {
+      closeSlashPopover();
+    }
   });
 
   el("new-chat-btn").addEventListener("click", clearChat);
@@ -490,12 +496,67 @@ function bindEvents() {
   });
 
   const input = el("input");
-  input.addEventListener("input", autoGrowInput);
+  input.addEventListener("input", () => {
+    autoGrowInput();
+    updateSlashPopover();
+  });
   input.addEventListener("keydown", (e) => {
+    if (state.slashOpen && state.slashItems.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        state.slashIndex = (state.slashIndex + 1) % state.slashItems.length;
+        renderSlashPopover();
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        state.slashIndex = (state.slashIndex - 1 + state.slashItems.length) % state.slashItems.length;
+        renderSlashPopover();
+        return;
+      }
+      if (e.key === "Tab") {
+        e.preventDefault();
+        const chosen = state.slashItems[state.slashIndex];
+        if (chosen) {
+          input.value = chosen.fill || (chosen.args ? `${chosen.name} ` : chosen.name);
+          autoGrowInput();
+          updateSlashPopover();
+        }
+        return;
+      }
+      if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
+        e.preventDefault();
+        const chosen = state.slashItems[state.slashIndex];
+        closeSlashPopover();
+        if (chosen) {
+          input.value = "";
+          autoGrowInput();
+          runSlashCommand(chosen.cmd || chosen.name, chosen.runArg || "");
+        }
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeSlashPopover();
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       if (!state.busy) submitPrompt();
     }
+  });
+  el("slash-popover")?.addEventListener("mousedown", (e) => {
+    const row = e.target.closest("[data-slash-idx]");
+    if (!row) return;
+    e.preventDefault();
+    const chosen = state.slashItems[Number(row.dataset.slashIdx)];
+    if (!chosen) return;
+    closeSlashPopover();
+    input.value = "";
+    autoGrowInput();
+    runSlashCommand(chosen.cmd || chosen.name, chosen.runArg || "");
+    input.focus();
   });
   input.addEventListener("paste", (e) => {
     const items = e.clipboardData?.items;
@@ -616,7 +677,10 @@ function bindEvents() {
       e.preventDefault();
       clearChat();
     } else if (e.key === "Escape") {
-      if (state.toolsPopoverOpen) {
+      if (state.slashOpen) {
+        e.preventDefault();
+        closeSlashPopover();
+      } else if (state.toolsPopoverOpen) {
         e.preventDefault();
         closeToolsPopover({ restoreFocus: true });
       } else if (state.busy && !document.querySelector("dialog[open]")) {
@@ -1685,10 +1749,15 @@ async function submitPrompt(overrideText = null, overrideAttachments = null) {
   if (state.busy) return;
 
   if (overrideText === null) {
+    closeSlashPopover();
     input.value = "";
     autoGrowInput();
     state.attachments = [];
     renderComposerAttachments();
+  }
+
+  if (!atts.length && text.startsWith("/") && tryHandleSlashInput(text)) {
+    return;
   }
 
   const empty = el("empty");
@@ -3062,6 +3131,428 @@ function showToast(message) {
   clearTimeout(toastTimer);
   const ms = message.length > 50 ? 4200 : 2200;
   toastTimer = setTimeout(() => wrap.classList.remove("is-visible"), ms);
+}
+
+// --- Slash commands (/model, /edition, /new, /web, /help, ...) --------------
+
+const SLASH_COMMANDS = [
+  { name: "/model", args: "[id]", desc: "Switch model or open picker" },
+  { name: "/edition", args: "[silver|standard]", desc: "Silver or Standard" },
+  { name: "/new", args: "", desc: "Start a fresh conversation" },
+  { name: "/clear", args: "", desc: "Clear conversation" },
+  { name: "/files", args: "", desc: "Toggle the file pane" },
+  { name: "/agents", args: "", desc: "View or edit AGENTS.md" },
+  { name: "/folder", args: "", desc: "Choose working folder" },
+  { name: "/web", args: "[on|off]", desc: "Toggle web browsing" },
+  { name: "/tools", args: "[on|off]", desc: "Manage local tools" },
+  { name: "/bench", args: "", desc: "Open Benchmark view" },
+  { name: "/max-tokens", args: "[n|auto]", desc: "Set reply token limit" },
+  { name: "/temp", args: "[0-2]", desc: "Set sampling temperature" },
+  { name: "/settings", args: "", desc: "Open chat settings" },
+  { name: "/theme", args: "[system|light|dark]", desc: "Light, dark, or system" },
+  { name: "/help", args: "", desc: "Show slash commands" },
+];
+
+const SLASH_ALIASES = {
+  "/reset": "/new",
+  "/temperature": "/temp",
+  "/max": "/max-tokens",
+  "/benchmark": "/bench",
+  "/workspace": "/folder",
+  "/dir": "/folder",
+};
+
+function closeSlashPopover() {
+  state.slashOpen = false;
+  state.slashItems = [];
+  state.slashIndex = 0;
+  const pop = el("slash-popover");
+  if (pop) pop.hidden = true;
+}
+
+function slashArgumentCompletions(cmd, argQuery) {
+  const q = argQuery.toLowerCase();
+  const filter = (items) => (q ? items.filter((it) => it.runArg.toLowerCase().includes(q) || it.name.toLowerCase().includes(q)) : items);
+  switch (cmd) {
+    case "/model": {
+      const items = state.models.map((m) => {
+        const isCurrent = m.id === state.model;
+        const eds = Array.isArray(m.editions)
+          ? m.editions.map((e) => shortEditionLabel(e.label || e.key)).join(" · ")
+          : "";
+        const meta = [isCurrent ? "active" : "", eds].filter(Boolean).join(" · ") || "cached";
+        return {
+          cmd: "/model",
+          runArg: m.id,
+          name: m.id,
+          args: "",
+          desc: `${m.displayName || m.id} (${meta})`,
+          fill: `/model ${m.id}`,
+        };
+      });
+      return filter(items);
+    }
+    case "/edition":
+      return filter([
+        {
+          cmd: "/edition",
+          runArg: "silver",
+          name: "silver",
+          args: "",
+          desc: state.activeEdition === "silver" ? "Faster · active" : "Faster",
+          fill: "/edition silver",
+        },
+        {
+          cmd: "/edition",
+          runArg: "standard",
+          name: "standard",
+          args: "",
+          desc: state.activeEdition === "standard" ? "4-bit quality · active" : "4-bit quality",
+          fill: "/edition standard",
+        },
+      ]);
+    case "/web":
+      return filter([
+        { cmd: "/web", runArg: "on", name: "on", args: "", desc: state.webEnabled ? "Active" : "Enable web browsing", fill: "/web on" },
+        { cmd: "/web", runArg: "off", name: "off", args: "", desc: !state.webEnabled ? "Active" : "Disable web browsing", fill: "/web off" },
+      ]);
+    case "/tools":
+      return filter([
+        { cmd: "/tools", runArg: "on", name: "on", args: "", desc: "Enable all local tools", fill: "/tools on" },
+        { cmd: "/tools", runArg: "off", name: "off", args: "", desc: "Turn off all local tools", fill: "/tools off" },
+      ]);
+    case "/max-tokens":
+      return filter([
+        { cmd: "/max-tokens", runArg: "auto", name: "auto", args: "", desc: "Use full context window", fill: "/max-tokens auto" },
+        { cmd: "/max-tokens", runArg: "4096", name: "4096", args: "", desc: "Cap replies at 4K tokens", fill: "/max-tokens 4096" },
+        { cmd: "/max-tokens", runArg: "8192", name: "8192", args: "", desc: "Cap replies at 8K tokens", fill: "/max-tokens 8192" },
+        { cmd: "/max-tokens", runArg: "16384", name: "16384", args: "", desc: "Cap replies at 16K tokens", fill: "/max-tokens 16384" },
+      ]);
+    case "/theme":
+      return filter([
+        { cmd: "/theme", runArg: "system", name: "system", args: "", desc: state.theme === "system" ? "Active" : "Follow macOS appearance", fill: "/theme system" },
+        { cmd: "/theme", runArg: "light", name: "light", args: "", desc: state.theme === "light" ? "Active" : "Light appearance", fill: "/theme light" },
+        { cmd: "/theme", runArg: "dark", name: "dark", args: "", desc: state.theme === "dark" ? "Active" : "Dark appearance", fill: "/theme dark" },
+      ]);
+    default:
+      return [];
+  }
+}
+
+function updateSlashPopover() {
+  const input = el("input");
+  const raw = input?.value || "";
+  if (!raw.startsWith("/") || raw.includes("\n")) {
+    closeSlashPopover();
+    return;
+  }
+  const spaceIdx = raw.indexOf(" ");
+  let matches;
+  if (spaceIdx === -1) {
+    const q = raw.toLowerCase();
+    matches = SLASH_COMMANDS
+      .filter((c) => c.name.startsWith(q))
+      .map((c) => ({ ...c, cmd: c.name, runArg: "", fill: c.args ? `${c.name} ` : c.name }));
+  } else {
+    const rawCmd = raw.slice(0, spaceIdx).toLowerCase();
+    const canonical = SLASH_ALIASES[rawCmd] || rawCmd;
+    const argQuery = raw.slice(spaceIdx + 1).trim();
+    matches = slashArgumentCompletions(canonical, argQuery);
+  }
+  if (!matches.length) {
+    closeSlashPopover();
+    return;
+  }
+  state.slashItems = matches;
+  if (state.slashIndex >= matches.length) state.slashIndex = 0;
+  state.slashOpen = true;
+  renderSlashPopover();
+}
+
+function renderSlashPopover() {
+  const pop = el("slash-popover");
+  if (!pop) return;
+  if (!state.slashOpen || !state.slashItems.length) {
+    pop.hidden = true;
+    return;
+  }
+  pop.innerHTML =
+    `<div class="slash-popover-list">` +
+    state.slashItems.map((cmd, idx) => {
+      const active = idx === state.slashIndex ? " is-active" : "";
+      const argsHTML = cmd.args ? `<span class="slash-item-args">${escapeHTML(cmd.args)}</span>` : "";
+      return (
+        `<button class="slash-item${active}" type="button" role="option" aria-selected="${idx === state.slashIndex}" data-slash-idx="${idx}">` +
+          `<span class="slash-item-left"><span class="slash-item-name">${escapeHTML(cmd.name)}</span>${argsHTML}</span>` +
+          `<span class="slash-item-desc">${escapeHTML(cmd.desc)}</span>` +
+        `</button>`
+      );
+    }).join("") +
+    `</div>` +
+    `<div class="slash-popover-foot"><span>↑↓ navigate</span><span>Tab fill</span><span>Enter run</span></div>`;
+  pop.hidden = false;
+  el("toast-wrap")?.classList.remove("is-visible");
+  const activeEl = pop.querySelector(".slash-item.is-active");
+  activeEl?.scrollIntoView({ block: "nearest" });
+}
+
+function tryHandleSlashInput(text) {
+  const match = text.match(/^\/([a-z0-9-]+)(?:\s+([\s\S]*))?$/i);
+  if (!match) return false;
+  const rawCmd = `/${match[1].toLowerCase()}`;
+  const canonical = SLASH_ALIASES[rawCmd] || rawCmd;
+  const arg = (match[2] || "").trim();
+  const known = SLASH_COMMANDS.some((c) => c.name === canonical);
+  if (known) {
+    runSlashCommand(canonical, arg);
+    return true;
+  }
+  if (!arg) {
+    showToast(`Unknown command ${rawCmd}. Type /help for commands.`);
+    return true;
+  }
+  return false;
+}
+
+function appendSlashHelpCard() {
+  const empty = el("empty");
+  if (empty) empty.hidden = true;
+  const thread = el("thread");
+  thread.querySelector(".slash-notice")?.remove();
+
+  const card = document.createElement("div");
+  card.className = "slash-notice";
+  const rows = SLASH_COMMANDS.map((c) => {
+    const label = c.args ? `${c.name} ${c.args}` : c.name;
+    return (
+      `<button class="slash-help-row" type="button" data-help-cmd="${escapeHTML(c.name)}" data-help-has-args="${Boolean(c.args)}">` +
+        `<code>${escapeHTML(label)}</code>` +
+        `<span>${escapeHTML(c.desc)}</span>` +
+      `</button>`
+    );
+  }).join("");
+  card.innerHTML =
+    `<div class="slash-notice-head">` +
+      `<strong>Slash commands</strong>` +
+      `<button class="app-modal-close slash-notice-close" type="button" aria-label="Dismiss">${ICONS.x}</button>` +
+    `</div>` +
+    `<div class="slash-help-grid">${rows}</div>`;
+
+  card.querySelector(".slash-notice-close")?.addEventListener("click", () => {
+    card.remove();
+    if (!state.messages.length && empty) empty.hidden = false;
+  });
+  card.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-help-cmd]");
+    if (!btn) return;
+    const name = btn.dataset.helpCmd;
+    const hasArgs = btn.dataset.helpHasArgs === "true";
+    if (name === "/help") return;
+    if (hasArgs) {
+      const input = el("input");
+      if (input) {
+        input.value = `${name} `;
+        input.focus();
+        autoGrowInput();
+      }
+    } else {
+      runSlashCommand(name, "");
+    }
+  });
+  thread.appendChild(card);
+  state.pinnedToBottom = true;
+  scrollToBottom(true);
+}
+
+function openModelPickerMenu() {
+  const modelBtn = el("model-btn");
+  const modelList = el("model-options");
+  if (!modelList || !modelBtn) return;
+  closeToolsPopover();
+  state.pickerEdition = state.activeEdition;
+  renderModelOptions();
+  modelList.hidden = false;
+  modelBtn.setAttribute("aria-expanded", "true");
+}
+
+function runSlashCommand(cmd, arg) {
+  switch (cmd) {
+    case "/help":
+      appendSlashHelpCard();
+      return;
+
+    case "/new":
+    case "/clear":
+      clearChat();
+      showToast("Started a new chat");
+      return;
+
+    case "/model": {
+      if (!arg) {
+        openModelPickerMenu();
+        return;
+      }
+      const parts = arg.split(":");
+      const queryId = parts[0].trim().toLowerCase();
+      const editionOverride = parts[1] ? normalizeEditionKey(parts[1]) : state.activeEdition;
+      const match =
+        state.models.find((m) => m.id.toLowerCase() === queryId) ||
+        state.models.find((m) => m.id.toLowerCase().startsWith(queryId)) ||
+        state.models.find((m) => (m.displayName || "").toLowerCase().includes(queryId));
+      if (!match) {
+        showToast(`Model "${arg}" not cached locally`);
+        openModelPickerMenu();
+        return;
+      }
+      selectModel(match.id, editionOverride);
+      showToast(`Switched to ${match.displayName || match.id} (${editionDisplayLabel(editionOverride)})`);
+      return;
+    }
+
+    case "/edition": {
+      let next;
+      if (!arg) {
+        next = state.activeEdition === "silver" ? "standard" : "silver";
+      } else if (/^(silver|fast|faster)$/i.test(arg)) {
+        next = "silver";
+      } else if (/^(standard|std|4-?bit|quality)$/i.test(arg)) {
+        next = "standard";
+      } else {
+        showToast("Use /edition silver or /edition standard");
+        return;
+      }
+      if (next === state.activeEdition) {
+        showToast(`Already using ${editionDisplayLabel(next)}`);
+        return;
+      }
+      const entry = state.models.find((m) => m.id === state.model);
+      const cached = Array.isArray(entry?.editions) && entry.editions.some((e) => normalizeEditionKey(e.key) === next);
+      if (cached) {
+        selectModel(state.model, next);
+        showToast(`Switched to ${modelDisplayName(state.model)} (${editionDisplayLabel(next)})`);
+      } else {
+        state.pickerEdition = next;
+        openModelPickerMenu();
+        showToast(`${editionDisplayLabel(next)} is not downloaded yet`);
+      }
+      return;
+    }
+
+    case "/web": {
+      let next = !state.webEnabled;
+      if (/^(on|true|1|enable)$/i.test(arg)) next = true;
+      else if (/^(off|false|0|disable)$/i.test(arg)) next = false;
+      state.webEnabled = next;
+      if (!state.webEnabled) state.allowedWebHosts.clear();
+      el("web-toggle-btn")?.setAttribute("aria-pressed", String(state.webEnabled));
+      syncToolsPill();
+      showToast(state.webEnabled ? "Web browsing on" : "Web browsing off");
+      return;
+    }
+
+    case "/tools": {
+      if (!arg) {
+        openToolsPopover();
+        return;
+      }
+      if (/^(on|all|enable)$/i.test(arg)) {
+        state.settings.tools = true;
+        state.settings.disabledTools = [];
+        saveSettings();
+        syncToolsPill();
+        showToast("All local tools enabled");
+      } else if (/^(off|none|disable)$/i.test(arg)) {
+        state.settings.tools = false;
+        saveSettings();
+        syncToolsPill();
+        showToast("Local tools turned off");
+      } else {
+        openToolsPopover();
+      }
+      return;
+    }
+
+    case "/folder":
+      openWorkspaceModal();
+      return;
+
+    case "/files":
+      if (!state.workspace.active) {
+        openWorkspaceModal();
+        showToast("Connect a working folder first");
+        return;
+      }
+      benchmark?.close();
+      workspacePane.toggle();
+      return;
+
+    case "/agents":
+      if (!state.workspace.active) {
+        openWorkspaceModal();
+        showToast("Connect a working folder to add AGENTS.md");
+        return;
+      }
+      benchmark?.close();
+      workspacePane.openAgents();
+      return;
+
+    case "/bench":
+      benchmark?.open();
+      return;
+
+    case "/settings":
+      openSettingsModal();
+      return;
+
+    case "/max-tokens": {
+      if (!arg) {
+        const cur = state.settings.maxTokens ? `${state.settings.maxTokens} tokens` : "auto (context)";
+        showToast(`Max tokens: ${cur}`);
+        return;
+      }
+      if (/^(auto|uncapped|default|none|0)$/i.test(arg)) {
+        state.settings.maxTokens = null;
+        saveSettings();
+        showToast("Max tokens set to auto (context)");
+        return;
+      }
+      const parsed = Math.floor(Number(arg));
+      if (!Number.isFinite(parsed) || parsed < 64) {
+        showToast("Use /max-tokens auto or a number >= 64");
+        return;
+      }
+      state.settings.maxTokens = parsed;
+      saveSettings();
+      showToast(`Max tokens set to ${parsed}`);
+      return;
+    }
+
+    case "/temp": {
+      if (!arg) {
+        showToast(`Temperature: ${state.settings.temperature}`);
+        return;
+      }
+      const parsed = Number(arg);
+      if (!Number.isFinite(parsed) || parsed < 0 || parsed > 2) {
+        showToast("Use a temperature between 0 and 2");
+        return;
+      }
+      state.settings.temperature = parsed;
+      saveSettings();
+      showToast(`Temperature set to ${parsed}`);
+      return;
+    }
+
+    case "/theme": {
+      const order = ["system", "light", "dark"];
+      const next = order.includes(arg.toLowerCase())
+        ? arg.toLowerCase()
+        : order[(order.indexOf(state.theme) + 1) % order.length];
+      applyTheme(next);
+      showToast(`Theme set to ${next}`);
+      return;
+    }
+  }
 }
 
 init();

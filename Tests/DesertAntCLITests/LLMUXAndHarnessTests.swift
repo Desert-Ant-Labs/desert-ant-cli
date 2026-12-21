@@ -115,7 +115,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
         }
     }
 
-    func testMarkdownStreamRendererFormatting() {
+    func testMarkdownStreamRendererFormatting() throws {
         let palette = Palette(enabled: true)
         var md = MarkdownStreamRenderer(enabled: true, palette: palette)
         let out = md.push("# Heading\n")
@@ -131,6 +131,21 @@ final class LLMUXAndHarnessTests: XCTestCase {
         var plain = MarkdownStreamRenderer(enabled: false, palette: Palette(enabled: false))
         let raw = "# Heading\n**bold** and `code`"
         XCTAssertEqual(plain.push(raw) + plain.finish(), raw)
+
+        // Word-wraps long prose and preserves hanging indent on bullet lists while keeping code blocks verbatim.
+        var wrapped = MarkdownStreamRenderer(enabled: true, palette: palette, indent: "  ", maxWidth: 44)
+        let longProse = "This is a deliberately long sentence that should wrap cleanly inside forty four columns.\n"
+            + "- A bullet point with enough words to wrap onto a second aligned line cleanly.\n"
+            + "```swift\nlet longUnwrappedCodeLine = \"do not wrap code lines even past forty four chars\"\n```\n"
+        let outWrapped = wrapped.push(longProse) + wrapped.finish()
+        let lines = outWrapped.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        XCTAssertTrue(lines.contains { $0.contains("longUnwrappedCodeLine") && $0.contains("forty four chars") })
+        let bulletIdx = try XCTUnwrap(lines.firstIndex { $0.contains("• ") })
+        XCTAssertTrue(lines[bulletIdx + 1].hasPrefix("    "), "Wrapped bullet continuation should align under bullet text")
+
+        XCTAssertEqual(ChatChrome.visibleLength("\u{1B}[1m\u{1B}[36mQwen3.5 4B\u{1B}[0m"), 10)
+        XCTAssertEqual(ChatChrome.formatLatency(420), "420ms")
+        XCTAssertEqual(ChatChrome.formatLatency(2698), "2.7s")
     }
 
     func testFileAttachmentsLoadingAndComposition() throws {

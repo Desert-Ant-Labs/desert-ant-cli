@@ -138,27 +138,123 @@ struct MarkdownStreamRenderer {
 
         if trimmed.hasPrefix("> ") || trimmed == ">" {
             let body = trimmed.count > 2 ? String(trimmed.dropFirst(2)) : ""
-            return indent + palette.accent("▎ ") + palette.dim(renderInline(body))
+            let quotePrefix = indent + palette.accent("▎ ")
+            let wrapped = wrapStyledText(renderInline(body), firstPrefix: quotePrefix, contPrefix: quotePrefix)
+            guard palette.enabled else { return wrapped }
+            return wrapped.split(separator: "\n", omittingEmptySubsequences: false)
+                .map { line in
+                    if line.hasPrefix(quotePrefix) {
+                        return quotePrefix + palette.dim(String(line.dropFirst(quotePrefix.count)))
+                    }
+                    return palette.dim(String(line))
+                }
+                .joined(separator: "\n")
         }
 
         let leadingSpaces = line.prefix { $0 == " " }
         let afterSpaces = line.dropFirst(leadingSpaces.count)
         if afterSpaces.hasPrefix("- ") || afterSpaces.hasPrefix("* ") || afterSpaces.hasPrefix("+ ") {
             let body = String(afterSpaces.dropFirst(2))
+            let base = indent + String(leadingSpaces)
+            let cont = base + "  "
             if body.hasPrefix("[x] ") || body.hasPrefix("[X] ") {
-                return indent + String(leadingSpaces) + palette.ok("☑ ") + renderInline(String(body.dropFirst(4)))
+                return wrapStyledText(renderInline(String(body.dropFirst(4))), firstPrefix: base + palette.ok("☑ "), contPrefix: cont)
             }
             if body.hasPrefix("[ ] ") {
-                return indent + String(leadingSpaces) + palette.dim("☐ ") + renderInline(String(body.dropFirst(4)))
+                return wrapStyledText(renderInline(String(body.dropFirst(4))), firstPrefix: base + palette.dim("☐ "), contPrefix: cont)
             }
-            return indent + String(leadingSpaces) + palette.accent("• ") + renderInline(body)
+            return wrapStyledText(renderInline(body), firstPrefix: base + palette.accent("• "), contPrefix: cont)
         }
 
         if let (num, rest) = parseOrderedList(afterSpaces) {
-            return indent + String(leadingSpaces) + palette.dim("\(num). ") + renderInline(rest)
+            let base = indent + String(leadingSpaces)
+            let cont = base + String(repeating: " ", count: num.count + 2)
+            return wrapStyledText(renderInline(rest), firstPrefix: base + palette.dim("\(num). "), contPrefix: cont)
         }
 
-        return indent + renderInline(line)
+        return wrapStyledText(renderInline(line), firstPrefix: indent, contPrefix: indent)
+    }
+
+    /// Wraps an already-styled line on word boundaries while ignoring ANSI CSI/OSC escape codes,
+    /// so prose and list items stay aligned inside `maxWidth` instead of slamming against the terminal edge.
+    private func wrapStyledText(_ styled: String, firstPrefix: String, contPrefix: String) -> String {
+        let firstWidth = visibleWidthANSI(firstPrefix)
+        let contWidth = visibleWidthANSI(contPrefix)
+        let styledWidth = visibleWidthANSI(styled)
+        if firstWidth + styledWidth <= maxWidth {
+            return firstPrefix + styled
+        }
+
+        let words = styled.split(separator: " ", omittingEmptySubsequences: false).map(String.init)
+        var lines: [String] = []
+        var current = firstPrefix
+        var currentWidth = firstWidth
+        var hasWord = false
+
+        for word in words {
+            if word.isEmpty { continue }
+            let wLen = visibleWidthANSI(word)
+            if hasWord && currentWidth + 1 + wLen > maxWidth {
+                lines.append(current)
+                current = contPrefix + word
+                currentWidth = contWidth + wLen
+            } else {
+                if hasWord {
+                    current += " " + word
+                    currentWidth += 1 + wLen
+                } else {
+                    current += word
+                    currentWidth += wLen
+                    hasWord = true
+                }
+            }
+        }
+        lines.append(current)
+        return lines.joined(separator: "\n")
+    }
+
+    private func visibleWidthANSI(_ s: String) -> Int {
+        var count = 0
+        var i = s.startIndex
+        while i < s.endIndex {
+            let c = s[i]
+            if c == "\u{1B}" {
+                let next = s.index(after: i)
+                if next < s.endIndex && s[next] == "[" {
+                    // CSI sequence ends at 0x40..0x7E
+                    var j = s.index(after: next)
+                    while j < s.endIndex {
+                        let v = s[j].unicodeScalars.first?.value ?? 0
+                        j = s.index(after: j)
+                        if v >= 0x40 && v <= 0x7E { break }
+                    }
+                    i = j
+                    continue
+                } else if next < s.endIndex && s[next] == "]" {
+                    // OSC sequence ends at BEL (\u{07}) or ST (\u{1B}\)
+                    var j = s.index(after: next)
+                    while j < s.endIndex {
+                        if s[j] == "\u{07}" {
+                            j = s.index(after: j)
+                            break
+                        }
+                        if s[j] == "\u{1B}" {
+                            let st = s.index(after: j)
+                            if st < s.endIndex && s[st] == "\\" {
+                                j = s.index(after: st)
+                                break
+                            }
+                        }
+                        j = s.index(after: j)
+                    }
+                    i = j
+                    continue
+                }
+            }
+            count += 1
+            i = s.index(after: i)
+        }
+        return count
     }
 
     // MARK: - GFM Tables

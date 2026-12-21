@@ -8,6 +8,16 @@ import Glibc
 /// Interactive terminal line editor with arrow-key cursor editing, persistent history,
 /// bracketed paste (so pasted multi-line code stays in one message), and `\` / `"""` multi-line input.
 final class LineEditor {
+    struct ComposerChrome: Sendable {
+        let topRule: String
+        let bottomRule: String
+        let statusLine: String
+        let placeholder: String
+        let slashCommands: [(name: String, hint: String)]
+        let submittedPrefix: String
+        let maxWidth: Int
+    }
+
     enum Result: Equatable {
         case line(String)
         case interrupted // Ctrl-C on current prompt line
@@ -40,14 +50,18 @@ final class LineEditor {
         saveHistory()
     }
 
-    func readInput(prompt: String, continuationPrompt: String = "  ") -> Result {
+    func readInput(
+        prompt: String,
+        continuationPrompt: String = "  ",
+        chrome: ComposerChrome? = nil
+    ) -> Result {
         #if os(Windows)
         return readFallback(prompt: prompt, continuationPrompt: continuationPrompt)
         #else
         guard Terminal.isTTY(STDIN_FILENO), Terminal.isTTY(STDOUT_FILENO) else {
             return readFallback(prompt: prompt, continuationPrompt: continuationPrompt)
         }
-        return readInteractiveMultiline(prompt: prompt, continuationPrompt: continuationPrompt)
+        return readInteractiveMultiline(prompt: prompt, continuationPrompt: continuationPrompt, chrome: chrome)
         #endif
     }
 
@@ -80,8 +94,12 @@ final class LineEditor {
     }
 
     #if !os(Windows)
-    private func readInteractiveMultiline(prompt: String, continuationPrompt: String) -> Result {
-        switch readSingleRawLine(prompt: prompt) {
+    private func readInteractiveMultiline(
+        prompt: String,
+        continuationPrompt: String,
+        chrome: ComposerChrome?
+    ) -> Result {
+        switch readSingleRawLine(prompt: prompt, chrome: chrome) {
         case .eof:
             return .eof
         case .interrupted:
@@ -90,7 +108,7 @@ final class LineEditor {
             if text.trimmingCharacters(in: .whitespaces) == "\"\"\"" {
                 var blocks: [String] = []
                 while true {
-                    switch readSingleRawLine(prompt: continuationPrompt) {
+                    switch readSingleRawLine(prompt: continuationPrompt, chrome: nil) {
                     case .eof:
                         return .line(blocks.joined(separator: "\n"))
                     case .interrupted:
@@ -105,7 +123,7 @@ final class LineEditor {
             }
             while text.hasSuffix("\\") {
                 text.removeLast()
-                switch readSingleRawLine(prompt: continuationPrompt) {
+                switch readSingleRawLine(prompt: continuationPrompt, chrome: nil) {
                 case .eof:
                     return .line(text)
                 case .interrupted:
@@ -118,7 +136,7 @@ final class LineEditor {
         }
     }
 
-    private func readSingleRawLine(prompt: String) -> Result {
+    private func readSingleRawLine(prompt: String, chrome: ComposerChrome?) -> Result {
         var original = termios()
         guard tcgetattr(STDIN_FILENO, &original) == 0 else {
             return readFallback(prompt: prompt, continuationPrompt: "  ")
@@ -148,6 +166,12 @@ final class LineEditor {
         var savedDraft: [Character] = []
         var inPaste = false
         var pasteLastByteWasCR = false
+        var previousBelowCount = 0
+
+        let promptVisibleCols = ChatChrome.visibleLength(prompt)
+        if let chrome {
+            writeRaw(chrome.topRule + "\n")
+        }
 
         func displayText() -> String {
             // Render embedded pasted newlines visibly on the single prompt line as ` ↵ `
@@ -163,14 +187,96 @@ final class LineEditor {
             return col
         }
 
+        func matchingSlashCommands() -> [(name: String, hint: String)] {
+            guard let chrome, !chars.isEmpty, chars[0] == "/" else { return [] }
+            let text = String(chars)
+            guard !text.contains(" "), !text.contains("\n") else { return [] }
+            let lower = text.lowercased()
+            return Array(chrome.slashCommands.filter { $0.name.hasPrefix(lower) }.prefix(5))
+        }
+
+        func clearChrome(submittedText: String?) {
+            guard let chrome else {
+                writeRaw("\n")
+                return
+            }
+            if previousBelowCount > 0 {
+                for _ in 0..<previousBelowCount {
+                    writeRaw("\n\r\u{1B}[2K")
+                }
+                writeRaw("\u{1B}[\(previousBelowCount)A")
+                previousBelowCount = 0
+            }
+            writeRaw("\r\u{1B}[2K")
+            writeRaw("\u{1B}[1A\r\u{1B}[2K")
+            if let submitted = submittedText, !submitted.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let preview = submitted.replacingOccurrences(of: "\n", with: " ↵ ")
+                writeRaw("\(chrome.submittedPrefix)\(preview)\n\n")
+            }
+        }
+
         func redraw() {
             let rendered = displayText()
-            let totalDisplay = rendered.count
+            let renderedChars = Array(rendered)
             let cursorDisplay = displayOffset(for: cursor)
-            writeRaw("\r\u{1B}[2K\(prompt)\(rendered)")
-            let back = totalDisplay - cursorDisplay
-            if back > 0 {
-                writeRaw("\u{1B}[\(back)D")
+
+            guard let chrome else {
+                let totalDisplay = renderedChars.count
+                writeRaw("\r\u{1B}[2K\(prompt)\(rendered)")
+                let back = totalDisplay - cursorDisplay
+                if back > 0 {
+                    writeRaw("\u{1B}[\(back)D")
+                }
+                return
+            }
+
+            // Keep single-line display within terminal width so typing never wraps onto the bottom rule.
+            let availCols = max(16, Terminal.columns - promptVisibleCols - 1)
+            let visibleText: String
+            let cursorColInSlice: Int
+            if renderedChars.isEmpty {
+                visibleText = chrome.placeholder
+                cursorColInSlice = 0
+            } else if renderedChars.count <= availCols {
+                visibleText = rendered
+                cursorColInSlice = cursorDisplay
+            } else {
+                let start = max(0, min(cursorDisplay - availCols + 1, renderedChars.count - availCols))
+                let end = min(renderedChars.count, start + availCols)
+                visibleText = String(renderedChars[start..<end])
+                cursorColInSlice = cursorDisplay - start
+            }
+
+            var belowLines: [String] = [chrome.bottomRule]
+            let slashMatches = matchingSlashCommands()
+            if !slashMatches.isEmpty {
+                for item in slashMatches {
+                    let padded = item.name.padding(toLength: 13, withPad: " ", startingAt: 0)
+                    belowLines.append("  \u{1B}[36m\(padded)\u{1B}[0m\u{1B}[2m\(item.hint)\u{1B}[0m")
+                }
+            } else {
+                belowLines.append(chrome.statusLine)
+            }
+
+            writeRaw("\r\u{1B}[2K\(prompt)\(visibleText)")
+            for line in belowLines {
+                writeRaw("\n\r\u{1B}[2K\(line)")
+            }
+            let extra = previousBelowCount - belowLines.count
+            if extra > 0 {
+                for _ in 0..<extra {
+                    writeRaw("\n\r\u{1B}[2K")
+                }
+            }
+            let totalDown = max(previousBelowCount, belowLines.count)
+            previousBelowCount = belowLines.count
+            if totalDown > 0 {
+                writeRaw("\u{1B}[\(totalDown)A")
+            }
+            let targetCol = promptVisibleCols + cursorColInSlice
+            writeRaw("\r")
+            if targetCol > 0 {
+                writeRaw("\u{1B}[\(targetCol)C")
             }
         }
 
@@ -178,7 +284,7 @@ final class LineEditor {
 
         while true {
             guard let byte = readByte() else {
-                writeRaw("\n")
+                clearChrome(submittedText: chars.isEmpty ? nil : String(chars))
                 return chars.isEmpty ? .eof : .line(String(chars))
             }
 
@@ -210,17 +316,29 @@ final class LineEditor {
             }
 
             switch byte {
+            case 0x09: // Tab completes top matching slash command
+                if let match = matchingSlashCommands().first {
+                    let completed = match.name == "/help" || match.name == "/clear" || match.name == "/exit"
+                        || match.name == "/diff" || match.name == "/locks" || match.name == "/retry" || match.name == "/undo"
+                        ? match.name
+                        : match.name + " "
+                    chars = Array(completed)
+                    cursor = chars.count
+                    redraw()
+                }
+
             case 0x0D, 0x0A: // Enter
-                writeRaw("\n")
-                return .line(String(chars))
+                let text = String(chars)
+                clearChrome(submittedText: text)
+                return .line(text)
 
             case 0x03: // Ctrl-C
-                writeRaw("^C\n")
+                clearChrome(submittedText: nil)
                 return .interrupted
 
             case 0x04: // Ctrl-D
                 if chars.isEmpty {
-                    writeRaw("\n")
+                    clearChrome(submittedText: nil)
                     return .eof
                 }
                 if cursor < chars.count {
