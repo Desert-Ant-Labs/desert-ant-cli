@@ -20,8 +20,36 @@ final class LineEditor {
 
     enum Result: Equatable {
         case line(String)
-        case interrupted // Ctrl-C on current prompt line
+        case interrupted(wasEmpty: Bool) // Ctrl-C on current prompt line
         case eof         // Ctrl-D on empty line or closed stdin
+    }
+
+    /// Tracks consecutive Ctrl-C presses on an empty prompt so double Ctrl-C exits chat cleanly
+    /// while Ctrl-C on non-empty input only clears the current line.
+    struct InterruptExitTracker {
+        let windowSeconds: Double
+        private var lastEmptyInterruptAt: Double?
+
+        init(windowSeconds: Double = 2.0) {
+            self.windowSeconds = windowSeconds
+        }
+
+        mutating func reset() {
+            lastEmptyInterruptAt = nil
+        }
+
+        mutating func recordInterrupt(wasEmpty: Bool, now: Double = Date().timeIntervalSinceReferenceDate) -> Bool {
+            guard wasEmpty else {
+                lastEmptyInterruptAt = nil
+                return false
+            }
+            if let prev = lastEmptyInterruptAt, (now - prev) <= windowSeconds {
+                lastEmptyInterruptAt = nil
+                return true
+            }
+            lastEmptyInterruptAt = now
+            return false
+        }
     }
 
     private var history: [String] = []
@@ -102,8 +130,8 @@ final class LineEditor {
         switch readSingleRawLine(prompt: prompt, chrome: chrome) {
         case .eof:
             return .eof
-        case .interrupted:
-            return .interrupted
+        case .interrupted(let wasEmpty):
+            return .interrupted(wasEmpty: wasEmpty)
         case .line(var text):
             if text.trimmingCharacters(in: .whitespaces) == "\"\"\"" {
                 var blocks: [String] = []
@@ -112,7 +140,7 @@ final class LineEditor {
                     case .eof:
                         return .line(blocks.joined(separator: "\n"))
                     case .interrupted:
-                        return .interrupted
+                        return .interrupted(wasEmpty: false)
                     case .line(let next):
                         if next.trimmingCharacters(in: .whitespaces) == "\"\"\"" {
                             return .line(blocks.joined(separator: "\n"))
@@ -127,7 +155,7 @@ final class LineEditor {
                 case .eof:
                     return .line(text)
                 case .interrupted:
-                    return .interrupted
+                    return .interrupted(wasEmpty: false)
                 case .line(let next):
                     text += "\n" + next
                 }
@@ -149,7 +177,7 @@ final class LineEditor {
             bytes[Int(VMIN)] = 1
             bytes[Int(VTIME)] = 0
         }
-        guard tcsetattr(STDIN_FILENO, TCSAFLUSH, &raw) == 0 else {
+        guard tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0 else {
             return readFallback(prompt: prompt, continuationPrompt: "  ")
         }
 
@@ -157,7 +185,7 @@ final class LineEditor {
         writeRaw("\u{1B}[?2004h")
         defer {
             writeRaw("\u{1B}[?2004l")
-            _ = tcsetattr(STDIN_FILENO, TCSAFLUSH, &original)
+            _ = tcsetattr(STDIN_FILENO, TCSANOW, &original)
         }
 
         var chars: [Character] = []
@@ -333,8 +361,9 @@ final class LineEditor {
                 return .line(text)
 
             case 0x03: // Ctrl-C
+                let wasEmpty = chars.isEmpty
                 clearChrome(submittedText: nil)
-                return .interrupted
+                return .interrupted(wasEmpty: wasEmpty)
 
             case 0x04: // Ctrl-D
                 if chars.isEmpty {
