@@ -2000,19 +2000,39 @@ struct Serve: AsyncParsableCommand {
 
     @OptionGroup var global: GlobalOptions
 
-    static func runDirect(model: String?, open: Bool = false, global: GlobalOptions) async throws {
-        try await direct(model: model, open: open, global: global).run()
+    static func runDirect(
+        model: String?,
+        open: Bool = false,
+        tailscale: Bool = false,
+        tailscaleHTTPS: Bool = false,
+        global: GlobalOptions
+    ) async throws {
+        try await direct(
+            model: model,
+            open: open,
+            tailscale: tailscale,
+            tailscaleHTTPS: tailscaleHTTPS,
+            global: global
+        ).run()
     }
 
     /// The command `serve` runs for other commands. Parsing gives every option its default:
     /// an unparsed `Serve()` traps on the first option it reads.
-    static func direct(model: String?, open: Bool, global: GlobalOptions) throws -> Serve {
+    static func direct(
+        model: String?,
+        open: Bool,
+        tailscale: Bool = false,
+        tailscaleHTTPS: Bool = false,
+        global: GlobalOptions
+    ) throws -> Serve {
         var cmd = try Serve.parse([])
         cmd.model = model
         cmd.host = "127.0.0.1"
         cmd.port = 8080
         cmd.backend = .auto
         cmd.open = open
+        cmd.tailscale = tailscale
+        cmd.tailscaleHTTPS = tailscaleHTTPS
         cmd.global = global
         return cmd
     }
@@ -2077,7 +2097,7 @@ struct Serve: AsyncParsableCommand {
             noDir: noDir ? true : nil,
             readOnly: readOnly ? true : nil
         )
-        let cfg = try ServeConfig.resolve(cli: cliLayer, envFilePath: envFile)
+        var cfg = try ServeConfig.resolve(cli: cliLayer, envFilePath: envFile)
 
         if let ctx = cfg.context, ctx < 64 {
             throw RunError("--context must be at least 64.")
@@ -2097,6 +2117,11 @@ struct Serve: AsyncParsableCommand {
         var chosenModel = cfg.model
         if chosenModel == nil && cfg.modelPath == nil {
             if Terminal.isTTY(STDIN_FILENO) && Terminal.isTTY(STDERR_FILENO) && !global.json {
+                let exposureAlreadySet = cfg.tailscale || cfg.tailscaleHTTPS || !ServeRequestGuard.isLoopbackBind(cfg.host)
+                // Probe Tailscale in the background while the user picks a model.
+                let tailscaleProbe = (!exposureAlreadySet && !cfg.noUI)
+                    ? TailscaleSupport.startBackgroundProbe()
+                    : TailscaleProbe(resolved: nil)
                 guard let picked = ModelPicker.pickLLM(
                     title: "Choose a language model to serve",
                     extraDir: cfg.modelDir,
@@ -2105,6 +2130,17 @@ struct Serve: AsyncParsableCommand {
                     return
                 }
                 chosenModel = picked.id
+                if !exposureAlreadySet && !cfg.noUI {
+                    guard let exposure = TailscaleSupport.promptInteractiveExposure(
+                        probe: tailscaleProbe,
+                        alreadyConfigured: false,
+                        palette: stderrPalette
+                    ) else {
+                        return
+                    }
+                    cfg.tailscale = exposure == .tailscaleHTTP
+                    cfg.tailscaleHTTPS = exposure == .tailscaleHTTPS
+                }
             } else {
                 throw RunError("Specify a language model to serve (for example: `da serve qwen3.5-4b`).")
             }

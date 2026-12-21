@@ -551,6 +551,8 @@ struct InitCommand: AsyncParsableCommand {
 
     static func runInteractive(out: Output, global: GlobalOptions) async throws {
         OnboardingState.markComplete()
+        // Probe Tailscale in the background while the user moves through setup menus.
+        let tailscaleProbe = TailscaleSupport.startBackgroundProbe()
         let p = out.palette
         let me = Invocation.name
         let caps = LLMDeviceCapabilities.current(cacheRoot: CacheLocation.cacheRootOverride)
@@ -641,10 +643,33 @@ struct InitCommand: AsyncParsableCommand {
                 try TerminalPrompt.throwIfInterrupted()
                 return
             }
+            let existingServe = try? ServeConfig.resolve(cli: ServeConfig.Layer(), envFilePath: nil)
+            let alreadyConfigured = existingServe.map {
+                $0.tailscale || $0.tailscaleHTTPS || !ServeRequestGuard.isLoopbackBind($0.host)
+            } ?? false
+            guard let exposure = TailscaleSupport.promptInteractiveExposure(
+                probe: tailscaleProbe,
+                alreadyConfigured: alreadyConfigured,
+                palette: p
+            ) else {
+                try TerminalPrompt.throwIfInterrupted()
+                return
+            }
+            let useTailscaleHTTP = exposure == .tailscaleHTTP
+            let useTailscaleHTTPS = exposure == .tailscaleHTTPS
+            let openBrowser = !alreadyConfigured && !exposure.isTailscale
+            let launchFlag = exposure.cliFlag ?? (openBrowser ? "--open" : nil)
+            let launchCmd = [me, "serve", entry.id, launchFlag].compactMap { $0 }.joined(separator: " ")
             out.line()
-            out.line("  \(p.dim("Running:")) \(p.ink("\(me) serve \(entry.id) --open"))")
+            out.line("  \(p.dim("Running:")) \(p.ink(launchCmd))")
             out.line()
-            try await Serve.runDirect(model: entry.id, open: true, global: global)
+            try await Serve.runDirect(
+                model: entry.id,
+                open: openBrowser,
+                tailscale: useTailscaleHTTP,
+                tailscaleHTTPS: useTailscaleHTTPS,
+                global: global
+            )
 
         case .chat:
             guard let entry = ModelPicker.pickLLM(
