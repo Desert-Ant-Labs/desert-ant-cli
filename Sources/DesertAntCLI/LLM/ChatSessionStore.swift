@@ -56,7 +56,7 @@ enum ChatSessionStore {
         // 1. Live JSONL transcripts (preferred when both JSONL and legacy JSON exist for an id)
         for path in ChatTranscript.discoverTranscriptFiles(in: directory) {
             if let loaded = ChatTranscript.loadSession(from: path) {
-                if !includeEmpty && loaded.turns.isEmpty { continue }
+                if !includeEmpty && loaded.turns.isEmpty && loaded.compactionSummary == nil { continue }
                 if let existing = byID[loaded.id] {
                     if loaded.updatedAt > existing.updatedAt {
                         byID[loaded.id] = loaded

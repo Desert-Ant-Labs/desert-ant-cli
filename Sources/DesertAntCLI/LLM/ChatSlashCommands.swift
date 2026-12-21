@@ -40,6 +40,7 @@ enum ChatSlashCommands {
         let sharedServer: Bool
         let serverAutoDiscovery: Bool
         let noStartQuestions: Bool
+        let autoCompaction: Bool
     }
 
     struct CapabilitiesPayload: Encodable, Equatable, Sendable {
@@ -61,6 +62,7 @@ enum ChatSlashCommands {
         Command(name: "/new", arguments: "[title]", description: "Start a fresh chat in a new transcript file", aliases: nil, category: "session"),
         Command(name: "/rename", arguments: "<title>", description: "Set or update the title for this chat session", aliases: ["/name"], category: "session"),
         Command(name: "/sessions", arguments: "[id|n]", description: "List saved chats or reopen one by number or id", aliases: nil, category: "session"),
+        Command(name: "/compact", arguments: "[instructions]", description: "Summarize older turns to free context", aliases: nil, category: "session"),
         Command(name: "/clear", arguments: nil, description: "Reset conversation, context, and start a new transcript", aliases: nil, category: "session"),
         Command(name: "/tools", arguments: "[on|off]", description: "Toggle local Desert Ant specialist tools", aliases: nil, category: "tools"),
         Command(name: "/web", arguments: "[on|off]", description: "Toggle per-URL public web reading (web_fetch)", aliases: nil, category: "tools"),
@@ -155,7 +157,8 @@ enum ChatSlashCommands {
                 queuedInput: true,
                 sharedServer: true,
                 serverAutoDiscovery: true,
-                noStartQuestions: true
+                noStartQuestions: true,
+                autoCompaction: true
             )
         )
     }

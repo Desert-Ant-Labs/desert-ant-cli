@@ -642,5 +642,11 @@ final class ServeUITests: XCTestCase {
         XCTAssertTrue(appJS.contains("mountInlinePlanApproval"))
         XCTAssertTrue(appJS.contains("resolvePendingPlan"))
         XCTAssertTrue(css.contains(".inline-approval-card"))
+
+        // 7. Auto-compaction + manual /compact + collapsible compaction card
+        XCTAssertTrue(appJS.contains("compactWebConversation"))
+        XCTAssertTrue(appJS.contains("\"/compact\""))
+        XCTAssertTrue(appJS.contains("compaction-card"))
+        XCTAssertTrue(css.contains(".compaction-card"))
     }
 }

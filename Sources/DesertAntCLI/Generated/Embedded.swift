@@ -4972,6 +4972,7 @@ da chat --list-commands --json
   },
   "cliVersion": "1.1.4",
   "features": {
+    "autoCompaction": true,
     "escStop": true,
     "imagePathAttachments": true,
     "liveText": true,
@@ -5206,9 +5207,13 @@ Written at the end of every turn, including stopped turns and errors.
 
 ### `context_compaction`
 
-Written when older conversation messages are compacted to stay within the context window.
+Written when older conversation turns are compacted (automatically near ~80% of the active context window, mid-turn between tool rounds, or manually via `/compact [instructions]`). Compaction is non-destructive: all earlier records stay intact in the `.jsonl` file, and `--resume` replays from the latest compaction summary plus kept and subsequent turns.
 
 - `tokensBefore`, `tokensAfter`, `droppedMessages`, `contextWindow`
+- `reason` (optional string): `"threshold"`, `"manual"`, or `"overflow"`
+- `summary` (optional string): structured Markdown handoff (`Goal`, `Constraints & Preferences`, `Progress`, `Key Decisions`, `Next Steps`, `Critical Context`, plus `<read-files>` and `<modified-files>`)
+- `readFiles`, `modifiedFiles` (optional string arrays): deterministic cumulative file lists extracted from tool calls
+- `keptTurns` (optional integer): number of recent completed turns kept verbatim alongside the summary
 
 ### `history_rewind`
 
@@ -7940,6 +7945,71 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 
 .steps-group[data-open="true"] .steps-body {
   display: flex;
+}
+
+/* --- Compaction checkpoint card ------------------------------------------ */
+
+.compaction-card {
+  margin: 4px 0;
+  border-radius: 14px;
+  background: var(--chat-sunken);
+  box-shadow: 0 0 0 1px var(--chat-border);
+  overflow: hidden;
+}
+
+.compaction-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 13px;
+  background: transparent;
+  border: 0;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.compaction-toggle:hover {
+  color: var(--chat-ink);
+  background: var(--chat-fill);
+}
+
+.compaction-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+
+.compaction-chevron .app-icon {
+  width: 10px;
+  height: 10px;
+  transition: transform 160ms ease;
+}
+
+.compaction-card[data-open="true"] .compaction-chevron .app-icon {
+  transform: rotate(90deg);
+}
+
+.compaction-body {
+  display: none;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--chat-border);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--chat-ink-secondary);
+}
+
+.compaction-card[data-open="true"] .compaction-body {
+  display: block;
 }
 
 .tool-list {
@@ -12998,6 +13068,8 @@ const state = {
   loadedModel: modelWireSpec(BOOT.model, initialEditionKey),  // The model:edition the server has in memory
   loadingModel: null,       // The model:edition a preload is bringing in, if any
   warmedModels: new Set(),  // Models that have completed at least one real turn since loading
+  contextWindow: 32768,
+  compaction: { summary: null, readFiles: [], modifiedFiles: [] },
   catalog: [],              // Current picker edition catalog
   catalogByEdition: { silver: [], standard: [] },
   catalogLoaded: { silver: false, standard: false },
@@ -13643,6 +13715,9 @@ async function fetchModels() {
     const hResp = await fetch("/health");
     if (hResp.ok) {
       const h = await hResp.json();
+      if (Number(h?.context_window) > 0) {
+        state.contextWindow = Number(h.context_window);
+      }
       if (h?.warmed === true && state.loadedModel) {
         state.warmedModels.add(state.loadedModel);
       }
@@ -14647,6 +14722,7 @@ function clearChat() {
   state.allowedWebHosts.clear();
   state.messages = [];
   state.turns = [];
+  state.compaction = { summary: null, readFiles: [], modifiedFiles: [] };
   state.attachments = [];
   renderComposerAttachments();
   const thread = el("thread");
@@ -14934,10 +15010,13 @@ async function runAssistantResponse() {
 
     if (statusQuietEl) {
       const quietMs = now - lastActivityAt;
-      if (!awaitingUserApproval && quietMs >= 5000) {
+      const isExpectedWait =
+        awaitingUserApproval ||
+        currentPhase.startsWith("Loading ") ||
+        currentPhase.startsWith("Compacting ");
+      if (!isExpectedWait && quietMs >= 8000) {
         const quietSecs = Math.floor(quietMs / 1000);
-        const contextNote = !firstTokenAt && !runningTools ? " (loading or reading prompt)" : "";
-        statusQuietEl.textContent = `quiet for ${quietSecs}s${contextNote}`;
+        statusQuietEl.textContent = `quiet for ${quietSecs}s`;
         statusQuietEl.hidden = false;
       } else {
         statusQuietEl.hidden = true;
@@ -15101,6 +15180,29 @@ async function runAssistantResponse() {
       }
 
       const activeSpec = modelWireSpec(state.activeModel, state.activeEdition);
+      const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
+      const compactReserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
+      const projectedTokens = estimateMessagesTokens(apiMessages);
+      if (projectedTokens > ctxWin - compactReserve && state.messages.length >= 3) {
+        setPhase("Compacting context...", { touchActivity: true });
+        const compacted = await compactWebConversation({
+          reason: "threshold",
+          signal,
+          insertBeforeEl: turn,
+        });
+        if (compacted) {
+          apiMessages.length = 0;
+          if (systemContent) apiMessages.push({ role: "system", content: systemContent });
+          apiMessages.push(...state.messages);
+          if (isFinalSynthesisRound) {
+            apiMessages.push({
+              role: "user",
+              content: "Tool step limit reached. Answer the user's question directly using the tool results already collected above.",
+            });
+          }
+        }
+      }
+
       const payload = {
         model: activeSpec,
         messages: apiMessages,
@@ -15470,11 +15572,16 @@ async function runAssistantResponse() {
         state.messages.push({ role: "assistant", content: finalMarkdown });
       } else if (!finalMarkdown) {
         // Stopped before any answer, such as while thinking: take the request and its tool
-        // results out of the history, or the next message reads as a second instruction on top.
-        while (state.messages.length && state.messages[state.messages.length - 1].role !== "user") {
+        // results out of the history, without deleting an earlier compaction summary prefix.
+        const isCompactionPrefix = (m) =>
+          (m?.role === "user" && String(m.content || "").startsWith("[Earlier conversation compacted")) ||
+          (m?.role === "assistant" && String(m.content || "").startsWith("Understood. I have the compacted context"));
+        while (state.messages.length && state.messages[state.messages.length - 1].role !== "user" && !isCompactionPrefix(state.messages[state.messages.length - 1])) {
           state.messages.pop();
         }
-        state.messages.pop();
+        if (state.messages.length && !isCompactionPrefix(state.messages[state.messages.length - 1])) {
+          state.messages.pop();
+        }
       }
       const note = document.createElement("p");
       note.className = "app-alert app-alert--warning";
@@ -16347,11 +16454,246 @@ function showToast(message) {
   toastTimer = setTimeout(() => wrap.classList.remove("is-visible"), ms);
 }
 
-// --- Slash commands (/model, /edition, /new, /web, /help, ...) --------------
+// --- Context compaction (Pi-style) -----------------------------------------
+
+const COMPACT_TOOL_MAX_CHARS = 2000;
+
+function formatCompactTokens(n) {
+  const v = Math.max(0, Math.round(Number(n) || 0));
+  if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
+  return String(v);
+}
+
+function estimateMessageTokens(msg) {
+  if (!msg) return 0;
+  let chars = 0;
+  if (typeof msg.content === "string") {
+    chars += msg.content.length;
+  } else if (Array.isArray(msg.content)) {
+    for (const part of msg.content) {
+      if (part?.type === "text" && part.text) chars += part.text.length;
+      else if (part?.type === "image_url") chars += 4800;
+    }
+  }
+  if (Array.isArray(msg.tool_calls)) {
+    for (const tc of msg.tool_calls) {
+      chars += String(tc?.function?.name || "").length + String(tc?.function?.arguments || "").length;
+    }
+  }
+  return Math.max(1, Math.ceil(chars / 4)) + 4;
+}
+
+function estimateMessagesTokens(list) {
+  return (list || []).reduce((acc, m) => acc + estimateMessageTokens(m), 0);
+}
+
+function extractWebFileOps(messages, prevRead = [], prevModified = []) {
+  const read = new Set(prevRead);
+  const modified = new Set(prevModified);
+  for (const m of messages || []) {
+    if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
+    for (const tc of m.tool_calls) {
+      const name = tc?.function?.name || "";
+      let args = {};
+      try {
+        args = typeof tc?.function?.arguments === "string" ? JSON.parse(tc.function.arguments) : (tc?.function?.arguments || {});
+      } catch {}
+      const path = typeof args?.path === "string" ? args.path.trim() : "";
+      if (!path) continue;
+      if (name === "workspace_read_file" || name === "workspace_list_files") read.add(path);
+      else if (name === "workspace_edit_file" || name === "workspace_write_file") modified.add(path);
+    }
+  }
+  const readFiles = [...read].filter((f) => !modified.has(f)).sort();
+  const modifiedFiles = [...modified].sort();
+  return { readFiles, modifiedFiles };
+}
+
+function serializeMessagesForCompaction(messages, maxChars = 48000) {
+  const parts = [];
+  for (const m of messages || []) {
+    if (m.role === "system") continue;
+    if (m.role === "user") {
+      const text = typeof m.content === "string" ? m.content.trim() : "";
+      if (text) parts.push(`[User]: ${text}`);
+    } else if (m.role === "assistant") {
+      const text = typeof m.content === "string" ? m.content.trim() : "";
+      if (text) parts.push(`[Assistant]: ${text}`);
+      if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+        const calls = m.tool_calls.map((tc) => `${tc.function?.name || "tool"}(${summarizeToolArgs(tc.function?.arguments)})`).join("; ");
+        parts.push(`[Assistant tool calls]: ${calls}`);
+      }
+    } else if (m.role === "tool") {
+      const raw = String(m.content || "").trim();
+      const body = raw.length > COMPACT_TOOL_MAX_CHARS
+        ? `${raw.slice(0, COMPACT_TOOL_MAX_CHARS)}\n\n[... ${raw.length - COMPACT_TOOL_MAX_CHARS} more characters truncated]`
+        : raw;
+      const label = m.name ? `[Tool result (${m.name})]` : "[Tool result]";
+      parts.push(`${label}: ${body}`);
+    }
+  }
+  const joined = parts.join("\n\n");
+  if (joined.length <= maxChars) return joined;
+  return `[... ${joined.length - maxChars} earlier characters omitted ...]\n\n${joined.slice(-maxChars)}`;
+}
+
+function stripFileOpsXML(text) {
+  return String(text || "")
+    .replace(/\s*<read-files>[\s\S]*?<\/read-files>/g, "")
+    .replace(/\s*<modified-files>[\s\S]*?<\/modified-files>/g, "")
+    .trim();
+}
+
+function appendCompactionCard(info, insertBeforeEl = null) {
+  const thread = el("thread");
+  if (!thread) return;
+  const card = document.createElement("div");
+  card.className = "compaction-card";
+  card.dataset.open = "false";
+  const label = `Compacted context · ${formatCompactTokens(info.tokensBefore)} -> ${formatCompactTokens(info.tokensAfter)} tokens`;
+  card.innerHTML =
+    `<button class="compaction-toggle" type="button" aria-expanded="false">` +
+      `<span class="compaction-label">${escapeHTML(label)}</span>` +
+      `<span class="compaction-chevron">${ICONS.chevronRight}</span>` +
+    `</button>` +
+    `<div class="compaction-body md">${renderMarkdown(info.summary)}</div>`;
+  const btn = card.querySelector(".compaction-toggle");
+  btn.addEventListener("click", () => {
+    const next = card.dataset.open !== "true";
+    card.dataset.open = String(next);
+    btn.setAttribute("aria-expanded", String(next));
+  });
+  if (insertBeforeEl && insertBeforeEl.parentNode === thread) {
+    thread.insertBefore(card, insertBeforeEl);
+  } else {
+    thread.appendChild(card);
+  }
+  scrollToBottom();
+}
+
+async function compactWebConversation({ reason = "threshold", customInstructions = "", signal = null, insertBeforeEl = null } = {}) {
+  const msgs = state.messages;
+  if (!msgs.length) return false;
+  const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
+  const keepRecent = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.30)));
+
+  // Skip an existing compaction summary prefix (1 or 2 messages) when selecting the new span.
+  let startIdx = 0;
+  if (msgs.length >= 1 && msgs[0]?.role === "user" && String(msgs[0]?.content || "").startsWith("[Earlier conversation compacted")) {
+    startIdx = 1;
+    if (msgs.length >= 2 && msgs[1]?.role === "assistant" && String(msgs[1]?.content || "").startsWith("Understood. I have the compacted context")) {
+      startIdx = 2;
+    }
+  }
+
+  // Valid cut points: user or assistant messages (never a tool result).
+  const validCuts = [];
+  for (let i = startIdx; i < msgs.length; i++) {
+    if (msgs[i].role === "user" || msgs[i].role === "assistant") validCuts.push(i);
+  }
+  if (!validCuts.length) return false;
+
+  let keptToks = 0;
+  let cutIdx = validCuts[0];
+  let exceeded = false;
+  for (let i = msgs.length - 1; i >= startIdx; i--) {
+    keptToks += estimateMessageTokens(msgs[i]);
+    if (keptToks >= keepRecent) {
+      exceeded = true;
+      cutIdx = validCuts.find((c) => c >= i) ?? validCuts[validCuts.length - 1];
+      break;
+    }
+  }
+  if (!exceeded) {
+    if (reason === "manual") {
+      // Manual /compact keeps only the latest user turn (if >= 2 user turns exist) or summarizes everything.
+      const userIndices = validCuts.filter((i) => msgs[i].role === "user");
+      cutIdx = userIndices.length >= 2 ? userIndices[userIndices.length - 1] : msgs.length;
+    } else {
+      const userIndices = validCuts.filter((i) => msgs[i].role === "user");
+      cutIdx = userIndices.length >= 2 ? userIndices[userIndices.length - 1] : validCuts[validCuts.length - 1];
+    }
+  }
+  if (cutIdx <= startIdx) return false;
+
+  const toSummarize = msgs.slice(startIdx, cutIdx);
+  const kept = msgs.slice(cutIdx);
+  if (!toSummarize.length) return false;
+
+  const tokensBefore = estimateMessagesTokens(msgs);
+  const maxSerializedChars = Math.max(2048, Math.floor(ctxWin * 0.55 * 3.5));
+  const serialized = serializeMessagesForCompaction(toSummarize, maxSerializedChars);
+  let userPrompt = `<conversation>\n${serialized}\n</conversation>\n\n`;
+  if (state.compaction.summary) {
+    userPrompt += `<previous-summary>\n${stripFileOpsXML(state.compaction.summary)}\n</previous-summary>\n\n`;
+    userPrompt += "Update the <previous-summary> with the new <conversation>. Preserve relevant goals, constraints, and decisions; move completed work to Done; update In Progress and Next Steps. Output exact Markdown sections: ## Goal, ## Constraints & Preferences, ## Progress (### Done, ### In Progress, ### Blocked), ## Key Decisions, ## Next Steps, ## Critical Context.";
+  } else {
+    userPrompt += "Summarize the <conversation> into a concise handoff checkpoint with exact Markdown sections: ## Goal, ## Constraints & Preferences, ## Progress (### Done, ### In Progress, ### Blocked), ## Key Decisions, ## Next Steps, ## Critical Context.";
+  }
+  if (customInstructions) {
+    userPrompt += `\n\nAdditional focus: ${customInstructions}`;
+  }
+
+  const activeSpec = modelWireSpec(state.activeModel, state.activeEdition);
+  try {
+    const resp = await fetch("/v1/chat/completions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        model: activeSpec,
+        messages: [
+          {
+            role: "system",
+            content: "You are a context summarization assistant. Read the conversation in <conversation> and output ONLY the structured handoff summary. Do NOT continue the conversation and do NOT call tools.",
+          },
+          { role: "user", content: userPrompt },
+        ],
+        stream: false,
+        temperature: 0,
+        max_tokens: Math.min(1536, Math.max(512, Math.floor(ctxWin / 8))),
+        reasoning_effort: "0",
+      }),
+      signal,
+    });
+    if (!resp.ok || signal?.aborted) return false;
+    const data = await resp.json();
+    if (signal?.aborted) return false;
+    const raw = data?.choices?.[0]?.message?.content || "";
+    const cleaned = stripFileOpsXML(splitReasoning(raw).answer || raw);
+    const { readFiles, modifiedFiles } = extractWebFileOps(
+      toSummarize,
+      state.compaction.readFiles,
+      state.compaction.modifiedFiles
+    );
+    const xmlParts = [];
+    if (readFiles.length) xmlParts.push(`<read-files>\n${readFiles.join("\n")}\n</read-files>`);
+    if (modifiedFiles.length) xmlParts.push(`<modified-files>\n${modifiedFiles.join("\n")}\n</modified-files>`);
+    const prevBase = state.compaction.summary ? stripFileOpsXML(state.compaction.summary) : "";
+    const summary = (cleaned || prevBase || "## Goal\nContinue the active conversation from the recent messages below.")
+      + (xmlParts.length ? `\n\n${xmlParts.join("\n\n")}` : "");
+
+    state.compaction = { summary, readFiles, modifiedFiles };
+    const prefixMsgs = [
+      { role: "user", content: `[Earlier conversation compacted into a handoff summary]\n\n${summary}` },
+    ];
+    if (kept[0]?.role !== "assistant") {
+      prefixMsgs.push({ role: "assistant", content: "Understood. I have the compacted context and will continue from here." });
+    }
+    state.messages = [...prefixMsgs, ...kept];
+    const tokensAfter = estimateMessagesTokens(state.messages);
+    appendCompactionCard({ tokensBefore, tokensAfter, summary, reason }, insertBeforeEl);
+    return { tokensBefore, tokensAfter };
+  } catch {
+    return false;
+  }
+}
+
+// --- Slash commands (/model, /edition, /new, /compact, /web, /help, ...) ---
 
 const SLASH_COMMANDS = [
   { name: "/model", args: "[id]", desc: "Switch model or open picker" },
   { name: "/edition", args: "[silver|standard]", desc: "Silver or Standard" },
+  { name: "/compact", args: "[focus]", desc: "Summarize older turns to free context" },
   { name: "/new", args: "", desc: "Start a fresh conversation" },
   { name: "/clear", args: "", desc: "Clear conversation" },
   { name: "/files", args: "", desc: "Toggle the file pane" },
@@ -16390,7 +16732,7 @@ function slashArgumentCompletions(cmd, argQuery) {
   switch (cmd) {
     case "/model": {
       const items = state.models.map((m) => {
-        const isCurrent = m.id === state.model;
+        const isCurrent = m.id === state.activeModel;
         const eds = Array.isArray(m.editions)
           ? m.editions.map((e) => shortEditionLabel(e.label || e.key)).join(" · ")
           : "";
@@ -16601,6 +16943,31 @@ function runSlashCommand(cmd, arg) {
       showToast("Started a new chat");
       return;
 
+    case "/compact": {
+      if (state.busy) return;
+      if (state.messages.length < 2) {
+        showToast("Nothing to compact yet");
+        return;
+      }
+      const runId = ++state.runSeq;
+      const sessionSeq = state.chatSessionSeq;
+      const controller = new AbortController();
+      state.abortController = controller;
+      setBusy(true);
+      showToast("Compacting context...");
+      void compactWebConversation({ reason: "manual", customInstructions: arg, signal: controller.signal }).then((res) => {
+        if (runId !== state.runSeq || sessionSeq !== state.chatSessionSeq) return;
+        if (state.abortController === controller) state.abortController = null;
+        setBusy(false);
+        if (res) {
+          showToast(`Compacted context (${formatCompactTokens(res.tokensBefore)} -> ${formatCompactTokens(res.tokensAfter)} tokens)`);
+        } else {
+          showToast("Nothing to compact yet");
+        }
+      });
+      return;
+    }
+
     case "/model": {
       if (!arg) {
         openModelPickerMenu();
@@ -16639,11 +17006,14 @@ function runSlashCommand(cmd, arg) {
         showToast(`Already using ${editionDisplayLabel(next)}`);
         return;
       }
-      const entry = state.models.find((m) => m.id === state.model);
-      const cached = Array.isArray(entry?.editions) && entry.editions.some((e) => normalizeEditionKey(e.key) === next);
+      const catEntry = (state.catalogByEdition?.[next] || []).find((m) => m.id === state.activeModel);
+      const modelEntry = state.models.find((m) => m.id === state.activeModel);
+      const cached = Boolean(catEntry?.downloaded)
+        || (Array.isArray(modelEntry?.editions) && modelEntry.editions.some((e) => normalizeEditionKey(e.key) === next))
+        || state.models.some((m) => m.id === state.activeModel && normalizeEditionKey(m.editionKey || m.edition) === next);
       if (cached) {
-        selectModel(state.model, next);
-        showToast(`Switched to ${modelDisplayName(state.model)} (${editionDisplayLabel(next)})`);
+        selectModel(state.activeModel, next);
+        showToast(`Switched to ${modelDisplayName(state.activeModel)} (${editionDisplayLabel(next)})`);
       } else {
         state.pickerEdition = next;
         openModelPickerMenu();
@@ -19959,8 +20329,10 @@ function shortHostLabel(rawURL) {
 const SPECIALIST_VERBS = {
   redact: { past: "Redacted", active: "Redacting text" },
   title: { past: "Titled", active: "Generating title" },
+  gist: { past: "Summarized", active: "Summarizing" },
   summary: { past: "Summarized", active: "Summarizing" },
   summarize: { past: "Summarized", active: "Summarizing" },
+  voz: { past: "Transcribed", active: "Transcribing audio" },
   transcribe: { past: "Transcribed", active: "Transcribing audio" },
   whisper: { past: "Transcribed", active: "Transcribing audio" },
   asr: { past: "Transcribed", active: "Transcribing audio" },
@@ -19975,7 +20347,14 @@ const SPECIALIST_VERBS = {
   uhm: { past: "Trimmed fillers", active: "Trimming fillers" },
   filler: { past: "Trimmed fillers", active: "Trimming fillers" },
   groove: { past: "Analyzed music", active: "Analyzing music" },
+  eye: { past: "Analyzed image", active: "Analyzing image" },
   ocr: { past: "Read image", active: "Reading image" },
+  face: { past: "Detected faces", active: "Detecting faces" },
+  who: { past: "Diarized speakers", active: "Diarizing speakers" },
+  ear: { past: "Classified audio", active: "Classifying audio" },
+  clips: { past: "Extracted clips", active: "Extracting clips" },
+  toxic: { past: "Checked safety", active: "Checking safety" },
+  moderator: { past: "Moderated text", active: "Moderating text" },
   embed: { past: "Embedded", active: "Embedding text" },
 };
 
@@ -19996,7 +20375,7 @@ export function describeToolStep(call) {
     const dir = shortPathLabel(args.path || args.directory) || "files";
     return { verb: "Listed", target: dir, activeLabel: `Listing ${dir}` };
   }
-  if (name === "workspace_search" || name === "workspace_grep" || name === "workspace_find") {
+  if (name === "workspace_search_files" || name === "workspace_search" || name === "workspace_grep" || name === "workspace_find") {
     const raw = String(args.query || args.pattern || "").trim();
     const q = raw.length > 28 ? raw.slice(0, 25) + "..." : raw;
     const target = q ? `"${q}"` : "files";

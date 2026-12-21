@@ -322,6 +322,41 @@ enum ChatTranscript {
         let tokensAfter: Int
         let droppedMessages: Int
         let contextWindow: Int
+        let reason: String?
+        let summary: String?
+        let readFiles: [String]?
+        let modifiedFiles: [String]?
+        let keptTurns: Int?
+
+        init(
+            type: String,
+            id: String,
+            timestamp: String,
+            turnId: String?,
+            tokensBefore: Int,
+            tokensAfter: Int,
+            droppedMessages: Int,
+            contextWindow: Int,
+            reason: String? = nil,
+            summary: String? = nil,
+            readFiles: [String]? = nil,
+            modifiedFiles: [String]? = nil,
+            keptTurns: Int? = nil
+        ) {
+            self.type = type
+            self.id = id
+            self.timestamp = timestamp
+            self.turnId = turnId
+            self.tokensBefore = tokensBefore
+            self.tokensAfter = tokensAfter
+            self.droppedMessages = droppedMessages
+            self.contextWindow = contextWindow
+            self.reason = reason
+            self.summary = summary
+            self.readFiles = readFiles
+            self.modifiedFiles = modifiedFiles
+            self.keptTurns = keptTurns
+        }
     }
 
     struct HistoryRewindRecord: Codable, Equatable, Sendable {
@@ -405,6 +440,7 @@ enum ChatTranscript {
         private(set) var sessionId: String
         private(set) var filePath: String
         private let lock = NSLock()
+        private let ioLock = NSLock()
         private var sequence: Int = 0
         private var turnSequence: Int = 0
         private var itemSequence: Int = 0
@@ -809,7 +845,12 @@ enum ChatTranscript {
             tokensBefore: Int,
             tokensAfter: Int,
             droppedMessages: Int,
-            contextWindow: Int
+            contextWindow: Int,
+            reason: String? = nil,
+            summary: String? = nil,
+            readFiles: [String]? = nil,
+            modifiedFiles: [String]? = nil,
+            keptTurns: Int? = nil
         ) -> ContextCompactionRecord {
             let rec = ContextCompactionRecord(
                 type: "context_compaction",
@@ -819,7 +860,12 @@ enum ChatTranscript {
                 tokensBefore: tokensBefore,
                 tokensAfter: tokensAfter,
                 droppedMessages: droppedMessages,
-                contextWindow: contextWindow
+                contextWindow: contextWindow,
+                reason: reason,
+                summary: summary,
+                readFiles: readFiles?.isEmpty == true ? nil : readFiles,
+                modifiedFiles: modifiedFiles?.isEmpty == true ? nil : modifiedFiles,
+                keptTurns: keptTurns
             )
             appendRecord(rec)
             return rec
@@ -870,6 +916,8 @@ enum ChatTranscript {
         }
 
         private func appendRecord<T: Encodable>(_ record: T) {
+            ioLock.lock()
+            defer { ioLock.unlock() }
             lock.lock()
             let targetPath = filePath
             let encoded = try? encoder.encode(record)
@@ -938,6 +986,9 @@ enum ChatTranscript {
         var contextWindow: Int?
         var systemPrompt: String?
         var turns: [ReconstructedTurn]
+        var compactionSummary: String? = nil
+        var compactionReadFiles: [String] = []
+        var compactionModifiedFiles: [String] = []
         var createdAt: TimeInterval
         var updatedAt: TimeInterval
 
@@ -948,6 +999,14 @@ enum ChatTranscript {
             if let first = turns.first?.userText.trimmingCharacters(in: .whitespacesAndNewlines), !first.isEmpty {
                 let single = first.replacingOccurrences(of: "\n", with: " ")
                 return single.count > 64 ? String(single.prefix(63)) + "…" : single
+            }
+            if let summary = compactionSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                let firstLine = summary
+                    .split(separator: "\n", omittingEmptySubsequences: true)
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                    .first { !$0.isEmpty && !$0.hasPrefix("#") && !$0.hasPrefix("<") }
+                    ?? "Compacted session"
+                return firstLine.count > 64 ? String(firstLine.prefix(63)) + "…" : firstLine
             }
             return "(empty session)"
         }
@@ -1035,6 +1094,9 @@ enum ChatTranscript {
         var updatedAt: TimeInterval = 0
 
         var turns: [ReconstructedTurn] = []
+        var compactionSummary: String? = nil
+        var compactionReadFiles: [String] = []
+        var compactionModifiedFiles: [String] = []
 
         // Active turn accumulator
         var pendingUser: String?
@@ -1159,7 +1221,30 @@ enum ChatTranscript {
                     turns.removeLast(dropCount)
                 }
 
-            case .approvalRequest, .approvalResponse, .contextCompaction, .unknown:
+            case .contextCompaction(let c):
+                if let summary = c.summary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+                    let activeUser = pendingUser
+                    if activeUser != nil {
+                        // Mid-turn compaction: drop pre-compaction fragments of the in-flight turn
+                        // while keeping `pendingUser` active so subsequent tool/assistant/turn_end
+                        // records for this turn still reconstruct cleanly on `--resume`.
+                        pendingMessages = [.user(activeUser!)]
+                        pendingAssistantChunks = []
+                        pendingToolCalls = []
+                        pendingToolResponses = []
+                    } else {
+                        finishPendingTurn()
+                    }
+                    compactionSummary = summary
+                    compactionReadFiles = c.readFiles ?? []
+                    compactionModifiedFiles = c.modifiedFiles ?? []
+                    if let keep = c.keptTurns {
+                        let clamped = max(0, min(keep, turns.count))
+                        turns = clamped > 0 ? Array(turns.suffix(clamped)) : []
+                    }
+                }
+
+            case .approvalRequest, .approvalResponse, .unknown:
                 break
             }
         }
@@ -1183,6 +1268,9 @@ enum ChatTranscript {
             contextWindow: contextWindow,
             systemPrompt: systemPrompt,
             turns: turns,
+            compactionSummary: compactionSummary,
+            compactionReadFiles: compactionReadFiles,
+            compactionModifiedFiles: compactionModifiedFiles,
             createdAt: createdAt ?? fallbackTime,
             updatedAt: updatedAt > 0 ? updatedAt : fallbackTime
         )

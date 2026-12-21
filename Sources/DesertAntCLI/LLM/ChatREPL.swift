@@ -308,9 +308,13 @@ enum ChatREPL {
         var pendingFiles = initialFiles
         var pendingImages: [ChatImageAttachments.DetectedImage] = []
         var turns: [ChatTurnRecord] = []
+        var compactionSummary: String? = nil
+        var compactionReadFiles: [String] = []
+        var compactionModifiedFiles: [String] = []
         var totalGenerated = 0
         var lastMetrics: LLMGenerationMetrics? = nil
         var pendingQueuedInputs: [String] = []
+        var pendingDraftText = ""
         var sessionName = req.sessionName?.trimmingCharacters(in: .whitespacesAndNewlines)
         if sessionName?.isEmpty == true { sessionName = nil }
 
@@ -404,10 +408,14 @@ enum ChatREPL {
             case .local(let loaded, let session):
                 session.reset()
                 chatPrefixCache.reset()
-                guard !turns.isEmpty, let tokenizer = loaded.llm.tokenizer else { return }
+                guard (!turns.isEmpty || compactionSummary != nil), let tokenizer = loaded.llm.tokenizer else { return }
                 var replay: [LLMMessage] = []
                 if let sys = systemPrompt, !sys.isEmpty {
                     replay.append(.system(sys))
+                }
+                if let summary = compactionSummary, !summary.isEmpty {
+                    let startsWithAssistant = turns.first?.transcriptMessages.first?.role == .assistant
+                    replay.append(contentsOf: ChatCompaction.makeContextMessages(summary: summary, followedByAssistant: startsWithAssistant))
                 }
                 for t in turns {
                     if !t.transcriptMessages.isEmpty {
@@ -424,7 +432,8 @@ enum ChatREPL {
                     }
                 }
             case .remote(var r):
-                let approxChars = turns.reduce(0) { acc, t in
+                let summaryChars = compactionSummary?.count ?? 0
+                let approxChars = summaryChars + turns.reduce(0) { acc, t in
                     acc + t.userText.count + t.assistantText.count
                 }
                 r.estimatedPosition = approxChars / 4
@@ -456,6 +465,9 @@ enum ChatREPL {
                     preTurnPosition: 0
                 )
             }
+            compactionSummary = prev.compactionSummary
+            compactionReadFiles = prev.compactionReadFiles
+            compactionModifiedFiles = prev.compactionModifiedFiles
             resumedTurns = turns.count
             if !prev.isLegacyJSON {
                 existingTranscriptPath = prev.filePath
@@ -606,9 +618,13 @@ enum ChatREPL {
                 sessionName = trimmed.isEmpty ? nil : trimmed
             }
             turns.removeAll()
+            compactionSummary = nil
+            compactionReadFiles = []
+            compactionModifiedFiles = []
             pendingFiles.removeAll()
             pendingImages.removeAll()
             pendingQueuedInputs.removeAll()
+            pendingDraftText = ""
             toolPermissions.reset()
             editHistory.clear()
             totalGenerated = 0
@@ -767,6 +783,10 @@ enum ChatREPL {
         }
 
         func appendPriorTurns(into convo: inout [LLMMessage]) {
+            if let summary = compactionSummary, !summary.isEmpty {
+                let startsWithAssistant = turns.first?.transcriptMessages.first?.role == .assistant
+                convo.append(contentsOf: ChatCompaction.makeContextMessages(summary: summary, followedByAssistant: startsWithAssistant))
+            }
             for (turnIdx, t) in turns.enumerated() {
                 let isRecent = turnIdx >= max(0, turns.count - 3)
                 if !t.transcriptMessages.isEmpty {
@@ -804,6 +824,251 @@ enum ChatREPL {
             )
         }
 
+        // MARK: - Pi-Style Context Compaction
+
+        func runSummarizationModelCall(
+            messages: [LLMMessage],
+            isCancelled: @escaping @Sendable () -> Bool = { false }
+        ) async throws -> String {
+            let ctxWin = activeContextLength()
+            let maxSummaryTokens = min(1536, max(512, ctxWin / 8))
+            switch backend {
+            case .remote(let remote):
+                let wireMsgs = ServeChatClient.toWireMessages(messages)
+                let modelSpec = "\(remote.modelID):\(editionSlug(remote.edition))"
+                let res = try await ServeChatClient.streamCompletion(
+                    baseURL: remote.server.url,
+                    modelSpec: modelSpec,
+                    messages: wireMsgs,
+                    tools: [],
+                    toolChoice: nil,
+                    maxTokens: maxSummaryTokens,
+                    temperature: 0,
+                    seed: req.seed,
+                    noThink: true,
+                    backendName: remote.server.backend,
+                    isCancelled: isCancelled,
+                    onReasoningDelta: { _ in },
+                    onContentDelta: { _ in }
+                )
+                return res.content
+
+            case .local(let loaded, let session):
+                // Reset KV cache before and after summarization so no extra session memory is allocated.
+                session.reset()
+                chatPrefixCache.reset()
+                let stops = LLMRuntime.stopTokens(for: loaded.llm)
+                let opts = LLMRuntime.makeOptions(
+                    maxTokens: maxSummaryTokens,
+                    temperature: 0,
+                    seed: req.seed,
+                    noSpec: true,
+                    stopTokens: stops,
+                    diffusion: nil,
+                    thinking: false
+                )
+                let res = try LLMRuntime.streamTurn(
+                    session: session,
+                    llm: loaded.llm,
+                    messages: messages,
+                    options: opts,
+                    speculative: false,
+                    noThink: true
+                ) { _ in !isCancelled() }
+                session.reset()
+                chatPrefixCache.reset()
+                return res.text
+            }
+        }
+
+        func performTurnCompaction(
+            reason: ChatCompaction.Reason,
+            customInstructions: String? = nil,
+            knownTokensBefore: Int? = nil
+        ) async -> Bool {
+            let ctxWin = activeContextLength()
+            let turnInputs: [ChatCompaction.TurnInput] = turns.map { t in
+                let msgs = t.transcriptMessages.isEmpty
+                    ? [.user(t.userText), .assistant(t.assistantText)]
+                    : t.transcriptMessages
+                return ChatCompaction.TurnInput(messages: msgs)
+            }
+            guard let plan = ChatCompaction.prepareTurnCompaction(
+                turns: turnInputs,
+                previousSummary: compactionSummary,
+                previousReadFiles: compactionReadFiles,
+                previousModifiedFiles: compactionModifiedFiles,
+                contextWindow: ctxWin,
+                reason: reason,
+                knownTokensBefore: knownTokensBefore ?? activePosition()
+            ) else {
+                return false
+            }
+
+            let compactSpinner = ChatSpinner(
+                label: "compacting context",
+                palette: p,
+                quiet: out.options.quiet
+            )
+            compactSpinner.start()
+            let rawOutput: String
+            do {
+                let sumMessages = ChatCompaction.buildSummarizationMessages(
+                    messagesToSummarize: plan.messagesToSummarize,
+                    previousSummary: plan.previousSummary,
+                    customInstructions: customInstructions,
+                    contextWindow: ctxWin
+                )
+                rawOutput = try await runSummarizationModelCall(messages: sumMessages)
+                compactSpinner.stop()
+            } catch {
+                compactSpinner.stop()
+                if reason == .manual {
+                    Terminal.writeError("  \(p.warn("Compaction failed: \(LLMRuntime.formatError(error))"))\n\n")
+                }
+                return false
+            }
+
+            let finalized = ChatCompaction.finalizeSummary(
+                rawModelOutput: rawOutput,
+                previousSummary: plan.previousSummary,
+                fileOps: plan.fileOps
+            )
+            let keptCount = plan.keptTurns.count
+            turns = keptCount > 0 ? Array(turns.suffix(keptCount)) : []
+            compactionSummary = finalized.summary
+            compactionReadFiles = finalized.readFiles
+            compactionModifiedFiles = finalized.modifiedFiles
+
+            var rebuilt: [LLMMessage] = []
+            if let sys = systemPrompt, !sys.isEmpty { rebuilt.append(.system(sys)) }
+            appendPriorTurns(into: &rebuilt)
+            let tokensAfter = ChatCompaction.estimateTokens(for: rebuilt)
+
+            replayHistoryIntoSession()
+            if case .remote(var r) = backend {
+                r.estimatedPosition = tokensAfter
+                backend = .remote(r)
+            }
+
+            transcript.writeContextCompaction(
+                tokensBefore: plan.tokensBefore,
+                tokensAfter: tokensAfter,
+                droppedMessages: plan.messagesToSummarize.count,
+                contextWindow: ctxWin,
+                reason: reason.rawValue,
+                summary: finalized.summary,
+                readFiles: finalized.readFiles,
+                modifiedFiles: finalized.modifiedFiles,
+                keptTurns: turns.count
+            )
+
+            if !out.options.quiet {
+                let beforeStr = ChatChrome.formatCompactCount(plan.tokensBefore)
+                let afterStr = ChatChrome.formatCompactCount(tokensAfter)
+                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Compacted context (\(beforeStr) -> \(afterStr) tokens, \(plan.summarizedTurnCount) earlier \(plan.summarizedTurnCount == 1 ? "turn" : "turns") summarized)."))\n\n")
+            }
+            return true
+        }
+
+        func compactActiveConversationIfNeeded(
+            _ convo: inout [LLMMessage],
+            reason: ChatCompaction.Reason = .threshold,
+            isCancelled: @escaping @Sendable () -> Bool = { false }
+        ) async -> Int? {
+            let ctxWin = activeContextLength()
+            let est = max(activePosition(), ChatCompaction.estimateTokens(for: convo))
+            guard ChatCompaction.shouldCompact(contextTokens: est, contextWindow: ctxWin) else {
+                return nil
+            }
+            guard let plan = ChatCompaction.prepareMessageCompaction(
+                messages: convo,
+                previousSummary: compactionSummary,
+                previousReadFiles: compactionReadFiles,
+                previousModifiedFiles: compactionModifiedFiles,
+                contextWindow: ctxWin,
+                knownTokensBefore: est
+            ) else {
+                return nil
+            }
+
+            let compactSpinner = ChatSpinner(
+                label: "compacting context",
+                palette: p,
+                quiet: out.options.quiet
+            )
+            turnHooks.spinner = compactSpinner
+            compactSpinner.start()
+            defer {
+                compactSpinner.stop()
+                if turnHooks.spinner === compactSpinner {
+                    turnHooks.spinner = nil
+                }
+            }
+            let rawOutput: String
+            do {
+                let sumMessages = ChatCompaction.buildSummarizationMessages(
+                    messagesToSummarize: plan.messagesToSummarize,
+                    previousSummary: plan.previousSummary,
+                    customInstructions: nil,
+                    contextWindow: ctxWin
+                )
+                rawOutput = try await runSummarizationModelCall(messages: sumMessages, isCancelled: isCancelled)
+                compactSpinner.stop()
+            } catch {
+                compactSpinner.stop()
+                return nil
+            }
+            guard !isCancelled() else { return nil }
+
+            let finalized = ChatCompaction.finalizeSummary(
+                rawModelOutput: rawOutput,
+                previousSummary: plan.previousSummary,
+                fileOps: plan.fileOps
+            )
+            compactionSummary = finalized.summary
+            compactionReadFiles = finalized.readFiles
+            compactionModifiedFiles = finalized.modifiedFiles
+
+            var rebuilt: [LLMMessage] = []
+            if let first = convo.first, first.role == .system {
+                rebuilt.append(first)
+            }
+            let startsWithAssistant = plan.keptMessages.first?.role == .assistant
+            rebuilt.append(contentsOf: ChatCompaction.makeContextMessages(summary: finalized.summary, followedByAssistant: startsWithAssistant))
+            let newTurnStartIndex = rebuilt.count
+            rebuilt.append(contentsOf: plan.keptMessages)
+            convo = rebuilt
+            turns.removeAll()
+
+            let tokensAfter = ChatCompaction.estimateTokens(for: convo)
+            if case .local(_, let session) = backend {
+                session.reset()
+                chatPrefixCache.reset()
+            } else if case .remote(var r) = backend {
+                r.estimatedPosition = tokensAfter
+                backend = .remote(r)
+            }
+
+            transcript.writeContextCompaction(
+                tokensBefore: plan.tokensBefore,
+                tokensAfter: tokensAfter,
+                droppedMessages: plan.messagesToSummarize.count,
+                contextWindow: ctxWin,
+                reason: reason.rawValue,
+                summary: finalized.summary,
+                readFiles: finalized.readFiles,
+                modifiedFiles: finalized.modifiedFiles,
+                keptTurns: 0
+            )
+            if !out.options.quiet {
+                let beforeStr = ChatChrome.formatCompactCount(plan.tokensBefore)
+                let afterStr = ChatChrome.formatCompactCount(tokensAfter)
+                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Compacted context mid-turn (\(beforeStr) -> \(afterStr) tokens)."))\n")
+            }
+            return newTurnStartIndex
+        }
+
         // MARK: - Turn Execution
 
         func executeUserTurn(_ rawUserText: String) async {
@@ -829,6 +1094,19 @@ enum ChatREPL {
                 pendingFiles.removeAll()
             } else {
                 userText = rawUserText
+            }
+
+            // Proactive Pi-style auto-compaction before recording/sending the next turn
+            // so the compaction checkpoint sits cleanly before the new user turn in the transcript.
+            if !turns.isEmpty {
+                var probeMessages: [LLMMessage] = []
+                if let sys = systemPrompt, !sys.isEmpty { probeMessages.append(.system(sys)) }
+                appendPriorTurns(into: &probeMessages)
+                probeMessages.append(.user(userText))
+                let estContext = max(activePosition() + ChatCompaction.estimateTokens(for: [.user(userText)]), ChatCompaction.estimateTokens(for: probeMessages))
+                if ChatCompaction.shouldCompact(contextTokens: estContext, contextWindow: activeContextLength()) {
+                    _ = await performTurnCompaction(reason: .threshold, knownTokensBefore: estContext)
+                }
             }
 
             // Record the user message immediately so tailing clients see it before prefill finishes.
@@ -857,6 +1135,17 @@ enum ChatREPL {
                 turnHooks.isStreamingStdout = false
                 turnHooks.flushPendingQueuedNotices(palette: p)
                 inputMonitor.finish()
+                // Drain any input typed or pasted right as the turn ended (after the reader thread stops)
+                // so commands like `/compact` sent immediately on turn completion are never dropped.
+                if !inputMonitor.isCancelled {
+                    while let nextQ = inputMonitor.dequeueNext() {
+                        pendingQueuedInputs.append(nextQ)
+                    }
+                    let leftoverDraft = inputMonitor.takePendingDraft()
+                    if !leftoverDraft.isEmpty {
+                        pendingDraftText += leftoverDraft
+                    }
+                }
             }
 
             let executor = ToolExecutor(
@@ -879,7 +1168,7 @@ enum ChatREPL {
                         convo.append(.system(sys))
                     }
                     appendPriorTurns(into: &convo)
-                    let turnStartIndex = convo.count
+                    var turnStartIndex = convo.count
                     convo.append(.user(userText))
 
                     let maxToolRounds = executor.isEmpty ? 0 : 16
@@ -1029,6 +1318,9 @@ enum ChatREPL {
                         }
                         if inputMonitor.isCancelled { break }
                         convo.append(.user(responses.joined(separator: "\n")))
+                        if let newStart = await compactActiveConversationIfNeeded(&convo, reason: .threshold, isCancelled: { inputMonitor.isCancelled }) {
+                            turnStartIndex = newStart
+                        }
                     }
 
                     let wasStopped = inputMonitor.isCancelled || (finalResult?.cancelled == true)
@@ -1148,7 +1440,7 @@ enum ChatREPL {
                     if !usesNativeTools {
                         convo = ServeToolCodec.injectTools(into: convo, tools: toolDefs, toolChoice: "auto")
                     }
-                    let adjustedTurnStart = turnStartIndex + (convo.count - countBeforeInject)
+                    var adjustedTurnStart = turnStartIndex + (convo.count - countBeforeInject)
 
                     let maxToolRounds = 16
                     var finalReply = ""
@@ -1371,6 +1663,9 @@ enum ChatREPL {
                         }
                         if inputMonitor.isCancelled { break }
                         convo.append(.user(responses.joined(separator: "\n")))
+                        if let newStart = await compactActiveConversationIfNeeded(&convo, reason: .threshold, isCancelled: { inputMonitor.isCancelled }) {
+                            adjustedTurnStart = newStart
+                        }
                     }
 
                     if let res = finalResult {
@@ -1666,7 +1961,9 @@ enum ChatREPL {
                     webEnabled: webEnabled,
                     palette: p
                 )
-                switch editor.readInput(prompt: promptGlyph, continuationPrompt: contGlyph, chrome: composerChrome) {
+                let draftToRestore = pendingDraftText
+                pendingDraftText = ""
+                switch editor.readInput(prompt: promptGlyph, continuationPrompt: contGlyph, chrome: composerChrome, initialText: draftToRestore) {
                 case .eof:
                     return
                 case .interrupted(let wasEmpty):
@@ -1734,6 +2031,16 @@ enum ChatREPL {
                     startNewTranscriptFile(newTitle: arg.isEmpty ? nil : arg)
                     let note = sessionName.map { "Started new chat \"\($0)\"." } ?? "Started a new chat."
                     Terminal.writeError("  \(p.ok("✓")) \(p.dim(note))\n\n")
+                    continue
+
+                case "/compact":
+                    let didCompact = await performTurnCompaction(
+                        reason: .manual,
+                        customInstructions: arg.isEmpty ? nil : arg
+                    )
+                    if !didCompact {
+                        Terminal.writeError("  \(p.dim("Nothing to compact yet."))\n\n")
+                    }
                     continue
 
                 case "/clear":
@@ -1833,6 +2140,9 @@ enum ChatREPL {
                                 preTurnPosition: 0
                             )
                         }
+                        compactionSummary = picked.compactionSummary
+                        compactionReadFiles = picked.compactionReadFiles
+                        compactionModifiedFiles = picked.compactionModifiedFiles
                         totalGenerated = 0
                         lastMetrics = nil
                         if !picked.isLegacyJSON {

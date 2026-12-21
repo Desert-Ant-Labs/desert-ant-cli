@@ -1230,6 +1230,71 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   display: flex;
 }
 
+/* --- Compaction checkpoint card ------------------------------------------ */
+
+.compaction-card {
+  margin: 4px 0;
+  border-radius: 14px;
+  background: var(--chat-sunken);
+  box-shadow: 0 0 0 1px var(--chat-border);
+  overflow: hidden;
+}
+
+.compaction-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 13px;
+  background: transparent;
+  border: 0;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.compaction-toggle:hover {
+  color: var(--chat-ink);
+  background: var(--chat-fill);
+}
+
+.compaction-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+
+.compaction-chevron .app-icon {
+  width: 10px;
+  height: 10px;
+  transition: transform 160ms ease;
+}
+
+.compaction-card[data-open="true"] .compaction-chevron .app-icon {
+  transform: rotate(90deg);
+}
+
+.compaction-body {
+  display: none;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--chat-border);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--chat-ink-secondary);
+}
+
+.compaction-card[data-open="true"] .compaction-body {
+  display: block;
+}
+
 .tool-list {
   display: flex;
   flex-direction: column;

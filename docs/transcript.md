@@ -24,6 +24,7 @@ da chat --list-commands --json
   },
   "cliVersion": "1.1.4",
   "features": {
+    "autoCompaction": true,
     "escStop": true,
     "imagePathAttachments": true,
     "liveText": true,
@@ -258,9 +259,13 @@ Written at the end of every turn, including stopped turns and errors.
 
 ### `context_compaction`
 
-Written when older conversation messages are compacted to stay within the context window.
+Written when older conversation turns are compacted (automatically near ~80% of the active context window, mid-turn between tool rounds, or manually via `/compact [instructions]`). Compaction is non-destructive: all earlier records stay intact in the `.jsonl` file, and `--resume` replays from the latest compaction summary plus kept and subsequent turns.
 
 - `tokensBefore`, `tokensAfter`, `droppedMessages`, `contextWindow`
+- `reason` (optional string): `"threshold"`, `"manual"`, or `"overflow"`
+- `summary` (optional string): structured Markdown handoff (`Goal`, `Constraints & Preferences`, `Progress`, `Key Decisions`, `Next Steps`, `Critical Context`, plus `<read-files>` and `<modified-files>`)
+- `readFiles`, `modifiedFiles` (optional string arrays): deterministic cumulative file lists extracted from tool calls
+- `keptTurns` (optional integer): number of recent completed turns kept verbatim alongside the summary
 
 ### `history_rewind`
 
