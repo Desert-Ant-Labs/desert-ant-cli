@@ -1,0 +1,641 @@
+import Foundation
+
+/// Computes a deterministic, private per-workspace state directory outside the user's folder
+/// so backups and line locks never pollute `git status`, Obsidian vaults, or static builds.
+enum WorkspaceStateDirectory {
+    static func url(for workspaceRoot: URL) -> URL {
+        let base: URL
+        #if os(macOS)
+        base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        #elseif os(Windows)
+        if let local = ProcessInfo.processInfo.environment["LOCALAPPDATA"], !local.isEmpty {
+            base = URL(fileURLWithPath: local, isDirectory: true)
+        } else {
+            base = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        }
+        #else
+        if let xdg = ProcessInfo.processInfo.environment["XDG_STATE_HOME"], !xdg.isEmpty {
+            base = URL(fileURLWithPath: xdg, isDirectory: true)
+        } else {
+            let home = FileManager.default.homeDirectoryForCurrentUser
+            base = home.appendingPathComponent(".local/state", isDirectory: true)
+        }
+        #endif
+
+        let canonical = WorkspaceScope.normalizedPathKey(workspaceRoot.resolvingSymlinksInPath().standardizedFileURL.path)
+        let rawSlug = workspaceRoot.lastPathComponent.isEmpty ? "workspace" : workspaceRoot.lastPathComponent
+        let slug = rawSlug.unicodeScalars.map { scalar -> Character in
+            (CharacterSet.alphanumerics.contains(scalar) || scalar == "-" || scalar == "_") ? Character(scalar) : "-"
+        }.prefix(32)
+        let cleanSlug = String(slug).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
+        let hash = fnv64Hex(canonical)
+        let folderName = (cleanSlug.isEmpty ? "workspace" : cleanSlug) + "-" + hash
+        return base
+            .appendingPathComponent("desertant", isDirectory: true)
+            .appendingPathComponent("workspaces", isDirectory: true)
+            .appendingPathComponent(folderName, isDirectory: true)
+    }
+
+    private static func fnv64Hex(_ s: String) -> String {
+        var hash: UInt64 = 14695981039346656037
+        for byte in s.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 1099511628211
+        }
+        return String(format: "%016llx", hash)
+    }
+}
+
+/// Durable, disk-backed history of applied workspace mutations so the user can inspect
+/// diffs (`/diff`), view past snapshots (`/history`), revert the latest edit (`/revert`),
+/// or restore any prior version safely even after a restart or crash.
+final class WorkspaceEditHistory: @unchecked Sendable {
+    struct Record: Sendable {
+        let id: String
+        let url: URL
+        let relativePath: String
+        let toolName: String
+        let summary: String
+        let existedBefore: Bool
+        let beforeBytes: Data?
+        let afterBytes: Data
+        let addedLines: Int
+        let removedLines: Int
+        let timestamp: Date
+    }
+
+    /// Lightweight metadata returned to CLI `/history` and Web Chat History drawer.
+    struct SnapshotSummary: Encodable, Equatable, Sendable {
+        let id: String
+        let relativePath: String
+        let toolName: String
+        let summary: String
+        let existedBefore: Bool
+        let addedLines: Int
+        let removedLines: Int
+        let beforeBytesCount: Int
+        let afterBytesCount: Int
+        let timestamp: Date
+        let timestampISO: String
+    }
+
+    struct RevertResult: Sendable {
+        let id: String
+        let relativePath: String
+        let removedCreatedFile: Bool
+        let restoredText: String?
+        let previousText: String?
+        let safetyRecordId: String?
+    }
+
+    private struct StoredEntry: Codable {
+        let id: String
+        let relativePath: String
+        let toolName: String
+        let summary: String
+        let existedBefore: Bool
+        let addedLines: Int
+        let removedLines: Int
+        let beforeBytesCount: Int
+        let afterBytesCount: Int
+        let timestamp: Date
+    }
+
+    private let lock = NSLock()
+    private var records: [Record] = []
+    private let maxRecords: Int
+    private let historyDir: URL?
+    private let blobsDir: URL?
+    private let indexFile: URL?
+    private let workspaceRoot: URL?
+
+    var backupDirectoryPath: String? {
+        historyDir?.path
+    }
+
+    init(
+        storageDirectory: URL? = nil,
+        workspaceRoot: URL? = nil,
+        maxRecords: Int = 200
+    ) {
+        self.maxRecords = maxRecords
+        self.workspaceRoot = workspaceRoot
+        if let base = storageDirectory {
+            let hDir = base.appendingPathComponent("history", isDirectory: true)
+            let bDir = hDir.appendingPathComponent("blobs", isDirectory: true)
+            let idx = hDir.appendingPathComponent("index.json")
+            self.historyDir = hDir
+            self.blobsDir = bDir
+            self.indexFile = idx
+            self.records = Self.loadFromDisk(indexFile: idx, blobsDir: bDir, workspaceRoot: workspaceRoot)
+        } else {
+            self.historyDir = nil
+            self.blobsDir = nil
+            self.indexFile = nil
+            self.records = []
+        }
+    }
+
+    @discardableResult
+    func record(mutation: WorkspaceScope.PlannedMutation, toolName: String, summary: String) -> Record {
+        let entry: Record
+        switch mutation {
+        case .edit(let plan):
+            entry = Record(
+                id: "edit_\(UUID().uuidString.prefix(8))",
+                url: plan.url,
+                relativePath: plan.relativePath,
+                toolName: toolName,
+                summary: summary,
+                existedBefore: true,
+                beforeBytes: plan.originalBytes,
+                afterBytes: plan.finalBytes,
+                addedLines: plan.preview.added,
+                removedLines: plan.preview.removed,
+                timestamp: Date()
+            )
+        case .write(let plan):
+            entry = Record(
+                id: "edit_\(UUID().uuidString.prefix(8))",
+                url: plan.url,
+                relativePath: plan.relativePath,
+                toolName: toolName,
+                summary: summary,
+                existedBefore: plan.existed,
+                beforeBytes: plan.originalBytes,
+                afterBytes: plan.finalBytes,
+                addedLines: plan.preview.added,
+                removedLines: plan.preview.removed,
+                timestamp: Date()
+            )
+        }
+        return appendAndPersist(entry)
+    }
+
+    @discardableResult
+    func recordDirect(
+        url: URL,
+        relativePath: String,
+        toolName: String,
+        summary: String,
+        existedBefore: Bool,
+        beforeBytes: Data?,
+        afterBytes: Data,
+        addedLines: Int,
+        removedLines: Int
+    ) -> Record {
+        let entry = Record(
+            id: "edit_\(UUID().uuidString.prefix(8))",
+            url: url,
+            relativePath: relativePath,
+            toolName: toolName,
+            summary: summary,
+            existedBefore: existedBefore,
+            beforeBytes: beforeBytes,
+            afterBytes: afterBytes,
+            addedLines: addedLines,
+            removedLines: removedLines,
+            timestamp: Date()
+        )
+        return appendAndPersist(entry)
+    }
+
+    private func appendAndPersist(_ entry: Record) -> Record {
+        lock.withLock {
+            writeBlobsLocked(for: entry)
+            records.append(entry)
+            if records.count > maxRecords {
+                let evicted = Array(records.prefix(records.count - maxRecords))
+                records.removeFirst(records.count - maxRecords)
+                for old in evicted {
+                    removeBlobsLocked(id: old.id)
+                }
+            }
+            saveIndexLocked()
+        }
+        return entry
+    }
+
+    func allRecords() -> [Record] {
+        lock.withLock { records }
+    }
+
+    func records(for relativePath: String? = nil) -> [Record] {
+        lock.withLock {
+            guard let path = relativePath, !path.isEmpty else { return records }
+            let key = WorkspaceScope.normalizedPathKey(path)
+            return records.filter { WorkspaceScope.normalizedPathKey($0.relativePath) == key }
+        }
+    }
+
+    func summaries(for relativePath: String? = nil, limit: Int = 50) -> [SnapshotSummary] {
+        let list = records(for: relativePath).suffix(limit).reversed()
+        let iso = ISO8601DateFormatter()
+        return list.map { r in
+            SnapshotSummary(
+                id: r.id,
+                relativePath: r.relativePath,
+                toolName: r.toolName,
+                summary: r.summary,
+                existedBefore: r.existedBefore,
+                addedLines: r.addedLines,
+                removedLines: r.removedLines,
+                beforeBytesCount: r.beforeBytes?.count ?? 0,
+                afterBytesCount: r.afterBytes.count,
+                timestamp: r.timestamp,
+                timestampISO: iso.string(from: r.timestamp)
+            )
+        }
+    }
+
+    /// Clears only in-memory session state when `deleteDiskBackups` is false (default keeps disk
+    /// backups safe so `/history` can still recover files even after `/clear`).
+    func clear(deleteDiskBackups: Bool = false) {
+        lock.withLock {
+            if deleteDiskBackups {
+                for r in records { removeBlobsLocked(id: r.id) }
+                records.removeAll()
+                saveIndexLocked()
+            } else if historyDir == nil {
+                records.removeAll()
+            }
+        }
+    }
+
+    /// Safely reverts the most recent edit (or a specific edit by `id`), verifying that the file
+    /// on disk still matches `afterBytes` so external manual edits are never clobbered.
+    func revert(id: String? = nil, in workspace: WorkspaceScope) throws -> RevertResult {
+        let target: Record = try lock.withLock {
+            if let id {
+                guard let found = records.last(where: { $0.id == id }) else {
+                    throw RunError("No recorded edit found with id '\(id)'.")
+                }
+                return found
+            }
+            guard let last = records.last else {
+                throw RunError("No edits to revert.")
+            }
+            return last
+        }
+
+        let rechecked = try workspace.resolveForWrite(target.relativePath)
+        let fm = FileManager.default
+        guard let currentBytes = try? Data(contentsOf: rechecked), currentBytes == target.afterBytes else {
+            throw RunError("'\(target.relativePath)' was modified after this edit and cannot be reverted automatically. Use restore with an explicit snapshot id if you want to restore an older backup.")
+        }
+
+        let previousText = String(data: currentBytes, encoding: .utf8)
+        var restoredText: String? = nil
+        var removedCreated = false
+        if target.existedBefore {
+            guard let before = target.beforeBytes else {
+                throw RunError("Backup bytes for '\(target.relativePath)' are missing; refusing to delete existing file.")
+            }
+            try WorkspaceScope.writeAtomically(before, to: rechecked)
+            restoredText = String(data: before, encoding: .utf8)
+        } else {
+            try fm.removeItem(at: rechecked)
+            removedCreated = true
+        }
+
+        lock.withLock {
+            if let idx = records.lastIndex(where: { $0.id == target.id }) {
+                let removed = records.remove(at: idx)
+                removeBlobsLocked(id: removed.id)
+                saveIndexLocked()
+            }
+        }
+
+        return RevertResult(
+            id: target.id,
+            relativePath: target.relativePath,
+            removedCreatedFile: removedCreated,
+            restoredText: restoredText,
+            previousText: previousText,
+            safetyRecordId: nil
+        )
+    }
+
+    /// Restores a file to the `before` (or `after`) snapshot of any historical edit `id`.
+    /// Always saves a fresh safety snapshot of the file's current bytes first, so even a
+    /// restore is non-destructive and reversible.
+    func restore(
+        id: String,
+        state: String = "before",
+        in workspace: WorkspaceScope
+    ) throws -> RevertResult {
+        let target: Record = try lock.withLock {
+            guard let found = records.last(where: { $0.id == id }) else {
+                throw RunError("No snapshot found with id '\(id)'.")
+            }
+            return found
+        }
+
+        let rechecked = try workspace.resolveForWrite(target.relativePath)
+        let fm = FileManager.default
+        let currentBytes = try? Data(contentsOf: rechecked)
+        let currentExisted = currentBytes != nil
+        let previousText = currentBytes.flatMap { String(data: $0, encoding: .utf8) }
+
+        let normState = state.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard normState == "before" || normState == "after" else {
+            throw RunError("Invalid restore state '\(state)'. Use 'before' or 'after'.")
+        }
+        let useAfter = normState == "after"
+        let targetBytes: Data?
+        if useAfter {
+            targetBytes = target.afterBytes
+        } else {
+            if target.existedBefore {
+                guard let before = target.beforeBytes else {
+                    throw RunError("Backup bytes for '\(target.relativePath)' are missing.")
+                }
+                targetBytes = before
+            } else {
+                targetBytes = nil
+            }
+        }
+
+        var restoredText: String? = nil
+        var removedCreated = false
+        var safetyId: String? = nil
+
+        if let desired = targetBytes {
+            if currentBytes == desired {
+                restoredText = String(data: desired, encoding: .utf8)
+                return RevertResult(
+                    id: target.id,
+                    relativePath: target.relativePath,
+                    removedCreatedFile: false,
+                    restoredText: restoredText,
+                    previousText: previousText,
+                    safetyRecordId: nil
+                )
+            }
+            restoredText = String(data: desired, encoding: .utf8)
+            let preview = WorkspaceDiff.previewEdit(
+                before: previousText ?? "",
+                after: restoredText ?? ""
+            )
+            // Save safety snapshot BEFORE writing so a mid-write failure never loses current state.
+            let saved = recordDirect(
+                url: rechecked,
+                relativePath: target.relativePath,
+                toolName: "restore",
+                summary: "restored \(target.relativePath) from \(target.id)",
+                existedBefore: currentExisted,
+                beforeBytes: currentBytes,
+                afterBytes: desired,
+                addedLines: preview.added,
+                removedLines: preview.removed
+            )
+            safetyId = saved.id
+            try WorkspaceScope.writeAtomically(desired, to: rechecked)
+        } else {
+            if currentExisted, let cur = currentBytes {
+                let preview = WorkspaceDiff.previewEdit(before: previousText ?? "", after: "")
+                let saved = recordDirect(
+                    url: rechecked,
+                    relativePath: target.relativePath,
+                    toolName: "restore",
+                    summary: "removed \(target.relativePath) (restored pre-creation state of \(target.id))",
+                    existedBefore: true,
+                    beforeBytes: cur,
+                    afterBytes: Data(),
+                    addedLines: preview.added,
+                    removedLines: preview.removed
+                )
+                safetyId = saved.id
+                try fm.removeItem(at: rechecked)
+            }
+            removedCreated = true
+        }
+
+        return RevertResult(
+            id: target.id,
+            relativePath: target.relativePath,
+            removedCreatedFile: removedCreated,
+            restoredText: restoredText,
+            previousText: previousText,
+            safetyRecordId: safetyId
+        )
+    }
+
+    /// Computes cumulative per-file diffs (earliest before-state to current on-disk state) for `/diff`.
+    func cumulativeDiffs(in workspace: WorkspaceScope) -> [(path: String, preview: WorkspaceDiff.Preview)] {
+        let snap = allRecords()
+        guard !snap.isEmpty else { return [] }
+
+        var order: [String] = []
+        var firstByPath: [String: Record] = [:]
+        for r in snap {
+            if firstByPath[r.relativePath] == nil {
+                order.append(r.relativePath)
+                firstByPath[r.relativePath] = r
+            }
+        }
+
+        var out: [(String, WorkspaceDiff.Preview)] = []
+        for path in order {
+            guard let first = firstByPath[path],
+                  let url = try? workspace.resolve(path),
+                  let currentData = try? Data(contentsOf: url),
+                  let currentText = String(data: currentData, encoding: .utf8) else { continue }
+            let preview: WorkspaceDiff.Preview
+            if first.existedBefore, let before = first.beforeBytes, let beforeText = String(data: before, encoding: .utf8) {
+                preview = WorkspaceDiff.previewEdit(before: beforeText, after: currentText, maxLines: 60)
+            } else {
+                preview = WorkspaceDiff.previewCreate(content: currentText, maxLines: 40)
+            }
+            out.append((path, preview))
+        }
+        return out
+    }
+
+    // MARK: - Disk Persistence Helpers
+
+    private func writeBlobsLocked(for entry: Record) {
+        guard let bDir = blobsDir else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: bDir, withIntermediateDirectories: true)
+        #if !os(Windows)
+        if let hDir = historyDir {
+            try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: hDir.path)
+        }
+        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: bDir.path)
+        #endif
+        if let before = entry.beforeBytes {
+            let beforeURL = bDir.appendingPathComponent("\(entry.id).before")
+            try? before.write(to: beforeURL, options: .atomic)
+            #if !os(Windows)
+            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: beforeURL.path)
+            #endif
+        }
+        let afterURL = bDir.appendingPathComponent("\(entry.id).after")
+        try? entry.afterBytes.write(to: afterURL, options: .atomic)
+        #if !os(Windows)
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: afterURL.path)
+        #endif
+    }
+
+    private func removeBlobsLocked(id: String) {
+        guard let bDir = blobsDir else { return }
+        try? FileManager.default.removeItem(at: bDir.appendingPathComponent("\(id).before"))
+        try? FileManager.default.removeItem(at: bDir.appendingPathComponent("\(id).after"))
+    }
+
+    private func saveIndexLocked() {
+        guard let idx = indexFile, let hDir = historyDir else { return }
+        try? FileManager.default.createDirectory(at: hDir, withIntermediateDirectories: true)
+        let stored = records.map { r in
+            StoredEntry(
+                id: r.id,
+                relativePath: r.relativePath,
+                toolName: r.toolName,
+                summary: r.summary,
+                existedBefore: r.existedBefore,
+                addedLines: r.addedLines,
+                removedLines: r.removedLines,
+                beforeBytesCount: r.beforeBytes?.count ?? 0,
+                afterBytesCount: r.afterBytes.count,
+                timestamp: r.timestamp
+            )
+        }
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.dateEncodingStrategy = .iso8601
+        guard let data = try? enc.encode(stored) else { return }
+        try? data.write(to: idx, options: .atomic)
+        #if !os(Windows)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: idx.path)
+        #endif
+    }
+
+    private static func loadFromDisk(
+        indexFile: URL,
+        blobsDir: URL,
+        workspaceRoot: URL?
+    ) -> [Record] {
+        guard let data = try? Data(contentsOf: indexFile) else { return [] }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        guard let stored = try? dec.decode([StoredEntry].self, from: data) else { return [] }
+        var loaded: [Record] = []
+        loaded.reserveCapacity(stored.count)
+        for item in stored {
+            let afterURL = blobsDir.appendingPathComponent("\(item.id).after")
+            guard let afterBytes = try? Data(contentsOf: afterURL) else { continue }
+            let beforeBytes: Data?
+            if item.existedBefore {
+                let beforeURL = blobsDir.appendingPathComponent("\(item.id).before")
+                beforeBytes = try? Data(contentsOf: beforeURL)
+                if beforeBytes == nil { continue }
+            } else {
+                beforeBytes = nil
+            }
+            let fileURL = workspaceRoot?.appendingPathComponent(item.relativePath)
+                ?? URL(fileURLWithPath: item.relativePath)
+            loaded.append(Record(
+                id: item.id,
+                url: fileURL,
+                relativePath: item.relativePath,
+                toolName: item.toolName,
+                summary: item.summary,
+                existedBefore: item.existedBefore,
+                beforeBytes: beforeBytes,
+                afterBytes: afterBytes,
+                addedLines: item.addedLines,
+                removedLines: item.removedLines,
+                timestamp: item.timestamp
+            ))
+        }
+        return loaded
+    }
+}
+
+/// Thread-safe store holding pending staged plans, durable edit history, and protected line locks
+/// for `da serve` Web Chat. Automatically re-binds to the workspace's persistent state folder.
+final class WorkspacePlanStore: @unchecked Sendable {
+    struct Entry: Sendable {
+        let id: String
+        let toolName: String
+        let mutation: WorkspaceScope.PlannedMutation
+        let createdAt: Date
+    }
+
+    private let lock = NSLock()
+    private var pending: [String: Entry] = [:]
+    private var order: [String] = []
+    private let maxPending: Int
+    private var _history: WorkspaceEditHistory
+    private var _locks: WorkspaceLockStore
+
+    var history: WorkspaceEditHistory { lock.withLock { _history } }
+    var locks: WorkspaceLockStore { lock.withLock { _locks } }
+
+    init(workspace: WorkspaceScope? = nil, maxPending: Int = 32, maxHistory: Int = 200) {
+        self.maxPending = maxPending
+        if let ws = workspace {
+            self._history = WorkspaceEditHistory(
+                storageDirectory: ws.stateDirectory,
+                workspaceRoot: ws.rootURL,
+                maxRecords: maxHistory
+            )
+            self._locks = WorkspaceLockStore(storageDirectory: ws.stateDirectory)
+        } else {
+            self._history = WorkspaceEditHistory(maxRecords: maxHistory)
+            self._locks = WorkspaceLockStore()
+        }
+    }
+
+    func rebind(to workspace: WorkspaceScope?) {
+        lock.withLock {
+            pending.removeAll()
+            order.removeAll()
+            if let ws = workspace {
+                _history = WorkspaceEditHistory(
+                    storageDirectory: ws.stateDirectory,
+                    workspaceRoot: ws.rootURL
+                )
+                _locks = WorkspaceLockStore(storageDirectory: ws.stateDirectory)
+            } else {
+                _history = WorkspaceEditHistory()
+                _locks = WorkspaceLockStore()
+            }
+        }
+    }
+
+    func store(toolName: String, mutation: WorkspaceScope.PlannedMutation) -> Entry {
+        let id = "plan_\(UUID().uuidString.prefix(10))"
+        let entry = Entry(id: id, toolName: toolName, mutation: mutation, createdAt: Date())
+        lock.withLock {
+            pending[id] = entry
+            order.append(id)
+            while order.count > maxPending {
+                let oldest = order.removeFirst()
+                pending.removeValue(forKey: oldest)
+            }
+        }
+        return entry
+    }
+
+    func take(id: String) -> Entry? {
+        lock.withLock {
+            if let idx = order.firstIndex(of: id) { order.remove(at: idx) }
+            return pending.removeValue(forKey: id)
+        }
+    }
+
+    @discardableResult
+    func discard(id: String) -> Bool {
+        take(id: id) != nil
+    }
+
+    func clearPending() {
+        lock.withLock {
+            pending.removeAll()
+            order.removeAll()
+        }
+    }
+}

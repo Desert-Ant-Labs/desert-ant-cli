@@ -1,0 +1,421 @@
+import Foundation
+
+/// Protected line ranges (headlines, paragraphs, sections, or code blocks) that an agent
+/// cannot modify silently without explicit user confirmation.
+///
+/// Locks can be stored per workspace in `locks.json` (zero edits to the user's files) and
+/// can also be declared inline via `<!-- da:lock --> ... <!-- da:unlock -->`, `// da:lock`,
+/// or `# da:lock` comments.
+struct WorkspaceLock: Codable, Equatable, Sendable {
+    enum Source: String, Codable, Equatable, Sendable {
+        case user
+        case inline
+    }
+
+    let id: String
+    let relativePath: String
+    var startLine: Int
+    var endLine: Int
+    var label: String?
+    var anchorText: String
+    let source: Source
+    let createdAt: Date
+
+    var rangeLabel: String {
+        startLine == endLine ? "line \(startLine)" : "lines \(startLine)-\(endLine)"
+    }
+
+    var shortRangeLabel: String {
+        startLine == endLine ? "L\(startLine)" : "L\(startLine)-L\(endLine)"
+    }
+}
+
+/// Thread-safe, disk-persisted store of protected line ranges for a single workspace.
+final class WorkspaceLockStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private let storageFile: URL?
+    private var entries: [WorkspaceLock] = []
+
+    init(storageDirectory: URL? = nil) {
+        if let dir = storageDirectory {
+            self.storageFile = dir.appendingPathComponent("locks.json")
+            self.entries = Self.load(from: dir.appendingPathComponent("locks.json"))
+        } else {
+            self.storageFile = nil
+            self.entries = []
+        }
+    }
+
+    /// Returns all active locks for `relativePath`, combining persisted user locks with any
+    /// inline `da:lock` markers discovered in `content`.
+    func locks(for relativePath: String, content: String? = nil) -> [WorkspaceLock] {
+        let key = WorkspaceScope.normalizedPathKey(relativePath)
+        let userLocks = lock.withLock {
+            entries.filter { WorkspaceScope.normalizedPathKey($0.relativePath) == key }
+        }
+        let inlineLocks = content.map { Self.extractInlineLocks(relativePath: relativePath, content: $0) } ?? []
+        return (userLocks + inlineLocks).sorted {
+            if $0.startLine != $1.startLine { return $0.startLine < $1.startLine }
+            return $0.endLine < $1.endLine
+        }
+    }
+
+    func allUserLocks() -> [WorkspaceLock] {
+        return lock.withLock {
+            entries.sorted {
+                if $0.relativePath != $1.relativePath { return $0.relativePath < $1.relativePath }
+                return $0.startLine < $1.startLine
+            }
+        }
+    }
+
+    /// Locks `startLine...endLine` (1-based inclusive) in `relativePath`, merging with any
+    /// overlapping or immediately adjacent user lock on the same file when `mergeAdjacent` is false
+    /// only for strict overlap.
+    @discardableResult
+    func addLock(
+        relativePath: String,
+        startLine rawStart: Int,
+        endLine rawEnd: Int,
+        label: String? = nil,
+        fileContent: String? = nil
+    ) -> WorkspaceLock {
+        let s = max(1, min(rawStart, rawEnd))
+        let e = max(s, max(rawStart, rawEnd))
+        let lines = fileContent.map { WorkspaceDiff.splitLines($0) } ?? []
+        let clampedEnd = lines.isEmpty ? e : min(e, max(1, lines.count))
+        let clampedStart = min(s, clampedEnd)
+        let anchor = Self.previewAnchor(lines: lines, startLine: clampedStart, endLine: clampedEnd)
+        let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanLabel = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
+
+        let created = WorkspaceLock(
+            id: "lock_\(UUID().uuidString.prefix(8))",
+            relativePath: relativePath,
+            startLine: clampedStart,
+            endLine: clampedEnd,
+            label: cleanLabel,
+            anchorText: anchor,
+            source: .user,
+            createdAt: Date()
+        )
+
+        return lock.withLock {
+            // Merge overlapping user locks on the same file so ranges stay clean and unambiguous.
+            var mergedStart = created.startLine
+            var mergedEnd = created.endLine
+            var mergedLabel = created.label
+            var kept: [WorkspaceLock] = []
+            let targetKey = WorkspaceScope.normalizedPathKey(relativePath)
+            for existing in entries {
+                if WorkspaceScope.normalizedPathKey(existing.relativePath) == targetKey
+                    && existing.source == .user
+                    && existing.startLine <= mergedEnd
+                    && existing.endLine >= mergedStart {
+                    mergedStart = min(mergedStart, existing.startLine)
+                    mergedEnd = max(mergedEnd, existing.endLine)
+                    if mergedLabel == nil { mergedLabel = existing.label }
+                } else {
+                    kept.append(existing)
+                }
+            }
+            let finalAnchor = lines.isEmpty
+                ? created.anchorText
+                : Self.previewAnchor(lines: lines, startLine: mergedStart, endLine: mergedEnd)
+            let finalLock = WorkspaceLock(
+                id: created.id,
+                relativePath: relativePath,
+                startLine: mergedStart,
+                endLine: mergedEnd,
+                label: mergedLabel,
+                anchorText: finalAnchor,
+                source: .user,
+                createdAt: created.createdAt
+            )
+            kept.append(finalLock)
+            entries = kept
+            saveLocked()
+            return finalLock
+        }
+    }
+
+    @discardableResult
+    func removeLock(id: String, relativePath: String? = nil) -> Bool {
+        return lock.withLock {
+            let before = entries.count
+            if let rel = relativePath {
+                let key = WorkspaceScope.normalizedPathKey(rel)
+                entries.removeAll { $0.id == id && WorkspaceScope.normalizedPathKey($0.relativePath) == key }
+            } else {
+                entries.removeAll { $0.id == id }
+            }
+            if entries.count != before {
+                saveLocked()
+                return true
+            }
+            return false
+        }
+    }
+
+    @discardableResult
+    func unlock(relativePath: String, startLine: Int? = nil, endLine: Int? = nil) -> Int {
+        let key = WorkspaceScope.normalizedPathKey(relativePath)
+        return lock.withLock {
+            let before = entries.count
+            if let s = startLine {
+                let lo = min(s, endLine ?? s)
+                let hi = max(s, endLine ?? s)
+                entries.removeAll {
+                    WorkspaceScope.normalizedPathKey($0.relativePath) == key && $0.startLine <= hi && $0.endLine >= lo
+                }
+            } else {
+                entries.removeAll { WorkspaceScope.normalizedPathKey($0.relativePath) == key }
+            }
+            let removed = before - entries.count
+            if removed > 0 { saveLocked() }
+            return removed
+        }
+    }
+
+    /// Returns any locks on `relativePath` whose protected lines are modified, deleted, or
+    /// split by an insertion between `beforeText` and `afterText`.
+    /// Clean insertions *before* `startLine` or *after* `endLine` do not conflict.
+    func overlappingLocks(
+        relativePath: String,
+        beforeText: String,
+        afterText: String
+    ) -> [WorkspaceLock] {
+        let active = locks(for: relativePath, content: beforeText)
+        guard !active.isEmpty else { return [] }
+        let spans = WorkspaceDiff.changedSpans(before: beforeText, after: afterText)
+        guard !spans.isEmpty else { return [] }
+
+        return active.filter { item in
+            spans.contains { span in
+                if span.oldCount > 0 {
+                    // Modified or deleted lines [span.oldStart ... span.oldEnd] intersect lock.
+                    return span.oldStart <= item.endLine && span.oldEnd >= item.startLine
+                } else {
+                    // Pure insertion immediately before line `span.oldStart`.
+                    // Only conflicts when inserting strictly *inside* the locked range.
+                    return span.oldStart > item.startLine && span.oldStart <= item.endLine
+                }
+            }
+        }
+    }
+
+    /// Shifts user locks automatically after an edit is applied so locked paragraphs and
+    /// sections stay anchored to the exact same text as lines are added or removed above them.
+    func adjustLocksAfterEdit(
+        relativePath: String,
+        beforeText: String,
+        afterText: String
+    ) {
+        let spans = WorkspaceDiff.changedSpans(before: beforeText, after: afterText)
+        guard !spans.isEmpty else { return }
+        let newLines = WorkspaceDiff.splitLines(afterText)
+
+        let targetKey = WorkspaceScope.normalizedPathKey(relativePath)
+        lock.withLock {
+            var changed = false
+            var updated: [WorkspaceLock] = []
+            for var item in entries {
+                guard WorkspaceScope.normalizedPathKey(item.relativePath) == targetKey, item.source == .user else {
+                    updated.append(item)
+                    continue
+                }
+                var newStart = item.startLine
+                var newEnd = item.endLine
+                var deletedCompletely = false
+
+                for span in spans {
+                    if span.oldCount == 0 {
+                        // Pure insertion before span.oldStart (in original coordinates).
+                        if span.oldStart <= item.startLine {
+                            newStart += span.delta
+                            newEnd += span.delta
+                        } else if span.oldStart <= item.endLine {
+                            newEnd += span.delta
+                        }
+                    } else {
+                        if span.oldEnd < item.startLine {
+                            // Strictly above lock.
+                            newStart += span.delta
+                            newEnd += span.delta
+                        } else if span.oldStart > item.endLine {
+                            // Strictly below lock.
+                            continue
+                        } else if span.oldStart <= item.startLine && span.oldEnd >= item.endLine && span.newCount == 0 {
+                            // User explicitly overrode lock and deleted the entire locked span.
+                            deletedCompletely = true
+                            break
+                        } else if span.oldStart < item.startLine {
+                            // Edit started above the lock and overlapped into its top lines.
+                            let deletedBeforeStart = item.startLine - span.oldStart
+                            let overlapIntoLock = min(span.oldEnd, item.endLine) - item.startLine + 1
+                            newStart += span.newCount - deletedBeforeStart
+                            newEnd += span.newCount - deletedBeforeStart - overlapIntoLock + min(span.newCount, overlapIntoLock)
+                            if span.newCount == 0 {
+                                newStart = span.newStart
+                                newEnd = item.endLine + span.delta
+                            }
+                        } else {
+                            // Overlap starting inside the lock: adjust end by delta.
+                            newEnd += span.delta
+                        }
+                    }
+                }
+
+                if deletedCompletely || newLines.isEmpty || newEnd < newStart {
+                    changed = true
+                    continue
+                }
+                let clampedStart = max(1, min(newStart, newLines.count))
+                let clampedEnd = max(clampedStart, min(newEnd, newLines.count))
+                if clampedStart != item.startLine || clampedEnd != item.endLine {
+                    item.startLine = clampedStart
+                    item.endLine = clampedEnd
+                    item.anchorText = Self.previewAnchor(lines: newLines, startLine: clampedStart, endLine: clampedEnd)
+                    changed = true
+                }
+                updated.append(item)
+            }
+            if changed {
+                entries = updated
+                saveLocked()
+            }
+        }
+    }
+
+    // MARK: - Inline Marker Detection
+
+    /// Detects inline lock markers in Markdown (`<!-- da:lock -->` / `<!-- da:unlock -->`)
+    /// or code (`// da:lock` / `# da:lock` and matching `da:unlock`).
+    static func extractInlineLocks(relativePath: String, content: String) -> [WorkspaceLock] {
+        let lines = WorkspaceDiff.splitLines(content)
+        guard !lines.isEmpty else { return [] }
+        var result: [WorkspaceLock] = []
+        var openStart: Int? = nil
+        var openLabel: String? = nil
+
+        for (idx, raw) in lines.enumerated() {
+            let lineNum = idx + 1
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            let lower = trimmed.lowercased()
+
+            let isUnlock = lower.contains("da:unlock")
+            let isLock = !isUnlock && lower.contains("da:lock")
+
+            if isLock {
+                // Single-line lock when non-comment content precedes the comment opener before `da:lock`,
+                // e.g. `# My Headline <!-- da:lock -->` or `let key = ... // da:lock`.
+                let hasContentBeforeMarker: Bool = {
+                    guard let markerRange = lower.range(of: "da:lock") else { return false }
+                    let prefix = String(lower[..<markerRange.lowerBound]).trimmingCharacters(in: .whitespaces)
+                    for opener in ["<!--", "//", "/*", "#"] {
+                        if prefix.hasSuffix(opener) {
+                            let beforeOpener = prefix.dropLast(opener.count).trimmingCharacters(in: .whitespaces)
+                            return !beforeOpener.isEmpty
+                        }
+                    }
+                    return !prefix.isEmpty
+                }()
+                if hasContentBeforeMarker {
+                    result.append(WorkspaceLock(
+                        id: "inline_\(lineNum)_\(lineNum)",
+                        relativePath: relativePath,
+                        startLine: lineNum,
+                        endLine: lineNum,
+                        label: extractInlineLabel(from: trimmed),
+                        anchorText: previewAnchor(lines: lines, startLine: lineNum, endLine: lineNum),
+                        source: .inline,
+                        createdAt: Date(timeIntervalSince1970: 0)
+                    ))
+                } else if openStart == nil {
+                    openStart = lineNum
+                    openLabel = extractInlineLabel(from: trimmed)
+                }
+            } else if isUnlock, let start = openStart {
+                result.append(WorkspaceLock(
+                    id: "inline_\(start)_\(lineNum)",
+                    relativePath: relativePath,
+                    startLine: start,
+                    endLine: lineNum,
+                    label: openLabel,
+                    anchorText: previewAnchor(lines: lines, startLine: start, endLine: lineNum),
+                    source: .inline,
+                    createdAt: Date(timeIntervalSince1970: 0)
+                ))
+                openStart = nil
+                openLabel = nil
+            }
+        }
+        if let start = openStart {
+            result.append(WorkspaceLock(
+                id: "inline_\(start)_\(lines.count)",
+                relativePath: relativePath,
+                startLine: start,
+                endLine: lines.count,
+                label: openLabel,
+                anchorText: previewAnchor(lines: lines, startLine: start, endLine: lines.count),
+                source: .inline,
+                createdAt: Date(timeIntervalSince1970: 0)
+            ))
+        }
+        return result
+    }
+
+    private static func extractInlineLabel(from line: String) -> String? {
+        guard let range = line.range(of: "da:lock", options: .caseInsensitive) else { return nil }
+        var rest = String(line[range.upperBound...])
+        if let endComment = rest.range(of: "-->") {
+            rest = String(rest[..<endComment.lowerBound])
+        }
+        if let endBlock = rest.range(of: "*/") {
+            rest = String(rest[..<endBlock.lowerBound])
+        }
+        let cleaned = rest.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ":-")))
+        return cleaned.isEmpty ? nil : String(cleaned.prefix(60))
+    }
+
+    private static func previewAnchor(lines: [String], startLine: Int, endLine: Int) -> String {
+        guard !lines.isEmpty else { return "" }
+        let lo = max(0, startLine - 1)
+        let hi = min(lines.count, endLine)
+        guard lo < hi else { return "" }
+        for line in lines[lo..<hi] {
+            let t = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !t.isEmpty && !t.lowercased().hasPrefix("<!-- da:lock") && !t.lowercased().hasPrefix("// da:lock") && !t.lowercased().hasPrefix("# da:lock") {
+                return t.count > 72 ? String(t.prefix(69)) + "..." : t
+            }
+        }
+        let fallback = lines[lo].trimmingCharacters(in: .whitespacesAndNewlines)
+        return fallback.count > 72 ? String(fallback.prefix(69)) + "..." : fallback
+    }
+
+    // MARK: - Persistence
+
+    private static func load(from url: URL) -> [WorkspaceLock] {
+        guard let data = try? Data(contentsOf: url) else { return [] }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return (try? dec.decode([WorkspaceLock].self, from: data)) ?? []
+    }
+
+    private func saveLocked() {
+        guard let url = storageFile else { return }
+        let dir = url.deletingLastPathComponent()
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        #if !os(Windows)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
+        #endif
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        enc.dateEncodingStrategy = .iso8601
+        guard let data = try? enc.encode(entries) else { return }
+        try? data.write(to: url, options: .atomic)
+        #if !os(Windows)
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        #endif
+    }
+}

@@ -85,7 +85,7 @@ struct Chat: AsyncParsableCommand {
     @Flag(name: .customLong("no-dir"), help: "Disable working folder access for this session.")
     var noDir = false
 
-    @Flag(name: .customLong("read-only"), help: "Mount the working folder read-only (disables workspace_write_file).")
+    @Flag(name: .customLong("read-only"), help: "Mount the working folder read-only (disables workspace_edit_file and workspace_write_file).")
     var readOnly = false
 
     @Flag(name: .customLong("continue"), help: "Resume the most recent saved chat session.")
