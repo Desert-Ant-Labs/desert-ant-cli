@@ -1274,6 +1274,10 @@ function updateWorkspacePill(ws) {
     agentsPath: ws?.agentsPath || null,
     agentsWords: ws?.agentsWords || 0,
     agentsContent: ws?.agentsContent || "",
+    gitBranch: ws?.gitBranch || null,
+    gitDirtyCount: Number(ws?.gitDirtyCount) || 0,
+    gitAhead: Number(ws?.gitAhead) || 0,
+    gitBehind: Number(ws?.gitBehind) || 0,
     locksSummary: Array.isArray(ws?.locksSummary) ? ws.locksSummary : (state.workspace?.locksSummary || []),
   };
   if (prevPath && prevPath !== state.workspace.path) {
@@ -1285,6 +1289,10 @@ function updateWorkspacePill(ws) {
     hasAgentsFile: state.workspace.hasAgentsFile,
     agentsPath: state.workspace.agentsPath,
     agentsWords: state.workspace.agentsWords,
+    gitBranch: state.workspace.gitBranch,
+    gitDirtyCount: state.workspace.gitDirtyCount,
+    gitAhead: state.workspace.gitAhead,
+    gitBehind: state.workspace.gitBehind,
   });
   const filesBtn = el("files-pane-btn");
   if (filesBtn) {
@@ -1306,13 +1314,17 @@ function updateWorkspacePill(ws) {
   if (!btn || !label) return;
   if (state.workspace.active && state.workspace.displayName) {
     btn.setAttribute("aria-pressed", "true");
-    label.textContent = state.workspace.hasAgentsFile
-      ? `${state.workspace.displayName} · AGENTS.md`
-      : state.workspace.displayName;
+    const gitTag = state.workspace.gitBranch
+      ? `${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
+      : "";
+    label.textContent = gitTag
+      ? `${state.workspace.displayName} · ${gitTag}`
+      : (state.workspace.hasAgentsFile ? `${state.workspace.displayName} · AGENTS.md` : state.workspace.displayName);
     const agentsNote = state.workspace.hasAgentsFile
       ? ` · AGENTS.md active (${state.workspace.agentsWords} words)`
       : "";
-    btn.title = `${state.workspace.path || state.workspace.displayName} (${state.workspace.writable ? "read & write" : "read-only"})${agentsNote} · click to manage`;
+    const gitNote = gitTag ? ` · git ${gitTag}` : "";
+    btn.title = `${state.workspace.path || state.workspace.displayName} (${state.workspace.writable ? "read & write" : "read-only"})${gitNote}${agentsNote} · click to manage`;
   } else {
     btn.setAttribute("aria-pressed", "false");
     label.textContent = "Add folder";
@@ -3062,7 +3074,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
   // Mutating local git actions always ask explicit user approval inline before running.
   if (name === "workspace_git") {
     const rawAct = String(args.action || "").trim().toLowerCase();
-    const mutatingActs = new Set(["stage", "add", "unstage", "commit", "checkout", "switch", "discard"]);
+    const mutatingActs = new Set(["stage", "add", "unstage", "commit", "checkout", "switch", "discard", "stash"]);
     if (mutatingActs.has(rawAct)) {
       const targetList = Array.isArray(args.paths) && args.paths.length
         ? args.paths.join(", ")
@@ -3882,6 +3894,7 @@ const SLASH_COMMANDS = [
   { name: "/new", args: "", desc: "Start a fresh conversation" },
   { name: "/clear", args: "", desc: "Clear conversation" },
   { name: "/files", args: "", desc: "Toggle the file pane" },
+  { name: "/git", args: "[status|diff|log|branch]", desc: "Inspect Git status, diff, or log" },
   { name: "/agents", args: "", desc: "View or edit AGENTS.md" },
   { name: "/folder", args: "", desc: "Choose working folder" },
   { name: "/web", args: "[on|off]", desc: "Toggle web browsing" },
@@ -3951,6 +3964,13 @@ function slashArgumentCompletions(cmd, argQuery) {
           desc: state.activeEdition === "standard" ? "4-bit quality · active" : "4-bit quality",
           fill: "/edition standard",
         },
+      ]);
+    case "/git":
+      return filter([
+        { cmd: "/git", runArg: "status", name: "status", args: "", desc: "Branch and changed files", fill: "/git status" },
+        { cmd: "/git", runArg: "diff", name: "diff", args: "", desc: "Uncommitted diff", fill: "/git diff" },
+        { cmd: "/git", runArg: "log", name: "log", args: "", desc: "Recent commits", fill: "/git log" },
+        { cmd: "/git", runArg: "branch", name: "branch", args: "", desc: "Local branches", fill: "/git branch" },
       ]);
     case "/web":
       return filter([
@@ -4207,6 +4227,13 @@ function runSlashCommand(cmd, arg) {
       return;
     }
 
+    case "/git":
+      return filter([
+        { cmd: "/git", runArg: "status", name: "status", args: "", desc: "Branch and changed files", fill: "/git status" },
+        { cmd: "/git", runArg: "diff", name: "diff", args: "", desc: "Uncommitted diff", fill: "/git diff" },
+        { cmd: "/git", runArg: "log", name: "log", args: "", desc: "Recent commits", fill: "/git log" },
+        { cmd: "/git", runArg: "branch", name: "branch", args: "", desc: "Local branches", fill: "/git branch" },
+      ]);
     case "/web": {
       let next = !state.webEnabled;
       if (/^(on|true|1|enable)$/i.test(arg)) next = true;
@@ -4244,6 +4271,64 @@ function runSlashCommand(cmd, arg) {
     case "/folder":
       openWorkspaceModal();
       return;
+
+    case "/git": {
+      if (!state.workspace.active) {
+        showToast("Connect a working folder first");
+        return;
+      }
+      const parts = (arg || "status").trim().split(/\s+/);
+      const sub = (parts[0] || "status").toLowerCase();
+      const valid = new Set(["status", "diff", "log", "branch", "stash_list"]);
+      const action = sub === "stash" ? "stash_list" : (valid.has(sub) ? sub : "status");
+      const reqBody = { action };
+      if (action === "diff" && parts[1]) {
+        if (parts[1] === "staged" || parts[1] === "--staged") reqBody.staged = true;
+        else reqBody.path = parts.slice(1).join(" ");
+      }
+      void fetch("/v1/workspace/workspace_git", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reqBody),
+      }).then(async (resp) => {
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          showToast(data?.error?.message || data?.error || "Not a Git repository");
+          return;
+        }
+        const empty = el("empty");
+        if (empty) empty.hidden = true;
+        const thread = el("thread");
+        thread.querySelector(".slash-notice")?.remove();
+        let bodyText = "";
+        if (action === "status") {
+          const lines = [`Branch: ${data.branch || "(detached)"}${data.ahead ? ` ↑${data.ahead}` : ""}${data.behind ? ` ↓${data.behind}` : ""}`];
+          if (data.clean) lines.push("Working tree clean.");
+          for (const s of data.staged || []) lines.push(`staged   ${s}`);
+          for (const u of data.unstaged || []) lines.push(`modified ${u}`);
+          for (const q of data.untracked || []) lines.push(`untracked ${q}`);
+          bodyText = lines.join("\n");
+        } else {
+          bodyText = data.output || "(no output)";
+        }
+        const card = document.createElement("div");
+        card.className = "slash-notice";
+        card.innerHTML =
+          `<div class="slash-notice-head">` +
+            `<strong>Git ${escapeHTML(action)}</strong>` +
+            `<button class="app-modal-close slash-notice-close" type="button" aria-label="Dismiss">${ICONS.x}</button>` +
+          `</div>` +
+          `<pre class="tool-pre">${escapeHTML(bodyText)}</pre>`;
+        card.querySelector(".slash-notice-close")?.addEventListener("click", () => {
+          card.remove();
+          if (!state.messages.length && empty) empty.hidden = false;
+        });
+        thread.appendChild(card);
+        state.pinnedToBottom = true;
+        scrollToBottom(true);
+      }).catch(() => showToast("Git request failed"));
+      return;
+    }
 
     case "/files":
       if (!state.workspace.active) {

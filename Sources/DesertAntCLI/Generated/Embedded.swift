@@ -11422,10 +11422,93 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   white-space: nowrap;
 }
 
+.ws-browser-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
 .ws-browser-meta {
   flex: none;
   color: var(--chat-ink-muted);
   font-size: 0.72rem;
+}
+
+.ws-browser-gitbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 4px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+}
+
+.ws-git-branch {
+  color: var(--chat-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-git-clean {
+  color: var(--chat-ink-faint);
+  font-size: 0.7rem;
+}
+
+.ws-git-filter-btn {
+  padding: 3px 9px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: 1px solid var(--chat-border);
+  background: var(--chat-surface);
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-sans);
+  font-size: 0.71rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ws-git-filter-btn:hover {
+  border-color: var(--chat-border-strong);
+  color: var(--chat-ink);
+}
+
+.ws-git-filter-btn.is-active {
+  background: var(--chat-ink);
+  border-color: var(--chat-ink);
+  color: var(--chat-bg);
+}
+
+.ws-git-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.ws-git-badge--mod {
+  color: var(--chat-warn);
+  background: color-mix(in srgb, var(--chat-warn) 12%, transparent);
+}
+
+.ws-git-badge--add {
+  color: var(--chat-ok);
+  background: color-mix(in srgb, var(--chat-ok) 12%, transparent);
+}
+
+.ws-git-badge--untracked {
+  color: var(--chat-ink-muted);
+  background: var(--chat-sunken);
 }
 
 .ws-approval-copy {
@@ -14194,6 +14277,10 @@ function updateWorkspacePill(ws) {
     agentsPath: ws?.agentsPath || null,
     agentsWords: ws?.agentsWords || 0,
     agentsContent: ws?.agentsContent || "",
+    gitBranch: ws?.gitBranch || null,
+    gitDirtyCount: Number(ws?.gitDirtyCount) || 0,
+    gitAhead: Number(ws?.gitAhead) || 0,
+    gitBehind: Number(ws?.gitBehind) || 0,
     locksSummary: Array.isArray(ws?.locksSummary) ? ws.locksSummary : (state.workspace?.locksSummary || []),
   };
   if (prevPath && prevPath !== state.workspace.path) {
@@ -14205,6 +14292,10 @@ function updateWorkspacePill(ws) {
     hasAgentsFile: state.workspace.hasAgentsFile,
     agentsPath: state.workspace.agentsPath,
     agentsWords: state.workspace.agentsWords,
+    gitBranch: state.workspace.gitBranch,
+    gitDirtyCount: state.workspace.gitDirtyCount,
+    gitAhead: state.workspace.gitAhead,
+    gitBehind: state.workspace.gitBehind,
   });
   const filesBtn = el("files-pane-btn");
   if (filesBtn) {
@@ -14226,13 +14317,17 @@ function updateWorkspacePill(ws) {
   if (!btn || !label) return;
   if (state.workspace.active && state.workspace.displayName) {
     btn.setAttribute("aria-pressed", "true");
-    label.textContent = state.workspace.hasAgentsFile
-      ? `${state.workspace.displayName} · AGENTS.md`
-      : state.workspace.displayName;
+    const gitTag = state.workspace.gitBranch
+      ? `${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
+      : "";
+    label.textContent = gitTag
+      ? `${state.workspace.displayName} · ${gitTag}`
+      : (state.workspace.hasAgentsFile ? `${state.workspace.displayName} · AGENTS.md` : state.workspace.displayName);
     const agentsNote = state.workspace.hasAgentsFile
       ? ` · AGENTS.md active (${state.workspace.agentsWords} words)`
       : "";
-    btn.title = `${state.workspace.path || state.workspace.displayName} (${state.workspace.writable ? "read & write" : "read-only"})${agentsNote} · click to manage`;
+    const gitNote = gitTag ? ` · git ${gitTag}` : "";
+    btn.title = `${state.workspace.path || state.workspace.displayName} (${state.workspace.writable ? "read & write" : "read-only"})${gitNote}${agentsNote} · click to manage`;
   } else {
     btn.setAttribute("aria-pressed", "false");
     label.textContent = "Add folder";
@@ -15982,7 +16077,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
   // Mutating local git actions always ask explicit user approval inline before running.
   if (name === "workspace_git") {
     const rawAct = String(args.action || "").trim().toLowerCase();
-    const mutatingActs = new Set(["stage", "add", "unstage", "commit", "checkout", "switch", "discard"]);
+    const mutatingActs = new Set(["stage", "add", "unstage", "commit", "checkout", "switch", "discard", "stash"]);
     if (mutatingActs.has(rawAct)) {
       const targetList = Array.isArray(args.paths) && args.paths.length
         ? args.paths.join(", ")
@@ -16802,6 +16897,7 @@ const SLASH_COMMANDS = [
   { name: "/new", args: "", desc: "Start a fresh conversation" },
   { name: "/clear", args: "", desc: "Clear conversation" },
   { name: "/files", args: "", desc: "Toggle the file pane" },
+  { name: "/git", args: "[status|diff|log|branch]", desc: "Inspect Git status, diff, or log" },
   { name: "/agents", args: "", desc: "View or edit AGENTS.md" },
   { name: "/folder", args: "", desc: "Choose working folder" },
   { name: "/web", args: "[on|off]", desc: "Toggle web browsing" },
@@ -16871,6 +16967,13 @@ function slashArgumentCompletions(cmd, argQuery) {
           desc: state.activeEdition === "standard" ? "4-bit quality · active" : "4-bit quality",
           fill: "/edition standard",
         },
+      ]);
+    case "/git":
+      return filter([
+        { cmd: "/git", runArg: "status", name: "status", args: "", desc: "Branch and changed files", fill: "/git status" },
+        { cmd: "/git", runArg: "diff", name: "diff", args: "", desc: "Uncommitted diff", fill: "/git diff" },
+        { cmd: "/git", runArg: "log", name: "log", args: "", desc: "Recent commits", fill: "/git log" },
+        { cmd: "/git", runArg: "branch", name: "branch", args: "", desc: "Local branches", fill: "/git branch" },
       ]);
     case "/web":
       return filter([
@@ -17127,6 +17230,13 @@ function runSlashCommand(cmd, arg) {
       return;
     }
 
+    case "/git":
+      return filter([
+        { cmd: "/git", runArg: "status", name: "status", args: "", desc: "Branch and changed files", fill: "/git status" },
+        { cmd: "/git", runArg: "diff", name: "diff", args: "", desc: "Uncommitted diff", fill: "/git diff" },
+        { cmd: "/git", runArg: "log", name: "log", args: "", desc: "Recent commits", fill: "/git log" },
+        { cmd: "/git", runArg: "branch", name: "branch", args: "", desc: "Local branches", fill: "/git branch" },
+      ]);
     case "/web": {
       let next = !state.webEnabled;
       if (/^(on|true|1|enable)$/i.test(arg)) next = true;
@@ -17164,6 +17274,64 @@ function runSlashCommand(cmd, arg) {
     case "/folder":
       openWorkspaceModal();
       return;
+
+    case "/git": {
+      if (!state.workspace.active) {
+        showToast("Connect a working folder first");
+        return;
+      }
+      const parts = (arg || "status").trim().split(/\s+/);
+      const sub = (parts[0] || "status").toLowerCase();
+      const valid = new Set(["status", "diff", "log", "branch", "stash_list"]);
+      const action = sub === "stash" ? "stash_list" : (valid.has(sub) ? sub : "status");
+      const reqBody = { action };
+      if (action === "diff" && parts[1]) {
+        if (parts[1] === "staged" || parts[1] === "--staged") reqBody.staged = true;
+        else reqBody.path = parts.slice(1).join(" ");
+      }
+      void fetch("/v1/workspace/workspace_git", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(reqBody),
+      }).then(async (resp) => {
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          showToast(data?.error?.message || data?.error || "Not a Git repository");
+          return;
+        }
+        const empty = el("empty");
+        if (empty) empty.hidden = true;
+        const thread = el("thread");
+        thread.querySelector(".slash-notice")?.remove();
+        let bodyText = "";
+        if (action === "status") {
+          const lines = [`Branch: ${data.branch || "(detached)"}${data.ahead ? ` ↑${data.ahead}` : ""}${data.behind ? ` ↓${data.behind}` : ""}`];
+          if (data.clean) lines.push("Working tree clean.");
+          for (const s of data.staged || []) lines.push(`staged   ${s}`);
+          for (const u of data.unstaged || []) lines.push(`modified ${u}`);
+          for (const q of data.untracked || []) lines.push(`untracked ${q}`);
+          bodyText = lines.join("\n");
+        } else {
+          bodyText = data.output || "(no output)";
+        }
+        const card = document.createElement("div");
+        card.className = "slash-notice";
+        card.innerHTML =
+          `<div class="slash-notice-head">` +
+            `<strong>Git ${escapeHTML(action)}</strong>` +
+            `<button class="app-modal-close slash-notice-close" type="button" aria-label="Dismiss">${ICONS.x}</button>` +
+          `</div>` +
+          `<pre class="tool-pre">${escapeHTML(bodyText)}</pre>`;
+        card.querySelector(".slash-notice-close")?.addEventListener("click", () => {
+          card.remove();
+          if (!state.messages.length && empty) empty.hidden = false;
+        });
+        thread.appendChild(card);
+        state.pinnedToBottom = true;
+        scrollToBottom(true);
+      }).catch(() => showToast("Git request failed"));
+      return;
+    }
 
     case "/files":
       if (!state.workspace.active) {
@@ -20483,8 +20651,11 @@ export function describeToolStep(call) {
   if (name === "workspace_search_files" || name === "workspace_search" || name === "workspace_grep" || name === "workspace_find") {
     const raw = String(args.query || args.pattern || "").trim();
     const q = raw.length > 28 ? raw.slice(0, 25) + "..." : raw;
-    const target = q ? `"${q}"` : "files";
-    return { verb: "Searched for", target, activeLabel: q ? `Searching for "${q}"` : "Searching files" };
+    const isSymbols = Boolean(args.symbols);
+    const target = q ? `"${q}"` : (isSymbols ? "symbols" : "files");
+    return isSymbols
+      ? { verb: "Found symbols for", target, activeLabel: q ? `Finding symbols for "${q}"` : "Finding symbols" }
+      : { verb: "Searched for", target, activeLabel: q ? `Searching for "${q}"` : "Searching files" };
   }
   if (name === "workspace_edit_file") {
     const file = shortPathLabel(args.path) || "file";
@@ -20507,6 +20678,7 @@ export function describeToolStep(call) {
       show: { past: "Inspected commit", active: "Inspecting commit" },
       blame: { past: "Checked git blame", active: "Checking git blame" },
       branch: { past: "Listed git branches", active: "Listing git branches" },
+      stash_list: { past: "Listed git stashes", active: "Listing git stashes" },
       stage: { past: "Staged files", active: "Staging files" },
       add: { past: "Staged files", active: "Staging files" },
       unstage: { past: "Unstaged files", active: "Unstaging files" },
@@ -20514,6 +20686,7 @@ export function describeToolStep(call) {
       checkout: { past: "Switched branch", active: "Switching branch" },
       switch: { past: "Switched branch", active: "Switching branch" },
       discard: { past: "Discarded changes", active: "Discarding changes" },
+      stash: { past: args.stash_action === "pop" ? "Popped git stash" : "Stashed changes", active: args.stash_action === "pop" ? "Popping git stash" : "Stashing changes" },
     };
     const entry = map[act] || { past: `Ran git ${act || "command"}`, active: `Running git ${act || "command"}` };
     return {
@@ -21335,8 +21508,15 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
       hasAgentsFile: Boolean(meta?.hasAgentsFile),
       agentsPath: meta?.agentsPath || null,
       agentsWords: meta?.agentsWords || 0,
+      gitBranch: meta?.gitBranch || null,
+      gitDirtyCount: Number(meta?.gitDirtyCount) || 0,
+      gitAhead: Number(meta?.gitAhead) || 0,
+      gitBehind: Number(meta?.gitBehind) || 0,
     };
     renderAgentsButton();
+    if (internal.mode === "files") {
+      renderFilesBrowserView();
+    }
   }
 
   function resetSession() {
@@ -22340,26 +22520,51 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   function renderFilesBrowserView() {
     if (hunkNavEl) hunkNavEl.hidden = true;
     const formatSize = (b) => (b < 1024 ? `${b} B` : `${Math.max(1, Math.round(b / 1024))} KB`);
+    const fuzzyMatch = (path, query) => {
+      const p = path.toLowerCase();
+      if (p.includes(query)) return true;
+      let qi = 0;
+      for (let i = 0; i < p.length && qi < query.length; i++) {
+        if (p[i] === query[qi]) qi++;
+      }
+      return qi === query.length;
+    };
     const renderBrowserItems = () => {
       const q = internal.fileFilter.trim().toLowerCase();
+      const onlyChanged = Boolean(internal.onlyChangedFiles);
       const list = internal.files.filter((f) => {
         if (f.kind !== "text" && f.kind !== "file") return false;
-        return !q || f.path.toLowerCase().includes(q);
+        if (onlyChanged && !f.gitStatus) return false;
+        return !q || fuzzyMatch(f.path, q);
       });
       return list.length
         ? list.map((f) => {
             const active = f.path === internal.activePath ? " is-active" : "";
+            const gitTag = f.gitStatus
+              ? `<span class="ws-git-badge ws-git-badge--${f.gitStatus === "A" ? "add" : (f.gitStatus === "?" ? "untracked" : "mod")}" title="Git status: ${escapeHTML(f.gitStatus)}">${escapeHTML(f.gitStatus)}</span>`
+              : "";
             return (
               `<button class="ws-browser-item${active}" type="button" data-ws-open-file="${escapeHTML(f.path)}">` +
                 `<span class="ws-browser-name">${escapeHTML(f.path)}</span>` +
-                `<span class="ws-browser-meta">${escapeHTML(formatSize(f.bytes || 0))}</span>` +
+                `<span class="ws-browser-right">${gitTag}<span class="ws-browser-meta">${escapeHTML(formatSize(f.bytes || 0))}</span></span>` +
               `</button>`
             );
           }).join("")
-        : `<div class="ws-pane-empty">${q ? "No matching files." : "No text files in this folder yet."}</div>`;
+        : `<div class="ws-pane-empty">${onlyChanged ? "No uncommitted changes." : (q ? "No matching files." : "No text files in this folder yet.")}</div>`;
     };
 
-    const newFileBar = internal.workspaceMeta.writable
+    const meta = internal.workspaceMeta || {};
+    const changedCount = internal.files.filter((f) => f.gitStatus).length;
+    const gitBar = meta.gitBranch
+      ? `<div class="ws-browser-gitbar">` +
+          `<span class="ws-git-branch" title="Git branch">${escapeHTML(meta.gitBranch)}${meta.gitAhead ? ` ↑${meta.gitAhead}` : ""}${meta.gitBehind ? ` ↓${meta.gitBehind}` : ""}</span>` +
+          (changedCount > 0
+            ? `<button class="ws-git-filter-btn${internal.onlyChangedFiles ? " is-active" : ""}" id="ws-git-changed-toggle" type="button" aria-pressed="${Boolean(internal.onlyChangedFiles)}">Changed (${changedCount})</button>`
+            : `<span class="ws-git-clean">Clean</span>`) +
+        `</div>`
+      : "";
+
+    const newFileBar = meta.writable
       ? `<form class="ws-newfile-form" id="ws-newfile-form">` +
           `<input class="app-input ws-newfile-input" id="ws-newfile-input" type="text" placeholder="New file (e.g. draft.md)" aria-label="New file name">` +
           `<button class="app-btn ws-btn-apply" type="submit">New file</button>` +
@@ -22370,7 +22575,8 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     bodyEl.innerHTML =
       `<div class="ws-browser-view">` +
         `<div class="ws-browser-top">` +
-          `<input class="app-input ws-browser-search" id="ws-browser-search" type="search" placeholder="Filter files..." value="${escapeHTML(internal.fileFilter)}" aria-label="Filter files">` +
+          gitBar +
+          `<input class="app-input ws-browser-search" id="ws-browser-search" type="search" placeholder="Fuzzy filter files..." value="${escapeHTML(internal.fileFilter)}" aria-label="Filter files">` +
           newFileBar +
         `</div>` +
         `<div class="ws-browser-list" id="ws-browser-list">${renderBrowserItems()}</div>` +
@@ -22378,6 +22584,13 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
 
     const searchInput = bodyEl.querySelector("#ws-browser-search");
     const listEl = bodyEl.querySelector("#ws-browser-list");
+    const changedToggle = bodyEl.querySelector("#ws-git-changed-toggle");
+    changedToggle?.addEventListener("click", () => {
+      internal.onlyChangedFiles = !internal.onlyChangedFiles;
+      changedToggle.classList.toggle("is-active", internal.onlyChangedFiles);
+      changedToggle.setAttribute("aria-pressed", String(internal.onlyChangedFiles));
+      if (listEl) listEl.innerHTML = renderBrowserItems();
+    });
     searchInput?.addEventListener("input", () => {
       internal.fileFilter = searchInput.value;
       if (listEl) listEl.innerHTML = renderBrowserItems();

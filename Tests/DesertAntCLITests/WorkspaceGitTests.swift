@@ -175,4 +175,53 @@ final class WorkspaceGitTests: XCTestCase {
         let stageEnv = await rwExec.execute(call(["action": .string("stage"), "paths": .array([.string(".env")])]))
         XCTAssertTrue(stageEnv.isError)
     }
+
+    func testGitLogSearchFunctionContextDiffRepoSummaryAndStash() async throws {
+        let (dir, ws) = try makeGitWorkspace()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+
+        let exec = ToolExecutor(specialists: false, workspace: ws, web: false, permissions: ToolPermissions { _ in .once })
+
+        // Commit a unique symbol so pickaxe (-S) and --grep find it.
+        try "func uniquePickaxeSymbol() -> Int { return 7 }\n".write(to: dir.appendingPathComponent("Calc.swift"), atomically: true, encoding: .utf8)
+        let c1 = await exec.execute(call([
+            "action": .string("commit"),
+            "message": .string("feat: add unique calculator helper"),
+            "paths": .array([.string("Calc.swift")]),
+        ]))
+        XCTAssertFalse(c1.isError, c1.summary)
+
+        let byGrep = await exec.execute(call(["action": .string("log"), "grep": .string("calculator")]))
+        XCTAssertFalse(byGrep.isError)
+        XCTAssertTrue(byGrep.jsonPayload.contains("unique calculator helper"))
+
+        let byPickaxe = await exec.execute(call(["action": .string("log"), "search": .string("uniquePickaxeSymbol")]))
+        XCTAssertFalse(byPickaxe.isError)
+        XCTAssertTrue(byPickaxe.jsonPayload.contains("unique calculator helper"))
+
+        // Modify Calc.swift and check repoSummary + function_context diff + stash push/list/pop.
+        try "func uniquePickaxeSymbol() -> Int { return 99 }\n".write(to: dir.appendingPathComponent("Calc.swift"), atomically: true, encoding: .utf8)
+        try "untracked note\n".write(to: dir.appendingPathComponent("Note.md"), atomically: true, encoding: .utf8)
+
+        let summary = try XCTUnwrap(WorkspaceGit.repoSummary(in: ws))
+        XCTAssertEqual(summary.branch, "main")
+        XCTAssertEqual(summary.dirtyCount, 2)
+        XCTAssertEqual(summary.fileStatus["Calc.swift"], "M")
+        XCTAssertEqual(summary.fileStatus["Note.md"], "?")
+
+        let fnDiff = await exec.execute(call(["action": .string("diff"), "path": .string("Calc.swift"), "function_context": .bool(true)]))
+        XCTAssertFalse(fnDiff.isError)
+        XCTAssertTrue(fnDiff.jsonPayload.contains("return 99"))
+
+        let stashPush = await exec.execute(call(["action": .string("stash"), "stash_action": .string("push"), "message": .string("wip calc")]))
+        XCTAssertFalse(stashPush.isError, stashPush.summary)
+
+        let stashList = await exec.execute(call(["action": .string("stash_list")]))
+        XCTAssertFalse(stashList.isError)
+        XCTAssertTrue(stashList.jsonPayload.contains("wip calc"))
+
+        let stashPop = await exec.execute(call(["action": .string("stash"), "stash_action": .string("pop")]))
+        XCTAssertFalse(stashPop.isError, stashPop.summary)
+        XCTAssertTrue(try String(contentsOf: dir.appendingPathComponent("Calc.swift"), encoding: .utf8).contains("return 99"))
+    }
 }

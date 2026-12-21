@@ -186,6 +186,39 @@ enum WorkspaceOutline {
         return entries
     }
 
+    /// Fast single-line check used by `WorkspaceSearch` for symbol-only search and definition-first ranking.
+    static func matchDeclarationLine(_ rawLine: String, pathExtension rawExt: String) -> (kind: String, title: String)? {
+        let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+        guard !trimmed.isEmpty else { return nil }
+        let ext = rawExt.lowercased()
+        if ext == "md" || ext == "markdown" {
+            guard trimmed.hasPrefix("#") else { return nil }
+            var level = 0
+            for c in trimmed {
+                if c == "#" { level += 1 } else { break }
+            }
+            guard level >= 1, level <= 6 else { return nil }
+            let rest = trimmed.dropFirst(level)
+            guard rest.first == " " || rest.first == "\t" else { return nil }
+            let heading = rest.trimmingCharacters(in: .whitespaces)
+            return heading.isEmpty ? nil : ("h\(level)", clip(heading, maxChars: 96))
+        }
+        if ext == "toml" || ext == "ini" || ext == "cfg" {
+            if trimmed.hasPrefix("[") && trimmed.hasSuffix("]") && trimmed.count > 2 {
+                return ("section", clip(trimmed, maxChars: 96))
+            }
+            return nil
+        }
+        if trimmed.hasPrefix("//") || trimmed.hasPrefix("#") || trimmed.hasPrefix("--") || trimmed.hasPrefix("*") || trimmed.hasPrefix("/*") {
+            if (ext == "c" || ext == "h" || ext == "cpp" || ext == "hpp" || ext == "cu" || ext == "cuh" || ext == "metal"),
+               trimmed.hasPrefix("#define ") {
+                return ("macro", cleanSignature(trimmed))
+            }
+            return nil
+        }
+        return matchCodeDeclaration(trimmed, rawLine: rawLine, ext: ext)
+    }
+
     private static func matchCodeDeclaration(_ trimmed: String, rawLine: String, ext: String) -> (kind: String, title: String)? {
         // Ignore deeply indented local helpers (> 8 spaces) to keep large-file outlines crisp.
         let indent = rawLine.prefix { $0 == " " || $0 == "\t" }.count
@@ -228,6 +261,52 @@ enum WorkspaceOutline {
             }
             return nil
 
+        case "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "m", "mm", "cu", "cuh", "metal", "glsl", "comp":
+            let stripped = stripLeadingModifiers(tokens, modifiers: [
+                "static", "inline", "extern", "const", "constexpr", "virtual", "template",
+                "kernel", "vertex", "fragment", "__global__", "__device__", "__host__",
+                "__forceinline__", "METAL_FUNC", "unsigned", "signed", "long", "short",
+            ])
+            if let kw = stripped.first, ["struct", "class", "enum", "union", "namespace", "typedef", "using"].contains(kw) {
+                return (kw, cleanSignature(trimmed))
+            }
+            // Top-level C/C++/Metal/CUDA function definition (has '(' and isn't a control statement or call)
+            if indent <= 4,
+               let first = stripped.first,
+               !["if", "for", "while", "switch", "return", "else", "case", "sizeof"].contains(first),
+               trimmed.contains("("),
+               !trimmed.hasSuffix(";") || ext == "h" || ext == "hpp" || ext == "cuh",
+               stripped.count >= 2 {
+                let fnWord = stripped[1]
+                if fnWord.contains("(") || (stripped.count >= 3 && stripped[2].contains("(")) {
+                    return ("fn", cleanSignature(trimmed))
+                }
+            }
+            return nil
+
+        case "rb":
+            if ["class", "module", "def"].contains(tokens[0]) {
+                return (tokens[0], cleanSignature(trimmed))
+            }
+            return nil
+
+        case "zig":
+            let stripped = stripLeadingModifiers(tokens, modifiers: ["pub", "export", "inline", "extern"])
+            if stripped.first == "fn" {
+                return ("fn", cleanSignature(trimmed))
+            }
+            if stripped.first == "const", (trimmed.contains("= struct") || trimmed.contains("= enum") || trimmed.contains("= union")) {
+                return ("type", cleanSignature(trimmed))
+            }
+            return nil
+
+        case "sql":
+            let upper0 = tokens[0].uppercased()
+            if upper0 == "CREATE", tokens.count >= 2 {
+                return ("sql", cleanSignature(trimmed))
+            }
+            return nil
+
         case "sh", "zsh", "bash":
             if tokens[0] == "function" || (indent == 0 && tokens[0].hasSuffix("()")) {
                 return ("fn", cleanSignature(trimmed))
@@ -235,19 +314,18 @@ enum WorkspaceOutline {
             return nil
 
         default:
-            // Swift, Kotlin, Java, C/C++ fallback.
+            // Swift, Kotlin, Java fallback.
             let stripped = stripLeadingModifiers(tokens, modifiers: [
                 "public", "private", "fileprivate", "internal", "open", "protected",
                 "final", "static", "class", "override", "mutating", "nonmutating",
                 "nonisolated", "async", "indirect", "convenience", "required",
                 "abstract", "sealed", "data", "suspend", "inline", "extern",
             ])
-            // Special case: `class Foo` (where `class` is the declaration keyword, not a modifier before `func`).
             let effective = (tokens.contains("class") && stripped.first != "func" && stripped.first != "var" && stripped.first != "let")
                 ? stripLeadingModifiers(tokens, modifiers: ["public", "private", "fileprivate", "internal", "open", "protected", "final", "abstract", "sealed", "data"])
                 : stripped
             guard let kw = effective.first else { return nil }
-            if ["struct", "class", "enum", "actor", "protocol", "extension", "interface", "func", "fun", "init"].contains(kw) {
+            if ["struct", "class", "enum", "actor", "protocol", "extension", "interface", "func", "fun", "init", "typealias"].contains(kw) {
                 return (kw, cleanSignature(trimmed))
             }
             if kw.hasPrefix("init(") || kw.hasPrefix("init?(") {

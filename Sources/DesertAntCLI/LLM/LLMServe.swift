@@ -3366,12 +3366,17 @@ struct Serve: AsyncParsableCommand {
                 let agentsWords: Int?
                 let agentsContent: String?
                 let gitBranch: String?
+                let gitDirtyCount: Int
+                let gitAhead: Int
+                let gitBehind: Int
+                let topDirs: [WorkspaceSearch.DirectorySummary]
                 let locksSummary: [String]
                 let files: [WorkspaceScope.FileEntry]
             }
-            let files = (try? workspace?.listFiles()) ?? []
+            let listed = workspace.flatMap { try? $0.listFilesDetailed() }
+            let files = listed?.entries ?? []
             let agents = workspace.flatMap { WorkspaceAgents.load(in: $0) }
-            let gitBranch = workspace.flatMap { WorkspaceGit.currentBranch(in: $0) }
+            let gitSummary = workspace.flatMap { WorkspaceGit.repoSummary(in: $0) }
             let lockSummaries = workspaceBox.planStore.locks.allUserLocks().prefix(20).map { item -> String in
                 let preview = item.anchorText.isEmpty ? "" : " (\"\(item.anchorText)\")"
                 return "\(item.relativePath) \(item.shortRangeLabel)\(preview)"
@@ -3387,7 +3392,11 @@ struct Serve: AsyncParsableCommand {
                 agentsPath: agents?.relativePath,
                 agentsWords: agents?.wordCount,
                 agentsContent: agents?.content,
-                gitBranch: gitBranch,
+                gitBranch: gitSummary?.branch,
+                gitDirtyCount: gitSummary?.dirtyCount ?? 0,
+                gitAhead: gitSummary?.ahead ?? 0,
+                gitBehind: gitSummary?.behind ?? 0,
+                topDirs: listed?.topDirs ?? [],
                 locksSummary: Array(lockSummaries),
                 files: Array(files.prefix(WorkspaceScope.maxListEntries))
             )

@@ -13,8 +13,16 @@ enum WorkspaceGit {
     static let maxOutputLines = 2000
     static let defaultTimeoutSeconds: Double = 15.0
 
-    static let readOnlyActions: Set<String> = ["status", "diff", "log", "show", "blame", "branch"]
-    static let mutatingActions: Set<String> = ["stage", "add", "unstage", "commit", "checkout", "switch", "discard"]
+    static let readOnlyActions: Set<String> = ["status", "diff", "log", "show", "blame", "branch", "stash_list"]
+    static let mutatingActions: Set<String> = ["stage", "add", "unstage", "commit", "checkout", "switch", "discard", "stash"]
+
+    struct RepoSummary: Sendable, Equatable {
+        let branch: String
+        let dirtyCount: Int
+        let ahead: Int
+        let behind: Int
+        let fileStatus: [String: String] // relPath -> "M" | "A" | "?"
+    }
 
     struct CommandOutput: Sendable {
         let exitCode: Int32
@@ -112,6 +120,67 @@ enum WorkspaceGit {
             if !sha.isEmpty { return "detached:\(sha)" }
         }
         return nil
+    }
+
+    /// Single-call summary of branch, ahead/behind, dirty count, and per-file status badges (`M`, `A`, `?`).
+    static func repoSummary(in workspace: WorkspaceScope) -> RepoSummary? {
+        guard isGitRepository(at: workspace.rootURL) else { return nil }
+        let res = runGit(["status", "--porcelain=v2", "--branch", "-z"], in: workspace.rootURL, timeoutSeconds: 4.0)
+        guard !res.timedOut, res.exitCode == 0 else {
+            guard let br = currentBranch(in: workspace) else { return nil }
+            return RepoSummary(branch: br, dirtyCount: 0, ahead: 0, behind: 0, fileStatus: [:])
+        }
+
+        var branch = "(detached)"
+        var ahead = 0
+        var behind = 0
+        var fileStatus: [String: String] = [:]
+
+        let tokens = res.stdout.split(separator: 0x00)
+        var i = 0
+        while i < tokens.count {
+            let s = String(decoding: tokens[i], as: UTF8.self)
+            i += 1
+            if s.hasPrefix("# branch.head ") {
+                branch = String(s.dropFirst("# branch.head ".count))
+            } else if s.hasPrefix("# branch.ab ") {
+                let parts = s.dropFirst("# branch.ab ".count).split(separator: " ")
+                if parts.count >= 2 {
+                    ahead = Int(parts[0].dropFirst()) ?? 0
+                    behind = Int(parts[1].dropFirst()) ?? 0
+                }
+            } else if s.hasPrefix("? ") {
+                let p = String(s.dropFirst(2))
+                if !isHiddenOrSecretRelative(p) { fileStatus[p] = "?" }
+            } else if s.hasPrefix("1 ") || s.hasPrefix("u ") {
+                let cols = s.split(separator: " ", maxSplits: 8)
+                guard cols.count >= 9 else { continue }
+                let xy = Array(cols[1])
+                let p = String(cols[8])
+                if isHiddenOrSecretRelative(p) { continue }
+                let badge = (xy.count == 2 && xy[0] == "A" && xy[1] == ".") ? "A" : "M"
+                fileStatus[p] = badge
+            } else if s.hasPrefix("2 ") {
+                let cols = s.split(separator: " ", maxSplits: 9)
+                if cols.count >= 10 {
+                    let p = String(cols[9])
+                    if !isHiddenOrSecretRelative(p) { fileStatus[p] = "M" }
+                }
+                // Rename entry in -z mode is followed by the original path token; skip it.
+                if i < tokens.count { i += 1 }
+            }
+        }
+        return RepoSummary(
+            branch: branch,
+            dirtyCount: fileStatus.count,
+            ahead: ahead,
+            behind: behind,
+            fileStatus: fileStatus
+        )
+    }
+
+    static func fileStatusMap(in workspace: WorkspaceScope) -> [String: String] {
+        repoSummary(in: workspace)?.fileStatus ?? [:]
     }
 
     // MARK: - Subprocess Execution (Safe, Timeout-Guarded, No Shell)
@@ -221,8 +290,9 @@ enum WorkspaceGit {
                         "enum": .array([
                             .string("status"), .string("diff"), .string("log"),
                             .string("show"), .string("blame"), .string("branch"),
+                            .string("stash_list"),
                             .string("stage"), .string("unstage"), .string("commit"),
-                            .string("checkout"), .string("discard"),
+                            .string("checkout"), .string("discard"), .string("stash"),
                         ]),
                         "description": .string("Git operation to run."),
                     ]),
@@ -242,6 +312,23 @@ enum WorkspaceGit {
                     "stat": .object([
                         "type": .string("boolean"),
                         "description": .string("For diff, log, or show: include or show compact --stat file summaries."),
+                    ]),
+                    "function_context": .object([
+                        "type": .string("boolean"),
+                        "description": .string("For diff: include whole enclosing function context (-W) around each changed hunk."),
+                    ]),
+                    "grep": .object([
+                        "type": .string("string"),
+                        "description": .string("For log: filter commits whose commit message matches this string."),
+                    ]),
+                    "search": .object([
+                        "type": .string("string"),
+                        "description": .string("For log: pickaxe search (-S) for commits that added or removed this exact string/symbol."),
+                    ]),
+                    "stash_action": .object([
+                        "type": .string("string"),
+                        "enum": .array([.string("push"), .string("pop")]),
+                        "description": .string("For stash: 'push' (default) to stash working changes, or 'pop' to re-apply the latest stash."),
                     ]),
                     "ref": .object([
                         "type": .string("string"),
@@ -407,6 +494,24 @@ enum WorkspaceGit {
                 forcePrompt: true
             )
 
+        case "stash":
+            let sub = (stringArg("stash_action", in: call.arguments)?.lowercased()).flatMap { $0.isEmpty ? nil : $0 } ?? "push"
+            guard sub == "push" || sub == "pop" else {
+                throw RunError("Unsupported stash_action '\(sub)'. Use 'push' or 'pop'.")
+            }
+            let msg = stringArg("message", in: call.arguments)?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let summary = sub == "pop"
+                ? "Pop latest git stash in \(workspace.displayName)"
+                : "Stash working changes in \(workspace.displayName)" + (msg.map { " (\($0.prefix(48)))" } ?? "")
+            return ToolAction(
+                kind: .write,
+                tool: toolName,
+                summary: summary,
+                scope: "git:stash",
+                preview: sub == "pop" ? "git stash pop" : "git stash push",
+                forcePrompt: true
+            )
+
         default:
             return nil
         }
@@ -446,6 +551,8 @@ enum WorkspaceGit {
                 return try runBlame(args: call.arguments, in: workspace, elapsedMs: ms)
             case "branch":
                 return try runBranch(args: call.arguments, in: workspace, elapsedMs: ms)
+            case "stash_list":
+                return try runStashList(in: workspace, elapsedMs: ms)
             case "stage":
                 return try runStage(args: call.arguments, in: workspace, elapsedMs: ms)
             case "unstage":
@@ -456,6 +563,8 @@ enum WorkspaceGit {
                 return try runCheckout(args: call.arguments, in: workspace, elapsedMs: ms)
             case "discard":
                 return try runDiscard(args: call.arguments, in: workspace, elapsedMs: ms)
+            case "stash":
+                return try runStash(args: call.arguments, in: workspace, elapsedMs: ms)
             default:
                 throw RunError("Unsupported git action '\(action)'.")
             }
@@ -555,12 +664,14 @@ enum WorkspaceGit {
     private static func runDiff(args: ToolJSONValue, in workspace: WorkspaceScope, elapsedMs: () -> Double) throws -> ToolExecutionResult {
         let staged = boolArg("staged", in: args) ?? false
         let statOnly = boolArg("stat", in: args) ?? false
+        let fnContext = boolArg("function_context", in: args) ?? false
         let ref = stringArg("ref", in: args)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let pathArg = stringArg("path", in: args)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var gitArgs = ["diff", "--no-color"]
         if staged { gitArgs.append("--cached") }
         if statOnly { gitArgs.append("--stat") }
+        if fnContext && !statOnly { gitArgs.append("-W") }
         if let ref, !ref.isEmpty {
             try validateSafeRef(ref, label: "ref")
             gitArgs.append(ref)
@@ -612,9 +723,20 @@ enum WorkspaceGit {
         let stat = boolArg("stat", in: args) ?? false
         let ref = stringArg("ref", in: args)?.trimmingCharacters(in: .whitespacesAndNewlines)
         let pathArg = stringArg("path", in: args)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let grepQuery = stringArg("grep", in: args)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pickaxe = stringArg("search", in: args)?.trimmingCharacters(in: .whitespacesAndNewlines)
 
         var gitArgs = ["log", "--no-color", "-n", "\(limit)", "--format=%h %ad %an: %s", "--date=short"]
         if stat { gitArgs.append("--stat") }
+        if let grepQuery, !grepQuery.isEmpty {
+            gitArgs.append("--regexp-ignore-case")
+            gitArgs.append("--fixed-strings")
+            gitArgs.append("--grep=\(grepQuery)")
+        }
+        if let pickaxe, !pickaxe.isEmpty {
+            gitArgs.append("-S")
+            gitArgs.append(pickaxe)
+        }
         if let ref, !ref.isEmpty {
             try validateSafeRef(ref, label: "ref")
             gitArgs.append(ref)
@@ -745,6 +867,25 @@ enum WorkspaceGit {
             specialistID: toolName,
             summary: "git branch (\(currentBranch(in: workspace) ?? "detached"))",
             jsonPayload: payload,
+            elapsedMs: elapsedMs(),
+            isError: false
+        )
+    }
+
+    private static func runStashList(in workspace: WorkspaceScope, elapsedMs: () -> Double) throws -> ToolExecutionResult {
+        let res = runGit(["stash", "list"], in: workspace.rootURL)
+        try ensureSucceeded(res, context: "git stash list")
+        let truncated = truncateOutput(res.stdoutText)
+        struct StashListPayload: Encodable {
+            let action: String
+            let output: String
+        }
+        let output = truncated.text
+        return ToolExecutionResult(
+            toolName: toolName,
+            specialistID: toolName,
+            summary: output.isEmpty ? "git stash list: empty" : "git stash list (\(truncated.totalLines) entries)",
+            jsonPayload: encodeJSON(StashListPayload(action: "stash_list", output: output)),
             elapsedMs: elapsedMs(),
             isError: false
         )
@@ -890,6 +1031,32 @@ enum WorkspaceGit {
             specialistID: toolName,
             summary: "discarded changes in \(paths.joined(separator: ", "))",
             jsonPayload: encodeJSON(DiscardPayload(action: "discard", paths: paths)),
+            elapsedMs: elapsedMs(),
+            isError: false
+        )
+    }
+
+    private static func runStash(args: ToolJSONValue, in workspace: WorkspaceScope, elapsedMs: () -> Double) throws -> ToolExecutionResult {
+        let sub = (stringArg("stash_action", in: args)?.lowercased()).flatMap { $0.isEmpty ? nil : $0 } ?? "push"
+        guard sub == "push" || sub == "pop" else {
+            throw RunError("Unsupported stash_action '\(sub)'. Use 'push' or 'pop'.")
+        }
+        var gitArgs = ["stash", sub]
+        if sub == "push",
+           let msg = stringArg("message", in: args)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !msg.isEmpty {
+            gitArgs.append("-m")
+            gitArgs.append(msg)
+        }
+        let res = runGit(gitArgs, in: workspace.rootURL)
+        try ensureSucceeded(res, context: "git stash \(sub)")
+        let output = res.stdoutText.trimmingCharacters(in: .whitespacesAndNewlines)
+        struct StashPayload: Encodable { let action: String; let stashAction: String; let output: String }
+        return ToolExecutionResult(
+            toolName: toolName,
+            specialistID: toolName,
+            summary: sub == "pop" ? "popped git stash" : "stashed working changes",
+            jsonPayload: encodeJSON(StashPayload(action: "stash", stashAction: sub, output: output)),
             elapsedMs: elapsedMs(),
             isError: false
         )

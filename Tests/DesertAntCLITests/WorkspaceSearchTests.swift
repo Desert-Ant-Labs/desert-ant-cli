@@ -263,5 +263,90 @@ final class WorkspaceSearchTests: XCTestCase {
         XCTAssertEqual(editRes.replacements, 1)
         let verify = try ws.readFile(path: "large.log", offset: 24_500, limit: 1)
         XCTAssertEqual(verify.content, "row_24500: EDITED_IN_LARGE_FILE")
+
+        // workspace_read_file tool returns 1-based line numbers by default, and raw text with line_numbers: false.
+        let numberedTool = ws.execute(call: ParsedToolCall(
+            id: "r1",
+            name: "workspace_read_file",
+            arguments: .object(["path": .string("large.log"), "offset": .number(24_500), "limit": .number(2)])
+        ))
+        XCTAssertFalse(numberedTool.isError)
+        XCTAssertTrue(numberedTool.jsonPayload.contains("24500| row_24500: EDITED_IN_LARGE_FILE"), numberedTool.jsonPayload)
+
+        let rawTool = ws.execute(call: ParsedToolCall(
+            id: "r2",
+            name: "workspace_read_file",
+            arguments: .object(["path": .string("large.log"), "offset": .number(24_500), "limit": .number(1), "line_numbers": .bool(false)])
+        ))
+        XCTAssertFalse(rawTool.isError)
+        XCTAssertFalse(rawTool.jsonPayload.contains("24500| "))
+
+        // Huge file (> 2 MB) stops streaming early once the requested slice is collected.
+        let hugeText = String(repeating: "0123456789abcdef0123456789abcdef0123456789abcdef\n", count: 55_000) // ~2.7 MB
+        try hugeText.write(to: dir.appendingPathComponent("huge.log"), atomically: true, encoding: .utf8)
+        let t0 = Date().timeIntervalSinceReferenceDate
+        let hugeSlice = try ws.readFile(path: "huge.log", offset: 1, limit: 20)
+        let elapsedMs = (Date().timeIntervalSinceReferenceDate - t0) * 1000.0
+        XCTAssertTrue(hugeSlice.estimatedTotalLines)
+        XCTAssertEqual(hugeSlice.startLine, 1)
+        XCTAssertEqual(hugeSlice.endLine, 20)
+        XCTAssertGreaterThan(hugeSlice.totalLines, 40_000)
+        XCTAssertLessThan(elapsedMs, 500.0, "Early-stop streaming read on 2.7 MB file should be fast")
+    }
+
+    func testSymbolSearchDefinitionRankingPCRERegexAndFuzzyFileList() throws {
+        guard WorkspaceGit.findGitBinary() != nil else {
+            throw XCTSkip("git binary not installed")
+        }
+        let (dir, ws) = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+
+        XCTAssertEqual(WorkspaceGit.runGit(["init", "-q", "-b", "main"], in: dir).exitCode, 0)
+        let srcDir = dir.appendingPathComponent("Sources/Engine", isDirectory: true)
+        let testDir = dir.appendingPathComponent("Tests", isDirectory: true)
+        try FileManager.default.createDirectory(at: srcDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: testDir, withIntermediateDirectories: true)
+
+        // Put call sites alphabetically BEFORE the file that defines the symbol.
+        try """
+        func caller() {
+            runFastDecoder()
+            runFastDecoder()
+        }
+        """.write(to: srcDir.appendingPathComponent("ACallers.swift"), atomically: true, encoding: .utf8)
+
+        try """
+        struct ZDecoder {
+            public func runFastDecoder() -> Int { 42 }
+        }
+        """.write(to: srcDir.appendingPathComponent("ZDecoder.swift"), atomically: true, encoding: .utf8)
+
+        try "let testHit = runFastDecoder()\n".write(to: testDir.appendingPathComponent("DecoderTests.swift"), atomically: true, encoding: .utf8)
+
+        XCTAssertEqual(WorkspaceGit.runGit(["add", "."], in: dir).exitCode, 0)
+
+        // 1. Regular search ranks the `func runFastDecoder()` definition #1 ahead of ACallers.swift!
+        let ranked = try ws.searchFilesDetailed(options: .init(query: "runFastDecoder", engine: .auto))
+        XCTAssertEqual(ranked.matches.first?.path, "Sources/Engine/ZDecoder.swift")
+        XCTAssertEqual(ranked.matches.first?.symbolKind, "func")
+
+        // 2. symbols: true returns ONLY the declaration line!
+        let symbols = try ws.searchFilesDetailed(options: .init(query: "runFastDecoder", symbolsOnly: true, engine: .auto))
+        XCTAssertEqual(symbols.matches.count, 1)
+        XCTAssertEqual(symbols.matches[0].path, "Sources/Engine/ZDecoder.swift")
+        XCTAssertEqual(symbols.matches[0].line, 2)
+
+        // 3. PCRE regex (`\bfunc\s+\w+`) works inside a git repo without silently returning 0!
+        XCTAssertTrue(WorkspaceSearch.regexNeedsPCRE(#"\bfunc\s+\w+"#))
+        let pcre = try ws.searchFilesDetailed(options: .init(query: #"\bfunc\s+runFast\w+"#, regex: true, engine: .auto))
+        XCTAssertEqual(pcre.matches.map(\.path), ["Sources/Engine/ZDecoder.swift"])
+
+        // 4. Fuzzy file finder ranks ZDecoder.swift first for "zdec", and topDirs summarizes folders.
+        let fuzzy = try ws.listFilesDetailed(filter: "zdec")
+        XCTAssertEqual(fuzzy.entries.first?.path, "Sources/Engine/ZDecoder.swift")
+
+        let allListed = try ws.listFilesDetailed()
+        XCTAssertTrue(allListed.topDirs.contains { $0.path == "Sources/" && $0.files == 2 })
+        XCTAssertTrue(allListed.topDirs.contains { $0.path == "Tests/" && $0.files == 1 })
     }
 }

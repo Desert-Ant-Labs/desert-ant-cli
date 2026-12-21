@@ -86,6 +86,7 @@ enum WorkspaceDiff {
 
     /// Finds the closest matching line region when `old_text` fails to match verbatim,
     /// so small-context models can self-correct without re-reading the entire file.
+    /// Pre-filters candidate anchor lines so multi-megabyte files stay under a few milliseconds.
     static func findClosestRegion(needle: String, in text: String, maxSnippetLines: Int = 12) -> ClosestMatch? {
         let needleLines = splitLines(needle).map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
         let fileLines = splitLines(text)
@@ -95,20 +96,50 @@ enum WorkspaceDiff {
         let needleTokens = Set(needleLines.flatMap { tokenize($0) })
         guard !needleTokens.isEmpty else { return nil }
 
-        // Pre-trim and pre-tokenize file lines once so large files stay O(N * min(W, 20)).
-        let trimmedFile = fileLines.map { $0.trimmingCharacters(in: .whitespaces) }
-        let fileLineTokens = trimmedFile.map { tokenize($0) }
         let windowSize = max(1, min(fileLines.count, min(20, max(needleLines.count, 3))))
+
+        // Pick anchor tokens (longest rare tokens first) to skip non-overlapping regions on huge files.
+        let maxStart = fileLines.count - windowSize
+        var candidateStarts: [Int] = []
+        if fileLines.count > 1200 {
+            let anchorTokens = Array(needleTokens.sorted { $0.count > $1.count }.prefix(6))
+            var hitStarts = Set<Int>()
+            for idx in 0..<fileLines.count {
+                let lower = fileLines[idx].lowercased()
+                if anchorTokens.contains(where: { lower.contains($0) }) {
+                    let s = max(0, min(maxStart, idx - windowSize / 2))
+                    hitStarts.insert(s)
+                    if hitStarts.count >= 256 { break }
+                }
+            }
+            guard !hitStarts.isEmpty else { return nil }
+            candidateStarts = hitStarts.sorted()
+        } else {
+            candidateStarts = Array(0...maxStart)
+        }
+
+        // Tokenize only lines that participate in candidate windows.
+        var tokenCache: [Int: [String]] = [:]
+        var trimmedCache: [Int: String] = [:]
+        func lineInfo(_ idx: Int) -> (trimmed: String, tokens: [String]) {
+            if let t = trimmedCache[idx], let toks = tokenCache[idx] { return (t, toks) }
+            let t = fileLines[idx].trimmingCharacters(in: .whitespaces)
+            let toks = tokenize(t)
+            trimmedCache[idx] = t
+            tokenCache[idx] = toks
+            return (t, toks)
+        }
+
         var bestScore = 0.0
         var bestStart = 0
 
-        for start in 0...(fileLines.count - windowSize) {
+        for start in candidateStarts {
             var windowTokens = Set<String>()
             var lineHits = 0
             for offset in 0..<windowSize {
-                let idx = start + offset
-                if needleLineSet.contains(trimmedFile[idx]) { lineHits += 1 }
-                for tok in fileLineTokens[idx] { windowTokens.insert(tok) }
+                let info = lineInfo(start + offset)
+                if needleLineSet.contains(info.trimmed) { lineHits += 1 }
+                for tok in info.tokens { windowTokens.insert(tok) }
             }
             let inter = needleTokens.intersection(windowTokens).count
             guard inter > 0 || lineHits > 0 else { continue }

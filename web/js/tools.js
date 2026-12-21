@@ -175,8 +175,11 @@ export function describeToolStep(call) {
   if (name === "workspace_search_files" || name === "workspace_search" || name === "workspace_grep" || name === "workspace_find") {
     const raw = String(args.query || args.pattern || "").trim();
     const q = raw.length > 28 ? raw.slice(0, 25) + "..." : raw;
-    const target = q ? `"${q}"` : "files";
-    return { verb: "Searched for", target, activeLabel: q ? `Searching for "${q}"` : "Searching files" };
+    const isSymbols = Boolean(args.symbols);
+    const target = q ? `"${q}"` : (isSymbols ? "symbols" : "files");
+    return isSymbols
+      ? { verb: "Found symbols for", target, activeLabel: q ? `Finding symbols for "${q}"` : "Finding symbols" }
+      : { verb: "Searched for", target, activeLabel: q ? `Searching for "${q}"` : "Searching files" };
   }
   if (name === "workspace_edit_file") {
     const file = shortPathLabel(args.path) || "file";
@@ -199,6 +202,7 @@ export function describeToolStep(call) {
       show: { past: "Inspected commit", active: "Inspecting commit" },
       blame: { past: "Checked git blame", active: "Checking git blame" },
       branch: { past: "Listed git branches", active: "Listing git branches" },
+      stash_list: { past: "Listed git stashes", active: "Listing git stashes" },
       stage: { past: "Staged files", active: "Staging files" },
       add: { past: "Staged files", active: "Staging files" },
       unstage: { past: "Unstaged files", active: "Unstaging files" },
@@ -206,6 +210,7 @@ export function describeToolStep(call) {
       checkout: { past: "Switched branch", active: "Switching branch" },
       switch: { past: "Switched branch", active: "Switching branch" },
       discard: { past: "Discarded changes", active: "Discarding changes" },
+      stash: { past: args.stash_action === "pop" ? "Popped git stash" : "Stashed changes", active: args.stash_action === "pop" ? "Popping git stash" : "Stashing changes" },
     };
     const entry = map[act] || { past: `Ran git ${act || "command"}`, active: `Running git ${act || "command"}` };
     return {

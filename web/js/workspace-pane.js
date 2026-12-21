@@ -522,8 +522,15 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
       hasAgentsFile: Boolean(meta?.hasAgentsFile),
       agentsPath: meta?.agentsPath || null,
       agentsWords: meta?.agentsWords || 0,
+      gitBranch: meta?.gitBranch || null,
+      gitDirtyCount: Number(meta?.gitDirtyCount) || 0,
+      gitAhead: Number(meta?.gitAhead) || 0,
+      gitBehind: Number(meta?.gitBehind) || 0,
     };
     renderAgentsButton();
+    if (internal.mode === "files") {
+      renderFilesBrowserView();
+    }
   }
 
   function resetSession() {
@@ -1527,26 +1534,51 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   function renderFilesBrowserView() {
     if (hunkNavEl) hunkNavEl.hidden = true;
     const formatSize = (b) => (b < 1024 ? `${b} B` : `${Math.max(1, Math.round(b / 1024))} KB`);
+    const fuzzyMatch = (path, query) => {
+      const p = path.toLowerCase();
+      if (p.includes(query)) return true;
+      let qi = 0;
+      for (let i = 0; i < p.length && qi < query.length; i++) {
+        if (p[i] === query[qi]) qi++;
+      }
+      return qi === query.length;
+    };
     const renderBrowserItems = () => {
       const q = internal.fileFilter.trim().toLowerCase();
+      const onlyChanged = Boolean(internal.onlyChangedFiles);
       const list = internal.files.filter((f) => {
         if (f.kind !== "text" && f.kind !== "file") return false;
-        return !q || f.path.toLowerCase().includes(q);
+        if (onlyChanged && !f.gitStatus) return false;
+        return !q || fuzzyMatch(f.path, q);
       });
       return list.length
         ? list.map((f) => {
             const active = f.path === internal.activePath ? " is-active" : "";
+            const gitTag = f.gitStatus
+              ? `<span class="ws-git-badge ws-git-badge--${f.gitStatus === "A" ? "add" : (f.gitStatus === "?" ? "untracked" : "mod")}" title="Git status: ${escapeHTML(f.gitStatus)}">${escapeHTML(f.gitStatus)}</span>`
+              : "";
             return (
               `<button class="ws-browser-item${active}" type="button" data-ws-open-file="${escapeHTML(f.path)}">` +
                 `<span class="ws-browser-name">${escapeHTML(f.path)}</span>` +
-                `<span class="ws-browser-meta">${escapeHTML(formatSize(f.bytes || 0))}</span>` +
+                `<span class="ws-browser-right">${gitTag}<span class="ws-browser-meta">${escapeHTML(formatSize(f.bytes || 0))}</span></span>` +
               `</button>`
             );
           }).join("")
-        : `<div class="ws-pane-empty">${q ? "No matching files." : "No text files in this folder yet."}</div>`;
+        : `<div class="ws-pane-empty">${onlyChanged ? "No uncommitted changes." : (q ? "No matching files." : "No text files in this folder yet.")}</div>`;
     };
 
-    const newFileBar = internal.workspaceMeta.writable
+    const meta = internal.workspaceMeta || {};
+    const changedCount = internal.files.filter((f) => f.gitStatus).length;
+    const gitBar = meta.gitBranch
+      ? `<div class="ws-browser-gitbar">` +
+          `<span class="ws-git-branch" title="Git branch">${escapeHTML(meta.gitBranch)}${meta.gitAhead ? ` ↑${meta.gitAhead}` : ""}${meta.gitBehind ? ` ↓${meta.gitBehind}` : ""}</span>` +
+          (changedCount > 0
+            ? `<button class="ws-git-filter-btn${internal.onlyChangedFiles ? " is-active" : ""}" id="ws-git-changed-toggle" type="button" aria-pressed="${Boolean(internal.onlyChangedFiles)}">Changed (${changedCount})</button>`
+            : `<span class="ws-git-clean">Clean</span>`) +
+        `</div>`
+      : "";
+
+    const newFileBar = meta.writable
       ? `<form class="ws-newfile-form" id="ws-newfile-form">` +
           `<input class="app-input ws-newfile-input" id="ws-newfile-input" type="text" placeholder="New file (e.g. draft.md)" aria-label="New file name">` +
           `<button class="app-btn ws-btn-apply" type="submit">New file</button>` +
@@ -1557,7 +1589,8 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     bodyEl.innerHTML =
       `<div class="ws-browser-view">` +
         `<div class="ws-browser-top">` +
-          `<input class="app-input ws-browser-search" id="ws-browser-search" type="search" placeholder="Filter files..." value="${escapeHTML(internal.fileFilter)}" aria-label="Filter files">` +
+          gitBar +
+          `<input class="app-input ws-browser-search" id="ws-browser-search" type="search" placeholder="Fuzzy filter files..." value="${escapeHTML(internal.fileFilter)}" aria-label="Filter files">` +
           newFileBar +
         `</div>` +
         `<div class="ws-browser-list" id="ws-browser-list">${renderBrowserItems()}</div>` +
@@ -1565,6 +1598,13 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
 
     const searchInput = bodyEl.querySelector("#ws-browser-search");
     const listEl = bodyEl.querySelector("#ws-browser-list");
+    const changedToggle = bodyEl.querySelector("#ws-git-changed-toggle");
+    changedToggle?.addEventListener("click", () => {
+      internal.onlyChangedFiles = !internal.onlyChangedFiles;
+      changedToggle.classList.toggle("is-active", internal.onlyChangedFiles);
+      changedToggle.setAttribute("aria-pressed", String(internal.onlyChangedFiles));
+      if (listEl) listEl.innerHTML = renderBrowserItems();
+    });
     searchInput?.addEventListener("input", () => {
       internal.fileFilter = searchInput.value;
       if (listEl) listEl.innerHTML = renderBrowserItems();

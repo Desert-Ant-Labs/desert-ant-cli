@@ -393,7 +393,12 @@ enum ChatChrome {
             metaParts.append("diffusion \(diff.canvasLength)")
         }
         if let ws = workspace {
-            metaParts.append("\(ws.displayName) (\(ws.modeLabel))")
+            var wsTag = "\(ws.displayName) (\(ws.modeLabel))"
+            if let git = WorkspaceGit.repoSummary(in: ws) {
+                let dirty = git.dirtyCount > 0 ? "*\(git.dirtyCount)" : ""
+                wsTag += " · \(git.branch)\(dirty)"
+            }
+            metaParts.append(wsTag)
         }
         if toolsEnabled {
             metaParts.append("\(toolCount) tools")
@@ -557,7 +562,14 @@ enum ChatChrome {
         guard p.enabled else { return nil }
         let width = cardWidth()
         let rule = "  " + p.rule(width)
-        let wsLabel = workspace.map { "\($0.displayName) (\($0.modeLabel))" }
+        let wsLabel: String? = workspace.map { ws in
+            var s = "\(ws.displayName) (\(ws.modeLabel))"
+            if let git = WorkspaceGit.repoSummary(in: ws) {
+                let dirty = git.dirtyCount > 0 ? "*\(git.dirtyCount)" : ""
+                s += " · \(git.branch)\(dirty)"
+            }
+            return s
+        }
         let statusLine = formatStatusLine(
             displayName: displayName,
             editionLabel: editionLabel,

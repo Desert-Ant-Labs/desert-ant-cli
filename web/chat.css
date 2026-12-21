@@ -4705,10 +4705,93 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   white-space: nowrap;
 }
 
+.ws-browser-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+}
+
 .ws-browser-meta {
   flex: none;
   color: var(--chat-ink-muted);
   font-size: 0.72rem;
+}
+
+.ws-browser-gitbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 4px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+}
+
+.ws-git-branch {
+  color: var(--chat-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-git-clean {
+  color: var(--chat-ink-faint);
+  font-size: 0.7rem;
+}
+
+.ws-git-filter-btn {
+  padding: 3px 9px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: 1px solid var(--chat-border);
+  background: var(--chat-surface);
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-sans);
+  font-size: 0.71rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.ws-git-filter-btn:hover {
+  border-color: var(--chat-border-strong);
+  color: var(--chat-ink);
+}
+
+.ws-git-filter-btn.is-active {
+  background: var(--chat-ink);
+  border-color: var(--chat-ink);
+  color: var(--chat-bg);
+}
+
+.ws-git-badge {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 4px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.ws-git-badge--mod {
+  color: var(--chat-warn);
+  background: color-mix(in srgb, var(--chat-warn) 12%, transparent);
+}
+
+.ws-git-badge--add {
+  color: var(--chat-ok);
+  background: color-mix(in srgb, var(--chat-ok) 12%, transparent);
+}
+
+.ws-git-badge--untracked {
+  color: var(--chat-ink-muted);
+  background: var(--chat-sunken);
 }
 
 .ws-approval-copy {

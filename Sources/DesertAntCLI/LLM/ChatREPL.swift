@@ -753,15 +753,16 @@ enum ChatREPL {
             let folderNote: String = {
                 if let ws = activeWorkspace {
                     let gitNote: String = {
-                        guard let branch = WorkspaceGit.currentBranch(in: ws) else { return "" }
+                        guard let git = WorkspaceGit.repoSummary(in: ws) else { return "" }
+                        let dirtyNote = git.dirtyCount > 0 ? ", \(git.dirtyCount) uncommitted" : ", clean"
                         return ws.writable
-                            ? " Git repository detected (branch: \(branch)): use workspace_git for status, diff, log, show, blame, branch, and approval-gated stage/commit/checkout/discard."
-                            : " Git repository detected (branch: \(branch)): use workspace_git for read-only status, diff, log, show, blame, and branch."
+                            ? " Git repository detected (branch: \(git.branch)\(dirtyNote)): use workspace_git for status, diff (supports staged, stat, function_context), log (supports grep/search pickaxe), show, blame, branch, stash_list, and approval-gated stage/unstage/commit/checkout/discard/stash."
+                            : " Git repository detected (branch: \(git.branch)\(dirtyNote)): use workspace_git for read-only status, diff, log, show, blame, branch, and stash_list."
                     }()
                     if ws.writable {
-                        return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files (supports glob/filter), workspace_search_files (fast ripgrep/git-grep/parallel search with glob, regex, files_only, context), workspace_read_file (pass outline: true first on long files, or offset/limit to stream slices of large files), workspace_edit_file directly whenever proposing or making targeted changes to existing files (the user previews the diff and approves before disk is touched, so do not paste a diff block and ask first), and workspace_write_file for new files. Keep untouched paragraphs and author voice intact. If workspace_read_file reports lockedRanges, do not modify locked lines unless the user explicitly asks you to.\(gitNote)"
+                        return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files (fuzzy filter, glob, topDirs map, modified files first), workspace_search_files (fast ripgrep/git-grep/byte search; pass symbols: true to find definitions only, plus glob, regex, files_only, context), workspace_read_file (returns 1-based line numbers by default; pass outline: true first on long files or offset/limit to stream large files), workspace_edit_file directly whenever proposing or making targeted changes to existing files (the user previews the diff and approves before disk is touched, so do not paste a diff block and ask first), and workspace_write_file for new files. Keep untouched paragraphs and author voice intact. If workspace_read_file reports lockedRanges, do not modify locked lines unless the user explicitly asks you to.\(gitNote)"
                     }
-                    return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files, workspace_search_files (supports glob, regex, files_only, context), and workspace_read_file (pass outline: true first on long files, or offset/limit on large files) to inspect files inside that folder.\(gitNote)"
+                    return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files (fuzzy filter, glob, topDirs map), workspace_search_files (pass symbols: true for definitions, plus glob, regex, files_only, context), and workspace_read_file (1-based line numbers; pass outline: true or offset/limit on large files) to inspect files inside that folder.\(gitNote)"
                 }
                 return "No local working folder is connected in this chat session yet. If the user asks to browse, read, or write local files, let them know they can connect a folder right now by typing /dir ~/DesertAnt (or starting with da chat --dir <folder>), or attach a single file with /file <path>."
             }()
@@ -2305,17 +2306,143 @@ enum ChatREPL {
                         Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
                         continue
                     }
-                    let diffs = editHistory.cumulativeDiffs(in: ws)
-                    if diffs.isEmpty {
+                    let wantGitDiff = arg.lowercased() == "git" || arg.lowercased().hasPrefix("git ")
+                    let diffs = wantGitDiff ? [] : editHistory.cumulativeDiffs(in: ws)
+                    if !diffs.isEmpty {
+                        for (path, preview) in diffs {
+                            Terminal.writeError("  \(p.heading(path)) \(p.faint("(\(preview.statsLabel))"))\n")
+                            for line in TerminalApprovalPrompt.formatPreviewLines(preview.lines, palette: p) {
+                                Terminal.writeError("    \(line)\n")
+                            }
+                            Terminal.writeError("\n")
+                        }
+                    } else if WorkspaceGit.isGitRepository(at: ws.rootURL) {
+                        let pathFilter = wantGitDiff
+                            ? arg.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                            : arg.trimmingCharacters(in: .whitespaces)
+                        var gitArgs = ["diff", "--no-color"]
+                        if !pathFilter.isEmpty, let resolved = try? ws.resolve(pathFilter) {
+                            gitArgs.append("--")
+                            gitArgs.append(ws.relativePath(for: resolved))
+                        }
+                        let res = WorkspaceGit.runGit(gitArgs, in: ws.rootURL)
+                        let text = res.stdoutText.trimmingCharacters(in: .newlines)
+                        if text.isEmpty {
+                            Terminal.writeError("  \(p.dim("No uncommitted Git changes or recorded session edits."))\n\n")
+                        } else {
+                            let truncated = WorkspaceGit.truncateOutput(text, maxLines: 160, maxBytes: 16 * 1024)
+                            for rawLine in WorkspaceDiff.splitLines(truncated.text) {
+                                if rawLine.hasPrefix("+") && !rawLine.hasPrefix("+++") {
+                                    Terminal.writeError("  \(p.ok(rawLine))\n")
+                                } else if rawLine.hasPrefix("-") && !rawLine.hasPrefix("---") {
+                                    Terminal.writeError("  \(p.err(rawLine))\n")
+                                } else if rawLine.hasPrefix("@@") || rawLine.hasPrefix("diff --git") {
+                                    Terminal.writeError("  \(p.model(rawLine))\n")
+                                } else {
+                                    Terminal.writeError("  \(p.dim(rawLine))\n")
+                                }
+                            }
+                            Terminal.writeError("\n")
+                        }
+                    } else {
                         Terminal.writeError("  \(p.dim("No file edits recorded for this folder yet."))\n\n")
+                    }
+                    continue
+
+                case "/git":
+                    guard let ws = activeWorkspace else {
+                        Terminal.writeError("  \(p.dim("No working folder connected. Connect one with /dir <folder>."))\n\n")
                         continue
                     }
-                    for (path, preview) in diffs {
-                        Terminal.writeError("  \(p.heading(path)) \(p.faint("(\(preview.statsLabel))"))\n")
-                        for line in TerminalApprovalPrompt.formatPreviewLines(preview.lines, palette: p) {
-                            Terminal.writeError("    \(line)\n")
+                    guard WorkspaceGit.isGitRepository(at: ws.rootURL) else {
+                        Terminal.writeError("  \(p.dim("\(ws.displayName) is not a Git repository."))\n\n")
+                        continue
+                    }
+                    let gitParts = arg.split(separator: " ", maxSplits: 1).map(String.init)
+                    let sub = gitParts.first?.lowercased() ?? "status"
+                    let rest = gitParts.count > 1 ? gitParts[1].trimmingCharacters(in: .whitespaces) : ""
+                    switch sub {
+                    case "", "status", "st":
+                        if let summary = WorkspaceGit.repoSummary(in: ws) {
+                            var abParts: [String] = []
+                            if summary.ahead > 0 { abParts.append("↑\(summary.ahead)") }
+                            if summary.behind > 0 { abParts.append("↓\(summary.behind)") }
+                            let ab = abParts.isEmpty ? "" : " " + abParts.joined(separator: " ")
+                            Terminal.writeError("  \(p.heading(summary.branch))\(p.faint(ab))\n")
+                            if summary.fileStatus.isEmpty {
+                                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working tree clean."))\n\n")
+                            } else {
+                                for (path, badge) in summary.fileStatus.sorted(by: { $0.key < $1.key }).prefix(40) {
+                                    let styledBadge = badge == "A" ? p.ok("A") : (badge == "?" ? p.faint("?") : p.warn("M"))
+                                    Terminal.writeError("  \(styledBadge)  \(p.ink(path))\n")
+                                }
+                                if summary.fileStatus.count > 40 {
+                                    Terminal.writeError("  \(p.faint("... and \(summary.fileStatus.count - 40) more changed files"))\n")
+                                }
+                                Terminal.writeError("\n")
+                            }
+                        }
+                    case "diff":
+                        var gitArgs = ["diff", "--no-color"]
+                        if rest == "--staged" || rest == "staged" {
+                            gitArgs.append("--cached")
+                        } else if !rest.isEmpty, let resolved = try? ws.resolve(rest) {
+                            gitArgs.append("--")
+                            gitArgs.append(ws.relativePath(for: resolved))
+                        }
+                        let res = WorkspaceGit.runGit(gitArgs, in: ws.rootURL)
+                        let text = res.stdoutText.trimmingCharacters(in: .newlines)
+                        if text.isEmpty {
+                            Terminal.writeError("  \(p.dim("No diff."))\n\n")
+                        } else {
+                            let truncated = WorkspaceGit.truncateOutput(text, maxLines: 160, maxBytes: 16 * 1024)
+                            for rawLine in WorkspaceDiff.splitLines(truncated.text) {
+                                if rawLine.hasPrefix("+") && !rawLine.hasPrefix("+++") {
+                                    Terminal.writeError("  \(p.ok(rawLine))\n")
+                                } else if rawLine.hasPrefix("-") && !rawLine.hasPrefix("---") {
+                                    Terminal.writeError("  \(p.err(rawLine))\n")
+                                } else if rawLine.hasPrefix("@@") || rawLine.hasPrefix("diff --git") {
+                                    Terminal.writeError("  \(p.model(rawLine))\n")
+                                } else {
+                                    Terminal.writeError("  \(p.dim(rawLine))\n")
+                                }
+                            }
+                            Terminal.writeError("\n")
+                        }
+                    case "log":
+                        let count = max(1, min(30, Int(rest) ?? 12))
+                        let res = WorkspaceGit.runGit(["log", "--no-color", "-n", "\(count)", "--format=%h  %ad  %s", "--date=short"], in: ws.rootURL)
+                        let lines = WorkspaceDiff.splitLines(res.stdoutText)
+                        if lines.isEmpty {
+                            Terminal.writeError("  \(p.dim("No commits yet."))\n\n")
+                        } else {
+                            for l in lines {
+                                let parts = l.split(separator: " ", maxSplits: 1).map(String.init)
+                                if parts.count == 2 {
+                                    Terminal.writeError("  \(p.model(parts[0])) \(p.dim(parts[1].trimmingCharacters(in: .whitespaces)))\n")
+                                } else {
+                                    Terminal.writeError("  \(p.dim(l))\n")
+                                }
+                            }
+                            Terminal.writeError("\n")
+                        }
+                    case "branch", "branches":
+                        let res = WorkspaceGit.runGit(["branch", "--no-color", "-vv"], in: ws.rootURL)
+                        for l in WorkspaceDiff.splitLines(res.stdoutText) {
+                            Terminal.writeError("  \(l.hasPrefix("*") ? p.ok(l) : p.dim(l))\n")
                         }
                         Terminal.writeError("\n")
+                    case "stash":
+                        let res = WorkspaceGit.runGit(["stash", "list"], in: ws.rootURL)
+                        let lines = WorkspaceDiff.splitLines(res.stdoutText)
+                        if lines.isEmpty {
+                            Terminal.writeError("  \(p.dim("No stashes."))\n\n")
+                        } else {
+                            for l in lines { Terminal.writeError("  \(p.dim(l))\n") }
+                            Terminal.writeError("\n")
+                        }
+                    default:
+                        Terminal.writeError("  \(p.dim("Usage: /git [status|diff|log|branch|stash]"))\n\n")
                     }
                     continue
 

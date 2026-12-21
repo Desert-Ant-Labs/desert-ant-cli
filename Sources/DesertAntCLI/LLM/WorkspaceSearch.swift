@@ -1,14 +1,18 @@
 import Foundation
 
-/// Fast, sandbox-enforced local file search, file listing, and `.gitignore`/glob matching.
+/// High-speed, local-agent-optimized file search, symbol discovery, and file listing for `WorkspaceScope`.
 ///
-/// Search uses a 3-tier strategy so large repositories stay fast on every machine:
+/// Search uses a 3-tier strategy tuned for zero dead time and minimal token waste:
 /// 1. `rg` (ripgrep) when installed (SIMD-accelerated, respects `.gitignore`).
-/// 2. `git grep` inside a Git repository when `rg` is not installed (Git's compiled C index + threads).
-/// 3. Multi-core parallel native Swift scanner with `.gitignore` chain, binary detection, and whole-file pre-filtering.
+/// 2. `git grep` inside a Git repository when `rg` is not installed (Git's compiled C index + native pathspec globs,
+///    automatically skipping `git grep -E` for PCRE-only regexes like `\d`/`\w`/`\s`/`*?`).
+/// 3. Multi-core raw-byte Boyer-Moore-Horspool scanner in Swift (`UnsafeBufferPointer<UInt8>` with branchless
+///    ASCII case-folding, zero `String` allocation on non-matching files, and NUL-byte binary rejection).
 ///
-/// File listing uses `git ls-files` inside Git repositories for instant `.gitignore`-accurate listing
-/// at arbitrary depth, falling back to a deep `.gitignore`-aware walker outside Git repos.
+/// Results rank symbol definitions ahead of call sites, support `symbols: true` for definition-only lookup,
+/// and return a compact token-saving view alongside structured matches.
+/// File listing uses `git ls-files` + `git status` inside Git repos, ranks fuzzy matches by relevance,
+/// surfaces git-dirty files first, and provides a directory map on large repositories.
 /// Every returned path is strictly validated through `WorkspaceScope.resolve(_:)`.
 enum WorkspaceSearch {
     enum Engine: String, Sendable {
@@ -26,6 +30,7 @@ enum WorkspaceSearch {
         var regex: Bool = false
         var caseSensitive: Bool = false
         var filesOnly: Bool = false
+        var symbolsOnly: Bool = false
         var contextLines: Int = 0
         var maxResults: Int = WorkspaceScope.maxSearchMatches
         var engine: Engine = .auto
@@ -34,6 +39,19 @@ enum WorkspaceSearch {
     struct Response: Sendable, Equatable {
         let matches: [WorkspaceScope.SearchMatch]
         let truncated: Bool
+        let engine: String
+    }
+
+    struct DirectorySummary: Encodable, Equatable, Sendable {
+        let path: String
+        let files: Int
+    }
+
+    struct ListResponse: Sendable, Equatable {
+        let entries: [WorkspaceScope.FileEntry]
+        let totalMatched: Int
+        let truncated: Bool
+        let topDirs: [DirectorySummary]
         let engine: String
     }
 
@@ -55,6 +73,89 @@ enum WorkspaceSearch {
         "antk", "gguf", "safetensors", "onnx", "tflite", "mlmodel", "metallib", "spv", "bin",
         "sqlite", "sqlite3", "db", "pack", "idx",
     ]
+
+    // MARK: - Raw-Byte Boyer-Moore-Horspool Scanner (Zero String Allocation on Misses)
+
+    private struct ByteLiteralPattern: Sendable {
+        let needle: [UInt8]
+        let caseInsensitiveASCII: Bool
+        let skipTable: [Int]
+
+        static let asciiLower: [UInt8] = (0..<256).map { b in
+            (b >= 65 && b <= 90) ? UInt8(b + 32) : UInt8(b)
+        }
+
+        /// Returns a fast byte-level pattern whenever the query can be matched in raw UTF-8 bytes
+        /// (always for case-sensitive queries; for case-insensitive queries when purely ASCII).
+        init?(query: String, caseSensitive: Bool) {
+            let bytes = Array(query.utf8)
+            guard !bytes.isEmpty else { return nil }
+            if !caseSensitive {
+                // Only use ASCII case-folding table when every byte of the query is ASCII.
+                guard bytes.allSatisfy({ $0 < 0x80 }) else { return nil }
+                let lower = bytes.map { Self.asciiLower[Int($0)] }
+                self.needle = lower
+                self.caseInsensitiveASCII = true
+            } else {
+                self.needle = bytes
+                self.caseInsensitiveASCII = false
+            }
+
+            let m = self.needle.count
+            var table = [Int](repeating: m, count: 256)
+            if m > 1 {
+                for i in 0..<(m - 1) {
+                    let b = Int(self.needle[i])
+                    table[b] = m - 1 - i
+                    if self.caseInsensitiveASCII && b >= 97 && b <= 122 {
+                        table[b - 32] = m - 1 - i
+                    }
+                }
+            }
+            self.skipTable = table
+        }
+
+        /// Finds the first byte offset >= `start` where `needle` appears in `haystack`, or `nil`.
+        @inline(__always)
+        func firstMatch(in haystack: UnsafeBufferPointer<UInt8>, from start: Int = 0) -> Int? {
+            let n = haystack.count
+            let m = needle.count
+            guard m > 0, start + m <= n else { return nil }
+
+            let lastIdx = m - 1
+            let lastByte = needle[lastIdx]
+
+            if !caseInsensitiveASCII {
+                var i = start
+                while i <= n - m {
+                    let tail = haystack[i + lastIdx]
+                    if tail == lastByte {
+                        var j = lastIdx - 1
+                        while j >= 0 && haystack[i + j] == needle[j] {
+                            j -= 1
+                        }
+                        if j < 0 { return i }
+                    }
+                    i += skipTable[Int(tail)]
+                }
+                return nil
+            } else {
+                var i = start
+                while i <= n - m {
+                    let rawTail = haystack[i + lastIdx]
+                    if Self.asciiLower[Int(rawTail)] == lastByte {
+                        var j = lastIdx - 1
+                        while j >= 0 && Self.asciiLower[Int(haystack[i + j])] == needle[j] {
+                            j -= 1
+                        }
+                        if j < 0 { return i }
+                    }
+                    i += skipTable[Int(rawTail)]
+                }
+                return nil
+            }
+        }
+    }
 
     // MARK: - Main Search Entry Point
 
@@ -80,6 +181,8 @@ enum WorkspaceSearch {
             compiledRegex = nil
         }
 
+        let bytePattern = options.regex ? nil : ByteLiteralPattern(query: options.query, caseSensitive: options.caseSensitive)
+
         // Single-file search: fast in-process without subprocess spawn overhead.
         if let singlePath = options.path?.trimmingCharacters(in: .whitespacesAndNewlines), !singlePath.isEmpty {
             let resolved = try workspace.resolve(singlePath)
@@ -92,13 +195,15 @@ enum WorkspaceSearch {
                 url: resolved,
                 relativePath: rel,
                 query: options.query,
+                bytePattern: bytePattern,
                 regex: compiledRegex,
                 caseSensitive: options.caseSensitive,
                 filesOnly: options.filesOnly,
+                symbolsOnly: options.symbolsOnly,
                 contextLines: options.contextLines,
                 limit: options.maxResults + 1
             )
-            return enforceResponseCap(result, maxResults: options.maxResults, engine: "native", alreadyTruncated: false)
+            return rankAndCap(result, query: options.query, options: options, engine: "native", alreadyTruncated: false)
         }
 
         // Validate starting directory inside the sandbox.
@@ -122,7 +227,10 @@ enum WorkspaceSearch {
         }
 
         // Tier 2: git grep inside a Git repository (fast C-indexed multi-threaded search).
-        if options.engine == .auto || options.engine == .gitGrep {
+        // Skip POSIX ERE `git grep -E` for PCRE-only regexes (`\d`, `\w`, `\s`, `\b`, `*?`, `(?`)
+        // so those patterns never silently return 0 matches.
+        let canUseGitGrep = !options.regex || !regexNeedsPCRE(options.query)
+        if (options.engine == .auto || options.engine == .gitGrep), canUseGitGrep {
             if WorkspaceGit.isGitRepository(at: workspace.rootURL),
                let gitResponse = searchWithGitGrep(
                    workspace: workspace,
@@ -133,16 +241,26 @@ enum WorkspaceSearch {
             }
         }
 
-        // Tier 3: multi-core parallel native Swift scanner.
+        // Tier 3: multi-core parallel raw-byte native Swift scanner.
         return searchNative(
             workspace: workspace,
             startURL: startURL,
             options: options,
+            bytePattern: bytePattern,
             compiledRegex: compiledRegex
         )
     }
 
-    // MARK: - Fast File Listing (git ls-files -> native deep walker)
+    /// True if `pattern` uses PCRE/ICU regex features that POSIX ERE (`git grep -E`) does not understand.
+    static func regexNeedsPCRE(_ pattern: String) -> Bool {
+        let pcreTokens = [
+            "\\d", "\\D", "\\w", "\\W", "\\s", "\\S", "\\b", "\\B",
+            "*?", "+?", "??", "}?", "(?", "\\x", "\\u",
+        ]
+        return pcreTokens.contains { pattern.contains($0) }
+    }
+
+    // MARK: - Smart File Listing (git ls-files + git status + fuzzy relevance + directory map)
 
     static func listFilesFast(
         in workspace: WorkspaceScope,
@@ -150,34 +268,202 @@ enum WorkspaceSearch {
         filter: String?,
         glob: String?,
         limit: Int
-    ) -> (entries: [WorkspaceScope.FileEntry], truncated: Bool) {
+    ) -> ListResponse {
         let clampedLimit = max(1, min(1000, limit))
         let trimmedGlob = glob?.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeGlob = (trimmedGlob?.isEmpty == false) ? trimmedGlob : nil
-        let activeFilter = (filter?.isEmpty == false) ? filter?.lowercased() : nil
+        let trimmedFilter = filter?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeFilter = (trimmedFilter?.isEmpty == false) ? trimmedFilter : nil
 
-        // Fast path inside Git repos: git ls-files returns tracked + unignored untracked files in milliseconds.
-        if WorkspaceGit.isGitRepository(at: workspace.rootURL),
-           let gitList = listFilesWithGit(
-               in: workspace,
-               startURL: startURL,
-               filter: activeFilter,
-               glob: activeGlob,
-               limit: clampedLimit
-           ) {
-            return gitList
+        let gitRepo = WorkspaceGit.isGitRepository(at: workspace.rootURL)
+        let gitStatusMap: [String: String] = gitRepo ? WorkspaceGit.fileStatusMap(in: workspace) : [:]
+
+        var allEntries: [WorkspaceScope.FileEntry]
+        let engine: String
+
+        if gitRepo, let gitEntries = collectFilesWithGit(in: workspace, startURL: startURL, gitStatusMap: gitStatusMap) {
+            allEntries = gitEntries
+            engine = "git"
+        } else {
+            allEntries = collectFilesNative(in: workspace, startURL: startURL, gitStatusMap: gitStatusMap)
+            engine = "native"
         }
 
-        // Fallback: deep .gitignore-aware native walker (scans past limit when filtering).
+        // Apply glob filter first.
+        if let activeGlob {
+            allEntries = allEntries.filter { matchesGlob($0.path, pattern: activeGlob) }
+        }
+
+        // Compute top-level directory breakdown across the matching set before truncating.
+        let topDirs = computeTopDirectories(for: allEntries)
+
+        // Apply fuzzy/substring path ranking when `filter` is provided; otherwise rank dirty + shallow files cleanly.
+        if let activeFilter {
+            let scored: [(entry: WorkspaceScope.FileEntry, score: Int)] = allEntries.compactMap { entry in
+                guard let score = fuzzyPathScore(path: entry.path, query: activeFilter) else { return nil }
+                let dirtyBoost = entry.gitStatus != nil ? 15 : 0
+                return (entry, score + dirtyBoost)
+            }
+            let sorted = scored.sorted { a, b in
+                if a.score != b.score { return a.score > b.score }
+                return a.entry.path < b.entry.path
+            }
+            let total = sorted.count
+            let limited = sorted.prefix(clampedLimit).map(\.entry)
+            return ListResponse(
+                entries: limited,
+                totalMatched: total,
+                truncated: total > clampedLimit,
+                topDirs: topDirs,
+                engine: engine
+            )
+        }
+
+        let total = allEntries.count
+        if total <= clampedLimit {
+            allEntries.sort { $0.path < $1.path }
+            return ListResponse(
+                entries: allEntries,
+                totalMatched: total,
+                truncated: false,
+                topDirs: topDirs,
+                engine: engine
+            )
+        }
+
+        // Large repo (> limit files) with no filter: surface git-dirty files first, then shallower
+        // files (root docs/config/manifests before deeply nested files), keeping alphabetical order within each tier.
+        allEntries.sort { a, b in
+            let aDirty = a.gitStatus != nil
+            let bDirty = b.gitStatus != nil
+            if aDirty != bDirty { return aDirty }
+            let aDepth = a.path.reduce(0) { $0 + ($1 == "/" ? 1 : 0) }
+            let bDepth = b.path.reduce(0) { $0 + ($1 == "/" ? 1 : 0) }
+            if aDepth != bDepth { return aDepth < bDepth }
+            return a.path < b.path
+        }
+
+        return ListResponse(
+            entries: Array(allEntries.prefix(clampedLimit)),
+            totalMatched: total,
+            truncated: true,
+            topDirs: topDirs,
+            engine: engine
+        )
+    }
+
+    /// Scores how well `path` matches a user/agent filter query (exact name > prefix > substring > fuzzy subsequence).
+    static func fuzzyPathScore(path: String, query: String) -> Int? {
+        let q = query.lowercased()
+        let p = path.lowercased()
+        let fileName = (p as NSString).lastPathComponent
+        let stem = (fileName as NSString).deletingPathExtension
+
+        if fileName == q || stem == q { return 1000 }
+        if fileName.hasPrefix(q) { return 800 - min(200, fileName.count) }
+        if fileName.contains(q) { return 600 - min(200, fileName.count) }
+        if p.contains(q) { return 400 - min(200, p.count) }
+
+        // Fuzzy subsequence match (e.g. "wssearch" -> "WorkspaceSearch.swift" or "chrepl" -> "ChatREPL.swift").
+        var qIdx = q.startIndex
+        var consecutive = 0
+        var maxConsecutive = 0
+        var boundaryHits = 0
+        var prevWasSep = true
+        for ch in p {
+            if qIdx < q.endIndex && ch == q[qIdx] {
+                qIdx = q.index(after: qIdx)
+                consecutive += 1
+                if consecutive > maxConsecutive { maxConsecutive = consecutive }
+                if prevWasSep { boundaryHits += 1 }
+            } else {
+                consecutive = 0
+            }
+            prevWasSep = (ch == "/" || ch == "_" || ch == "-" || ch == ".")
+        }
+        guard qIdx == q.endIndex else { return nil }
+        return 150 + maxConsecutive * 15 + boundaryHits * 20 - min(120, p.count)
+    }
+
+    private static func computeTopDirectories(for entries: [WorkspaceScope.FileEntry]) -> [DirectorySummary] {
+        var counts: [String: Int] = [:]
+        for e in entries {
+            if let slash = e.path.firstIndex(of: "/") {
+                let top = String(e.path[..<slash]) + "/"
+                counts[top, default: 0] += 1
+            } else {
+                counts["(root)", default: 0] += 1
+            }
+        }
+        return counts
+            .map { DirectorySummary(path: $0.key, files: $0.value) }
+            .sorted { a, b in
+                if a.files != b.files { return a.files > b.files }
+                return a.path < b.path
+            }
+            .prefix(12)
+            .map { $0 }
+    }
+
+    private static func collectFilesWithGit(
+        in workspace: WorkspaceScope,
+        startURL: URL,
+        gitStatusMap: [String: String]
+    ) -> [WorkspaceScope.FileEntry]? {
+        let startRel = workspace.relativePath(for: startURL)
+        var gitArgs = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]
+        if startRel != "." {
+            gitArgs.append("--")
+            gitArgs.append(startRel)
+        }
+        let res = WorkspaceGit.runGit(gitArgs, in: workspace.rootURL, timeoutSeconds: 8.0)
+        guard !res.timedOut, res.exitCode == 0 else { return nil }
+
+        let fm = FileManager.default
+        var entries: [WorkspaceScope.FileEntry] = []
+        var seen: Set<String> = []
+
+        for slice in res.stdout.split(separator: 0x00) {
+            if entries.count >= maxSearchScannedFiles { break }
+            guard let rawPath = String(data: slice, encoding: .utf8), !rawPath.isEmpty else { continue }
+            let rel = rawPath.replacingOccurrences(of: "\\", with: "/")
+            if !seen.insert(rel).inserted { continue }
+            let parts = rel.split(separator: "/")
+            if parts.contains(where: { $0.hasPrefix(".") || WorkspaceScope.isDeniedPathComponent(String($0)) }) {
+                continue
+            }
+            // Verify path exists without expensive symlink resolution on every tracked file unless it's a symlink.
+            let fullURL = workspace.rootURL.appendingPathComponent(rel)
+            guard let vals = try? fullURL.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .fileSizeKey]) else {
+                continue
+            }
+            if vals.isDirectory == true { continue }
+            if vals.isSymbolicLink == true {
+                guard (try? workspace.resolve(rel)) != nil else { continue }
+            }
+            guard fm.fileExists(atPath: fullURL.path) else { continue }
+            entries.append(WorkspaceScope.FileEntry(
+                path: rel,
+                bytes: vals.fileSize ?? 0,
+                kind: WorkspaceScope.classifyKind(ext: fullURL.pathExtension.lowercased()),
+                gitStatus: gitStatusMap[rel]
+            ))
+        }
+        return entries
+    }
+
+    private static func collectFilesNative(
+        in workspace: WorkspaceScope,
+        startURL: URL,
+        gitStatusMap: [String: String]
+    ) -> [WorkspaceScope.FileEntry] {
         let startRel = workspace.relativePath(for: startURL)
         let startRelClean = startRel == "." ? "" : startRel
         let matchers = GitIgnoreMatcher.loadChain(rootURL: workspace.rootURL, relativeSubdir: startRelClean)
         var entries: [WorkspaceScope.FileEntry] = []
-        var truncated = false
-        var visited = 0
 
         func walk(dir: URL, relDir: String, depth: Int, activeMatchers: [GitIgnoreMatcher]) {
-            guard depth <= WorkspaceScope.maxDepth, visited < maxSearchScannedFiles else { return }
+            guard depth <= WorkspaceScope.maxDepth, entries.count < maxSearchScannedFiles else { return }
             let fm = FileManager.default
             guard let names = try? fm.contentsOfDirectory(atPath: dir.path) else { return }
 
@@ -187,7 +473,7 @@ enum WorkspaceSearch {
             }
 
             for name in names.sorted() {
-                if visited >= maxSearchScannedFiles { break }
+                if entries.count >= maxSearchScannedFiles { break }
                 if name.hasPrefix(".") || WorkspaceScope.isDeniedPathComponent(name) { continue }
                 let item = dir.appendingPathComponent(name)
                 guard let resolved = try? workspace.resolve(item.path), fm.fileExists(atPath: resolved.path) else { continue }
@@ -201,76 +487,17 @@ enum WorkspaceSearch {
                     walk(dir: resolved, relDir: rel, depth: depth + 1, activeMatchers: currentMatchers)
                     continue
                 }
-                visited += 1
-                if let activeFilter, !rel.lowercased().contains(activeFilter) { continue }
-                if let activeGlob, !matchesGlob(rel, pattern: activeGlob) { continue }
-                if entries.count >= clampedLimit {
-                    truncated = true
-                    return
-                }
-                let size = vals?.fileSize ?? 0
                 entries.append(WorkspaceScope.FileEntry(
                     path: rel,
-                    bytes: size,
-                    kind: WorkspaceScope.classifyKind(ext: resolved.pathExtension.lowercased())
+                    bytes: vals?.fileSize ?? 0,
+                    kind: WorkspaceScope.classifyKind(ext: resolved.pathExtension.lowercased()),
+                    gitStatus: gitStatusMap[rel]
                 ))
             }
         }
 
         walk(dir: startURL, relDir: startRelClean, depth: 0, activeMatchers: matchers)
-        entries.sort { $0.path < $1.path }
-        return (entries, truncated)
-    }
-
-    private static func listFilesWithGit(
-        in workspace: WorkspaceScope,
-        startURL: URL,
-        filter: String?,
-        glob: String?,
-        limit: Int
-    ) -> (entries: [WorkspaceScope.FileEntry], truncated: Bool)? {
-        let startRel = workspace.relativePath(for: startURL)
-        var gitArgs = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"]
-        if startRel != "." {
-            gitArgs.append("--")
-            gitArgs.append(startRel)
-        }
-        let res = WorkspaceGit.runGit(gitArgs, in: workspace.rootURL, timeoutSeconds: 8.0)
-        guard !res.timedOut, res.exitCode == 0 else { return nil }
-
-        let fm = FileManager.default
-        var entries: [WorkspaceScope.FileEntry] = []
-        var truncated = false
-        var seen: Set<String> = []
-
-        for slice in res.stdout.split(separator: 0x00) {
-            guard let rawPath = String(data: slice, encoding: .utf8), !rawPath.isEmpty else { continue }
-            let rel = rawPath.replacingOccurrences(of: "\\", with: "/")
-            if !seen.insert(rel).inserted { continue }
-            // Quick lexical reject before filesystem stat.
-            let parts = rel.split(separator: "/")
-            if parts.contains(where: { $0.hasPrefix(".") || WorkspaceScope.isDeniedPathComponent(String($0)) }) {
-                continue
-            }
-            if let filter, !rel.lowercased().contains(filter) { continue }
-            if let glob, !matchesGlob(rel, pattern: glob) { continue }
-
-            guard let resolved = try? workspace.resolve(rel), fm.fileExists(atPath: resolved.path) else { continue }
-            let vals = try? resolved.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey])
-            if vals?.isDirectory == true { continue }
-            if entries.count >= limit {
-                truncated = true
-                break
-            }
-            entries.append(WorkspaceScope.FileEntry(
-                path: workspace.relativePath(for: resolved),
-                bytes: vals?.fileSize ?? 0,
-                kind: WorkspaceScope.classifyKind(ext: resolved.pathExtension.lowercased())
-            ))
-        }
-
-        entries.sort { $0.path < $1.path }
-        return (entries, truncated)
+        return entries
     }
 
     // MARK: - Tier 1: Ripgrep Engine
@@ -344,6 +571,10 @@ enum WorkspaceSearch {
         let targetRel = workspace.relativePath(for: startURL)
         let searchArg = targetRel == "." ? "." : targetRel
 
+        // Collect a slightly wider candidate pool before symbol filtering / definition-first ranking.
+        let poolMultiplier = options.symbolsOnly ? 8 : 3
+        let rawCollectLimit = min(600, max(options.maxResults + 1, options.maxResults * poolMultiplier))
+
         var args: [String] = [
             "--json",
             "--no-config",
@@ -351,10 +582,8 @@ enum WorkspaceSearch {
             "--max-filesize", "\(WorkspaceScope.maxSearchFileBytes)",
             "--max-columns", "\(maxLineSnippetChars)",
             "--max-columns-preview",
-            "--max-count", "\(options.filesOnly ? 1 : (options.maxResults + 1))",
+            "--max-count", "\(options.filesOnly ? 1 : (options.symbolsOnly ? 80 : (options.maxResults + 1)))",
         ]
-        // Outside a git repo, keep --no-require-git so .gitignore still works; inside a git repo,
-        // use rg's native git-aware rules so parent .gitignore stops at repo boundaries.
         if !WorkspaceGit.isGitRepository(at: workspace.rootURL) {
             args.append("--no-require-git")
         }
@@ -412,7 +641,6 @@ enum WorkspaceSearch {
             errGroup.leave()
         }
 
-        let targetLimit = options.maxResults + 1
         var hits: [RawMatchHit] = []
         var validatedPaths: [String: String?] = [:]
         var seenFiles: Set<String> = []
@@ -435,9 +663,13 @@ enum WorkspaceSearch {
                 guard !lineData.isEmpty else { continue }
                 if let hit = parseRipgrepJSONLine(lineData) {
                     if let safeRel = validateCachedPath(hit.relPath, workspace: workspace, cache: &validatedPaths) {
+                        if options.symbolsOnly {
+                            let ext = (safeRel as NSString).pathExtension
+                            guard WorkspaceOutline.matchDeclarationLine(hit.text, pathExtension: ext) != nil else { continue }
+                        }
                         if options.filesOnly && !seenFiles.insert(safeRel).inserted { continue }
                         hits.append(RawMatchHit(relPath: safeRel, line: hit.line, text: hit.text))
-                        if hits.count >= targetLimit {
+                        if hits.count >= rawCollectLimit {
                             terminatedEarly = true
                             break
                         }
@@ -452,8 +684,11 @@ enum WorkspaceSearch {
 
         if !terminatedEarly && !lineBuffer.isEmpty, let hit = parseRipgrepJSONLine(lineBuffer) {
             if let safeRel = validateCachedPath(hit.relPath, workspace: workspace, cache: &validatedPaths) {
-                if !options.filesOnly || seenFiles.insert(safeRel).inserted {
-                    hits.append(RawMatchHit(relPath: safeRel, line: hit.line, text: hit.text))
+                let ext = (safeRel as NSString).pathExtension
+                if !options.symbolsOnly || WorkspaceOutline.matchDeclarationLine(hit.text, pathExtension: ext) != nil {
+                    if !options.filesOnly || seenFiles.insert(safeRel).inserted {
+                        hits.append(RawMatchHit(relPath: safeRel, line: hit.line, text: hit.text))
+                    }
                 }
             }
         }
@@ -496,7 +731,7 @@ enum WorkspaceSearch {
         return nil
     }
 
-    // MARK: - Tier 2: Git Grep Engine (Fast C-Indexed Search When rg Is Not Installed)
+    // MARK: - Tier 2: Git Grep Engine (Native Pathspec Globs + Fast C Index)
 
     private static func searchWithGitGrep(
         workspace: WorkspaceScope,
@@ -505,9 +740,9 @@ enum WorkspaceSearch {
     ) -> Response? {
         guard let gitPath = WorkspaceGit.findGitBinary() else { return nil }
         let targetRel = workspace.relativePath(for: startURL)
+        let poolMultiplier = options.symbolsOnly ? 8 : 3
+        let rawCollectLimit = min(600, max(options.maxResults + 1, options.maxResults * poolMultiplier))
 
-        // Note: `git grep --untracked` searches both tracked and unignored untracked files
-        // using Git's compiled C index and multi-threaded worker pool while skipping binaries (-I).
         var args = [
             "grep",
             "-n",
@@ -525,13 +760,22 @@ enum WorkspaceSearch {
         if !options.caseSensitive {
             args.append("-i")
         }
-        if options.filesOnly {
+        if options.filesOnly && !options.symbolsOnly {
             args.append("-l")
         }
         args.append("-e")
         args.append(options.query)
         args.append("--")
-        args.append(targetRel == "." ? "." : targetRel)
+
+        // Pass glob directly as Git :(glob) pathspec(s) so Git skips non-matching files before opening them!
+        let trimmedGlob = options.glob?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let activeGlob = (trimmedGlob?.isEmpty == false) ? trimmedGlob : nil
+        if let activeGlob {
+            let pathspecs = gitPathspecs(forGlob: activeGlob, subdir: targetRel == "." ? "" : targetRel)
+            args.append(contentsOf: pathspecs)
+        } else {
+            args.append(targetRel == "." ? "." : targetRel)
+        }
 
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: gitPath)
@@ -563,9 +807,7 @@ enum WorkspaceSearch {
             errGroup.leave()
         }
 
-        let trimmedGlob = options.glob?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let activeGlob = (trimmedGlob?.isEmpty == false) ? trimmedGlob : nil
-        let targetLimit = options.maxResults + 1
+        let rawFilesOnlyMode = options.filesOnly && !options.symbolsOnly
         var hits: [RawMatchHit] = []
         var validatedPaths: [String: String?] = [:]
         var seenFiles: Set<String> = []
@@ -582,7 +824,7 @@ enum WorkspaceSearch {
                 break
             }
             buffer.append(chunk)
-            if options.filesOnly {
+            if rawFilesOnlyMode {
                 while let nulIdx = buffer.firstIndex(of: 0x00) {
                     let itemData = buffer.prefix(upTo: nulIdx)
                     buffer.removeSubrange(...nulIdx)
@@ -592,7 +834,7 @@ enum WorkspaceSearch {
                     if let safeRel = validateCachedPath(rel, workspace: workspace, cache: &validatedPaths),
                        seenFiles.insert(safeRel).inserted {
                         hits.append(RawMatchHit(relPath: safeRel, line: 1, text: ""))
-                        if hits.count >= targetLimit {
+                        if hits.count >= rawCollectLimit {
                             terminatedEarly = true
                             break
                         }
@@ -606,8 +848,13 @@ enum WorkspaceSearch {
                     if let hit = parseGitGrepNullLine(lineData) {
                         if let activeGlob, !matchesGlob(hit.relPath, pattern: activeGlob) { continue }
                         if let safeRel = validateCachedPath(hit.relPath, workspace: workspace, cache: &validatedPaths) {
+                            if options.symbolsOnly {
+                                let ext = (safeRel as NSString).pathExtension
+                                guard WorkspaceOutline.matchDeclarationLine(hit.text, pathExtension: ext) != nil else { continue }
+                            }
+                            if options.filesOnly && !seenFiles.insert(safeRel).inserted { continue }
                             hits.append(RawMatchHit(relPath: safeRel, line: hit.line, text: hit.text))
-                            if hits.count >= targetLimit {
+                            if hits.count >= rawCollectLimit {
                                 terminatedEarly = true
                                 break
                             }
@@ -626,12 +873,33 @@ enum WorkspaceSearch {
         proc.waitUntilExit()
 
         let code = proc.terminationStatus
-        // git grep returns 0 (matches), 1 (no matches), 2/128 (error, e.g. regex syntax not supported by ERE).
         if !terminatedEarly && code != 0 && code != 1 {
             return nil
         }
 
         return materializeHits(hits, workspace: workspace, options: options, engine: "git-grep", alreadyTruncated: terminatedEarly)
+    }
+
+    /// Converts a user glob (`*.swift`, `Sources/**/*.swift`, `*.{ts,tsx}`) into Git `:(glob)` pathspecs.
+    static func gitPathspecs(forGlob rawGlob: String, subdir: String) -> [String] {
+        let expanded = expandBraces(rawGlob)
+        return expanded.map { pat in
+            var p = pat.replacingOccurrences(of: "\\", with: "/")
+            while p.hasPrefix("./") { p = String(p.dropFirst(2)) }
+            let isNegated = p.hasPrefix("!")
+            if isNegated { p.removeFirst() }
+            let prefixed: String
+            if !subdir.isEmpty {
+                if p.contains("/") {
+                    prefixed = p.hasPrefix(subdir + "/") ? p : "\(subdir)/\(p)"
+                } else {
+                    prefixed = "\(subdir)/**/\(p)"
+                }
+            } else {
+                prefixed = p.contains("/") ? p : "**/" + p
+            }
+            return isNegated ? ":(exclude,glob)\(prefixed)" : ":(glob)\(prefixed)"
+        }
     }
 
     /// Parses one `git grep -n -z` line (`<path>\0<line>\0<text>`).
@@ -676,18 +944,16 @@ enum WorkspaceSearch {
         engine: String,
         alreadyTruncated: Bool
     ) -> Response {
-        var ordered = rawHits
-        ordered.sort { a, b in
-            if a.relPath != b.relPath { return a.relPath < b.relPath }
-            return a.line < b.line
-        }
+        // Rank definitions ahead of call sites before selecting the top maxResults + 1 hits.
+        let rankedHits = rankRawHits(rawHits, query: options.query, filesOnly: options.filesOnly)
+        let limited = rankedHits.prefix(options.maxResults + 1)
 
-        let limited = ordered.prefix(options.maxResults + 1)
         var fileLinesCache: [String: [String]] = [:]
         var matches: [WorkspaceScope.SearchMatch] = []
         matches.reserveCapacity(min(limited.count, options.maxResults))
 
-        for hit in limited {
+        for item in limited {
+            let hit = item.hit
             var ctxBlock: String? = nil
             if options.contextLines > 0 && !options.filesOnly {
                 let allLines: [String]
@@ -717,11 +983,92 @@ enum WorkspaceSearch {
                 path: hit.relPath,
                 line: hit.line,
                 text: options.filesOnly ? "" : clipSnippet(hit.text),
-                context: ctxBlock
+                context: ctxBlock,
+                symbolKind: item.symbolKind
             ))
         }
 
-        return enforceResponseCap(matches, maxResults: options.maxResults, engine: engine, alreadyTruncated: alreadyTruncated)
+        return enforceResponseCap(
+            matches,
+            maxResults: options.maxResults,
+            engine: engine,
+            alreadyTruncated: alreadyTruncated || rankedHits.count > options.maxResults
+        )
+    }
+
+    private static func rankRawHits(
+        _ hits: [RawMatchHit],
+        query: String,
+        filesOnly: Bool
+    ) -> [(hit: RawMatchHit, symbolKind: String?, score: Int)] {
+        if filesOnly {
+            return hits
+                .sorted { $0.relPath < $1.relPath }
+                .map { ($0, nil, 0) }
+        }
+        let lowerQ = query.lowercased()
+        let scored = hits.map { hit -> (hit: RawMatchHit, symbolKind: String?, score: Int) in
+            let ext = (hit.relPath as NSString).pathExtension
+            let decl = WorkspaceOutline.matchDeclarationLine(hit.text, pathExtension: ext)
+            var score = decl != nil ? 100 : 0
+            if containsWholeWord(hit.text.lowercased(), word: lowerQ) {
+                score += 25
+            }
+            if !hit.relPath.lowercased().contains("test") {
+                score += 5
+            }
+            return (hit, decl?.kind, score)
+        }
+        return scored.sorted { a, b in
+            if a.score != b.score { return a.score > b.score }
+            if a.hit.relPath != b.hit.relPath { return a.hit.relPath < b.hit.relPath }
+            return a.hit.line < b.hit.line
+        }
+    }
+
+    private static func rankAndCap(
+        _ matches: [WorkspaceScope.SearchMatch],
+        query: String,
+        options: Options,
+        engine: String,
+        alreadyTruncated: Bool
+    ) -> Response {
+        if options.filesOnly {
+            let sorted = matches.sorted { $0.path < $1.path }
+            return enforceResponseCap(sorted, maxResults: options.maxResults, engine: engine, alreadyTruncated: alreadyTruncated)
+        }
+        let lowerQ = query.lowercased()
+        let scored = matches.map { m -> (match: WorkspaceScope.SearchMatch, score: Int) in
+            var score = m.symbolKind != nil ? 100 : 0
+            if containsWholeWord(m.text.lowercased(), word: lowerQ) {
+                score += 25
+            }
+            if !m.path.lowercased().contains("test") {
+                score += 5
+            }
+            return (m, score)
+        }
+        let ordered = scored.sorted { a, b in
+            if a.score != b.score { return a.score > b.score }
+            if a.match.path != b.match.path { return a.match.path < b.match.path }
+            return a.match.line < b.match.line
+        }.map(\.match)
+        return enforceResponseCap(ordered, maxResults: options.maxResults, engine: engine, alreadyTruncated: alreadyTruncated)
+    }
+
+    private static func containsWholeWord(_ text: String, word: String) -> Bool {
+        guard !word.isEmpty, let range = text.range(of: word) else { return false }
+        let beforeOK: Bool = {
+            guard range.lowerBound > text.startIndex else { return true }
+            let ch = text[text.index(before: range.lowerBound)]
+            return !(ch.isLetter || ch.isNumber || ch == "_")
+        }()
+        let afterOK: Bool = {
+            guard range.upperBound < text.endIndex else { return true }
+            let ch = text[range.upperBound]
+            return !(ch.isLetter || ch.isNumber || ch == "_")
+        }()
+        return beforeOK && afterOK
     }
 
     private static func enforceResponseCap(
@@ -746,12 +1093,13 @@ enum WorkspaceSearch {
         return Response(matches: kept, truncated: truncated, engine: engine)
     }
 
-    // MARK: - Tier 3: Parallel Native Swift Engine
+    // MARK: - Tier 3: Multi-Core Raw-Byte Native Swift Engine
 
     private static func searchNative(
         workspace: WorkspaceScope,
         startURL: URL,
         options: Options,
+        bytePattern: ByteLiteralPattern?,
         compiledRegex: NSRegularExpression?
     ) -> Response {
         let candidates = collectSearchCandidates(
@@ -763,26 +1111,29 @@ enum WorkspaceSearch {
             return Response(matches: [], truncated: false, engine: "native")
         }
 
-        let targetLimit = options.maxResults + 1
+        let poolLimit = min(600, max(options.maxResults + 1, options.maxResults * (options.symbolsOnly ? 8 : 3)))
 
         if candidates.count < 16 {
             var collected: [WorkspaceScope.SearchMatch] = []
+            var hitPool = false
             for item in candidates {
-                if collected.count >= targetLimit { break }
-                let remaining = targetLimit - collected.count
+                if collected.count >= poolLimit { hitPool = true; break }
+                let remaining = poolLimit - collected.count
                 let found = scanSingleFile(
                     url: item.url,
                     relativePath: item.relPath,
                     query: options.query,
+                    bytePattern: bytePattern,
                     regex: compiledRegex,
                     caseSensitive: options.caseSensitive,
                     filesOnly: options.filesOnly,
+                    symbolsOnly: options.symbolsOnly,
                     contextLines: options.contextLines,
                     limit: remaining
                 )
                 collected.append(contentsOf: found)
             }
-            return enforceResponseCap(collected, maxResults: options.maxResults, engine: "native", alreadyTruncated: false)
+            return rankAndCap(collected, query: options.query, options: options, engine: "native", alreadyTruncated: hitPool)
         }
 
         let workerCount = min(candidates.count, max(2, min(ProcessInfo.processInfo.activeProcessorCount, 8)))
@@ -813,7 +1164,7 @@ enum WorkspaceSearch {
             }
         }
 
-        let collector = SharedCollector(workerCount: workerCount, limit: targetLimit)
+        let collector = SharedCollector(workerCount: workerCount, limit: poolLimit)
         DispatchQueue.concurrentPerform(iterations: workerCount) { worker in
             let lo = worker * chunkSize
             let hi = min(candidates.count, lo + chunkSize)
@@ -825,11 +1176,13 @@ enum WorkspaceSearch {
                     url: item.url,
                     relativePath: item.relPath,
                     query: options.query,
+                    bytePattern: bytePattern,
                     regex: compiledRegex,
                     caseSensitive: options.caseSensitive,
                     filesOnly: options.filesOnly,
+                    symbolsOnly: options.symbolsOnly,
                     contextLines: options.contextLines,
-                    limit: targetLimit
+                    limit: poolLimit
                 )
                 if collector.record(worker: worker, matches: found) {
                     break
@@ -841,11 +1194,13 @@ enum WorkspaceSearch {
         for bucket in collector.buckets {
             merged.append(contentsOf: bucket)
         }
-        merged.sort { a, b in
-            if a.path != b.path { return a.path < b.path }
-            return a.line < b.line
-        }
-        return enforceResponseCap(merged, maxResults: options.maxResults, engine: "native", alreadyTruncated: false)
+        return rankAndCap(
+            merged,
+            query: options.query,
+            options: options,
+            engine: "native",
+            alreadyTruncated: collector.isFull
+        )
     }
 
     private struct SearchCandidate: Sendable {
@@ -913,9 +1268,11 @@ enum WorkspaceSearch {
         url: URL,
         relativePath: String,
         query: String,
+        bytePattern: ByteLiteralPattern?,
         regex: NSRegularExpression?,
         caseSensitive: Bool,
         filesOnly: Bool,
+        symbolsOnly: Bool,
         contextLines: Int,
         limit: Int
     ) -> [WorkspaceScope.SearchMatch] {
@@ -928,14 +1285,95 @@ enum WorkspaceSearch {
             return []
         }
 
-        // Fast binary check: NUL byte in the first 512 bytes indicates a binary file.
+        let ext = (relativePath as NSString).pathExtension
+
+        // Ultra-fast raw-byte path: zero String allocation for non-matching files!
+        if let bytePattern {
+            return data.withUnsafeBytes { rawBuf -> [WorkspaceScope.SearchMatch] in
+                let bytes = rawBuf.bindMemory(to: UInt8.self)
+                let count = bytes.count
+                let checkLimit = min(512, count)
+                for k in 0..<checkLimit where bytes[k] == 0 {
+                    return []
+                }
+
+                guard var hitPos = bytePattern.firstMatch(in: bytes, from: 0) else {
+                    return []
+                }
+
+                if filesOnly && !symbolsOnly {
+                    return [WorkspaceScope.SearchMatch(path: relativePath, line: 1, text: "", context: nil)]
+                }
+
+                // Walk matches incrementally in raw bytes, counting newlines O(1) amortized!
+                var matches: [WorkspaceScope.SearchMatch] = []
+                var cursorForLines = 0
+                var currentLine = 1
+                var cachedLines: [String]? = nil
+
+                while true {
+                    // Advance newline count up to hitPos
+                    while cursorForLines < hitPos {
+                        if bytes[cursorForLines] == 0x0A { currentLine += 1 }
+                        cursorForLines += 1
+                    }
+                    // Find line start & line end around hitPos
+                    var lineStart = hitPos
+                    while lineStart > 0 && bytes[lineStart - 1] != 0x0A {
+                        lineStart -= 1
+                    }
+                    var lineEnd = hitPos + bytePattern.needle.count
+                    while lineEnd < count && bytes[lineEnd] != 0x0A {
+                        lineEnd += 1
+                    }
+                    let trimmedEnd = (lineEnd > lineStart && bytes[lineEnd - 1] == 0x0D) ? (lineEnd - 1) : lineEnd
+                    let lineSlice = UnsafeBufferPointer(rebasing: bytes[lineStart..<trimmedEnd])
+                    let lineText = String(decoding: lineSlice, as: UTF8.self)
+                    let decl = WorkspaceOutline.matchDeclarationLine(lineText, pathExtension: ext)
+
+                    if !symbolsOnly || decl != nil {
+                        if filesOnly {
+                            return [WorkspaceScope.SearchMatch(path: relativePath, line: currentLine, text: "", context: nil, symbolKind: decl?.kind)]
+                        }
+                        var ctxBlock: String? = nil
+                        if contextLines > 0 {
+                            if cachedLines == nil, let fullText = String(data: data, encoding: .utf8) {
+                                cachedLines = WorkspaceDiff.splitLines(fullText)
+                            }
+                            if let allLines = cachedLines, !allLines.isEmpty {
+                                let idx = max(0, min(allLines.count - 1, currentLine - 1))
+                                let lo = max(0, idx - contextLines)
+                                let hi = min(allLines.count, idx + contextLines + 1)
+                                ctxBlock = WorkspaceDiff.formatNumbered(Array(allLines[lo..<hi]), startLine: lo + 1)
+                            }
+                        }
+                        matches.append(WorkspaceScope.SearchMatch(
+                            path: relativePath,
+                            line: currentLine,
+                            text: clipSnippet(lineText),
+                            context: ctxBlock,
+                            symbolKind: decl?.kind
+                        ))
+                        if matches.count >= limit { break }
+                    }
+
+                    // Advance past end of this line so we report at most one match per line.
+                    let nextSearch = lineEnd + 1
+                    guard nextSearch < count, let nextHit = bytePattern.firstMatch(in: bytes, from: nextSearch) else {
+                        break
+                    }
+                    hitPos = nextHit
+                }
+                return matches
+            }
+        }
+
+        // Regex or non-ASCII case-insensitive path.
         if data.prefix(512).contains(0) {
             return []
         }
-
         guard let text = String(data: data, encoding: .utf8) else { return [] }
 
-        // Whole-file pre-filter: skip splitting lines on non-matching files.
         if let regex {
             let fullRange = NSRange(location: 0, length: (text as NSString).length)
             guard regex.firstMatch(in: text, options: [], range: fullRange) != nil else {
@@ -948,7 +1386,7 @@ enum WorkspaceSearch {
             }
         }
 
-        if filesOnly {
+        if filesOnly && !symbolsOnly {
             return [WorkspaceScope.SearchMatch(path: relativePath, line: 1, text: "", context: nil)]
         }
 
@@ -966,6 +1404,13 @@ enum WorkspaceSearch {
             }
             guard matched else { continue }
 
+            let decl = WorkspaceOutline.matchDeclarationLine(rawLine, pathExtension: ext)
+            if symbolsOnly && decl == nil { continue }
+
+            if filesOnly {
+                return [WorkspaceScope.SearchMatch(path: relativePath, line: idx + 1, text: "", context: nil, symbolKind: decl?.kind)]
+            }
+
             let ctxBlock: String?
             if contextLines > 0 {
                 let lo = max(0, idx - contextLines)
@@ -978,7 +1423,8 @@ enum WorkspaceSearch {
                 path: relativePath,
                 line: idx + 1,
                 text: clipSnippet(rawLine),
-                context: ctxBlock
+                context: ctxBlock,
+                symbolKind: decl?.kind
             ))
             if matches.count >= limit { break }
         }
