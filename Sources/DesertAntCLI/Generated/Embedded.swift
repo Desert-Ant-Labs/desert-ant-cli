@@ -6860,6 +6860,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   height: 4px;
   overflow: hidden;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-fill-hover);
 }
 
@@ -6867,6 +6868,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   display: block;
   height: 100%;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-info);
   transition: width 240ms ease;
 }
@@ -7033,6 +7035,8 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   overflow-x: hidden;
   scroll-behavior: auto;
   padding: 5.25rem var(--chat-gutter) 10.5rem;
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
 }
 
 .chat-thread {
@@ -8094,13 +8098,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   right: 0;
   bottom: 0;
   padding: 26px var(--chat-gutter) max(14px, env(safe-area-inset-bottom));
-  background: linear-gradient(
-    to top,
-    var(--chat-canvas) 0%,
-    var(--chat-canvas) 22%,
-    color-mix(in srgb, var(--chat-canvas) 54%, transparent) 58%,
-    transparent 100%
-  );
+  background: transparent;
   pointer-events: none;
   z-index: 11;
 }
@@ -9210,6 +9208,7 @@ dialog.lightbox {
   flex: none;
   padding: 5px 10px;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-surface);
   box-shadow: 0 0 0 1px var(--chat-border);
   font-size: 0.75rem;
@@ -9984,7 +9983,7 @@ body.chat-shell.is-resizing-ws-pane .workspace-pane {
   backdrop-filter: var(--chat-glass-blur);
   -webkit-backdrop-filter: var(--chat-glass-blur);
   border-radius: 20px;
-  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
+  box-shadow: var(--chat-pane-shadow), var(--chat-glass-rim);
   overflow: hidden;
   z-index: 10;
 }
@@ -10008,6 +10007,7 @@ body.chat-shell.is-resizing-ws-pane .workspace-pane {
   height: 36px;
   transform: translateY(-50%);
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-border-strong);
   opacity: 0;
   transition: opacity 140ms ease;
@@ -10031,7 +10031,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding: 11px 14px 8px;
+  height: 44px;
+  padding: 0 16px;
 }
 
 .ws-pane-head-left,
@@ -10053,10 +10054,11 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 
 .ws-pane-head-bar {
   display: flex;
-  align-items: center;
+  align-items: stretch;
   justify-content: space-between;
-  gap: 10px;
-  padding: 0 14px 10px;
+  gap: 12px;
+  height: 36px;
+  padding: 0 16px;
 }
 
 .ws-pane-head-bar[hidden] {
@@ -10064,14 +10066,56 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-pane-modes {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 18px;
   max-width: 100%;
   overflow-x: auto;
   scrollbar-width: none;
-  background: color-mix(in srgb, var(--chat-fill) 70%, transparent);
 }
 
 .ws-pane-modes::-webkit-scrollbar {
   display: none;
+}
+
+.ws-mode-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 100%;
+  padding: 0 0 1px;
+  border: 0;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: color 130ms ease;
+}
+
+.ws-mode-btn:hover {
+  color: var(--chat-ink);
+}
+
+.ws-mode-btn[aria-pressed="true"],
+.ws-mode-btn[aria-selected="true"] {
+  color: var(--chat-ink);
+  font-weight: 600;
+}
+
+.ws-mode-btn[aria-pressed="true"]::after,
+.ws-mode-btn[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2px;
+  border-radius: 2px 2px 0 0;
+  background: var(--chat-ink);
 }
 
 .ws-file-select-wrap {
@@ -10130,7 +10174,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   display: inline-flex;
   align-items: center;
   flex: 0 0 auto;
-  gap: 5px;
+  gap: 6px;
   font-family: var(--chat-font-mono);
   font-size: 0.72rem;
   font-weight: 600;
@@ -10150,30 +10194,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   font-weight: 500;
 }
 
-.ws-pane-modes {
-  display: inline-flex;
-  gap: 2px;
-}
-
-.ws-pane-modes .composer-pill {
-  height: 26px;
-  padding: 0 8px;
-  gap: 5px;
-  font-size: 0.735rem;
-}
-
-.ws-mode-icon {
-  display: inline-flex;
-  align-items: center;
-  opacity: 0.62;
-  transition: opacity 140ms ease;
-}
-
-.ws-mode-btn:hover .ws-mode-icon,
-.ws-mode-btn[aria-pressed="true"] .ws-mode-icon {
-  opacity: 0.96;
-}
-
 .ws-mode-count {
   display: inline-flex;
   align-items: center;
@@ -10182,6 +10202,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   height: 15px;
   padding: 0 4px;
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-fill);
   color: var(--chat-ink-muted);
   font-family: var(--chat-font-mono);
@@ -10198,6 +10219,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-pane-close {
   width: 28px;
   height: 28px;
+  margin-right: -6px;
 }
 
 .ws-pane-tabs {
@@ -10218,6 +10240,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 10px;
   border: 1px solid transparent;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--chat-ink-muted);
   font-family: var(--chat-font-mono);
@@ -10242,6 +10265,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   width: 6px;
   height: 6px;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 
@@ -10279,6 +10303,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 8px 0 9px;
   border: 1px solid var(--chat-border-strong);
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-surface);
   color: var(--chat-ink-secondary);
   flex: 0 1 14.5rem;
@@ -10437,6 +10462,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   gap: 3px;
   padding: 1px 6px;
   border-radius: 999px;
+  corner-shape: round;
   background: color-mix(in srgb, var(--chat-warn) 16%, transparent);
   color: var(--chat-ink);
   font-weight: 500;
@@ -10469,6 +10495,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   justify-content: center;
   width: 28px;
   height: 28px;
+  margin-left: -6px;
   padding: 0;
   border: 0;
   border-radius: 8px;
@@ -10522,6 +10549,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 12px;
   font-size: 0.76rem;
   border-radius: 999px;
+  corner-shape: round;
   flex: none;
 }
 
@@ -10608,12 +10636,13 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   font-size: 0.77rem;
   font-weight: 500;
   border-radius: 999px;
+  corner-shape: round;
 }
 
 .ws-btn-apply {
   background: var(--chat-send-bg);
   color: var(--chat-send-fg);
-  border: 0;
+  border: 1px solid var(--chat-send-bg);
 }
 
 .ws-btn-decline {
@@ -10808,6 +10837,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 9px;
   border: 1px solid transparent;
   border-radius: 999px;
+  corner-shape: round;
   background: transparent;
   color: var(--chat-ink-secondary);
   font-family: var(--chat-font-mono);
@@ -10896,6 +10926,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 10px;
   border: 1px solid var(--chat-border-strong);
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-surface);
   color: var(--chat-ink-secondary);
   font-family: var(--chat-font-ui);
@@ -11248,6 +11279,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   gap: 4px;
   padding: 1px 7px;
   border-radius: 999px;
+  corner-shape: round;
   background: color-mix(in srgb, var(--chat-warn) 14%, var(--chat-surface));
   color: var(--chat-ink-muted);
   font-family: var(--chat-font-mono);
@@ -11312,6 +11344,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 12px;
   font-size: 0.75rem;
   border-radius: 999px;
+  corner-shape: round;
 }
 
 .ws-inline-editor {
@@ -11391,6 +11424,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-agents-badge {
   padding: 2px 8px;
   border-radius: 999px;
+  corner-shape: round;
   background: color-mix(in srgb, var(--chat-ok) 15%, transparent);
   color: var(--chat-ink);
   font-size: 0.68rem;
@@ -11471,6 +11505,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 10px;
   font-size: 0.72rem;
   border-radius: 999px;
+  corner-shape: round;
 }
 
 /* Inline Tool Card enhancements */
@@ -11524,6 +11559,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 0 10px;
   font-size: 0.73rem;
   border-radius: 999px;
+  corner-shape: round;
 }
 
 .composer-web-btn[aria-pressed="true"] .composer-pill-dot {
@@ -11540,6 +11576,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   margin-right: 4px;
   border: 1px solid var(--chat-border-strong);
   border-radius: 999px;
+  corner-shape: round;
   background: var(--chat-surface);
   color: var(--chat-ink);
   font-family: var(--chat-font-ui);
@@ -11721,7 +11758,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
         </div>
       </div>
       <div class="ws-pane-head-bar" id="ws-pane-head-bar" hidden>
-        <div class="studio-pills ws-pane-modes" id="ws-pane-modes" role="group" aria-label="Document view mode"></div>
+        <div class="ws-pane-modes" id="ws-pane-modes" role="tablist" aria-label="Document view mode"></div>
         <span class="ws-pane-stats" id="ws-pane-stats" hidden></span>
       </div>
     </div>
@@ -19935,9 +19972,9 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     modesEl.innerHTML = modes.map((m) => {
       const countBadge = m.count > 0 ? `<span class="ws-mode-count">${m.count}</span>` : "";
       const titleAttr = m.title ? ` title="${escapeHTML(m.title)}"` : "";
+      const active = m.id === internal.mode;
       return (
-        `<button class="composer-pill ws-mode-btn" type="button" data-ws-mode="${m.id}" aria-pressed="${m.id === internal.mode}"${titleAttr}>` +
-          `<span class="ws-mode-icon">${m.icon}</span>` +
+        `<button class="ws-mode-btn" type="button" role="tab" data-ws-mode="${m.id}" aria-pressed="${active}" aria-selected="${active}"${titleAttr}>` +
           `<span>${m.label}</span>` +
           countBadge +
         `</button>`
@@ -21024,6 +21061,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.6);
   --chat-glass-shadow: 0 8px 28px -4px rgba(14, 17, 19, 0.085), 0 2px 6px -1px rgba(14, 17, 19, 0.045), 0 0 0 1px rgba(14, 17, 19, 0.065);
   --chat-glass-shadow-hover: 0 12px 34px -4px rgba(14, 17, 19, 0.12), 0 3px 8px -1px rgba(14, 17, 19, 0.055), 0 0 0 1px rgba(14, 17, 19, 0.10);
+  --chat-pane-shadow: 0 2px 12px -2px rgba(14, 17, 19, 0.06), 0 1px 3px rgba(14, 17, 19, 0.035), 0 0 0 1px rgba(14, 17, 19, 0.08);
 
   /* Surfaces */
   --chat-surface: rgba(255, 255, 255, 0.76);
@@ -21038,8 +21076,8 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   --chat-tool-bg: rgba(255, 255, 255, 0.68);
   --chat-tool-hover: rgba(14, 17, 19, 0.04);
   --chat-composer-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.84) 0%, rgba(251, 250, 244, 0.74) 100%);
-  --chat-composer-shadow: 0 14px 40px -6px rgba(14, 17, 19, 0.12), 0 3px 10px -2px rgba(14, 17, 19, 0.055), 0 0 0 1px rgba(14, 17, 19, 0.075), inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.65);
-  --chat-composer-focus-shadow: 0 18px 46px -6px rgba(14, 17, 19, 0.16), 0 4px 12px -2px rgba(14, 17, 19, 0.065), 0 0 0 1px rgba(14, 17, 19, 0.14), inset 0 1px 0 rgba(255, 255, 255, 1), inset 0 0 0 0.5px rgba(255, 255, 255, 0.82);
+  --chat-composer-shadow: 0 4px 16px -2px rgba(14, 17, 19, 0.075), 0 1px 3px rgba(14, 17, 19, 0.045), 0 0 0 1px rgba(14, 17, 19, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.65);
+  --chat-composer-focus-shadow: 0 6px 20px -2px rgba(14, 17, 19, 0.10), 0 2px 5px rgba(14, 17, 19, 0.05), 0 0 0 1px rgba(14, 17, 19, 0.14), inset 0 1px 0 rgba(255, 255, 255, 1), inset 0 0 0 0.5px rgba(255, 255, 255, 0.82);
   --chat-chip-bg: rgba(255, 255, 255, 0.72);
   --chat-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.82);
 
@@ -21095,6 +21133,7 @@ html[data-theme="dark"] {
   --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
   --chat-glass-shadow: 0 14px 36px -6px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.09);
   --chat-glass-shadow-hover: 0 18px 42px -6px rgba(0, 0, 0, 0.60), 0 3px 10px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.14);
+  --chat-pane-shadow: 0 4px 14px -2px rgba(0, 0, 0, 0.36), 0 1px 3px rgba(0, 0, 0, 0.22), 0 0 0 1px rgba(255, 255, 255, 0.09);
 
   --chat-surface: rgba(27, 30, 35, 0.78);
   --chat-popover-bg: #1b1e23;
@@ -21108,8 +21147,8 @@ html[data-theme="dark"] {
   --chat-tool-bg: rgba(27, 30, 35, 0.76);
   --chat-tool-hover: rgba(255, 255, 255, 0.055);
   --chat-composer-bg: linear-gradient(180deg, rgba(36, 41, 50, 0.78) 0%, rgba(24, 27, 33, 0.70) 100%);
-  --chat-composer-shadow: 0 18px 46px -6px rgba(0, 0, 0, 0.56), 0 3px 10px rgba(0, 0, 0, 0.32), 0 0 0 1px rgba(255, 255, 255, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
-  --chat-composer-focus-shadow: 0 22px 52px -6px rgba(0, 0, 0, 0.66), 0 4px 12px rgba(0, 0, 0, 0.38), 0 0 0 1px rgba(173, 180, 156, 0.30), inset 0 1px 0 rgba(255, 255, 255, 0.20), inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  --chat-composer-shadow: 0 6px 18px -2px rgba(0, 0, 0, 0.36), 0 1px 4px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
+  --chat-composer-focus-shadow: 0 8px 22px -2px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(173, 180, 156, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
   --chat-chip-bg: rgba(27, 30, 35, 0.74);
   --chat-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 

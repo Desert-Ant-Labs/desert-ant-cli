@@ -1050,9 +1050,9 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     modesEl.innerHTML = modes.map((m) => {
       const countBadge = m.count > 0 ? `<span class="ws-mode-count">${m.count}</span>` : "";
       const titleAttr = m.title ? ` title="${escapeHTML(m.title)}"` : "";
+      const active = m.id === internal.mode;
       return (
-        `<button class="composer-pill ws-mode-btn" type="button" data-ws-mode="${m.id}" aria-pressed="${m.id === internal.mode}"${titleAttr}>` +
-          `<span class="ws-mode-icon">${m.icon}</span>` +
+        `<button class="ws-mode-btn" type="button" role="tab" data-ws-mode="${m.id}" aria-pressed="${active}" aria-selected="${active}"${titleAttr}>` +
           `<span>${m.label}</span>` +
           countBadge +
         `</button>`
