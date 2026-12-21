@@ -9,6 +9,7 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 ## Docs
 
 - [Open-weight LLMs](docs/llm.md): the nine language models, Silver and Standard editions, workspace editing with locks and AGENTS.md, the commands that run them, and backends.
+- [Chat transcripts and harness integration](docs/transcript.md): live JSONL transcripts, `--resume`, `-n/--name`, single-key `? ` approvals, narrow status line, Esc stop and queued input, shared `da serve` mode, and `--capabilities` / `--list-commands`.
 - [Writing, targeted editing, locks, and AGENTS.md](docs/editing.md): single-folder jail, outline-first targeted edits, paragraph and line locks, inline lock markers, durable backup history and restore, and workspace AGENTS.md instructions.
 - [Local server, Web Chat, and web browsing](docs/serve.md): da serve, config.json and DESERTANT_* defaults, split-pane Document and Diff Canvas, opt-in web_fetch permissions and SSRF rules, browser isolation, Tailscale HTTPS, and OpenAI/Anthropic API routes.
 - [DiffusionGemma](docs/diffusion.md): DiffusionGemma 26B, its settings, and the chat presets.

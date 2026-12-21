@@ -283,14 +283,15 @@ enum WebFetchTool {
     ) async -> ToolExecutionResult {
         let start = Date().timeIntervalSinceReferenceDate
         let ms = { (Date().timeIntervalSinceReferenceDate - start) * 1000.0 }
-        func failure(_ message: String, summary: String? = nil) -> ToolExecutionResult {
+        func failure(_ message: String, summary: String? = nil, declined: Bool = false) -> ToolExecutionResult {
             ToolExecutionResult(
                 toolName: name,
                 specialistID: name,
                 summary: summary ?? message,
                 jsonPayload: encodeError(message),
                 elapsedMs: ms(),
-                isError: true
+                isError: true,
+                declined: declined
             )
         }
 
@@ -320,7 +321,7 @@ enum WebFetchTool {
                     return .allowed
                 }
                 beforePrompt()
-                let decision = permissions.authorize(action)
+                let decision = permissions.authorize(action, callId: call.id)
                 if decision == .allowed {
                     afterPrompt()
                 }
@@ -351,7 +352,7 @@ enum WebFetchTool {
                 isError: false
             )
         } catch let error as RedirectDeclinedError {
-            return failure(error.modelMessage, summary: error.summary)
+            return failure(error.modelMessage, summary: error.summary, declined: true)
         } catch let error as FetchError {
             return failure(error.message)
         } catch {

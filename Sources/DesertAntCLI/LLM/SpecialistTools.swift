@@ -7,6 +7,28 @@ struct ToolExecutionResult: Sendable, Equatable {
     let jsonPayload: String
     let elapsedMs: Double
     let isError: Bool
+    let declined: Bool
+    let editMetadata: ChatTranscript.WorkspaceEditMetadata?
+
+    init(
+        toolName: String,
+        specialistID: String,
+        summary: String,
+        jsonPayload: String,
+        elapsedMs: Double,
+        isError: Bool,
+        declined: Bool = false,
+        editMetadata: ChatTranscript.WorkspaceEditMetadata? = nil
+    ) {
+        self.toolName = toolName
+        self.specialistID = specialistID
+        self.summary = summary
+        self.jsonPayload = jsonPayload
+        self.elapsedMs = elapsedMs
+        self.isError = isError
+        self.declined = declined
+        self.editMetadata = editMetadata
+    }
 }
 
 enum SpecialistToolRegistry {

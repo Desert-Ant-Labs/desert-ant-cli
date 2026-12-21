@@ -1,4 +1,5 @@
 import ArgumentParser
+import Foundation
 import LLM
 
 struct Chat: AsyncParsableCommand {
@@ -89,7 +90,28 @@ struct Chat: AsyncParsableCommand {
     var readOnly = false
 
     @Flag(name: .customLong("continue"), help: "Resume the most recent saved chat session.")
-    var resume = false
+    var continueLatest = false
+
+    @Option(name: .long, help: "Resume a specific saved chat session by id or name.")
+    var resume: String?
+
+    @Option(name: [.short, .long], help: "Title for this chat session, written to the transcript header.")
+    var name: String?
+
+    @Option(name: .customLong("session-id"), help: "Explicit session id for the transcript file (letters, digits, '-' or '_').")
+    var sessionId: String?
+
+    @Option(name: .long, help: "Connect to a running `da serve` URL so multiple sessions share one loaded model.")
+    var server: String?
+
+    @Flag(name: .customLong("no-server"), help: "Load the model in-process instead of attaching to a running `da serve`.")
+    var noServer = false
+
+    @Flag(name: .customLong("list-commands"), help: "Print available slash commands (combine with --json for machine-readable output) and exit.")
+    var listCommands = false
+
+    @Flag(name: .long, help: "Print chat capabilities and transcript format metadata (combine with --json) and exit.")
+    var capabilities = false
 
     @Option(name: .customLong("model-path"), help: "Path to a local .antk language model file.")
     var modelPath: String?
@@ -109,15 +131,86 @@ struct Chat: AsyncParsableCommand {
         if dir != nil && noDir {
             throw ValidationError("Pass either --dir or --no-dir, not both.")
         }
+        if server != nil && noServer {
+            throw ValidationError("Pass either --server or --no-server, not both.")
+        }
+        if continueLatest && resume != nil {
+            throw ValidationError("Pass either --continue or --resume <id>, not both.")
+        }
+        if let sid = sessionId, ChatTranscript.sanitizeSessionID(sid) == nil {
+            throw ValidationError("Invalid --session-id '\(sid)'. Use 1 to 64 letters, digits, '-' or '_'.")
+        }
     }
 
     func run() async throws {
         let out = Output(options: global)
-        var resolvedModel = model
-        if resume, resolvedModel == nil, modelPath == nil,
-           let previous = ChatSessionStore.latest() {
-            resolvedModel = previous.modelID
+
+        if capabilities {
+            let payload = ChatSlashCommands.capabilities()
+            if out.isJSON {
+                out.emit(payload)
+            } else {
+                out.line("Desert Ant CLI \(payload.cliVersion) (transcript v\(payload.transcriptVersion))")
+                out.line("Transcripts: \(payload.transcriptDirectory)")
+                out.line("Flags: \(payload.flags.joined(separator: " "))")
+            }
+            return
         }
+
+        if listCommands {
+            let payload = ChatSlashCommands.CommandsPayload(commands: ChatSlashCommands.all)
+            if out.isJSON {
+                out.emit(payload)
+            } else {
+                for cmd in payload.commands {
+                    let sig = cmd.arguments.map { "\(cmd.name) \($0)" } ?? cmd.name
+                    out.line("  \(sig.padding(toLength: 32, withPad: " ", startingAt: 0)) \(cmd.description)")
+                }
+            }
+            return
+        }
+
+        // Resolve resumed session before picking model or workspace so `--resume <id>` reopens
+        // the chat on its original model, edition, and working folder unless overridden.
+        var resumedSession: ChatTranscript.LoadedSession? = nil
+        if let resumeQuery = resume {
+            guard let found = ChatSessionStore.find(idOrName: resumeQuery) else {
+                throw RunError("No saved chat session matching '\(resumeQuery)'. Run `\(Invocation.name) chat` and `/sessions` to see available chats.")
+            }
+            resumedSession = found
+        } else if continueLatest {
+            resumedSession = ChatSessionStore.latestLoaded(forModel: model)
+        }
+
+        var resolvedModel = model ?? resumedSession?.modelID
+        var effectiveEdition: LLMEditionPreference? = edition ?? (standard ? .standard : nil)
+        if effectiveEdition == nil, let resumedEd = resumedSession?.edition,
+           let parsed = LLMEditionPreference(rawValue: resumedEd.lowercased()) {
+            effectiveEdition = parsed
+        }
+
+        // When no model is specified and no server was explicitly requested, check if a live
+        // local `da serve` is already running before showing an interactive picker.
+        let discoveredServer: ServeDiscovery.LiveServer?
+        if let explicitServer = server {
+            discoveredServer = try await ServeDiscovery.connect(explicitURL: explicitServer)
+        } else if !noServer && modelPath == nil {
+            discoveredServer = await ServeDiscovery.autoDiscover(
+                requestedModel: resolvedModel,
+                requestedEdition: effectiveEdition
+            )
+        } else {
+            discoveredServer = nil
+        }
+
+        if resolvedModel == nil, let live = discoveredServer {
+            resolvedModel = live.modelID
+            if effectiveEdition == nil,
+               let parsed = LLMEditionPreference(rawValue: live.edition.lowercased()) {
+                effectiveEdition = parsed
+            }
+        }
+
         if resolvedModel == nil, modelPath == nil,
            TerminalPrompt.isInteractive, !out.isJSON, !out.options.quiet {
             guard let picked = ModelPicker.pickLLM(
@@ -130,8 +223,32 @@ struct Chat: AsyncParsableCommand {
             out.line()
             resolvedModel = picked.id
         }
-        let effectiveEdition: LLMEditionPreference? = edition ?? (standard ? .standard : nil)
-        let workspace = try WorkspaceConfig.resolveForSession(explicitDir: dir, noDir: noDir, readOnly: readOnly)
+
+        let explicitDir = dir ?? (noDir ? nil : resumedSession?.workspace)
+        let effectiveReadOnly = readOnly || (dir == nil && resumedSession?.workspaceMode == "ro")
+        let workspace = try WorkspaceConfig.resolveForSession(
+            explicitDir: explicitDir,
+            noDir: noDir,
+            readOnly: effectiveReadOnly
+        )
+
+        let effectiveSystem = system ?? resumedSession?.systemPrompt
+        let effectiveNoThink: Bool
+        let effectiveHideThink: Bool
+        if think {
+            effectiveNoThink = false
+            effectiveHideThink = hideThink
+        } else if noThink {
+            effectiveNoThink = true
+            effectiveHideThink = true
+        } else if let prevLevel = resumedSession?.thinkingLevel {
+            effectiveNoThink = (prevLevel == "off")
+            effectiveHideThink = hideThink || !(resumedSession?.thinkingVisible ?? false)
+        } else {
+            effectiveNoThink = false
+            effectiveHideThink = hideThink || !think
+        }
+
         try await LLMRun.execute(
             LLMRun.Request(
                 modelQuery: resolvedModel,
@@ -141,7 +258,7 @@ struct Chat: AsyncParsableCommand {
                 promptParts: [],
                 explicitInput: nil,
                 attachedFiles: file,
-                systemPrompt: system,
+                systemPrompt: effectiveSystem,
                 maxTokens: maxTokens,
                 temperature: temp,
                 seed: seed,
@@ -149,8 +266,8 @@ struct Chat: AsyncParsableCommand {
                 noSpec: noSpec,
                 backend: backend,
                 checkHardware: !noHardwareCheck,
-                hideThink: hideThink || !think,
-                noThink: noThink,
+                hideThink: effectiveHideThink,
+                noThink: effectiveNoThink,
                 think: think,
                 showStats: stats,
                 hideStats: noStats,
@@ -160,7 +277,11 @@ struct Chat: AsyncParsableCommand {
                 liveCanvas: !noLiveCanvas,
                 enableTools: tools || workspace != nil,
                 enableWeb: web,
-                resumeSession: resume,
+                resumeSession: continueLatest || resume != nil,
+                resumedSession: resumedSession,
+                sessionName: name,
+                explicitSessionId: sessionId.flatMap(ChatTranscript.sanitizeSessionID),
+                connectedServer: discoveredServer,
                 workspace: workspace,
                 conversational: true
             ),

@@ -1,0 +1,306 @@
+# Chat transcripts and harness integration
+
+`da chat` writes a live JSONL transcript as each turn runs, uses single-key terminal approvals, and can share a running `da serve` instance so multiple sessions share one loaded model in memory.
+
+External tools such as Swarm can tail the transcript file for structured history while reading the terminal screen for transient state (working indicator, approval buttons, and the composer status line).
+
+## Discovery
+
+Ask the CLI what it supports before enabling harness features. Both commands exit `0` immediately without loading model weights.
+
+```sh
+da chat --capabilities --json
+da chat --list-commands --json
+```
+
+`--capabilities --json` returns:
+
+```json
+{
+  "approval": {
+    "keys": ["y", "a", "n", "d"],
+    "promptPrefix": "? ",
+    "singleKey": true
+  },
+  "cliVersion": "1.1.4",
+  "features": {
+    "escStop": true,
+    "imagePathAttachments": true,
+    "liveText": true,
+    "liveTranscript": true,
+    "noStartQuestions": true,
+    "queuedInput": true,
+    "resumeById": true,
+    "serverAutoDiscovery": true,
+    "sessionNaming": true,
+    "sharedServer": true,
+    "singleKeyApprovals": true
+  },
+  "flags": [
+    "--resume",
+    "--continue",
+    "--name",
+    "--session-id",
+    "--dir",
+    "--no-dir",
+    "--read-only",
+    "--server",
+    "--no-server",
+    "--list-commands",
+    "--capabilities"
+  ],
+  "recordTypes": [
+    "session",
+    "session_info",
+    "model_change",
+    "thinking_level_change",
+    "user",
+    "thinking_delta",
+    "thinking",
+    "assistant_delta",
+    "assistant",
+    "tool_call",
+    "approval_request",
+    "approval_response",
+    "tool_result",
+    "turn_end",
+    "context_compaction",
+    "history_rewind"
+  ],
+  "screen": {
+    "narrowStatusLine": true,
+    "workingMarker": "Working",
+    "workingPrefix": "── "
+  },
+  "serverRegistryDirectory": "/Users/you/.cache/desert-ant/servers",
+  "transcriptDirectory": "/Users/you/.cache/desert-ant/sessions",
+  "transcriptPathPattern": "<transcriptDirectory>/--<folder>--/<timestamp>_<sessionId>.jsonl",
+  "transcriptVersion": 1
+}
+```
+
+`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ] }`, generated from the same registry that powers `/help` and composer `/` autocomplete.
+
+## Starting, naming, and resuming sessions
+
+```sh
+# Start straight into the composer with zero questions (downloads if needed, then loads)
+da chat qwen4-35b-a3b --dir ~/Notes --name "Notes review"
+
+# Resume a specific chat on its original model, edition, and folder (tool calls included)
+da chat --resume <session-id>
+
+# Resume the most recent chat
+da chat --continue
+
+# Share a running `da serve` (or let `da chat` auto-discover one on this machine)
+da chat qwen4-35b-a3b --dir ~/Notes --server http://127.0.0.1:8080
+da chat qwen4-35b-a3b --dir ~/Notes --no-server
+```
+
+- `-n` / `--name <title>` sets the session title in the `session` header. Inside chat, `/rename <title>` (alias `/name`) updates the title and appends a `session_info` record.
+- `--session-id <id>` sets an explicit session id (1 to 64 letters, digits, `-`, or `_`).
+- `/new [title]` and `/clear` reset conversation context and open a fresh `.jsonl` file with a new `sessionId` and `session` header, keeping the earlier file on disk.
+- `/sessions` and `--continue` read both `.jsonl` transcripts and legacy `<id>.json` files.
+
+## Transcript file location
+
+Every chat writes one line-delimited JSON file at:
+
+```text
+~/.cache/desert-ant/sessions/--<folder>--/<timestamp>_<sessionId>.jsonl
+```
+
+- `<folder>` is the canonical working folder path (or current directory with `--no-dir`), with leading and trailing slashes stripped and each `/`, `\`, or `:` replaced by `-`. For example, `/Users/pv/Notes` becomes `--Users-pv-Notes--`.
+- `<timestamp>` is UTC ISO-8601 with `:` and `.` replaced by `-`, for example `2026-12-21T19-05-12-345Z`.
+- Each record is a single JSON object terminated by `\n` and appended directly with an unbuffered OS write so tailing readers see every line immediately.
+- Up to 100 `.jsonl` transcripts are retained across folders.
+- Resuming an existing `.jsonl` session appends to that same file and writes a `session_info` record carrying the new `pid`.
+
+## Record format (version 1)
+
+Every record includes three envelope fields:
+
+| Field | Type | Meaning |
+| --- | --- | --- |
+| `type` | string | Record kind (listed below). Readers should ignore unknown types. |
+| `id` | string | Unique record identifier within the file. |
+| `timestamp` | string | UTC ISO-8601 timestamp with milliseconds. |
+| `turnId` | string (optional) | Present on all turn-scoped records (`user`, `thinking`, `assistant`, `tool_call`, `approval_request`, `approval_response`, `tool_result`, `context_compaction`, `turn_end`) so UIs can group multi-round turns deterministically. |
+
+### `session`
+
+Written at startup before the first prompt, and as line 1 of every new file opened by `/new` or `/clear`.
+
+```json
+{"cliVersion":"1.1.4","contextWindow":65536,"cwd":"/Users/pv/Notes","displayName":"Qwen4 35B-A3B","edition":"silver","id":"r_0001_a1b2c3","model":"qwen4-35b-a3b","name":"Notes review","pid":48210,"serverURL":"http://127.0.0.1:8080","sessionId":"9f4c2a1b7d0e","systemPrompt":null,"thinkingLevel":"on","thinkingVisible":false,"timestamp":"2026-12-21T19:05:12.345Z","toolsEnabled":true,"type":"session","version":1,"webEnabled":false,"workspace":"/Users/pv/Notes","workspaceMode":"rw"}
+```
+
+### `session_info`
+
+Written on `/rename`, `/dir`, `/tools`, `/web`, or when resuming an existing `.jsonl` file with a new process `pid`. Only changed or relevant optional fields are set.
+
+- `name`: updated session title
+- `cwd`: updated working directory
+- `workspace`: connected workspace folder path (or omitted when detached)
+- `workspaceMode`: `"rw"` or `"ro"`
+- `toolsEnabled`: boolean (when toggled)
+- `webEnabled`: boolean (when toggled)
+- `pid`: new process id on resume
+
+### `model_change`
+
+Written when switching models (`/model`) or editions (`/edition`).
+
+- `model`, `displayName`, `edition` (`"silver"` or `"standard"`), `contextWindow`
+
+### `thinking_level_change`
+
+Written when toggling thinking (`/think on` or `/think off`).
+
+- `thinkingLevel` (`"on"` or `"off"`), `thinkingVisible` (boolean)
+
+### `user`
+
+Written as soon as a user turn starts, before prefill completes.
+
+- `text`: user prompt text (any inline image paths stay in the text unchanged)
+- `attachments` (optional array): `{ path, displayPath, kind ("file" | "image"), mimeType, byteCount, truncated }`
+
+For vision-capable models (such as Gemma 4, Qwen3.5, Qwen4, Ministral 3, and DiffusionGemma), any path in the message pointing to an existing `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, or `.heic` file is automatically attached and recorded in `attachments` while keeping the original path in `text`. Missing files are left as plain text.
+
+### `thinking_delta` and `thinking`
+
+While a step generates reasoning text, `da chat` emits coalesced `thinking_delta` records (flushed at most every 200 ms, or on each newline, whichever comes first), even when thinking is hidden on screen:
+
+```json
+{"id":"r_0012_a1b2c3","itemId":"i_0001_7c8d9e","text":"Checking notes.md\n","timestamp":"2026-12-21T19:05:13.100Z","turnId":"t_0001_ab12cd","type":"thinking_delta"}
+```
+
+When thinking finishes (before reply deltas, tool calls, or on Esc stop), `da chat` writes the complete `thinking` record carrying the same `itemId`:
+
+- `itemId`: matches all `thinking_delta` records for this thought
+- `text`: complete reasoning text so far
+- `elapsedMs` (optional number): elapsed milliseconds for the thinking step
+
+Readers that ignore `thinking_delta` still receive the full reasoning in `thinking`.
+
+### `assistant_delta` and `assistant`
+
+While a step streams reply Markdown, `da chat` emits coalesced `assistant_delta` records (flushed at most every 200 ms, or on each newline, whichever comes first), strictly after any `thinking_delta` / `thinking` records for that step:
+
+```json
+{"id":"r_0013_b2c3d4","itemId":"i_0002_1a2b3c","text":"Updated `notes.md`.\n","timestamp":"2026-12-21T19:05:13.420Z","turnId":"t_0001_ab12cd","type":"assistant_delta"}
+```
+
+When the step ends (or stops on Esc), `da chat` writes the complete `assistant` record carrying the same `itemId`:
+
+- `itemId`: matches all `assistant_delta` records for this reply
+- `text`: complete raw Markdown string (thinking tags and tool-call framing removed)
+
+Readers that ignore `assistant_delta` still receive the full reply in `assistant`.
+
+### `tool_call`
+
+Written immediately before a tool runs.
+
+- `callId`: tool call identifier
+- `tool`: tool name (for example `workspace_edit_file`, `web_fetch`, `desertant_redact`)
+- `arguments`: parsed JSON value (object, never a double-encoded string)
+
+### `approval_request`
+
+Written immediately before blocking for user approval.
+
+- `approvalId`: unique approval identifier
+- `callId`: matching tool call id (when available)
+- `tool`: tool name
+- `kind`: `"write"` or `"network"`
+- `prompt`: exact `? ...` first line shown on screen (ANSI stripped)
+- `scope`: session-grant scope (file path or host)
+- `forcePrompt`: `true` when locked lines require explicit one-time confirmation
+- `choices`: array of `{ key, label, action }` where `action` is `"once"`, `"always"`, `"no"`, or `"expand"`
+- `diff` (optional string): unified diff text when editing or writing a file
+
+### `approval_response`
+
+Written immediately when the approval finishes.
+
+- `approvalId`, `callId`, `tool`
+- `decision`: `"once"`, `"always"`, `"no"`, or `"unanswered"` (when stdin is not a TTY)
+- `key` (optional string): key pressed (`"y"`, `"a"`, `"n"`, `"esc"`, `"ctrl-c"`, `"enter"`, `"eof"`)
+
+### `tool_result`
+
+Written immediately after a tool finishes (or is declined).
+
+- `callId`, `tool`
+- `text`: concise summary text shown under the tool call
+- `payload` (optional string): raw JSON payload returned to the model
+- `isError`: boolean
+- `declined`: boolean (`true` when the user declined or no TTY was available)
+- `elapsedMs`: number
+- `edit` (optional object for applied workspace edits and writes):
+  - `path`: relative file path inside the working folder
+  - `startLine`, `endLine` (optional integers): 1-based changed line span
+  - `addedLines`, `removedLines`: integers
+  - `diff`: unified diff text
+  - `snapshotId` (optional string): backup snapshot id for `/restore`
+
+### `turn_end`
+
+Written at the end of every turn, including stopped turns and errors.
+
+- `stopReason`: `"done"`, `"stopped"`, `"error"`, or `"length"`
+- `error` (optional string): error detail when `stopReason` is `"error"`
+- `usage`: `{ promptTokens, completionTokens, totalTokens, contextUsed, contextWindow }`
+- `metrics` (optional): `{ decodeTokPerSec, promptTokPerSec, ttftMs, dirtyMemoryBytes }`
+
+### `context_compaction`
+
+Written when older conversation messages are compacted to stay within the context window.
+
+- `tokensBefore`, `tokensAfter`, `droppedMessages`, `contextWindow`
+
+### `history_rewind`
+
+Written on `/undo` or `/retry`.
+
+- `reason`: `"undo"` or `"retry"`
+- `removedTurns`, `remainingTurns`
+
+## Terminal screen contract
+
+1. **Startup progress (no questions):** With a model and `--dir` given, `da chat` asks nothing before the composer. Missing weights download on one status line (`Downloading Qwen4 35B-A3B  1.2 GB of 19.0 GB`), then load on one line (`Loading Qwen4 35B-A3B`).
+2. **Working line:** While a turn or tool runs, `da chat` draws a single fixed working line starting with `── ` and containing `Working`. While processing the prompt before the first token arrives it shows `── ⠋ Working · reading · 3s ──`; once tokens stream it shows the turn's live token count (`── ⠋ Working · 12s · 412 tokens ──` or `── ⠋ Working · 12s · 1.4k tokens ──`), plus `1 queued` when a follow-up message is waiting. It clears the line before any approval prompt, before streaming output, and when the turn ends.
+3. **Single-key approvals:** Every tool approval starts with `? ` at column 0 (`? Edit notes.md (+1 -1 lines)` or `? Fetch https://example.com`) and accepts one keypress on a TTY with no Enter required (`y` once, `a` always for this session unless locked, `d` full diff when truncated, `n` / `Esc` / `Enter` / `Ctrl-C` no).
+4. **Narrow status line:** The composer status bar stays on one line even at ~50 columns, dropping right-hand hints first, then `web`, then the working folder name before dropping the model name or context count.
+5. **Typing while working:** Pressing bare `Esc` (or `Ctrl-C`) stops the running turn immediately and keeps partial output produced so far. Typing a message and pressing Enter while a turn runs queues it, marks it as queued on screen, and sends it automatically when the current turn ends.
+
+## Shared model server
+
+When `da serve` runs (on loopback, LAN, or Tailscale), it writes `~/.cache/desert-ant/servers/<pid>.json` with its advertised URL and direct local address, and removes the file on shutdown.
+
+- `da chat --server <url>` connects explicitly to that server.
+- Without `--server` (and without `--no-server`), `da chat` probes running `da serve` instances on this machine and attaches automatically when the server already holds the requested model (or when no model was named), so multiple terminal chats share one model copy in memory.
+- All tools, workspace edits, approvals, and JSONL transcript writes still run locally in `da chat`.
+
+## Model download progress
+
+Every language model weight download (`da pull`, `/model` in chat, `da serve`, and Web Chat) writes atomic JSON progress files at:
+
+```text
+~/.cache/desert-ant/downloads/<id>-<edition>.json
+```
+
+When `DESERTANT_CACHE` is set, `sessions`, `servers`, and `downloads` all move under `<DESERTANT_CACHE>`. `da doctor --json` reports the active directory in `downloadsDir`.
+
+```json
+{"completedBytes":1234567890,"displayName":"Qwen3.5 4B","edition":"silver","model":"qwen3.5-4b","pid":4242,"startedAt":"2026-12-21T20:10:00Z","state":"downloading","totalBytes":2300000000,"updatedAt":"2026-12-21T20:11:30Z"}
+```
+
+- `state` is `downloading`, `verifying`, `done`, `failed` (with `"error"`), or `cancelled`.
+- Progress writes are throttled to at most once every 500 ms; state transitions write immediately.
+- Terminal state files stay on disk until the next download of that model and edition replaces them. A `downloading` file whose `pid` has exited means the process crashed.
+- Downloads are serialized per model and edition across processes: a second `da pull` or `/model` waits for the active download and exits with its result instead of downloading twice.
+- Sending `SIGTERM` to `pid` writes `"state": "cancelled"` and stops the download cleanly.

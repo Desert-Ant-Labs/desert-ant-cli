@@ -1,0 +1,281 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// Registry and auto-discovery for running `da serve` instances on this machine
+/// (loopback, LAN, or Tailscale) so multiple `da chat` sessions can share one loaded model.
+enum ServeDiscovery {
+    struct ServerRecord: Codable, Equatable, Sendable {
+        let pid: Int
+        let url: String
+        let directURL: String
+        let bindHost: String
+        let port: UInt16
+        let model: String
+        let edition: String
+        let contextWindow: Int
+        let startedAt: String
+    }
+
+    struct HealthResponse: Decodable, Equatable, Sendable {
+        let status: String
+        let model: String
+        let edition: String
+        let backend: String
+        let contextWindow: Int
+
+        private enum CodingKeys: String, CodingKey {
+            case status, model, edition, backend
+            case contextWindow = "context_window"
+        }
+    }
+
+    struct LiveServer: Equatable, Sendable {
+        /// Base URL used for API calls (prefers direct local address when available).
+        let url: String
+        /// User-facing URL (for example the Tailscale HTTPS URL or explicit `--server` URL).
+        let displayURL: String
+        let modelID: String
+        let displayName: String
+        let edition: String
+        let backend: String
+        let contextWindow: Int
+        let pid: Int?
+    }
+
+    static func defaultRegistryDirectory(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        (DownloadState.cliCacheBaseDirectory(env: env) as NSString)
+            .appendingPathComponent("servers")
+    }
+
+    static func register(
+        _ record: ServerRecord,
+        directory: String = defaultRegistryDirectory()
+    ) {
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        let path = (directory as NSString).appendingPathComponent("\(record.pid).json")
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
+        guard let data = try? enc.encode(record) else { return }
+        try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
+        #if !os(Windows)
+        _ = chmod(path, 0o600)
+        #endif
+    }
+
+    static func unregister(
+        pid: Int = Int(ProcessInfo.processInfo.processIdentifier),
+        directory: String = defaultRegistryDirectory()
+    ) {
+        let path = (directory as NSString).appendingPathComponent("\(pid).json")
+        try? FileManager.default.removeItem(atPath: path)
+    }
+
+    static func listRegistered(
+        directory: String = defaultRegistryDirectory(),
+        checkPIDAlive: Bool = true
+    ) -> [ServerRecord] {
+        let fm = FileManager.default
+        guard let files = try? fm.contentsOfDirectory(atPath: directory) else { return [] }
+        let dec = JSONDecoder()
+        var records: [ServerRecord] = []
+        for file in files where file.hasSuffix(".json") {
+            let path = (directory as NSString).appendingPathComponent(file)
+            guard let data = fm.contents(atPath: path),
+                  let rec = try? dec.decode(ServerRecord.self, from: data) else {
+                continue
+            }
+            if checkPIDAlive && !isProcessAlive(rec.pid) {
+                try? fm.removeItem(atPath: path)
+                continue
+            }
+            records.append(rec)
+        }
+        records.sort { $0.startedAt > $1.startedAt }
+        return records
+    }
+
+    static func isProcessAlive(_ pid: Int) -> Bool {
+        DownloadState.isProcessAlive(pid)
+    }
+
+    /// Normalizes a user-supplied `--server` URL (`127.0.0.1:8080`, `https://host/v1`, etc.).
+    static func normalizeBaseURL(_ raw: String) -> String {
+        var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !s.contains("://") {
+            s = "http://\(s)"
+        }
+        while s.hasSuffix("/") { s.removeLast() }
+        if s.hasSuffix("/v1") {
+            s = String(s.dropLast(3))
+        }
+        while s.hasSuffix("/") { s.removeLast() }
+        return s
+    }
+
+    /// Connects to an explicitly requested `--server <url>`, failing clearly if unreachable.
+    static func connect(explicitURL: String, timeout: TimeInterval = 3.0) async throws -> LiveServer {
+        let normalized = normalizeBaseURL(explicitURL)
+        guard let health = await probeHealth(baseURL: normalized, timeout: timeout, requireDesertAntHeader: false) else {
+            throw RunError("Could not reach Desert Ant server at \(normalized). Start it with `\(Invocation.name) serve` or drop `--server` to load locally.")
+        }
+        return makeLiveServer(
+            url: normalized,
+            displayURL: normalized,
+            health: health,
+            pid: nil
+        )
+    }
+
+    /// Automatically finds a running `da serve` on this machine (loopback, LAN, or Tailscale).
+    /// When `requestedModel` is given, only attaches if the running server already serves that
+    /// model (and edition, when specified), so another session's loaded model is never evicted.
+    static func autoDiscover(
+        requestedModel: String?,
+        requestedEdition: LLMEditionPreference?,
+        registryDirectory: String = defaultRegistryDirectory(),
+        probeDefaultPort: Bool = true
+    ) async -> LiveServer? {
+        let canonicalTarget: (id: String, edition: String?)? = {
+            guard let raw = requestedModel, !raw.isEmpty else { return nil }
+            let (query, suffixEd) = LLMCatalog.parseModelSpec(raw)
+            let resolvedID = LLMCatalog.resolve(query)?.id ?? query
+            let effEd = (requestedEdition ?? suffixEd)?.rawValue
+            return (resolvedID.lowercased(), effEd?.lowercased())
+        }()
+
+        func normalizeEdition(_ raw: String) -> String {
+            let lower = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lower.contains("silver") { return "silver" }
+            if lower.contains("standard") || lower == "desert ant" || lower == "desertant" { return "standard" }
+            return lower
+        }
+
+        func matches(_ health: HealthResponse) -> Bool {
+            guard let target = canonicalTarget else { return true }
+            let serverModel = (LLMCatalog.resolve(health.model)?.id ?? health.model).lowercased()
+            guard serverModel == target.id else { return false }
+            if let wantedEd = target.edition {
+                return normalizeEdition(health.edition) == normalizeEdition(wantedEd)
+            }
+            return true
+        }
+
+        let records = listRegistered(directory: registryDirectory)
+        var probedURLs: Set<String> = []
+
+        for rec in records {
+            let candidates = [rec.directURL, rec.url]
+                .map(normalizeBaseURL)
+                .filter { !$0.isEmpty }
+            for base in candidates {
+                guard probedURLs.insert(base).inserted else { continue }
+                if let health = await probeHealth(baseURL: base, timeout: 0.6, requireDesertAntHeader: true),
+                   matches(health) {
+                    return makeLiveServer(
+                        url: base,
+                        displayURL: rec.url,
+                        health: health,
+                        pid: rec.pid
+                    )
+                }
+            }
+        }
+
+        if probeDefaultPort {
+            let fallback = "http://127.0.0.1:8080"
+            if probedURLs.insert(fallback).inserted,
+               let health = await probeHealth(baseURL: fallback, timeout: 0.4, requireDesertAntHeader: true),
+               matches(health) {
+                return makeLiveServer(
+                    url: fallback,
+                    displayURL: fallback,
+                    health: health,
+                    pid: nil
+                )
+            }
+        }
+
+        return nil
+    }
+
+    static func probeHealth(
+        baseURL: String,
+        timeout: TimeInterval = 0.8,
+        requireDesertAntHeader: Bool = true
+    ) async -> HealthResponse? {
+        guard let url = URL(string: "\(baseURL)/health") else { return nil }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        do {
+            let (data, response): (Data, URLResponse) = try await withCheckedThrowingContinuation { continuation in
+                let task = session.dataTask(with: request) { data, response, error in
+                    if let error {
+                        continuation.resume(throwing: error)
+                    } else if let data, let response {
+                        continuation.resume(returning: (data, response))
+                    } else {
+                        continuation.resume(throwing: URLError(.badServerResponse))
+                    }
+                }
+                task.resume()
+            }
+            guard let http = response as? HTTPURLResponse, http.statusCode == 200 else {
+                return nil
+            }
+            if requireDesertAntHeader {
+                let headerVal = http.value(forHTTPHeaderField: "X-Desert-Ant-Server")
+                guard headerVal == "1" else { return nil }
+            }
+            let health = try JSONDecoder().decode(HealthResponse.self, from: data)
+            guard health.status.lowercased() == "ok" else { return nil }
+            return health
+        } catch {
+            return nil
+        }
+    }
+
+    /// Computes the direct local HTTP URL for a `da serve` bind host/port.
+    static func directLocalURL(bindHost: String, port: UInt16) -> String {
+        let lower = bindHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        if lower == "0.0.0.0" || lower == "::" || lower == "[::]" || lower.isEmpty {
+            return "http://127.0.0.1:\(port)"
+        }
+        return "http://\(bindHost):\(port)"
+    }
+
+    private static func makeLiveServer(
+        url: String,
+        displayURL: String,
+        health: HealthResponse,
+        pid: Int?
+    ) -> LiveServer {
+        let entry = LLMCatalog.resolve(health.model)
+        let normalizedEd = health.edition.lowercased().contains("silver")
+            ? "silver"
+            : (health.edition.lowercased().contains("standard") || health.edition.lowercased() == "desert ant" ? "standard" : health.edition.lowercased())
+        return LiveServer(
+            url: url,
+            displayURL: displayURL,
+            modelID: entry?.id ?? health.model,
+            displayName: entry?.displayName ?? health.model,
+            edition: normalizedEd,
+            backend: health.backend,
+            contextWindow: health.contextWindow,
+            pid: pid
+        )
+    }
+}

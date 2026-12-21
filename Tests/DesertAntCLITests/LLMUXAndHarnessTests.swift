@@ -472,7 +472,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
 
         let chatToolsCmd = try XCTUnwrap(try DesertAnt.parseAsRoot(["chat", "--tools", "--continue"]) as? Chat)
         XCTAssertTrue(chatToolsCmd.tools)
-        XCTAssertTrue(chatToolsCmd.resume)
+        XCTAssertTrue(chatToolsCmd.continueLatest)
 
         let runToolsCmd = try XCTUnwrap(try DesertAnt.parseAsRoot(["run", "qwen4", "hi", "--tools", "--json-schema", #"{"type":"object"}"#]) as? Run)
         XCTAssertTrue(runToolsCmd.tools)

@@ -49,7 +49,9 @@ final class Progress: @unchecked Sendable {
         defer { lock.unlock() }
         guard !finished else { return }
         let loader = Loader().frame(at: Date().timeIntervalSince(started), palette: palette)
-        let pct = fraction.map { "  \(Int((max(0, min(1, $0)) * 100).rounded()))%" } ?? ""
+        let pct = (fraction != nil && !label.contains(" of "))
+            ? "  \(Int((max(0, min(1, fraction!)) * 100).rounded()))%"
+            : ""
         // The trailing space keeps a block cursor off the last letter.
         Terminal.writeError("\r\u{1B}[2K\(loader)  \(palette.dim(label + pct)) ")
     }

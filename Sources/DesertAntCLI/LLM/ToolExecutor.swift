@@ -84,9 +84,14 @@ struct ToolExecutor {
                 pendingAction = try action(for: call)
             }
             if let pendingAction {
-                let decision = permissions.authorize(pendingAction)
+                let decision = permissions.authorize(pendingAction, callId: call.id)
                 if let message = decision.modelMessage {
-                    return refusal(call, message, summary: decision.summary ?? message)
+                    return refusal(
+                        call,
+                        message,
+                        summary: decision.summary ?? message,
+                        declined: decision.isDeclined
+                    )
                 }
             }
         } catch let error as WebFetchTool.FetchError {
@@ -108,7 +113,18 @@ struct ToolExecutor {
         if let workspace, let plannedMutation {
             let res = workspace.executePlannedMutation(plannedMutation, toolName: call.name, locks: activeLocks)
             if !res.isError {
-                editHistory?.record(mutation: plannedMutation, toolName: call.name, summary: res.summary)
+                let snap = editHistory?.record(mutation: plannedMutation, toolName: call.name, summary: res.summary)
+                let meta = ChatTranscript.editMetadata(for: plannedMutation, snapshotId: snap?.id)
+                return ToolExecutionResult(
+                    toolName: res.toolName,
+                    specialistID: res.specialistID,
+                    summary: res.summary,
+                    jsonPayload: res.jsonPayload,
+                    elapsedMs: res.elapsedMs,
+                    isError: res.isError,
+                    declined: false,
+                    editMetadata: meta
+                )
             }
             return res
         }
@@ -123,7 +139,12 @@ struct ToolExecutor {
         return await SpecialistToolRegistry.execute(call: call, quiet: true)
     }
 
-    private func refusal(_ call: ParsedToolCall, _ message: String, summary: String? = nil) -> ToolExecutionResult {
+    private func refusal(
+        _ call: ParsedToolCall,
+        _ message: String,
+        summary: String? = nil,
+        declined: Bool = false
+    ) -> ToolExecutionResult {
         let data = (try? JSONEncoder().encode(["error": message])) ?? Data("{}".utf8)
         return ToolExecutionResult(
             toolName: call.name,
@@ -131,7 +152,8 @@ struct ToolExecutor {
             summary: summary ?? message,
             jsonPayload: String(decoding: data, as: UTF8.self),
             elapsedMs: 0,
-            isError: true
+            isError: true,
+            declined: declined
         )
     }
 }

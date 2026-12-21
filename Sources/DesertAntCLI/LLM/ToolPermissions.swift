@@ -1,4 +1,9 @@
 import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 /// One styled line inside an approval preview (for example a unified diff line).
 /// Raw `text` is sanitized before any ANSI palette color is applied.
@@ -84,12 +89,54 @@ enum ToolApproval: Sendable, Equatable {
     case deny
 }
 
+/// Structured result from prompting the user, including the single key pressed when known.
+struct ToolApprovalOutcome: Sendable, Equatable {
+    let approval: ToolApproval
+    let key: String?
+
+    var transcriptDecision: String {
+        switch approval {
+        case .once: return "once"
+        case .session: return "always"
+        case .deny: return "no"
+        }
+    }
+}
+
+/// Hooks fired around interactive approval prompts so transcripts record every request and answer
+/// and background terminal readers can yield stdin cleanly.
+struct ToolApprovalObserver: @unchecked Sendable {
+    let beforePrompt: () -> Void
+    let afterPrompt: () -> Void
+    let onRequest: (_ approvalId: String, _ callId: String?, _ action: ToolAction, _ promptText: String, _ choices: [ChatTranscript.ApprovalChoice]) -> Void
+    let onResponse: (_ approvalId: String, _ callId: String?, _ action: ToolAction, _ decision: String, _ key: String?) -> Void
+
+    init(
+        beforePrompt: @escaping () -> Void = {},
+        afterPrompt: @escaping () -> Void = {},
+        onRequest: @escaping (_ approvalId: String, _ callId: String?, _ action: ToolAction, _ promptText: String, _ choices: [ChatTranscript.ApprovalChoice]) -> Void = { _, _, _, _, _ in },
+        onResponse: @escaping (_ approvalId: String, _ callId: String?, _ action: ToolAction, _ decision: String, _ key: String?) -> Void = { _, _, _, _, _ in }
+    ) {
+        self.beforePrompt = beforePrompt
+        self.afterPrompt = afterPrompt
+        self.onRequest = onRequest
+        self.onResponse = onResponse
+    }
+}
+
 enum ToolPermissionDecision: Sendable, Equatable {
     case allowed
-    /// The person said no, by answer, Enter, or Ctrl-C.
+    /// The person said no, by answer, Enter, Esc, or Ctrl-C.
     case declined(ToolAction)
     /// Nobody could be asked, such as when input is piped.
     case unanswered(ToolAction)
+
+    var isDeclined: Bool {
+        switch self {
+        case .allowed: return false
+        case .declined, .unanswered: return true
+        }
+    }
 
     /// The line shown under the tool call in the terminal.
     var summary: String? {
@@ -122,43 +169,80 @@ enum ToolPermissionDecision: Sendable, Equatable {
 final class ToolPermissions: @unchecked Sendable {
     /// Returns nil when nobody can answer, such as when stdin is not a terminal.
     typealias Asker = (ToolAction) -> ToolApproval?
+    typealias DetailedAsker = (ToolAction) -> ToolApprovalOutcome?
 
     private let lock = NSLock()
     private var grants: Set<ToolGrant>
-    private let ask: Asker
+    private let askDetailed: DetailedAsker
+    private var observer: ToolApprovalObserver?
 
     init(grants: Set<ToolGrant> = [], ask: @escaping Asker) {
         self.grants = grants
-        self.ask = ask
+        self.askDetailed = { action in
+            ask(action).map { ToolApprovalOutcome(approval: $0, key: nil) }
+        }
+    }
+
+    init(grants: Set<ToolGrant> = [], observer: ToolApprovalObserver? = nil, askDetailed: @escaping DetailedAsker) {
+        self.grants = grants
+        self.observer = observer
+        self.askDetailed = askDetailed
+    }
+
+    func setObserver(_ observer: ToolApprovalObserver?) {
+        lock.withLock { self.observer = observer }
     }
 
     /// Refuses every action. For callers with no person behind them.
     static let denyAll = ToolPermissions { _ in nil }
 
     /// Asks on the terminal when both stdin and stderr are one, and refuses otherwise.
-    static func terminal(palette: Palette) -> ToolPermissions {
-        ToolPermissions { action in
+    static func terminal(palette: Palette, observer: ToolApprovalObserver? = nil) -> ToolPermissions {
+        ToolPermissions(observer: observer) { action in
             guard Terminal.isTTY(STDIN_FILENO), Terminal.isTTY(STDERR_FILENO) else { return nil }
-            return TerminalApprovalPrompt.ask(action, palette: palette)
+            return TerminalApprovalPrompt.askDetailed(action, palette: palette)
         }
     }
 
-    func authorize(_ action: ToolAction) -> ToolPermissionDecision {
+    func authorize(_ action: ToolAction, callId: String? = nil) -> ToolPermissionDecision {
         let grant = ToolGrant(kind: action.kind, scope: action.scope)
         if !action.forcePrompt && hasGrant(grant) { return .allowed }
 
-        switch ask(action) {
+        let currentObserver = lock.withLock { observer }
+        let approvalId = "apr_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased())"
+        let promptText = TerminalApprovalPrompt.promptLine(for: action)
+        let choices = TerminalApprovalPrompt.choices(for: action, canExpand: action.fullPreviewLines.count > action.previewLines.count)
+
+        currentObserver?.beforePrompt()
+        currentObserver?.onRequest(approvalId, callId, action, promptText, choices)
+        let outcome = askDetailed(action)
+        currentObserver?.afterPrompt()
+
+        guard let outcome else {
+            currentObserver?.onResponse(approvalId, callId, action, "unanswered", nil)
+            return .unanswered(action)
+        }
+
+        let effectiveApproval: ToolApproval = (action.forcePrompt && outcome.approval == .session) ? .once : outcome.approval
+        let effectiveDecision: String
+        switch effectiveApproval {
         case .once:
-            return .allowed
+            effectiveDecision = "once"
         case .session:
+            effectiveDecision = "always"
             if !action.forcePrompt {
                 lock.withLock { _ = grants.insert(grant) }
             }
+        case .deny:
+            effectiveDecision = "no"
+        }
+        currentObserver?.onResponse(approvalId, callId, action, effectiveDecision, outcome.key)
+
+        switch effectiveApproval {
+        case .once, .session:
             return .allowed
         case .deny:
             return .declined(action)
-        case nil:
-            return .unanswered(action)
         }
     }
 
@@ -178,63 +262,205 @@ final class ToolPermissions: @unchecked Sendable {
     }
 }
 
-/// The approval question on the terminal. Enter, Ctrl-C, or anything but yes is a no.
+/// The approval question on the terminal.
+/// Every tool (edits, writes, web, specialist tools) uses the same `? ` line starting at column 0
+/// and accepts a single keypress with no Enter on a TTY.
 enum TerminalApprovalPrompt {
     static let maxPreviewLineChars = 110
 
-    static func ask(_ action: ToolAction, palette p: Palette) -> ToolApproval {
+    /// The exact plain-text first line displayed at column 0 (and recorded in `approval_request.prompt`).
+    static func promptLine(for action: ToolAction) -> String {
         let safeSummary = sanitize(action.summary, allowNewlines: false)
+        return "? \(safeSummary)"
+    }
+
+    /// Structured single-key choices shown under the question and recorded in `approval_request.choices`.
+    static func choices(for action: ToolAction, canExpand: Bool) -> [ChatTranscript.ApprovalChoice] {
         let safeScope = sanitize(action.scope, allowNewlines: false)
-        Terminal.writeError("  \(p.warn("?")) \(p.heading(safeSummary))\n")
+        var list: [ChatTranscript.ApprovalChoice] = []
+        if action.forcePrompt {
+            list.append(.init(key: "y", label: "override lock once", action: "once"))
+            if canExpand {
+                list.append(.init(key: "d", label: "full diff", action: "expand"))
+            }
+            list.append(.init(key: "n", label: "no (keep locked)", action: "no"))
+        } else {
+            list.append(.init(key: "y", label: "yes", action: "once"))
+            list.append(.init(key: "a", label: "yes to \(safeScope) for this session", action: "always"))
+            if canExpand {
+                list.append(.init(key: "d", label: "full diff", action: "expand"))
+            }
+            list.append(.init(key: "n", label: "no", action: "no"))
+        }
+        return list
+    }
+
+    static func formatChoicesLine(_ choices: [ChatTranscript.ApprovalChoice]) -> String {
+        choices.map { "\($0.key) \($0.label)" }.joined(separator: "  ·  ")
+    }
+
+    static func ask(_ action: ToolAction, palette p: Palette) -> ToolApproval {
+        askDetailed(action, palette: p).approval
+    }
+
+    static func askDetailed(_ action: ToolAction, palette p: Palette) -> ToolApprovalOutcome {
+        let safeSummary = sanitize(action.summary, allowNewlines: false)
+        // Starts with `? ` at column 0 so both terminal readers and Swarm recognize every approval uniformly.
+        Terminal.writeError("\(p.warn("?")) \(p.heading(safeSummary))\n")
         for warnLine in action.warningLines {
             let safeWarn = sanitize(warnLine, allowNewlines: false)
-            Terminal.writeError("    \(p.warn("!")) \(p.warn(safeWarn))\n")
+            Terminal.writeError("  \(p.warn("!")) \(p.warn(safeWarn))\n")
         }
         if !action.previewLines.isEmpty {
             for formatted in formatPreviewLines(action.previewLines, palette: p) {
-                Terminal.writeError("    \(formatted)\n")
+                Terminal.writeError("  \(formatted)\n")
             }
         } else if let preview = action.preview, !preview.isEmpty {
             let safePreview = sanitize(preview, allowNewlines: true)
             for line in safePreview.split(separator: "\n", omittingEmptySubsequences: false) {
-                Terminal.writeError("    \(line)\n")
+                Terminal.writeError("  \(line)\n")
             }
         }
 
         var canExpand = action.fullPreviewLines.count > action.previewLines.count
         while true {
-            let choices: String
-            if action.forcePrompt {
-                choices = canExpand
-                    ? "y override lock once  ·  d full diff  ·  n no (keep locked)"
-                    : "y override lock once  ·  n no (keep locked)"
-            } else {
-                choices = canExpand
-                    ? "y yes  ·  a yes to \(safeScope) for this session  ·  d full diff  ·  n no"
-                    : "y yes  ·  a yes to \(safeScope) for this session  ·  n no"
+            let currentChoices = choices(for: action, canExpand: canExpand)
+            let choicesText = formatChoicesLine(currentChoices)
+            Terminal.writeError("  \(p.faint(choicesText))  \(p.model("›")) ")
+
+            #if !os(Windows)
+            if Terminal.isTTY(STDIN_FILENO), let keyOutcome = readSingleKey(allowAlways: !action.forcePrompt, allowExpand: canExpand) {
+                switch keyOutcome {
+                case .expand:
+                    Terminal.writeError("d\n")
+                    canExpand = false
+                    for formatted in formatPreviewLines(action.fullPreviewLines, palette: p) {
+                        Terminal.writeError("  \(formatted)\n")
+                    }
+                    continue
+                case .answer(let outcome):
+                    let echo = outcome.key.flatMap { $0.count == 1 ? $0 : nil } ?? ""
+                    Terminal.writeError("\(echo)\n")
+                    return outcome
+                }
             }
-            Terminal.writeError("    \(p.faint(choices))  \(p.model("›")) ")
+            #endif
+
             let answer = TerminalPrompt.readLineInterruptible()
             if TerminalPrompt.didCancelWithInterrupt || answer == nil {
                 Terminal.writeError("\n")
-                return .deny
+                return ToolApprovalOutcome(approval: .deny, key: TerminalPrompt.didCancelWithInterrupt ? "ctrl-c" : "eof")
             }
-            let norm = answer?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let norm = answer?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
             if canExpand && (norm == "d" || norm == "diff") {
                 canExpand = false
                 Terminal.writeError("\n")
                 for formatted in formatPreviewLines(action.fullPreviewLines, palette: p) {
-                    Terminal.writeError("    \(formatted)\n")
+                    Terminal.writeError("  \(formatted)\n")
                 }
                 continue
             }
             let parsed = parse(answer)
             if action.forcePrompt && parsed == .session {
-                return .once
+                return ToolApprovalOutcome(approval: .once, key: "y")
             }
-            return parsed
+            let key: String? = norm.isEmpty ? "enter" : String(norm.prefix(1))
+            return ToolApprovalOutcome(approval: parsed, key: key)
         }
     }
+
+    enum SingleKeyEvent: Equatable, Sendable {
+        case expand
+        case answer(ToolApprovalOutcome)
+    }
+
+    /// Maps one raw byte (plus `isBareEscape` when the byte is `0x1B`) to an approval event.
+    /// Returns `nil` for unrecognized keys so accidental bumps do not abort the prompt.
+    static func interpretSingleKeyByte(
+        _ byte: UInt8,
+        allowAlways: Bool,
+        allowExpand: Bool,
+        isBareEscape: Bool = true
+    ) -> SingleKeyEvent? {
+        switch byte {
+        case UInt8(ascii: "y"), UInt8(ascii: "Y"):
+            return .answer(ToolApprovalOutcome(approval: .once, key: "y"))
+        case UInt8(ascii: "a"), UInt8(ascii: "A"):
+            guard allowAlways else { return nil }
+            return .answer(ToolApprovalOutcome(approval: .session, key: "a"))
+        case UInt8(ascii: "d"), UInt8(ascii: "D"):
+            guard allowExpand else { return nil }
+            return .expand
+        case UInt8(ascii: "n"), UInt8(ascii: "N"):
+            return .answer(ToolApprovalOutcome(approval: .deny, key: "n"))
+        case 0x0D, 0x0A: // Enter
+            return .answer(ToolApprovalOutcome(approval: .deny, key: "enter"))
+        case 0x03: // Ctrl-C
+            return .answer(ToolApprovalOutcome(approval: .deny, key: "ctrl-c"))
+        case 0x04: // Ctrl-D
+            return .answer(ToolApprovalOutcome(approval: .deny, key: "eof"))
+        case 0x1B: // Esc (only bare Esc denies; CSI/SS3 sequences are ignored)
+            return isBareEscape ? .answer(ToolApprovalOutcome(approval: .deny, key: "esc")) : nil
+        default:
+            return nil
+        }
+    }
+
+    #if !os(Windows)
+    /// Reads one single keypress directly from the TTY with no Enter required.
+    private static func readSingleKey(allowAlways: Bool, allowExpand: Bool) -> SingleKeyEvent? {
+        var original = termios()
+        guard tcgetattr(STDIN_FILENO, &original) == 0 else { return nil }
+        var raw = original
+        raw.c_lflag &= ~tcflag_t(ICANON | ECHO | ISIG)
+        raw.c_iflag &= ~tcflag_t(IXON | ICRNL)
+        withUnsafeMutablePointer(to: &raw.c_cc) { ptr in
+            let buf = UnsafeMutableRawPointer(ptr).assumingMemoryBound(to: cc_t.self)
+            buf[Int(VMIN)] = 1
+            buf[Int(VTIME)] = 0
+        }
+        guard tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0 else { return nil }
+        defer { _ = tcsetattr(STDIN_FILENO, TCSANOW, &original) }
+
+        TerminalPrompt.resetInterruptState()
+        while true {
+            var b: UInt8 = 0
+            let n = read(STDIN_FILENO, &b, 1)
+            if n < 0 {
+                if errno == EINTR { continue }
+                return .answer(ToolApprovalOutcome(approval: .deny, key: "eof"))
+            }
+            if n == 0 {
+                return .answer(ToolApprovalOutcome(approval: .deny, key: "eof"))
+            }
+            var isBareEscape = true
+            if b == 0x1B {
+                // Drain trailing escape-sequence bytes (e.g. arrow keys) within 20ms.
+                var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+                if poll(&pfd, 1, 20) > 0 && (pfd.revents & Int16(POLLIN)) != 0 {
+                    isBareEscape = false
+                    var discard: UInt8 = 0
+                    while true {
+                        var more = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+                        guard poll(&more, 1, 10) > 0 && (more.revents & Int16(POLLIN)) != 0 else { break }
+                        if read(STDIN_FILENO, &discard, 1) <= 0 { break }
+                    }
+                }
+            }
+            if b == 0x03 {
+                TerminalPrompt.markInterrupted()
+            }
+            if let event = interpretSingleKeyByte(
+                b,
+                allowAlways: allowAlways,
+                allowExpand: allowExpand,
+                isBareEscape: isBareEscape
+            ) {
+                return event
+            }
+        }
+    }
+    #endif
 
     /// Formats structured preview lines with right-aligned line numbers, sanitized content,
     /// word-wrapping for long prose lines, and 16-color palette styling.

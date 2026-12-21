@@ -81,7 +81,8 @@ final class LineEditor {
     func readInput(
         prompt: String,
         continuationPrompt: String = "  ",
-        chrome: ComposerChrome? = nil
+        chrome: ComposerChrome? = nil,
+        initialText: String = ""
     ) -> Result {
         #if os(Windows)
         return readFallback(prompt: prompt, continuationPrompt: continuationPrompt)
@@ -89,7 +90,12 @@ final class LineEditor {
         guard Terminal.isTTY(STDIN_FILENO), Terminal.isTTY(STDOUT_FILENO) else {
             return readFallback(prompt: prompt, continuationPrompt: continuationPrompt)
         }
-        return readInteractiveMultiline(prompt: prompt, continuationPrompt: continuationPrompt, chrome: chrome)
+        return readInteractiveMultiline(
+            prompt: prompt,
+            continuationPrompt: continuationPrompt,
+            chrome: chrome,
+            initialText: initialText
+        )
         #endif
     }
 
@@ -125,9 +131,10 @@ final class LineEditor {
     private func readInteractiveMultiline(
         prompt: String,
         continuationPrompt: String,
-        chrome: ComposerChrome?
+        chrome: ComposerChrome?,
+        initialText: String = ""
     ) -> Result {
-        switch readSingleRawLine(prompt: prompt, chrome: chrome) {
+        switch readSingleRawLine(prompt: prompt, chrome: chrome, initialText: initialText) {
         case .eof:
             return .eof
         case .interrupted(let wasEmpty):
@@ -164,7 +171,7 @@ final class LineEditor {
         }
     }
 
-    private func readSingleRawLine(prompt: String, chrome: ComposerChrome?) -> Result {
+    private func readSingleRawLine(prompt: String, chrome: ComposerChrome?, initialText: String = "") -> Result {
         var original = termios()
         guard tcgetattr(STDIN_FILENO, &original) == 0 else {
             return readFallback(prompt: prompt, continuationPrompt: "  ")
@@ -188,8 +195,8 @@ final class LineEditor {
             _ = tcsetattr(STDIN_FILENO, TCSANOW, &original)
         }
 
-        var chars: [Character] = []
-        var cursor = 0
+        var chars: [Character] = Array(initialText)
+        var cursor = chars.count
         var historyIndex = history.count
         var savedDraft: [Character] = []
         var inPaste = false

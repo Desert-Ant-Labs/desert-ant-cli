@@ -1619,6 +1619,14 @@ final class ServeEngine: @unchecked Sendable {
     private let snapshotLock = NSLock()
     private var snapshot: (loaded: LoadedLLM, backendName: String, contextLength: Int)
     private var loading: ModelLoad?
+    private var warmed = false
+    private var onModelSwap: ((_ modelID: String, _ edition: LLMEdition, _ contextLength: Int) -> Void)?
+
+    func setModelSwapHandler(_ handler: ((_ modelID: String, _ edition: LLMEdition, _ contextLength: Int) -> Void)?) {
+        snapshotLock.lock()
+        onModelSwap = handler
+        snapshotLock.unlock()
+    }
 
     var editionPreference: LLMEditionPreference? {
         snapshotLock.lock()
@@ -1679,6 +1687,19 @@ final class ServeEngine: @unchecked Sendable {
         guard !tokens.isEmpty else { return }
         _ = try? session.generate(prompt: tokens, options: LLMOptions(maxTokens: 1))
         session.reset()
+    }
+
+    /// True once the currently loaded model has finished its first real request (and paged in weights).
+    var isWarmed: Bool {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        return warmed
+    }
+
+    private func setWarmed(_ flag: Bool) {
+        snapshotLock.lock()
+        warmed = flag
+        snapshotLock.unlock()
     }
 
     /// The model being loaded right now, if a request asked for one that is not loaded.
@@ -1752,7 +1773,10 @@ final class ServeEngine: @unchecked Sendable {
         self.session = newSession
         snapshotLock.lock()
         snapshot = (self.loaded, newSession.backend.displayName, newSession.contextLength)
+        warmed = false
+        let swapHandler = onModelSwap
         snapshotLock.unlock()
+        swapHandler?(self.loaded.modelID, self.loaded.edition, newSession.contextLength)
         self.cachedTokens = []
         self.systemSnapshot = nil
         self.lastReusedPrefixTokens = 0
@@ -1781,6 +1805,7 @@ final class ServeEngine: @unchecked Sendable {
     ) throws -> LLMStreamResult {
         lock.lock()
         defer { lock.unlock() }
+        defer { setWarmed(true) }
         let stops = LLMRuntime.stopTokens(for: loaded.llm, extraStops: extraStops)
         let speculative = !noSpec && temperature <= 0
 
@@ -2391,6 +2416,36 @@ struct Serve: AsyncParsableCommand {
             tailscaleNote = nil
         }
 
+        let serverPID = Int(ProcessInfo.processInfo.processIdentifier)
+        let directURL = ServeDiscovery.directLocalURL(bindHost: bindHost, port: boundPort)
+        let startedAtISO = ChatTranscript.formatISO8601()
+        func writeServerRegistration(modelID: String, edition: LLMEdition, contextWindow: Int) {
+            ServeDiscovery.register(ServeDiscovery.ServerRecord(
+                pid: serverPID,
+                url: baseURL,
+                directURL: directURL,
+                bindHost: bindHost,
+                port: boundPort,
+                model: modelID,
+                edition: edition == .desertAntSilver ? "silver" : "standard",
+                contextWindow: contextWindow,
+                startedAt: startedAtISO
+            ))
+        }
+        let initialSnap = engine.currentSnapshot()
+        writeServerRegistration(
+            modelID: initialSnap.loaded.modelID,
+            edition: initialSnap.loaded.edition,
+            contextWindow: initialSnap.contextLength
+        )
+        engine.setModelSwapHandler { modelID, edition, contextLength in
+            writeServerRegistration(modelID: modelID, edition: edition, contextWindow: contextLength)
+        }
+        defer {
+            engine.setModelSwapHandler(nil)
+            ServeDiscovery.unregister(pid: serverPID)
+        }
+
         var piConfigPath: String? = nil
         if configurePi {
             piConfigPath = try HarnessConfig.configurePi(
@@ -2443,6 +2498,8 @@ struct Serve: AsyncParsableCommand {
 
         let stopBox = StopFlag(serverFD: serverFD)
         serverOwnedByStopBox = true
+        DownloadState.ActiveRegistry.shared.setExternalSignalOwner(true)
+        defer { DownloadState.ActiveRegistry.shared.setExternalSignalOwner(false) }
         #if os(Windows)
         Self.installWindowsStopHandler(stopBox)
         defer { Self.removeWindowsStopHandler() }
@@ -2451,8 +2508,14 @@ struct Serve: AsyncParsableCommand {
         let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
         signal(SIGINT, SIG_IGN)
         signal(SIGTERM, SIG_IGN)
-        sigInt.setEventHandler { stopBox.stop() }
-        sigTerm.setEventHandler { stopBox.stop() }
+        sigInt.setEventHandler {
+            DownloadState.ActiveRegistry.shared.cancelAll()
+            stopBox.stop()
+        }
+        sigTerm.setEventHandler {
+            DownloadState.ActiveRegistry.shared.cancelAll()
+            stopBox.stop()
+        }
         sigInt.resume()
         sigTerm.resume()
         #endif
@@ -3118,6 +3181,7 @@ struct Serve: AsyncParsableCommand {
             stopped = true
             lock.unlock()
             if !already {
+                DownloadState.ActiveRegistry.shared.cancelAll()
                 ServeSocket.shutdownAndClose(serverFD)
             }
         }
@@ -4362,6 +4426,7 @@ struct Serve: AsyncParsableCommand {
                 let edition: String
                 let backend: String
                 let context_window: Int
+                let warmed: Bool
                 let loading: Loading?
             }
             let snap = engine.currentSnapshot()
@@ -4372,6 +4437,7 @@ struct Serve: AsyncParsableCommand {
                 edition: snap.loaded.edition.rawValue,
                 backend: snap.backendName,
                 context_window: snap.contextLength,
+                warmed: engine.isWarmed,
                 loading: load.map {
                     Loading(model: $0.modelID, display_name: $0.displayName, elapsed_ms: Int(Date().timeIntervalSince($0.startedAt) * 1000))
                 }

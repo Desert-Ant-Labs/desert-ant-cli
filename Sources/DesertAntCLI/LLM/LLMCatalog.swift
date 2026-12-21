@@ -154,6 +154,17 @@ struct CuratedLLM: Sendable, Equatable, Identifiable {
     /// only once its file is on disk.
     var canDownload: Bool { downloadableDescriptor(for: nil) != nil }
 
+    /// Whether the model architecture natively supports image inputs.
+    var supportsVision: Bool {
+        switch id.lowercased() {
+        case "gemma-4-e4b", "gemma-4-e2b", "diffusion-gemma-26b",
+             "qwen3.5-4b", "qwen3.5-9b", "qwen4-35b-a3b", "ministral-3-3b":
+            return true
+        default:
+            return false
+        }
+    }
+
     var approximateDownloadBytes: UInt64? {
         let bytes = descriptor(for: nil)?.approximateBytes ?? 0
         return bytes > 0 ? bytes : nil

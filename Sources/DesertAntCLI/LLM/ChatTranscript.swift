@@ -1,0 +1,1452 @@
+import Foundation
+import LLM
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#elseif os(Windows)
+import WinSDK
+#endif
+
+/// Live, line-delimited JSON transcript for `da chat` sessions.
+///
+/// Each chat writes one `.jsonl` file at:
+/// `~/.cache/desert-ant/sessions/--<folder>--/<timestamp>_<sessionId>.jsonl`
+/// where `<folder>` encodes the canonical working folder with `/` replaced by `-`.
+/// Every record has `type`, `id`, and `timestamp` and is flushed immediately per line
+/// so external readers (such as Swarm) can tail the conversation in real time.
+enum ChatTranscript {
+    static let formatVersion = 1
+    static let maxRetainedFiles = 100
+
+    static func defaultSessionsDirectory() -> String {
+        ChatSessionStore.defaultDirectory()
+    }
+
+    /// Encodes a working folder path into a Pi-compatible directory key (`--Users-pv-Notes--`).
+    static func folderKey(for path: String) -> String {
+        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isWindowsDrivePath: Bool = {
+            guard trimmed.count >= 2, let first = trimmed.first, first.isLetter else { return false }
+            let second = trimmed[trimmed.index(after: trimmed.startIndex)]
+            return second == ":"
+        }()
+        let standardized: String
+        if trimmed.isEmpty {
+            standardized = FileManager.default.currentDirectoryPath
+        } else if isWindowsDrivePath {
+            standardized = trimmed
+        } else {
+            standardized = URL(fileURLWithPath: trimmed).standardizedFileURL.path
+        }
+        var stripped = standardized
+        while stripped.hasPrefix("/") || stripped.hasPrefix("\\") {
+            stripped.removeFirst()
+        }
+        while stripped.hasSuffix("/") || stripped.hasSuffix("\\") {
+            stripped.removeLast()
+        }
+        if stripped.isEmpty {
+            return "--root--"
+        }
+        let encoded = stripped.map { ch -> Character in
+            if ch == "/" || ch == "\\" || ch == ":" {
+                return "-"
+            }
+            return ch
+        }
+        return "--\(String(encoded))--"
+    }
+
+    /// Formats a UTC timestamp safe for filenames: `2026-12-21T19-05-12-345Z`.
+    static func filenameTimestamp(for date: Date = Date()) -> String {
+        let iso = formatISO8601(date)
+        return iso
+            .replacingOccurrences(of: ":", with: "-")
+            .replacingOccurrences(of: ".", with: "-")
+    }
+
+    /// Formats an ISO-8601 UTC timestamp with millisecond precision.
+    static func formatISO8601(_ date: Date = Date()) -> String {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return formatter.string(from: date)
+    }
+
+    static func parseISO8601(_ string: String) -> Date? {
+        let withFrac = ISO8601DateFormatter()
+        withFrac.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let d = withFrac.date(from: string) { return d }
+        let plain = ISO8601DateFormatter()
+        plain.formatOptions = [.withInternetDateTime]
+        return plain.date(from: string)
+    }
+
+    static func filePath(
+        sessionsDirectory: String = defaultSessionsDirectory(),
+        cwd: String,
+        sessionId: String,
+        startedAt: Date = Date()
+    ) -> String {
+        let folderDir = (sessionsDirectory as NSString).appendingPathComponent(folderKey(for: cwd))
+        let fileName = "\(filenameTimestamp(for: startedAt))_\(sessionId).jsonl"
+        return (folderDir as NSString).appendingPathComponent(fileName)
+    }
+
+    static func sanitizeSessionID(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, trimmed.count <= 64 else { return nil }
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        guard trimmed.unicodeScalars.allSatisfy({ allowed.contains($0) }) else { return nil }
+        return trimmed
+    }
+
+    static func newSessionID() -> String {
+        String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)).lowercased()
+    }
+
+    // MARK: - Record Types
+
+    struct Attachment: Codable, Equatable, Sendable {
+        let path: String
+        let displayPath: String
+        let kind: String // "file" or "image"
+        let mimeType: String?
+        let byteCount: Int
+        let truncated: Bool
+    }
+
+    struct ApprovalChoice: Codable, Equatable, Sendable {
+        let key: String
+        let label: String
+        let action: String // "once", "always", "no", "expand"
+    }
+
+    struct WorkspaceEditMetadata: Codable, Equatable, Sendable {
+        let path: String
+        let startLine: Int?
+        let endLine: Int?
+        let addedLines: Int
+        let removedLines: Int
+        let diff: String
+        let snapshotId: String?
+    }
+
+    struct Usage: Codable, Equatable, Sendable {
+        let promptTokens: Int
+        let completionTokens: Int
+        let totalTokens: Int
+        let contextUsed: Int
+        let contextWindow: Int
+    }
+
+    struct TurnMetrics: Codable, Equatable, Sendable {
+        let decodeTokPerSec: Double
+        let promptTokPerSec: Double
+        let ttftMs: Double
+        let dirtyMemoryBytes: UInt64
+    }
+
+    struct SessionRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let version: Int
+        let sessionId: String
+        let name: String?
+        let cwd: String
+        let workspace: String?
+        let workspaceMode: String?
+        let model: String
+        let displayName: String
+        let edition: String
+        let thinkingLevel: String
+        let thinkingVisible: Bool
+        let contextWindow: Int
+        let toolsEnabled: Bool
+        let webEnabled: Bool
+        let cliVersion: String
+        let pid: Int
+        let systemPrompt: String?
+        let serverURL: String?
+    }
+
+    struct SessionInfoRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let name: String?
+        let cwd: String?
+        let workspace: String?
+        let workspaceMode: String?
+        let toolsEnabled: Bool?
+        let webEnabled: Bool?
+        let pid: Int?
+    }
+
+    struct ModelChangeRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let model: String
+        let displayName: String
+        let edition: String
+        let contextWindow: Int
+    }
+
+    struct ThinkingLevelChangeRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let thinkingLevel: String
+        let thinkingVisible: Bool
+    }
+
+    struct UserRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let turnId: String?
+        let text: String
+        let attachments: [Attachment]?
+    }
+
+    struct ThinkingDeltaRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let itemId: String
+        let timestamp: String
+        let turnId: String?
+        let text: String
+    }
+
+    struct ThinkingRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let itemId: String?
+        let timestamp: String
+        let turnId: String?
+        let text: String
+        let elapsedMs: Double?
+    }
+
+    struct AssistantDeltaRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let itemId: String
+        let timestamp: String
+        let turnId: String?
+        let text: String
+    }
+
+    struct AssistantRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let itemId: String?
+        let timestamp: String
+        let turnId: String?
+        let text: String
+    }
+
+    struct ToolCallRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let turnId: String?
+        let callId: String
+        let tool: String
+        let arguments: ToolJSONValue
+    }
+
+    struct ApprovalRequestRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let turnId: String?
+        let approvalId: String
+        let callId: String?
+        let tool: String
+        let kind: String
+        let prompt: String
+        let scope: String
+        let forcePrompt: Bool
+        let choices: [ApprovalChoice]
+        let diff: String?
+    }
+
+    struct ApprovalResponseRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let turnId: String?
+        let approvalId: String
+        let callId: String?
+        let tool: String
+        let decision: String // "once", "always", "no", "unanswered"
+        let key: String?
+    }
+
+    struct ToolResultRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let turnId: String?
+        let callId: String
+        let tool: String
+        let text: String
+        let payload: String?
+        let isError: Bool
+        let declined: Bool
+        let elapsedMs: Double
+        let edit: WorkspaceEditMetadata?
+    }
+
+    struct TurnEndRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let turnId: String?
+        let stopReason: String // "done", "stopped", "error", "length"
+        let error: String?
+        let usage: Usage
+        let metrics: TurnMetrics?
+    }
+
+    struct ContextCompactionRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let turnId: String?
+        let tokensBefore: Int
+        let tokensAfter: Int
+        let droppedMessages: Int
+        let contextWindow: Int
+    }
+
+    struct HistoryRewindRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let reason: String // "undo", "retry"
+        let removedTurns: Int
+        let remainingTurns: Int
+    }
+
+    /// Unified decoded record enum for reading and replaying JSONL transcripts.
+    enum Record: Equatable, Sendable {
+        case session(SessionRecord)
+        case sessionInfo(SessionInfoRecord)
+        case modelChange(ModelChangeRecord)
+        case thinkingLevelChange(ThinkingLevelChangeRecord)
+        case user(UserRecord)
+        case thinkingDelta(ThinkingDeltaRecord)
+        case thinking(ThinkingRecord)
+        case assistantDelta(AssistantDeltaRecord)
+        case assistant(AssistantRecord)
+        case toolCall(ToolCallRecord)
+        case approvalRequest(ApprovalRequestRecord)
+        case approvalResponse(ApprovalResponseRecord)
+        case toolResult(ToolResultRecord)
+        case turnEnd(TurnEndRecord)
+        case contextCompaction(ContextCompactionRecord)
+        case historyRewind(HistoryRewindRecord)
+        case unknown(type: String, id: String, timestamp: String)
+
+        var typeName: String {
+            switch self {
+            case .session(let r): return r.type
+            case .sessionInfo(let r): return r.type
+            case .modelChange(let r): return r.type
+            case .thinkingLevelChange(let r): return r.type
+            case .user(let r): return r.type
+            case .thinkingDelta(let r): return r.type
+            case .thinking(let r): return r.type
+            case .assistantDelta(let r): return r.type
+            case .assistant(let r): return r.type
+            case .toolCall(let r): return r.type
+            case .approvalRequest(let r): return r.type
+            case .approvalResponse(let r): return r.type
+            case .toolResult(let r): return r.type
+            case .turnEnd(let r): return r.type
+            case .contextCompaction(let r): return r.type
+            case .historyRewind(let r): return r.type
+            case .unknown(let t, _, _): return t
+            }
+        }
+
+        var timestamp: String {
+            switch self {
+            case .session(let r): return r.timestamp
+            case .sessionInfo(let r): return r.timestamp
+            case .modelChange(let r): return r.timestamp
+            case .thinkingLevelChange(let r): return r.timestamp
+            case .user(let r): return r.timestamp
+            case .thinkingDelta(let r): return r.timestamp
+            case .thinking(let r): return r.timestamp
+            case .assistantDelta(let r): return r.timestamp
+            case .assistant(let r): return r.timestamp
+            case .toolCall(let r): return r.timestamp
+            case .approvalRequest(let r): return r.timestamp
+            case .approvalResponse(let r): return r.timestamp
+            case .toolResult(let r): return r.timestamp
+            case .turnEnd(let r): return r.timestamp
+            case .contextCompaction(let r): return r.timestamp
+            case .historyRewind(let r): return r.timestamp
+            case .unknown(_, _, let ts): return ts
+            }
+        }
+    }
+
+    // MARK: - Immediate Per-Line Writer
+
+    final class Writer: @unchecked Sendable {
+        let sessionsDirectory: String
+        private(set) var sessionId: String
+        private(set) var filePath: String
+        private let lock = NSLock()
+        private var sequence: Int = 0
+        private var turnSequence: Int = 0
+        private var itemSequence: Int = 0
+        private var activeTurnId: String? = nil
+        private let encoder: JSONEncoder
+
+        init(
+            sessionId: String,
+            cwd: String,
+            sessionsDirectory: String = ChatTranscript.defaultSessionsDirectory(),
+            existingFilePath: String? = nil,
+            startedAt: Date = Date()
+        ) {
+            self.sessionsDirectory = sessionsDirectory
+            self.sessionId = sessionId
+            self.filePath = existingFilePath ?? ChatTranscript.filePath(
+                sessionsDirectory: sessionsDirectory,
+                cwd: cwd,
+                sessionId: sessionId,
+                startedAt: startedAt
+            )
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+            self.encoder = enc
+            ensureParentDirectory(for: self.filePath)
+        }
+
+        /// Opens a brand new `.jsonl` file (used by `/new` and `/clear`) while preserving previous files.
+        func rotate(newSessionId: String, cwd: String, startedAt: Date = Date()) {
+            lock.lock()
+            sessionId = newSessionId
+            sequence = 0
+            turnSequence = 0
+            itemSequence = 0
+            activeTurnId = nil
+            filePath = ChatTranscript.filePath(
+                sessionsDirectory: sessionsDirectory,
+                cwd: cwd,
+                sessionId: newSessionId,
+                startedAt: startedAt
+            )
+            let target = filePath
+            lock.unlock()
+            ensureParentDirectory(for: target)
+        }
+
+        /// Re-attaches the writer to an existing `.jsonl` transcript file (used when switching
+        /// chats mid-session with `/sessions`).
+        func attach(sessionId newSessionId: String, filePath existingPath: String) {
+            let existingRecords = ChatTranscript.readRecords(from: existingPath)
+            let priorTurns = existingRecords.reduce(0) { acc, rec in
+                if case .user = rec { return acc + 1 }
+                return acc
+            }
+            lock.lock()
+            sessionId = newSessionId
+            filePath = existingPath
+            sequence = existingRecords.count
+            turnSequence = priorTurns
+            itemSequence = existingRecords.count
+            activeTurnId = nil
+            lock.unlock()
+            ensureParentDirectory(for: existingPath)
+        }
+
+        func newItemID() -> String {
+            lock.withLock {
+                itemSequence += 1
+                let tail = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(6)).lowercased()
+                return String(format: "i_%04d_%@", itemSequence, tail)
+            }
+        }
+
+        private func startNewTurnID() -> String {
+            lock.withLock {
+                turnSequence += 1
+                let tail = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(6)).lowercased()
+                let tid = String(format: "t_%04d_%@", turnSequence, tail)
+                activeTurnId = tid
+                return tid
+            }
+        }
+
+        private func currentTurnID() -> String? {
+            lock.withLock { activeTurnId }
+        }
+
+        private func finishTurnID() -> String? {
+            lock.withLock {
+                let tid = activeTurnId
+                activeTurnId = nil
+                return tid
+            }
+        }
+
+        @discardableResult
+        func writeSessionHeader(
+            name: String?,
+            cwd: String,
+            workspace: String?,
+            workspaceMode: String?,
+            model: String,
+            displayName: String,
+            edition: String,
+            thinkingLevel: String,
+            thinkingVisible: Bool,
+            contextWindow: Int,
+            toolsEnabled: Bool = false,
+            webEnabled: Bool = false,
+            cliVersion: String = Embedded.version,
+            pid: Int = Int(ProcessInfo.processInfo.processIdentifier),
+            systemPrompt: String?,
+            serverURL: String? = nil
+        ) -> SessionRecord {
+            let rec = SessionRecord(
+                type: "session",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                version: ChatTranscript.formatVersion,
+                sessionId: currentSessionId(),
+                name: normalizedOptional(name),
+                cwd: cwd,
+                workspace: normalizedOptional(workspace),
+                workspaceMode: normalizedOptional(workspaceMode),
+                model: model,
+                displayName: displayName,
+                edition: edition,
+                thinkingLevel: thinkingLevel,
+                thinkingVisible: thinkingVisible,
+                contextWindow: contextWindow,
+                toolsEnabled: toolsEnabled,
+                webEnabled: webEnabled,
+                cliVersion: cliVersion,
+                pid: pid,
+                systemPrompt: normalizedOptional(systemPrompt),
+                serverURL: normalizedOptional(serverURL)
+            )
+            appendRecord(rec)
+            ChatTranscript.pruneOldFiles(in: sessionsDirectory, keep: ChatTranscript.maxRetainedFiles)
+            return rec
+        }
+
+        @discardableResult
+        func writeSessionInfo(
+            name: String? = nil,
+            cwd: String? = nil,
+            workspace: String? = nil,
+            workspaceMode: String? = nil,
+            toolsEnabled: Bool? = nil,
+            webEnabled: Bool? = nil,
+            pid: Int? = nil
+        ) -> SessionInfoRecord {
+            let rec = SessionInfoRecord(
+                type: "session_info",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                name: normalizedOptional(name),
+                cwd: normalizedOptional(cwd),
+                workspace: normalizedOptional(workspace),
+                workspaceMode: normalizedOptional(workspaceMode),
+                toolsEnabled: toolsEnabled,
+                webEnabled: webEnabled,
+                pid: pid
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeModelChange(
+            model: String,
+            displayName: String,
+            edition: String,
+            contextWindow: Int
+        ) -> ModelChangeRecord {
+            let rec = ModelChangeRecord(
+                type: "model_change",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                model: model,
+                displayName: displayName,
+                edition: edition,
+                contextWindow: contextWindow
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeThinkingLevelChange(
+            thinkingLevel: String,
+            thinkingVisible: Bool
+        ) -> ThinkingLevelChangeRecord {
+            let rec = ThinkingLevelChangeRecord(
+                type: "thinking_level_change",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                thinkingLevel: thinkingLevel,
+                thinkingVisible: thinkingVisible
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeUser(text: String, attachments: [Attachment] = []) -> UserRecord {
+            let turnId = startNewTurnID()
+            let rec = UserRecord(
+                type: "user",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: turnId,
+                text: text,
+                attachments: attachments.isEmpty ? nil : attachments
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeThinkingDelta(itemId: String, text: String) -> ThinkingDeltaRecord {
+            let rec = ThinkingDeltaRecord(
+                type: "thinking_delta",
+                id: nextRecordID(),
+                itemId: itemId,
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: currentTurnID(),
+                text: text
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeThinking(text: String, elapsedMs: Double? = nil, itemId: String? = nil) -> ThinkingRecord {
+            let rec = ThinkingRecord(
+                type: "thinking",
+                id: nextRecordID(),
+                itemId: itemId ?? newItemID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: currentTurnID(),
+                text: text,
+                elapsedMs: elapsedMs.map { (($0) * 100.0).rounded() / 100.0 }
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeAssistantDelta(itemId: String, text: String) -> AssistantDeltaRecord {
+            let rec = AssistantDeltaRecord(
+                type: "assistant_delta",
+                id: nextRecordID(),
+                itemId: itemId,
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: currentTurnID(),
+                text: text
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeAssistant(text: String, itemId: String? = nil) -> AssistantRecord {
+            let rec = AssistantRecord(
+                type: "assistant",
+                id: nextRecordID(),
+                itemId: itemId ?? newItemID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: currentTurnID(),
+                text: text
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeToolCall(
+            callId: String,
+            tool: String,
+            arguments: ToolJSONValue
+        ) -> ToolCallRecord {
+            let rec = ToolCallRecord(
+                type: "tool_call",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: currentTurnID(),
+                callId: callId,
+                tool: tool,
+                arguments: arguments
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeApprovalRequest(
+            approvalId: String,
+            callId: String?,
+            tool: String,
+            kind: String,
+            prompt: String,
+            scope: String,
+            forcePrompt: Bool,
+            choices: [ApprovalChoice],
+            diff: String? = nil
+        ) -> ApprovalRequestRecord {
+            let rec = ApprovalRequestRecord(
+                type: "approval_request",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: currentTurnID(),
+                approvalId: approvalId,
+                callId: callId,
+                tool: tool,
+                kind: kind,
+                prompt: prompt,
+                scope: scope,
+                forcePrompt: forcePrompt,
+                choices: choices,
+                diff: normalizedOptional(diff)
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeApprovalResponse(
+            approvalId: String,
+            callId: String?,
+            tool: String,
+            decision: String,
+            key: String?
+        ) -> ApprovalResponseRecord {
+            let rec = ApprovalResponseRecord(
+                type: "approval_response",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: currentTurnID(),
+                approvalId: approvalId,
+                callId: callId,
+                tool: tool,
+                decision: decision,
+                key: normalizedOptional(key)
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeToolResult(
+            callId: String,
+            tool: String,
+            text: String,
+            payload: String?,
+            isError: Bool,
+            declined: Bool,
+            elapsedMs: Double,
+            edit: WorkspaceEditMetadata? = nil
+        ) -> ToolResultRecord {
+            let rec = ToolResultRecord(
+                type: "tool_result",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: currentTurnID(),
+                callId: callId,
+                tool: tool,
+                text: text,
+                payload: normalizedOptional(payload),
+                isError: isError,
+                declined: declined,
+                elapsedMs: (elapsedMs * 100.0).rounded() / 100.0,
+                edit: edit
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeTurnEnd(
+            stopReason: String,
+            error: String? = nil,
+            usage: Usage,
+            metrics: TurnMetrics? = nil
+        ) -> TurnEndRecord {
+            let rec = TurnEndRecord(
+                type: "turn_end",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: finishTurnID(),
+                stopReason: stopReason,
+                error: normalizedOptional(error),
+                usage: usage,
+                metrics: metrics
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeContextCompaction(
+            tokensBefore: Int,
+            tokensAfter: Int,
+            droppedMessages: Int,
+            contextWindow: Int
+        ) -> ContextCompactionRecord {
+            let rec = ContextCompactionRecord(
+                type: "context_compaction",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: currentTurnID(),
+                tokensBefore: tokensBefore,
+                tokensAfter: tokensAfter,
+                droppedMessages: droppedMessages,
+                contextWindow: contextWindow
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeHistoryRewind(
+            reason: String,
+            removedTurns: Int,
+            remainingTurns: Int
+        ) -> HistoryRewindRecord {
+            let rec = HistoryRewindRecord(
+                type: "history_rewind",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                reason: reason,
+                removedTurns: removedTurns,
+                remainingTurns: remainingTurns
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        // MARK: - Low-Level Unbuffered Append
+
+        private func currentSessionId() -> String {
+            lock.withLock { sessionId }
+        }
+
+        private func nextRecordID() -> String {
+            lock.withLock {
+                sequence += 1
+                let tail = String(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(6)).lowercased()
+                return String(format: "r_%04d_%@", sequence, tail)
+            }
+        }
+
+        private func normalizedOptional(_ value: String?) -> String? {
+            guard let v = value?.trimmingCharacters(in: .whitespacesAndNewlines), !v.isEmpty else {
+                return nil
+            }
+            return v
+        }
+
+        private func ensureParentDirectory(for path: String) {
+            let dir = (path as NSString).deletingLastPathComponent
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        }
+
+        private func appendRecord<T: Encodable>(_ record: T) {
+            lock.lock()
+            let targetPath = filePath
+            let encoded = try? encoder.encode(record)
+            lock.unlock()
+
+            guard var data = encoded else { return }
+            data.append(0x0A) // '\n'
+            Self.appendLineImmediately(data, to: targetPath)
+        }
+
+        private static func appendLineImmediately(_ data: Data, to path: String) {
+            let dir = (path as NSString).deletingLastPathComponent
+            try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
+            #if os(Windows)
+            let url = URL(fileURLWithPath: path)
+            if !FileManager.default.fileExists(atPath: path) {
+                FileManager.default.createFile(atPath: path, contents: nil)
+            }
+            if let fh = try? FileHandle(forWritingTo: url) {
+                defer { try? fh.close() }
+                _ = try? fh.seekToEnd()
+                try? fh.write(contentsOf: data)
+            }
+            #else
+            let fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0o600)
+            guard fd >= 0 else { return }
+            defer { close(fd) }
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var written = 0
+                while written < raw.count {
+                    let n = write(fd, base.advanced(by: written), raw.count - written)
+                    if n < 0 {
+                        if errno == EINTR { continue }
+                        break
+                    }
+                    if n == 0 { break }
+                    written += n
+                }
+            }
+            #endif
+        }
+    }
+
+    // MARK: - Reading & Replaying Transcripts
+
+    struct ReconstructedTurn: Equatable, Sendable {
+        let userText: String
+        let assistantText: String
+        let transcriptMessages: [LLMMessage]
+    }
+
+    struct LoadedSession: Equatable, Sendable {
+        let id: String
+        let filePath: String
+        let isLegacyJSON: Bool
+        var name: String?
+        var cwd: String?
+        var workspace: String?
+        var workspaceMode: String?
+        var modelID: String
+        var displayName: String?
+        var edition: String
+        var thinkingLevel: String?
+        var thinkingVisible: Bool?
+        var contextWindow: Int?
+        var systemPrompt: String?
+        var turns: [ReconstructedTurn]
+        var createdAt: TimeInterval
+        var updatedAt: TimeInterval
+
+        var displayTitle: String {
+            if let name, !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return name
+            }
+            if let first = turns.first?.userText.trimmingCharacters(in: .whitespacesAndNewlines), !first.isEmpty {
+                let single = first.replacingOccurrences(of: "\n", with: " ")
+                return single.count > 64 ? String(single.prefix(63)) + "…" : single
+            }
+            return "(empty session)"
+        }
+    }
+
+    /// Reads and decodes all valid records from a `.jsonl` transcript file.
+    static func readRecords(from path: String) -> [Record] {
+        guard let data = FileManager.default.contents(atPath: path),
+              let content = String(data: data, encoding: .utf8) else {
+            return []
+        }
+        let decoder = JSONDecoder()
+        var out: [Record] = []
+        for rawLine in content.split(separator: "\n", omittingEmptySubsequences: true) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { continue }
+            let lineData = Data(line.utf8)
+            guard let env = try? decoder.decode(Envelope.self, from: lineData) else {
+                continue
+            }
+            switch env.type {
+            case "session":
+                if let r = try? decoder.decode(SessionRecord.self, from: lineData) { out.append(.session(r)) }
+            case "session_info":
+                if let r = try? decoder.decode(SessionInfoRecord.self, from: lineData) { out.append(.sessionInfo(r)) }
+            case "model_change":
+                if let r = try? decoder.decode(ModelChangeRecord.self, from: lineData) { out.append(.modelChange(r)) }
+            case "thinking_level_change":
+                if let r = try? decoder.decode(ThinkingLevelChangeRecord.self, from: lineData) { out.append(.thinkingLevelChange(r)) }
+            case "user":
+                if let r = try? decoder.decode(UserRecord.self, from: lineData) { out.append(.user(r)) }
+            case "thinking_delta":
+                if let r = try? decoder.decode(ThinkingDeltaRecord.self, from: lineData) { out.append(.thinkingDelta(r)) }
+            case "thinking":
+                if let r = try? decoder.decode(ThinkingRecord.self, from: lineData) { out.append(.thinking(r)) }
+            case "assistant_delta":
+                if let r = try? decoder.decode(AssistantDeltaRecord.self, from: lineData) { out.append(.assistantDelta(r)) }
+            case "assistant":
+                if let r = try? decoder.decode(AssistantRecord.self, from: lineData) { out.append(.assistant(r)) }
+            case "tool_call":
+                if let r = try? decoder.decode(ToolCallRecord.self, from: lineData) { out.append(.toolCall(r)) }
+            case "approval_request":
+                if let r = try? decoder.decode(ApprovalRequestRecord.self, from: lineData) { out.append(.approvalRequest(r)) }
+            case "approval_response":
+                if let r = try? decoder.decode(ApprovalResponseRecord.self, from: lineData) { out.append(.approvalResponse(r)) }
+            case "tool_result":
+                if let r = try? decoder.decode(ToolResultRecord.self, from: lineData) { out.append(.toolResult(r)) }
+            case "turn_end":
+                if let r = try? decoder.decode(TurnEndRecord.self, from: lineData) { out.append(.turnEnd(r)) }
+            case "context_compaction":
+                if let r = try? decoder.decode(ContextCompactionRecord.self, from: lineData) { out.append(.contextCompaction(r)) }
+            case "history_rewind":
+                if let r = try? decoder.decode(HistoryRewindRecord.self, from: lineData) { out.append(.historyRewind(r)) }
+            default:
+                out.append(.unknown(type: env.type, id: env.id, timestamp: env.timestamp))
+            }
+        }
+        return out
+    }
+
+    private struct Envelope: Decodable {
+        let type: String
+        let id: String
+        let timestamp: String
+    }
+
+    /// Reconstructs a resumable session (including full tool-call history and rewinds) from a `.jsonl` file.
+    static func loadSession(from path: String) -> LoadedSession? {
+        let records = readRecords(from: path)
+        guard !records.isEmpty else { return nil }
+
+        var sessionId: String?
+        var name: String?
+        var cwd: String?
+        var workspace: String?
+        var workspaceMode: String?
+        var modelID: String?
+        var displayName: String?
+        var edition = "silver"
+        var thinkingLevel: String?
+        var thinkingVisible: Bool?
+        var contextWindow: Int?
+        var systemPrompt: String?
+        var createdAt: TimeInterval?
+        var updatedAt: TimeInterval = 0
+
+        var turns: [ReconstructedTurn] = []
+
+        // Active turn accumulator
+        var pendingUser: String?
+        var pendingMessages: [LLMMessage] = []
+        var pendingAssistantChunks: [String] = []
+        var pendingToolCalls: [ToolCallRecord] = []
+        var pendingToolResponses: [String] = []
+
+        func flushToolBatchIntoMessages() {
+            if !pendingToolCalls.isEmpty {
+                var assistantParts: [String] = []
+                if !pendingAssistantChunks.isEmpty {
+                    let joined = pendingAssistantChunks.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !joined.isEmpty { assistantParts.append(joined) }
+                    pendingAssistantChunks.removeAll()
+                }
+                for tc in pendingToolCalls {
+                    let argJSON = tc.arguments.toCompactJSONString()
+                    let idField = tc.callId.isEmpty ? "" : "\"id\":\"\(tc.callId)\","
+                    assistantParts.append("<tool_call>\n{\(idField)\"name\":\"\(tc.tool)\",\"arguments\":\(argJSON)}\n</tool_call>")
+                }
+                pendingMessages.append(.assistant(assistantParts.joined(separator: "\n")))
+                pendingToolCalls.removeAll()
+            }
+            if !pendingToolResponses.isEmpty {
+                pendingMessages.append(.user(pendingToolResponses.joined(separator: "\n")))
+                pendingToolResponses.removeAll()
+            }
+        }
+
+        func finishPendingTurn() {
+            guard let userText = pendingUser else { return }
+            flushToolBatchIntoMessages()
+            let finalAssistant = pendingAssistantChunks.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+            if !finalAssistant.isEmpty {
+                pendingMessages.append(.assistant(finalAssistant))
+            }
+            if !finalAssistant.isEmpty || pendingMessages.count > 1 {
+                turns.append(ReconstructedTurn(
+                    userText: userText,
+                    assistantText: finalAssistant,
+                    transcriptMessages: pendingMessages
+                ))
+            }
+            pendingUser = nil
+            pendingMessages = []
+            pendingAssistantChunks = []
+            pendingToolCalls = []
+            pendingToolResponses = []
+        }
+
+        for rec in records {
+            if let date = parseISO8601(rec.timestamp) {
+                let t = date.timeIntervalSince1970
+                if createdAt == nil { createdAt = t }
+                updatedAt = max(updatedAt, t)
+            }
+
+            switch rec {
+            case .session(let s):
+                sessionId = s.sessionId
+                name = s.name
+                cwd = s.cwd
+                workspace = s.workspace
+                workspaceMode = s.workspaceMode
+                modelID = s.model
+                displayName = s.displayName
+                edition = s.edition
+                thinkingLevel = s.thinkingLevel
+                thinkingVisible = s.thinkingVisible
+                contextWindow = s.contextWindow
+                systemPrompt = s.systemPrompt
+
+            case .sessionInfo(let info):
+                if let n = info.name { name = n }
+                if let c = info.cwd { cwd = c }
+                if let w = info.workspace { workspace = w }
+                if let m = info.workspaceMode { workspaceMode = m }
+
+            case .modelChange(let mc):
+                modelID = mc.model
+                displayName = mc.displayName
+                edition = mc.edition
+                contextWindow = mc.contextWindow
+
+            case .thinkingLevelChange(let tl):
+                thinkingLevel = tl.thinkingLevel
+                thinkingVisible = tl.thinkingVisible
+
+            case .user(let u):
+                finishPendingTurn()
+                pendingUser = u.text
+                pendingMessages = [.user(u.text)]
+
+            case .thinking, .thinkingDelta, .assistantDelta:
+                break
+
+            case .assistant(let a):
+                flushToolBatchIntoMessages()
+                pendingAssistantChunks.append(a.text)
+
+            case .toolCall(let tc):
+                if !pendingToolResponses.isEmpty {
+                    flushToolBatchIntoMessages()
+                }
+                pendingToolCalls.append(tc)
+
+            case .toolResult(let tr):
+                if !pendingToolCalls.isEmpty {
+                    flushToolBatchIntoMessages()
+                }
+                let body = tr.payload ?? tr.text
+                pendingToolResponses.append("<tool_response name=\"\(tr.tool)\" id=\"\(tr.callId)\">\n\(body)\n</tool_response>")
+
+            case .turnEnd:
+                finishPendingTurn()
+
+            case .historyRewind(let rw):
+                finishPendingTurn()
+                let dropCount = min(rw.removedTurns, turns.count)
+                if dropCount > 0 {
+                    turns.removeLast(dropCount)
+                }
+
+            case .approvalRequest, .approvalResponse, .contextCompaction, .unknown:
+                break
+            }
+        }
+        finishPendingTurn()
+
+        guard let id = sessionId, let model = modelID else { return nil }
+        let fallbackTime = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? Date().timeIntervalSince1970
+        return LoadedSession(
+            id: id,
+            filePath: path,
+            isLegacyJSON: false,
+            name: name,
+            cwd: cwd,
+            workspace: workspace,
+            workspaceMode: workspaceMode,
+            modelID: model,
+            displayName: displayName,
+            edition: edition,
+            thinkingLevel: thinkingLevel,
+            thinkingVisible: thinkingVisible,
+            contextWindow: contextWindow,
+            systemPrompt: systemPrompt,
+            turns: turns,
+            createdAt: createdAt ?? fallbackTime,
+            updatedAt: updatedAt > 0 ? updatedAt : fallbackTime
+        )
+    }
+
+    /// Lists all `.jsonl` transcript files across folder subdirectories, sorted newest first.
+    static func discoverTranscriptFiles(in sessionsDirectory: String = defaultSessionsDirectory()) -> [String] {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: sessionsDirectory) else { return [] }
+        var found: [(path: String, mtime: TimeInterval)] = []
+        for entry in entries {
+            let full = (sessionsDirectory as NSString).appendingPathComponent(entry)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: full, isDirectory: &isDir) else { continue }
+            if isDir.boolValue {
+                guard let children = try? fm.contentsOfDirectory(atPath: full) else { continue }
+                for child in children where child.hasSuffix(".jsonl") {
+                    let childPath = (full as NSString).appendingPathComponent(child)
+                    let mtime = (try? fm.attributesOfItem(atPath: childPath)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                    found.append((childPath, mtime))
+                }
+            } else if entry.hasSuffix(".jsonl") {
+                let mtime = (try? fm.attributesOfItem(atPath: full)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+                found.append((full, mtime))
+            }
+        }
+        found.sort { $0.mtime > $1.mtime }
+        return found.map(\.path)
+    }
+
+    static func pruneOldFiles(in sessionsDirectory: String = defaultSessionsDirectory(), keep: Int = maxRetainedFiles) {
+        let files = discoverTranscriptFiles(in: sessionsDirectory)
+        guard files.count > keep else { return }
+        let fm = FileManager.default
+        for old in files.dropFirst(keep) {
+            try? fm.removeItem(atPath: old)
+        }
+    }
+
+    // MARK: - Coalesced Live Delta Emitter (200 ms or newline)
+
+    /// Streams `thinking_delta` and `assistant_delta` records during a single model step,
+    /// coalescing tokens up to `flushInterval` (200 ms) or the next newline (whichever comes first),
+    /// and finalizing with the complete `thinking` and `assistant` records carrying the same `itemId`.
+    final class LiveDeltaEmitter: @unchecked Sendable {
+        static let defaultFlushInterval: TimeInterval = 0.200
+
+        private let lock = NSLock()
+        private let writer: Writer
+        private let flushInterval: TimeInterval
+        private let clock: @Sendable () -> TimeInterval
+
+        private var thinkingItemId: String?
+        private var thinkingStartedAt: TimeInterval?
+        private var thinkingBuffer: String = ""
+        private var thinkingTotal: String = ""
+        private var lastThinkingFlushAt: TimeInterval = 0
+        private var thinkingFinalized = false
+
+        private var assistantItemId: String?
+        private var assistantBuffer: String = ""
+        private var assistantTotal: String = ""
+        private var lastAssistantFlushAt: TimeInterval = 0
+        private var assistantFinalized = false
+
+        init(
+            writer: Writer,
+            flushInterval: TimeInterval = LiveDeltaEmitter.defaultFlushInterval,
+            clock: @escaping @Sendable () -> TimeInterval = { Date().timeIntervalSinceReferenceDate }
+        ) {
+            self.writer = writer
+            self.flushInterval = flushInterval
+            self.clock = clock
+        }
+
+        func pushThinking(_ chunk: String) {
+            guard !chunk.isEmpty else { return }
+            let now = clock()
+            let toEmit: (itemId: String, text: String)? = lock.withLock {
+                guard !thinkingFinalized else { return nil }
+                if thinkingItemId == nil {
+                    thinkingItemId = writer.newItemID()
+                    thinkingStartedAt = now
+                    lastThinkingFlushAt = now
+                }
+                thinkingBuffer += chunk
+                thinkingTotal += chunk
+                if thinkingBuffer.contains("\n") || (now - lastThinkingFlushAt) >= flushInterval {
+                    let payload = thinkingBuffer
+                    thinkingBuffer = ""
+                    lastThinkingFlushAt = now
+                    return (thinkingItemId!, payload)
+                }
+                return nil
+            }
+            if let emit = toEmit {
+                writer.writeThinkingDelta(itemId: emit.itemId, text: emit.text)
+            }
+        }
+
+        func pushAssistant(_ chunk: String) {
+            guard !chunk.isEmpty else { return }
+            let now = clock()
+            var pendingThinkingDelta: (itemId: String, text: String)? = nil
+            var finalThinkingRecord: (itemId: String, text: String, elapsedMs: Double?)? = nil
+            var assistantDeltaToEmit: (itemId: String, text: String)? = nil
+
+            lock.withLock {
+                // Guarantee all thinking deltas and the completed thinking record precede reply deltas.
+                if let tId = thinkingItemId, !thinkingFinalized {
+                    if !thinkingBuffer.isEmpty {
+                        pendingThinkingDelta = (tId, thinkingBuffer)
+                        thinkingBuffer = ""
+                        lastThinkingFlushAt = now
+                    }
+                    let trimmed = thinkingTotal.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty {
+                        let elapsed = thinkingStartedAt.map { max(0, (now - $0) * 1000.0) }
+                        finalThinkingRecord = (tId, trimmed, elapsed)
+                    }
+                    thinkingFinalized = true
+                }
+
+                guard !assistantFinalized else { return }
+                if assistantItemId == nil {
+                    assistantItemId = writer.newItemID()
+                    lastAssistantFlushAt = now
+                }
+                assistantBuffer += chunk
+                assistantTotal += chunk
+                if assistantBuffer.contains("\n") || (now - lastAssistantFlushAt) >= flushInterval {
+                    let payload = assistantBuffer
+                    assistantBuffer = ""
+                    lastAssistantFlushAt = now
+                    assistantDeltaToEmit = (assistantItemId!, payload)
+                }
+            }
+
+            if let td = pendingThinkingDelta {
+                writer.writeThinkingDelta(itemId: td.itemId, text: td.text)
+            }
+            if let ft = finalThinkingRecord {
+                writer.writeThinking(text: ft.text, elapsedMs: ft.elapsedMs, itemId: ft.itemId)
+            }
+            if let ad = assistantDeltaToEmit {
+                writer.writeAssistantDelta(itemId: ad.itemId, text: ad.text)
+            }
+        }
+
+        /// Flushes any buffered deltas and writes the final `thinking` and `assistant` records
+        /// carrying the matching `itemId`s. Safe to call on normal completion, tool call handoff,
+        /// or mid-stream Esc cancellation.
+        func finishStep(
+            finalThinking: String? = nil,
+            finalAssistant: String? = nil,
+            thinkingElapsedMs: Double? = nil
+        ) {
+            let now = clock()
+            var pendingThinkingDelta: (itemId: String, text: String)? = nil
+            var thinkingFinal: (itemId: String, text: String, elapsedMs: Double?)? = nil
+            var pendingAssistantDelta: (itemId: String, text: String)? = nil
+            var assistantFinal: (itemId: String, text: String)? = nil
+
+            lock.withLock {
+                if !thinkingFinalized {
+                    if let tId = thinkingItemId, !thinkingBuffer.isEmpty {
+                        pendingThinkingDelta = (tId, thinkingBuffer)
+                        thinkingBuffer = ""
+                    }
+                    let text = (finalThinking ?? thinkingTotal).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty {
+                        let id = thinkingItemId ?? writer.newItemID()
+                        thinkingItemId = id
+                        let elapsed = thinkingElapsedMs ?? thinkingStartedAt.map { max(0, (now - $0) * 1000.0) }
+                        thinkingFinal = (id, text, elapsed)
+                    }
+                    thinkingFinalized = true
+                }
+
+                if !assistantFinalized {
+                    if let aId = assistantItemId, !assistantBuffer.isEmpty {
+                        pendingAssistantDelta = (aId, assistantBuffer)
+                        assistantBuffer = ""
+                    }
+                    let text = (finalAssistant ?? assistantTotal).trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !text.isEmpty {
+                        let id = assistantItemId ?? writer.newItemID()
+                        assistantItemId = id
+                        assistantFinal = (id, text)
+                    }
+                    assistantFinalized = true
+                }
+            }
+
+            if let td = pendingThinkingDelta {
+                writer.writeThinkingDelta(itemId: td.itemId, text: td.text)
+            }
+            if let ft = thinkingFinal {
+                writer.writeThinking(text: ft.text, elapsedMs: ft.elapsedMs, itemId: ft.itemId)
+            }
+            if let ad = pendingAssistantDelta {
+                writer.writeAssistantDelta(itemId: ad.itemId, text: ad.text)
+            }
+            if let fa = assistantFinal {
+                writer.writeAssistant(text: fa.text, itemId: fa.itemId)
+            }
+        }
+    }
+
+    // MARK: - Helpers for Attachments & Workspace Edit Metadata
+
+    static func attachment(from loaded: LLMFileAttachments.LoadedFile) -> Attachment {
+        let ext = (loaded.displayPath as NSString).pathExtension.lowercased()
+        let imageExts: Set<String> = ["png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "bmp", "tiff"]
+        let isImage = imageExts.contains(ext)
+        let mime: String? = isImage ? "image/\(ext == "jpg" ? "jpeg" : ext)" : "text/plain"
+        return Attachment(
+            path: WorkspaceConfig.expandPath(loaded.displayPath),
+            displayPath: loaded.displayPath,
+            kind: isImage ? "image" : "file",
+            mimeType: mime,
+            byteCount: loaded.byteCount,
+            truncated: loaded.truncated
+        )
+    }
+
+    static func editMetadata(
+        for mutation: WorkspaceScope.PlannedMutation,
+        snapshotId: String?
+    ) -> WorkspaceEditMetadata {
+        let path: String
+        let preview: WorkspaceDiff.Preview
+        switch mutation {
+        case .edit(let plan):
+            path = plan.relativePath
+            preview = plan.preview
+        case .write(let plan):
+            path = plan.relativePath
+            preview = plan.preview
+        }
+        let numbered = preview.allLines.compactMap(\.lineNumber)
+        let startLine = numbered.min()
+        let endLine = numbered.max()
+        let diffText = formatUnifiedDiff(preview.allLines)
+        return WorkspaceEditMetadata(
+            path: path,
+            startLine: startLine,
+            endLine: endLine,
+            addedLines: preview.added,
+            removedLines: preview.removed,
+            diff: diffText,
+            snapshotId: snapshotId
+        )
+    }
+
+    static func formatUnifiedDiff(_ lines: [ToolPreviewLine]) -> String {
+        lines.map { line in
+            switch line.kind {
+            case .meta: return line.text
+            case .context: return " \(line.text)"
+            case .added: return "+\(line.text)"
+            case .removed: return "-\(line.text)"
+            case .plain: return line.text
+            }
+        }.joined(separator: "\n")
+    }
+}

@@ -1,0 +1,518 @@
+import Foundation
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+import LLM
+
+/// Streaming OpenAI-compatible chat completions client used by `da chat` when sharing
+/// a running `da serve` instance. All tools, workspace edits, approvals, and JSONL
+/// transcript writes still run locally inside `da chat`.
+enum ServeChatClient {
+    struct StreamResult: Sendable {
+        let content: String
+        let reasoning: String
+        let toolCalls: [ParsedToolCall]
+        let finishReason: String
+        let metrics: LLMGenerationMetrics
+        let cancelled: Bool
+    }
+
+    struct EncodedToolCall: Encodable, Sendable {
+        struct Fn: Encodable, Sendable {
+            let name: String
+            let arguments: String
+        }
+        let id: String
+        let type: String
+        let function: Fn
+    }
+
+    struct WireImageURL: Encodable, Sendable {
+        let url: String
+    }
+
+    struct WireContentPart: Encodable, Sendable {
+        let type: String
+        let text: String?
+        let image_url: WireImageURL?
+
+        static func text(_ value: String) -> WireContentPart {
+            WireContentPart(type: "text", text: value, image_url: nil)
+        }
+
+        static func imageURL(_ dataURL: String) -> WireContentPart {
+            WireContentPart(type: "image_url", text: nil, image_url: WireImageURL(url: dataURL))
+        }
+    }
+
+    enum WireContent: Encodable, Sendable {
+        case text(String)
+        case parts([WireContentPart])
+
+        func encode(to encoder: Encoder) throws {
+            var container = encoder.singleValueContainer()
+            switch self {
+            case .text(let s):
+                try container.encode(s)
+            case .parts(let parts):
+                try container.encode(parts)
+            }
+        }
+    }
+
+    struct WireMessage: Encodable, Sendable {
+        let role: String
+        let content: WireContent?
+        let tool_call_id: String?
+        let name: String?
+        let tool_calls: [EncodedToolCall]?
+    }
+
+    private struct WireTool: Encodable {
+        struct Fn: Encodable {
+            let name: String
+            let description: String?
+            let parameters: ToolJSONValue?
+        }
+        let type: String
+        let function: Fn
+    }
+
+    private struct ChatCompletionBody: Encodable {
+        let model: String
+        let messages: [WireMessage]
+        let stream: Bool
+        let temperature: Float
+        let seed: UInt64
+        let max_tokens: Int?
+        let tools: [WireTool]?
+        let tool_choice: String?
+        let reasoning_effort: String?
+    }
+
+    private struct SSEChunk: Decodable {
+        struct Choice: Decodable {
+            struct Delta: Decodable {
+                struct ToolCallDelta: Decodable {
+                    struct FunctionDelta: Decodable {
+                        let name: String?
+                        let arguments: String?
+                    }
+                    let index: Int?
+                    let id: String?
+                    let function: FunctionDelta?
+                }
+                let content: String?
+                let reasoning_content: String?
+                let tool_calls: [ToolCallDelta]?
+            }
+            let delta: Delta?
+            let finish_reason: String?
+        }
+        struct Usage: Decodable {
+            let prompt_tokens: Int?
+            let completion_tokens: Int?
+            let total_tokens: Int?
+        }
+        struct Timings: Decodable {
+            let tok_per_sec: Double?
+            let prompt_tok_per_sec: Double?
+            let ttft_ms: Double?
+            let dirty_memory_bytes: UInt64?
+        }
+        struct ErrorObj: Decodable {
+            let message: String?
+        }
+        let choices: [Choice]?
+        let usage: Usage?
+        let timings: Timings?
+        let error: ErrorObj?
+    }
+
+    /// Converts local `LLMMessage` history into OpenAI wire messages.
+    /// When `latestUserImages` is non-empty, encodes the newest user message as multimodal
+    /// `[{"type":"text",...}, {"type":"image_url",...}]` content parts while keeping the text intact.
+    static func toWireMessages(
+        _ messages: [LLMMessage],
+        latestUserImages: [ChatImageAttachments.DetectedImage] = []
+    ) -> [WireMessage] {
+        let lastUserIdx = latestUserImages.isEmpty
+            ? nil
+            : messages.lastIndex(where: { $0.role == .user && !$0.content.hasPrefix("<tool_response") })
+
+        return messages.enumerated().map { idx, msg in
+            let role: String
+            switch msg.role {
+            case .system: role = "system"
+            case .user: role = "user"
+            case .assistant: role = "assistant"
+            }
+
+            let wireContent: WireContent
+            if idx == lastUserIdx, !latestUserImages.isEmpty {
+                var parts: [WireContentPart] = [.text(msg.content)]
+                for img in latestUserImages {
+                    if let url = img.dataURL() {
+                        parts.append(.imageURL(url))
+                    }
+                }
+                wireContent = parts.count > 1 ? .parts(parts) : .text(msg.content)
+            } else {
+                wireContent = .text(msg.content)
+            }
+
+            return WireMessage(
+                role: role,
+                content: wireContent,
+                tool_call_id: nil,
+                name: nil,
+                tool_calls: nil
+            )
+        }
+    }
+
+    /// Streams one completion round from `POST <baseURL>/v1/chat/completions`.
+    /// Cancels the underlying HTTP task promptly when `isCancelled()` becomes true.
+    static func streamCompletion(
+        baseURL: String,
+        modelSpec: String,
+        messages: [WireMessage],
+        tools: [ServeToolDefinition],
+        toolChoice: String? = nil,
+        maxTokens: Int?,
+        temperature: Float,
+        seed: UInt64,
+        noThink: Bool,
+        backendName: String,
+        isCancelled: @escaping @Sendable () -> Bool,
+        onReasoningDelta: @escaping @Sendable (String) -> Void,
+        onContentDelta: @escaping @Sendable (String) -> Void
+    ) async throws -> StreamResult {
+        guard let url = URL(string: "\(baseURL)/v1/chat/completions") else {
+            throw RunError("Invalid server URL: \(baseURL)")
+        }
+
+        let wireTools: [WireTool]? = tools.isEmpty ? nil : tools.map {
+            WireTool(
+                type: "function",
+                function: .init(name: $0.name, description: $0.description, parameters: $0.parameters)
+            )
+        }
+        let body = ChatCompletionBody(
+            model: modelSpec,
+            messages: messages,
+            stream: true,
+            temperature: temperature,
+            seed: seed,
+            max_tokens: maxTokens,
+            tools: wireTools,
+            tool_choice: wireTools == nil ? nil : (toolChoice ?? "auto"),
+            reasoning_effort: noThink ? "none" : nil
+        )
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.withoutEscapingSlashes]
+        let encodedBody = try enc.encode(body)
+
+        var request = URLRequest(url: url, timeoutInterval: 600)
+        request.httpMethod = "POST"
+        request.httpBody = encodedBody
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+
+        let delegate = SSEStreamDelegate(
+            backendName: backendName,
+            isCancelled: isCancelled,
+            onReasoningDelta: onReasoningDelta,
+            onContentDelta: onContentDelta
+        )
+        return try await delegate.run(request: request)
+    }
+
+    private final class SSEStreamDelegate: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        private let lock = NSLock()
+        private let backendName: String
+        private let isCancelledCheck: @Sendable () -> Bool
+        private let onReasoningDelta: @Sendable (String) -> Void
+        private let onContentDelta: @Sendable (String) -> Void
+
+        private var continuation: CheckedContinuation<StreamResult, Error>?
+        private var session: URLSession?
+        private var task: URLSessionDataTask?
+        private var cancelPollTimer: DispatchSourceTimer?
+        private var statusCode: Int = 200
+        private var errorBody = Data()
+        private var lineBuffer = Data()
+        private var contentText = ""
+        private var reasoningText = ""
+        private var finishReason = "stop"
+        private var promptTokens = 0
+        private var completionTokens = 0
+        private var decodeTokPerSec = 0.0
+        private var promptTokPerSec = 0.0
+        private var ttftMs = 0.0
+        private var dirtyMemoryBytes: UInt64 = 0
+        private var streamError: String?
+        private var cancelledByUser = false
+        private var startedAt = Date().timeIntervalSinceReferenceDate
+        private var firstTokenAt: TimeInterval?
+
+        private struct PartialToolCall {
+            var id: String = ""
+            var name: String = ""
+            var arguments: String = ""
+        }
+        private var partialToolCalls: [Int: PartialToolCall] = [:]
+
+        init(
+            backendName: String,
+            isCancelled: @escaping @Sendable () -> Bool,
+            onReasoningDelta: @escaping @Sendable (String) -> Void,
+            onContentDelta: @escaping @Sendable (String) -> Void
+        ) {
+            self.backendName = backendName
+            self.isCancelledCheck = isCancelled
+            self.onReasoningDelta = onReasoningDelta
+            self.onContentDelta = onContentDelta
+        }
+
+        func run(request: URLRequest) async throws -> StreamResult {
+            try await withCheckedThrowingContinuation { cont in
+                lock.withLock {
+                    continuation = cont
+                    startedAt = Date().timeIntervalSinceReferenceDate
+                }
+                let config = URLSessionConfiguration.ephemeral
+                config.timeoutIntervalForRequest = 600
+                config.timeoutIntervalForResource = 3600
+                let s = URLSession(configuration: config, delegate: self, delegateQueue: nil)
+                let t = s.dataTask(with: request)
+                let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .userInteractive))
+                timer.schedule(deadline: .now() + .milliseconds(40), repeating: .milliseconds(40))
+                timer.setEventHandler { [weak self] in
+                    guard let self else { return }
+                    if self.isCancelledCheck() {
+                        self.cancelFromUser()
+                    }
+                }
+                lock.withLock {
+                    session = s
+                    task = t
+                    cancelPollTimer = timer
+                }
+                timer.resume()
+                t.resume()
+            }
+        }
+
+        private func cancelFromUser() {
+            let activeTask: URLSessionDataTask? = lock.withLock {
+                if cancelledByUser { return nil }
+                cancelledByUser = true
+                return task
+            }
+            activeTask?.cancel()
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+        ) {
+            if let http = response as? HTTPURLResponse {
+                lock.withLock { statusCode = http.statusCode }
+            }
+            completionHandler(.allow)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            if isCancelledCheck() {
+                cancelFromUser()
+                return
+            }
+            let status = lock.withLock { statusCode }
+            if status != 200 {
+                lock.withLock { errorBody.append(data) }
+                return
+            }
+
+            var linesToProcess: [String] = []
+            lock.withLock {
+                lineBuffer.append(data)
+                while let nl = lineBuffer.firstIndex(of: 0x0A) {
+                    let lineData = lineBuffer[..<nl]
+                    lineBuffer.removeSubrange(...nl)
+                    if let line = String(data: lineData, encoding: .utf8) {
+                        linesToProcess.append(line.trimmingCharacters(in: CharacterSet(charactersIn: "\r")))
+                    }
+                }
+            }
+
+            for line in linesToProcess {
+                processSSELine(line)
+            }
+        }
+
+        private func processSSELine(_ line: String) {
+            guard line.hasPrefix("data:") else { return }
+            let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+            guard !payload.isEmpty, payload != "[DONE]" else { return }
+            guard let chunk = try? JSONDecoder().decode(SSEChunk.self, from: Data(payload.utf8)) else {
+                return
+            }
+
+            if let errMsg = chunk.error?.message, !errMsg.isEmpty {
+                lock.withLock { streamError = errMsg }
+                return
+            }
+
+            if let u = chunk.usage {
+                lock.withLock {
+                    if let p = u.prompt_tokens { promptTokens = p }
+                    if let c = u.completion_tokens { completionTokens = c }
+                }
+            }
+            if let t = chunk.timings {
+                lock.withLock {
+                    if let v = t.tok_per_sec { decodeTokPerSec = v }
+                    if let v = t.prompt_tok_per_sec { promptTokPerSec = v }
+                    if let v = t.ttft_ms { ttftMs = v }
+                    if let v = t.dirty_memory_bytes { dirtyMemoryBytes = v }
+                }
+            }
+
+            guard let choice = chunk.choices?.first else { return }
+            if let fr = choice.finish_reason, !fr.isEmpty {
+                lock.withLock { finishReason = fr }
+            }
+            guard let delta = choice.delta else { return }
+            if let r = delta.reasoning_content, !r.isEmpty {
+                lock.withLock {
+                    if firstTokenAt == nil { firstTokenAt = Date().timeIntervalSinceReferenceDate }
+                    reasoningText += r
+                }
+                onReasoningDelta(r)
+            }
+            if let c = delta.content, !c.isEmpty {
+                lock.withLock {
+                    if firstTokenAt == nil { firstTokenAt = Date().timeIntervalSinceReferenceDate }
+                    contentText += c
+                }
+                onContentDelta(c)
+            }
+            if let tcs = delta.tool_calls {
+                lock.withLock {
+                    for tc in tcs {
+                        let idx = tc.index ?? 0
+                        var cur = partialToolCalls[idx] ?? PartialToolCall()
+                        if let id = tc.id, !id.isEmpty { cur.id = id }
+                        if let name = tc.function?.name, !name.isEmpty { cur.name += name }
+                        if let args = tc.function?.arguments, !args.isEmpty { cur.arguments += args }
+                        partialToolCalls[idx] = cur
+                    }
+                }
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            let (cont, timer, sess, result) = lock.withLock { () -> (CheckedContinuation<StreamResult, Error>?, DispatchSourceTimer?, URLSession?, Result<StreamResult, Error>) in
+                let c = continuation
+                continuation = nil
+                let tm = cancelPollTimer
+                cancelPollTimer = nil
+                let s = self.session
+                self.session = nil
+                self.task = nil
+
+                if !lineBuffer.isEmpty, let tail = String(data: lineBuffer, encoding: .utf8) {
+                    lineBuffer.removeAll()
+                    let trimmed = tail.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.hasPrefix("data:") {
+                        let payload = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        if !payload.isEmpty, payload != "[DONE]",
+                           let chunk = try? JSONDecoder().decode(SSEChunk.self, from: Data(payload.utf8)) {
+                            if let u = chunk.usage {
+                                if let p = u.prompt_tokens { promptTokens = p }
+                                if let g = u.completion_tokens { completionTokens = g }
+                            }
+                            if let t = chunk.timings {
+                                if let v = t.tok_per_sec { decodeTokPerSec = v }
+                                if let v = t.prompt_tok_per_sec { promptTokPerSec = v }
+                                if let v = t.ttft_ms { ttftMs = v }
+                                if let v = t.dirty_memory_bytes { dirtyMemoryBytes = v }
+                            }
+                            if let fr = chunk.choices?.first?.finish_reason { finishReason = fr }
+                        }
+                    }
+                }
+
+                if statusCode != 200 {
+                    let bodyStr = String(data: errorBody, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                    let msg = Self.extractErrorMessage(from: bodyStr) ?? "Server returned HTTP \(statusCode)."
+                    return (c, tm, s, .failure(RunError(msg)))
+                }
+
+                if let streamErr = streamError {
+                    return (c, tm, s, .failure(RunError(streamErr)))
+                }
+
+                if let err = error, !cancelledByUser {
+                    return (c, tm, s, .failure(RunError("Lost connection to Desert Ant server: \(err.localizedDescription)")))
+                }
+
+                let now = Date().timeIntervalSinceReferenceDate
+                let elapsed = max(0.001, now - startedAt)
+                let computedTTFT = ttftMs > 0 ? ttftMs : ((firstTokenAt ?? now) - startedAt) * 1000.0
+                let estCompletion = completionTokens > 0
+                    ? completionTokens
+                    : max(0, (contentText.count + reasoningText.count) / 4)
+                let computedSpeed = decodeTokPerSec > 0 ? decodeTokPerSec : Double(estCompletion) / elapsed
+
+                let parsedCalls: [ParsedToolCall] = partialToolCalls.keys.sorted().compactMap { idx -> ParsedToolCall? in
+                    guard let tc = partialToolCalls[idx], !tc.name.isEmpty else { return nil }
+                    let callID = tc.id.isEmpty ? "call_\(UUID().uuidString.prefix(8))" : tc.id
+                    let argValue = ToolJSONValue.parsePreservingNumbers(Data(tc.arguments.utf8)) ?? .object([:])
+                    return ParsedToolCall(id: callID, name: tc.name, arguments: argValue)
+                }
+
+                let metrics = LLMGenerationMetrics(
+                    promptTokens: promptTokens,
+                    generatedTokens: estCompletion,
+                    prefillSeconds: max(0, computedTTFT / 1000.0),
+                    decodeSeconds: elapsed,
+                    ttftMs: computedTTFT,
+                    promptTokPerSec: promptTokPerSec,
+                    decodeTokPerSec: computedSpeed,
+                    dirtyMemoryBytes: dirtyMemoryBytes,
+                    stopped: cancelledByUser || finishReason == "stop" || finishReason == "tool_calls",
+                    speculative: false,
+                    backend: backendName
+                )
+
+                return (c, tm, s, .success(StreamResult(
+                    content: contentText,
+                    reasoning: reasoningText,
+                    toolCalls: parsedCalls,
+                    finishReason: cancelledByUser ? "stopped" : finishReason,
+                    metrics: metrics,
+                    cancelled: cancelledByUser
+                )))
+            }
+
+            timer?.cancel()
+            sess?.finishTasksAndInvalidate()
+            cont?.resume(with: result)
+        }
+
+        private static func extractErrorMessage(from body: String) -> String? {
+            guard !body.isEmpty else { return nil }
+            if let data = body.data(using: .utf8),
+               let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let err = obj["error"] as? [String: Any],
+               let msg = err["message"] as? String, !msg.isEmpty {
+                return msg
+            }
+            return body
+        }
+    }
+}
