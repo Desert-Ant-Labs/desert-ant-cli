@@ -707,7 +707,6 @@ struct InitCommand: AsyncParsableCommand {
                 ),
                 out: out
             )
-            try await offerPostInitBenchmark(modelID: entry.id, caps: caps, out: out, global: global)
 
         case .benchmark:
             guard let entry = ModelPicker.pickLLM(

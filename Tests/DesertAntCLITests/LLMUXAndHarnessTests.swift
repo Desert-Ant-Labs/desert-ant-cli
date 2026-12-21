@@ -722,6 +722,27 @@ final class LLMUXAndHarnessTests: XCTestCase {
         )
     }
 
+    func testInterruptExitTrackerDoubleCtrlCBehavior() {
+        var tracker = LineEditor.InterruptExitTracker(windowSeconds: 2.0)
+
+        // Ctrl-C on non-empty input clears the line without arming exit.
+        XCTAssertFalse(tracker.recordInterrupt(wasEmpty: false, now: 10.0))
+        XCTAssertFalse(tracker.recordInterrupt(wasEmpty: true, now: 10.5))
+
+        // Second Ctrl-C on empty prompt within window exits cleanly.
+        XCTAssertTrue(tracker.recordInterrupt(wasEmpty: true, now: 11.5))
+
+        // Expired window requires another double press.
+        XCTAssertFalse(tracker.recordInterrupt(wasEmpty: true, now: 20.0))
+        XCTAssertFalse(tracker.recordInterrupt(wasEmpty: true, now: 23.0))
+        XCTAssertTrue(tracker.recordInterrupt(wasEmpty: true, now: 24.0))
+
+        // Submitting a line resets an armed interrupt.
+        XCTAssertFalse(tracker.recordInterrupt(wasEmpty: true, now: 30.0))
+        tracker.reset()
+        XCTAssertFalse(tracker.recordInterrupt(wasEmpty: true, now: 30.5))
+    }
+
     func testUnclosedThinkingAndToolCallReasoning() throws {
         // Non-streamed reply cut off mid-thinking still returns reasoning_content.
         let cutOff = "<|message_model|><|content_thinking|>Let me work through step 1 and step 2"

@@ -1537,6 +1537,7 @@ enum LLMRun {
         let promptGlyph = ChatChrome.userPrompt(palette: p)
         let contGlyph = ChatChrome.continuationPrompt(palette: p)
 
+        var interruptTracker = LineEditor.InterruptExitTracker()
         while true {
             let composerChrome = ChatChrome.composerChrome(
                 loaded: loaded,
@@ -1549,9 +1550,16 @@ enum LLMRun {
             switch editor.readInput(prompt: promptGlyph, continuationPrompt: contGlyph, chrome: composerChrome) {
             case .eof:
                 return
-            case .interrupted:
+            case .interrupted(let wasEmpty):
+                if interruptTracker.recordInterrupt(wasEmpty: wasEmpty) {
+                    return
+                }
+                if wasEmpty {
+                    Terminal.writeError("  \(p.dim("Press Ctrl-C again to exit (or Ctrl-D)."))\n\n")
+                }
                 continue
             case .line(let text):
+                interruptTracker.reset()
                 inputRaw = text
             }
 
