@@ -200,7 +200,11 @@ private final class CronMockServe: @unchecked Sendable {
     private var stopped = false
 
     init() throws {
+        #if canImport(Glibc)
+        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
         let fd = socket(AF_INET, SOCK_STREAM, 0)
+        #endif
         guard fd >= 0 else { throw NSError(domain: "cronmock", code: 1) }
         var yes: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
@@ -237,7 +241,7 @@ private final class CronMockServe: @unchecked Sendable {
 
     func stop() {
         lock.withLock { stopped = true }
-        shutdown(serverFD, SHUT_RDWR)
+        shutdown(serverFD, Int32(SHUT_RDWR))
         close(serverFD)
     }
 

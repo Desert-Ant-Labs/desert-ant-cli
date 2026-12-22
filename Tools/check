@@ -42,9 +42,15 @@ print(find(json.load(sys.stdin)) or "")
     *) dal_vendor_antkernels linux-x86_64 ;;
   esac) >&2
 fi
+scratch=()
 if [[ "$(uname -s)" == MINGW* ]]; then
+  # Keep the Windows scratch directory short so linking and launching DesertAntCLITests
+  # stays under Win32 MAX_PATH / command-line limits (WindowsError Code=206).
+  win_scratch="${RUNNER_TEMP:-${TEMP:-/tmp}}/dab"
+  command -v cygpath >/dev/null 2>&1 && win_scratch="$(cygpath -w "$win_scratch")"
+  scratch=(--scratch-path "$win_scratch")
   py=python3; command -v python3 >/dev/null 2>&1 || py=python
-  pkgcore="$(swift package show-dependencies --format json | "$py" -c '
+  pkgcore="$(swift package ${scratch[@]+"${scratch[@]}"} show-dependencies --format json | "$py" -c '
 import json, sys
 def find(node):
     for dep in node.get("dependencies", []):
@@ -67,18 +73,21 @@ fi
 [[ "$(uname -s)" == "Darwin" ]] && export DESERTANT_MLX=1
 
 echo "Building."
-swift build 2>&1 | grep -E "error:|Build complete" || true
+swift build ${scratch[@]+"${scratch[@]}"} 2>&1 | grep -E "error:|Build complete" || true
 
 # Only this package's tests: core's need core's own setup.
 echo "Testing."
 test_log="$(mktemp)"
-if swift test --filter DesertAntCLITests >"$test_log" 2>&1; then
-  grep -E "error:|Executed .* tests" "$test_log" | tail -1
+if swift test ${scratch[@]+"${scratch[@]}"} --filter DesertAntCLITests >"$test_log" 2>&1; then
+  grep -E "error:|Executed .* tests" "$test_log" | tail -1 || true
 else
   # A crash ends the run without a summary, so name the test that was running.
-  grep -E "error:|Fatal error" "$test_log" | head -20
-  grep -E "Executed .* tests" "$test_log" | tail -1
-  grep -E "Test Case .* started" "$test_log" | tail -1 | sed 's/^/Last test started: /'
+  grep -E "error:|Fatal error" "$test_log" | head -20 || true
+  grep -E "Executed .* tests" "$test_log" | tail -1 || true
+  grep -E "Test Case .* started" "$test_log" | tail -1 | sed 's/^/Last test started: /' || true
+  if ! grep -Eq "error:|Fatal error|Executed .* tests" "$test_log"; then
+    tail -20 "$test_log" || true
+  fi
   fail=1
 fi
 rm -f "$test_log"
