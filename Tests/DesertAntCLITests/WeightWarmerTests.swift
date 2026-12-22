@@ -176,6 +176,22 @@ final class WeightWarmerTests: XCTestCase {
         """.utf8)
         let idle = try JSONDecoder().decode(ServeDiscovery.HealthResponse.self, from: idleJSON)
         XCTAssertFalse(idle.isLoadingModel)
+
+        let coldFirstTurnJSON = Data("""
+        {
+          "status": "ok",
+          "model": "qwen4-35b-a3b",
+          "edition": "Desert Ant Silver",
+          "backend": "Metal",
+          "context_window": 1048576,
+          "warmed": false,
+          "phase": "warming_model",
+          "weight_bytes": 24239964160
+        }
+        """.utf8)
+        let cold = try JSONDecoder().decode(ServeDiscovery.HealthResponse.self, from: coldFirstTurnJSON)
+        XCTAssertTrue(cold.isLoadingModel)
+        XCTAssertEqual(cold.weightBytes, 24_239_964_160)
     }
 
     func testWorkingLineFormatsLoadingModelPhaseForSwarm() {

@@ -147,6 +147,7 @@ const state = {
   pickerEdition: initialEditionKey,
   loadedModel: modelWireSpec(BOOT.model, initialEditionKey),  // The model:edition the server has in memory
   loadingModel: null,       // The model:edition a preload is bringing in, if any
+  modelWeightBytes: 0,      // Active model weight size in bytes from /health
   warmedModels: new Set(),  // Models that have completed at least one real turn since loading
   contextWindow: 32768,
   maxContextWindow: null,
@@ -858,10 +859,33 @@ function healthModelSpec(h) {
   return modelWireSpec(h.model, ed);
 }
 
+function formatWeightGB(bytes) {
+  const n = Number(bytes);
+  if (!Number.isFinite(n) || n <= 0) return "";
+  const gb = n / 1073741824;
+  return gb >= 10 ? `${gb.toFixed(1)}GB` : `${gb.toFixed(2)}GB`;
+}
+
+function formatWarmingMeta(warming) {
+  if (!warming) return "";
+  const total = Number(warming.bytes_total) || 0;
+  const warmed = Number(warming.bytes_warmed) || 0;
+  const pct = Number(warming.percent) || 0;
+  if (total > 0) {
+    const wStr = (warmed / 1073741824).toFixed(1);
+    const tStr = (total / 1073741824).toFixed(1);
+    return pct > 0 && pct < 100 ? `${wStr}/${tStr}GB (${pct}%)` : `${wStr}/${tStr}GB`;
+  }
+  return pct > 0 && pct < 100 ? `${pct}%` : "";
+}
+
 function applyHealthModelStatus(h) {
   if (!h) return;
   if (Number(h.context_window) > 0) {
     state.contextWindow = Number(h.context_window);
+  }
+  if (Number(h.weight_bytes) > 0) {
+    state.modelWeightBytes = Number(h.weight_bytes);
   }
   state.maxContextWindow = Number(h.max_context_window) > 0 ? Number(h.max_context_window) : null;
   state.contextNote = typeof h.context_note === "string" && h.context_note.trim() ? h.context_note.trim() : null;
@@ -876,7 +900,7 @@ function applyHealthModelStatus(h) {
     }
     state.loadedModel = hSpec;
   }
-  const hasNonLoadingPhase = Boolean(h.phase) && h.phase !== "loading_model";
+  const hasNonLoadingPhase = Boolean(h.phase) && h.phase !== "loading_model" && h.phase !== "warming_model";
   if (h.warmed === true && !h.warming && !h.loading && hSpec) {
     state.warmedModels.add(hSpec);
   } else if (h.warmed === false && !hasNonLoadingPhase && hSpec) {
@@ -887,12 +911,15 @@ function applyHealthModelStatus(h) {
   const label = el("model-status-text");
   let activeText = "";
   if (h.loading) {
-    activeText = `Loading ${h.loading.display_name || "model"}...`;
+    activeText = `Loading ${h.loading.display_name || "model"}`;
   } else if (h.phase === "loading_model") {
-    activeText = "Loading model...";
+    activeText = "Loading model";
+  } else if (h.phase === "warming_model") {
+    const name = modelDisplayName(h.model || state.activeModel) || "model";
+    activeText = `Warming ${name}`;
   } else if (!hasNonLoadingPhase && h.warming) {
-    const pct = Number(h.warming.percent) || 0;
-    activeText = pct > 0 && pct < 100 ? `Loading ${pct}%` : "Loading model...";
+    const meta = formatWarmingMeta(h.warming);
+    activeText = meta ? `Warming ${meta}` : "Warming model";
   }
 
   if (pill && label) {
@@ -2225,14 +2252,17 @@ async function runAssistantResponse() {
   statusRow.innerHTML =
     `<div class="turn-status-head">` +
       `<span class="turn-status-spinner">${loaderHTML("chase", "loader--sm")}</span>` +
-      `<span class="turn-status-label">${initialAntLabel}</span>` +
+      `<span class="turn-status-label-wrap">` +
+        `<span class="turn-status-label">${initialAntLabel}</span>` +
+        `<span class="turn-status-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>` +
+      `</span>` +
     `</div>` +
     `<div class="turn-status-meta">` +
       `<span class="turn-status-clock">0:00</span>` +
+      `<span class="turn-status-note" hidden></span>` +
       `<span class="turn-status-tokens" hidden></span>` +
       `<span class="turn-status-steps" hidden></span>` +
       `<span class="turn-status-speed" hidden></span>` +
-      `<span class="turn-status-quiet" hidden></span>` +
     `</div>` +
     `<div class="turn-status-thought" hidden></div>`;
   stack.appendChild(statusRow);
@@ -2253,6 +2283,7 @@ async function runAssistantResponse() {
 
   let lastActivityAt = statusStart;
   let currentPhase = "Reading prompt";
+  let currentPhaseNote = "";
   let latestThoughtLine = "";
   let awaitingUserApproval = false;
   let runningTools = false;
@@ -2264,11 +2295,12 @@ async function runAssistantResponse() {
   const stepEntries = [];
 
   const statusLabelEl = statusRow.querySelector(".turn-status-label");
+  const statusDotsEl = statusRow.querySelector(".turn-status-dots");
   const statusClockEl = statusRow.querySelector(".turn-status-clock");
+  const statusNoteEl = statusRow.querySelector(".turn-status-note");
   const statusTokensEl = statusRow.querySelector(".turn-status-tokens");
   const statusStepsEl = statusRow.querySelector(".turn-status-steps");
   const statusSpeedEl = statusRow.querySelector(".turn-status-speed");
-  const statusQuietEl = statusRow.querySelector(".turn-status-quiet");
   const statusThoughtEl = statusRow.querySelector(".turn-status-thought");
 
   const setStepsOpen = (open) => {
@@ -2308,8 +2340,20 @@ async function runAssistantResponse() {
       }
       displayPhase = list[antIndex];
     }
-    if (statusLabelEl) statusLabelEl.textContent = displayPhase;
+    const cleanPhase = String(displayPhase || "").replace(/(?:\.{3}|…)\s*$/, "");
+    if (statusLabelEl && statusLabelEl.textContent !== cleanPhase) {
+      statusLabelEl.textContent = cleanPhase;
+    }
+    if (statusDotsEl) statusDotsEl.hidden = awaitingUserApproval || !cleanPhase;
     if (statusClockEl) statusClockEl.textContent = formatClock(elapsedSecs);
+    if (statusNoteEl) {
+      if (currentPhaseNote) {
+        statusNoteEl.textContent = currentPhaseNote;
+        statusNoteEl.hidden = false;
+      } else {
+        statusNoteEl.hidden = true;
+      }
+    }
 
     const estTok = estimateTurnTokens();
     if (statusTokensEl) {
@@ -2344,21 +2388,6 @@ async function runAssistantResponse() {
       }
     }
 
-    if (statusQuietEl) {
-      const quietMs = now - lastActivityAt;
-      const isExpectedWait =
-        awaitingUserApproval ||
-        currentPhase.startsWith("Loading ") ||
-        currentPhase.startsWith("Compacting ");
-      if (!isExpectedWait && quietMs >= 8000) {
-        const quietSecs = Math.floor(quietMs / 1000);
-        statusQuietEl.textContent = `quiet for ${quietSecs}s`;
-        statusQuietEl.hidden = false;
-      } else {
-        statusQuietEl.hidden = true;
-      }
-    }
-
     if (statusThoughtEl) {
       const showThoughtLine =
         Boolean(latestThoughtLine) &&
@@ -2373,8 +2402,9 @@ async function runAssistantResponse() {
     }
   };
 
-  const setPhase = (label, { touchActivity = false } = {}) => {
+  const setPhase = (label, { touchActivity = false, note = "" } = {}) => {
     currentPhase = label;
+    currentPhaseNote = note || "";
     const nextBucket = antBucketForPhase(label);
     if (nextBucket !== antBucket) {
       antBucket = nextBucket;
@@ -2601,12 +2631,21 @@ async function runAssistantResponse() {
       }
 
       // The server loads the requested model (or pages in weights on its first real turn)
-      // before the first token arrives. Say "Loading <Model>..." until warmed.
+      // before the first token arrives. Say what it is doing plainly until warm.
       const activeName = modelDisplayName(state.activeModel);
+      const activeSizeNote = () => formatWeightGB(state.modelWeightBytes);
+      const firstTurnNote = () => {
+        const size = activeSizeNote();
+        return size ? `first turn, ${size}` : "first turn";
+      };
       const isColdModel = activeSpec !== state.loadedModel || Boolean(state.loadingModel) || !state.warmedModels.has(activeSpec);
       let awaitingReply = round === 0;
       if (awaitingReply && isColdModel) {
-        setPhase(`Loading ${activeName}...`);
+        if (activeSpec !== state.loadedModel || Boolean(state.loadingModel)) {
+          setPhase(`Loading ${activeName}`);
+        } else {
+          setPhase(`Warming ${activeName} in GPU memory`, { note: firstTurnNote() });
+        }
       }
       const loadPoll = awaitingReply ? setInterval(async () => {
         try {
@@ -2616,18 +2655,21 @@ async function runAssistantResponse() {
           const hSpec = healthModelSpec(health);
           if (health.loading) {
             state.warmedModels.delete(activeSpec);
-            setPhase(`Loading ${health.loading.display_name}...`);
+            setPhase(`Loading ${health.loading.display_name}`);
           } else if (health.phase === "reading_prompt") {
             state.warmedModels.add(activeSpec);
             setPhase("Reading prompt");
+          } else if (health.phase === "warming_model") {
+            state.warmedModels.delete(activeSpec);
+            setPhase(`Warming ${activeName} in GPU memory`, { note: firstTurnNote() });
           } else if (health.phase === "loading_model") {
             state.warmedModels.delete(activeSpec);
-            setPhase(`Loading ${activeName}...`);
+            setPhase(`Loading ${activeName}`);
           } else if (health.warming) {
             state.warmedModels.delete(activeSpec);
-            const pct = Number(health.warming.percent) || 0;
+            const meta = formatWarmingMeta(health.warming);
             const name = health.warming.display_name || activeName;
-            setPhase(pct > 0 && pct < 100 ? `Loading ${name} (${pct}%)...` : `Loading ${name}...`);
+            setPhase(`Warming ${name}`, { note: meta });
           } else if (!hSpec || hSpec === activeSpec) {
             state.warmedModels.add(activeSpec);
             setPhase("Reading prompt");
@@ -2648,7 +2690,11 @@ async function runAssistantResponse() {
       }
       if (round === 0) {
         responseStartAt = performance.now();
-        setPhase(state.warmedModels.has(activeSpec) ? "Reading prompt" : `Loading ${activeName}...`);
+        if (state.warmedModels.has(activeSpec)) {
+          setPhase("Reading prompt");
+        } else {
+          setPhase(`Warming ${activeName} in GPU memory`, { note: firstTurnNote() });
+        }
         if (resp.ok) state.loadedModel = activeSpec;
       }
 
@@ -2736,7 +2782,10 @@ async function runAssistantResponse() {
             const srvPhase = trimmedLine.slice(": da-phase:".length).trim();
             if (srvPhase === "loading_model") {
               state.warmedModels.delete(activeSpec);
-              setPhase(`Loading ${activeName}...`, { touchActivity: true });
+              setPhase(`Loading ${activeName}`, { touchActivity: true });
+            } else if (srvPhase === "warming_model") {
+              state.warmedModels.delete(activeSpec);
+              setPhase(`Warming ${activeName} in GPU memory`, { touchActivity: true, note: firstTurnNote() });
             } else if (srvPhase === "reading_prompt") {
               state.warmedModels.add(activeSpec);
               setPhase(round === 0 ? "Reading prompt" : "Synthesizing", { touchActivity: true });

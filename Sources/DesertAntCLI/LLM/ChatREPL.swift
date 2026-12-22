@@ -1665,10 +1665,11 @@ enum ChatREPL {
                             }
                             return remote.modelID != remote.server.modelID
                         }()
+                        let pollDisplayName = activeDisplayName()
                         // Only poll `/health` while waiting for a model/edition swap or initial startup warm-up;
                         // once SSE `: da-phase: reading_prompt` arrives (or if already warm), SSE owns the phase.
                         let shouldPollHealth = step == 0 && (initialHealth?.isLoadingModel == true || expectingSwap)
-                        let healthPollTask: Task<Void, Never>? = shouldPollHealth ? Task { [pollServerURL, targetModelID, targetEditionSlug, expectingSwap, phaseGuard, inputMonitor, stepSpinner, status] in
+                        let healthPollTask: Task<Void, Never>? = shouldPollHealth ? Task { [pollServerURL, pollDisplayName, targetModelID, targetEditionSlug, expectingSwap, phaseGuard, inputMonitor, stepSpinner, status] in
                             while !Task.isCancelled && !phaseGuard.isPastLoading && !inputMonitor.isCancelled {
                                 try? await Task.sleep(nanoseconds: 500_000_000)
                                 if Task.isCancelled || phaseGuard.isPastLoading || inputMonitor.isCancelled { break }
@@ -1680,11 +1681,21 @@ enum ChatREPL {
                                     if Task.isCancelled || inputMonitor.isCancelled { break }
                                     if h.isLoadingModel {
                                         let kept = phaseGuard.runIfBeforePastLoading {
-                                            stepSpinner.update(label: "loading model")
-                                            let pct = h.warming?.percent
-                                            let detail = (pct != nil && pct! > 0 && pct! < 100) ? "\(pct!)%" : nil
-                                            let frac = pct.map { Double($0) / 100.0 }
-                                            status.setPhase(.loadingModel, label: "Loading model", detail: detail, progress: frac)
+                                            if let w = h.warming, w.bytesTotal > 0 {
+                                                let pct = w.percent
+                                                let warmedGB = String(format: "%.1f", Double(w.bytesWarmed) / 1_073_741_824.0)
+                                                let totalGB = String(format: "%.1f", Double(w.bytesTotal) / 1_073_741_824.0)
+                                                let detail = "\(warmedGB)/\(totalGB)GB (\(pct)%)"
+                                                stepSpinner.update(label: "warming \(w.displayName) \(detail)")
+                                                status.setPhase(.loadingModel, label: "Warming \(w.displayName)", detail: detail, progress: Double(pct) / 100.0)
+                                            } else if h.phase == "warming_model" {
+                                                let sizeNote = h.weightBytes.flatMap { $0 > 0 ? String(format: "first turn · %.1fGB", Double($0) / 1_073_741_824.0) : nil } ?? "first turn"
+                                                stepSpinner.update(label: "warming \(pollDisplayName) in GPU memory")
+                                                status.setPhase(.loadingModel, label: "Warming \(pollDisplayName)", detail: sizeNote)
+                                            } else {
+                                                stepSpinner.update(label: "loading model")
+                                                status.setPhase(.loadingModel, label: "Loading model")
+                                            }
                                         }
                                         if !kept { break }
                                     } else if !expectingSwap || h.matches(modelID: targetModelID, editionSlug: targetEditionSlug) {
@@ -1728,11 +1739,16 @@ enum ChatREPL {
                                     noThink: noThink,
                                     backendName: remote.server.backend,
                                     isCancelled: { inputMonitor.isCancelled },
-                                    onPhase: { [currentStep = step] phase in
+                                    onPhase: { [currentStep = step, pollDisplayName] phase in
                                         if phase == "loading_model" {
                                             phaseGuard.runIfBeforeToken {
                                                 stepSpinner.update(label: "loading model")
                                                 status.setPhase(.loadingModel, label: "Loading model")
+                                            }
+                                        } else if phase == "warming_model" {
+                                            phaseGuard.runIfBeforeToken {
+                                                stepSpinner.update(label: "warming \(pollDisplayName) in GPU memory")
+                                                status.setPhase(.loadingModel, label: "Warming \(pollDisplayName)", detail: "first turn")
                                             }
                                         } else if phase == "reading_prompt" {
                                             healthPollTask?.cancel()

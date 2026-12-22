@@ -64,14 +64,15 @@ enum ServeDiscovery {
         let contextMode: String?
         let warmed: Bool?
         let phase: String?
+        let weightBytes: UInt64?
         let loading: LoadingInfo?
         let warming: WarmingInfo?
 
-        /// True only when the server is actively loading/swapping weights or running its
-        /// initial background warm-up (never guesses from OS page residency).
+        /// True only when the server is actively loading/swapping weights, running its
+        /// initial background warm-up, or warming GPU memory on its first cold turn.
         var isLoadingModel: Bool {
             if let phase, !phase.isEmpty {
-                return phase == "loading_model"
+                return phase == "loading_model" || phase == "warming_model"
             }
             return loading != nil || warming != nil
         }
@@ -92,6 +93,7 @@ enum ServeDiscovery {
             case maxContextWindow = "max_context_window"
             case contextNote = "context_note"
             case contextMode = "context_mode"
+            case weightBytes = "weight_bytes"
         }
     }
 

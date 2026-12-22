@@ -2205,13 +2205,18 @@ final class ServeEngine: @unchecked Sendable {
             throw ClientCancelledError()
         }
 
-        setActivePhase("reading_prompt")
-        onPhase?("reading_prompt")
+        let isColdFirstTurn = snapshotLock.withLock { !warmed }
+        let initialPhase = isColdFirstTurn ? "warming_model" : "reading_prompt"
+        setActivePhase(initialPhase)
+        onPhase?(initialPhase)
         var clearedPhase = false
         let trackedOnChunk: (String) -> Bool = { chunk in
             if !clearedPhase {
                 clearedPhase = true
-                self.setActivePhase(nil)
+                self.snapshotLock.withLock {
+                    self.activePhase = nil
+                    self.warmed = true
+                }
             }
             return onChunk(chunk)
         }
@@ -5576,6 +5581,7 @@ struct Serve: AsyncParsableCommand {
                 let context_mode: String
                 let warmed: Bool
                 let phase: String?
+                let weight_bytes: UInt64
                 let memory_headroom_bytes: UInt64
                 let keep_warm: Bool
                 let loading: Loading?
@@ -5596,6 +5602,7 @@ struct Serve: AsyncParsableCommand {
                 context_mode: engine.contextMode,
                 warmed: health.warmed,
                 phase: health.phase,
+                weight_bytes: health.loaded.fileSizeBytes,
                 memory_headroom_bytes: headroom,
                 keep_warm: keepWarmEnabled,
                 loading: health.loading.map {

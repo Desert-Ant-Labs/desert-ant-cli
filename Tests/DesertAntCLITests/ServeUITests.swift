@@ -600,14 +600,17 @@ final class ServeUITests: XCTestCase {
         XCTAssertTrue(css.contains(".steps-group"))
         XCTAssertTrue(css.contains(".steps-summary"))
 
-        // 2 & 3. Thought duration + live working line with clock, tokens, steps, thought line, and quiet notice
+        // 2 & 3. Thought duration + live working line with animated dots, clock, tokens, steps, and thought line
         XCTAssertTrue(appJS.contains("Thought for "))
+        XCTAssertTrue(appJS.contains("turn-status-dots"))
+        XCTAssertTrue(appJS.contains("turn-status-note"))
+        XCTAssertTrue(appJS.contains("warming_model"))
+        XCTAssertTrue(css.contains("@keyframes turn-dots-pulse"))
         XCTAssertTrue(appJS.contains("turn-status-clock"))
         XCTAssertTrue(appJS.contains("turn-status-tokens"))
         XCTAssertTrue(appJS.contains("turn-status-steps"))
-        XCTAssertTrue(appJS.contains("turn-status-quiet"))
+        XCTAssertFalse(appJS.contains("quiet for "))
         XCTAssertTrue(appJS.contains("turn-status-thought"))
-        XCTAssertTrue(appJS.contains("quiet for "))
         XCTAssertTrue(mdJS.contains("export function extractLatestThoughtLine"))
 
         // 4. Links wrapped in code (inline and fenced URL-only blocks)
