@@ -5,7 +5,8 @@ import LLM
 struct Bench: AsyncParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "bench",
-        abstract: "Measure speed and memory for a language model on this machine."
+        abstract: "Measure speed and memory for a language model on this machine.",
+        aliases: ["benchmark"]
     )
 
     @Argument(help: "The language model id or alias, such as qwen3.5-4b or gemma4-e2b.")

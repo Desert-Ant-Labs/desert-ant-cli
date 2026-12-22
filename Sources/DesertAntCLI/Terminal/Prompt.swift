@@ -496,30 +496,48 @@ enum TerminalPrompt {
         choices: [PromptChoice<Value>],
         selected: Int,
         allowBack: Bool = false,
+        maxWidth: Int? = nil,
         palette: Palette
     ) -> [String] {
+        let width = maxWidth ?? (Terminal.isTTY(STDOUT_FILENO) ? max(48, Terminal.columns - 1) : 120)
         let maxTitle = choices.map(\.title.count).max() ?? 16
-        let colWidth = min(max(maxTitle + 2, 18), 34)
+        let colWidth = min(max(maxTitle + 2, 18), 28)
+        let badgeWidths = choices.compactMap { $0.badge }.filter { !$0.isEmpty }.map(\.count)
+        let alignBadge = badgeWidths.count > 1 ? min(badgeWidths.max() ?? 0, 16) : 0
         var lines: [String] = []
-        lines.append("  \(palette.heading(title))")
+        lines.append("  \(palette.heading(clipPlain(title, maxChars: max(20, width - 2))))")
         if let hint, !hint.isEmpty {
-            lines.append("  \(palette.dim(hint))")
+            lines.append("  \(palette.dim(clipPlain(hint, maxChars: max(20, width - 2))))")
         }
         lines.append("")
 
+        let numColWidth = "\(choices.count).".count
         for (index, choice) in choices.enumerated() {
             let isSelected = index == selected
             let pointer = isSelected ? palette.model("›") : " "
-            let num = palette.faint("\(index + 1).")
-            let paddedTitle = choice.title.padding(toLength: colWidth, withPad: " ", startingAt: 0)
+            let numPlain = "\(index + 1).".padding(toLength: numColWidth, withPad: " ", startingAt: 0)
+            let num = palette.faint(numPlain)
+            let visibleTitle = clipPlain(choice.title, maxChars: max(8, colWidth - 1))
+            let paddedTitle = visibleTitle.padding(toLength: colWidth, withPad: " ", startingAt: 0)
             let styledTitle = isSelected ? palette.model(paddedTitle) : palette.ink(paddedTitle)
 
+            // Visible prefix width: "  " + pointer(1) + " " + num + " " + paddedTitle + " "
+            var used = 2 + 1 + 1 + numPlain.count + 1 + colWidth + 1
             var tailParts: [String] = []
+            let hasSub = (choice.subtitle?.isEmpty == false)
             if let badge = choice.badge, !badge.isEmpty {
-                tailParts.append(styleBadge(badge, style: choice.badgeStyle, palette: palette))
+                let renderedBadge = (alignBadge > 0 && hasSub && badge.count < alignBadge)
+                    ? badge.padding(toLength: alignBadge, withPad: " ", startingAt: 0)
+                    : badge
+                tailParts.append(styleBadge(renderedBadge, style: choice.badgeStyle, palette: palette))
+                used += renderedBadge.count + (hasSub ? 2 : 0)
             }
             if let sub = choice.subtitle, !sub.isEmpty {
-                tailParts.append(isSelected ? palette.ink(sub) : palette.dim(sub))
+                let remaining = width - used
+                if remaining >= 8 {
+                    let clippedSub = clipPlain(sub, maxChars: remaining)
+                    tailParts.append(isSelected ? palette.ink(clippedSub) : palette.dim(clippedSub))
+                }
             }
             let tail = tailParts.joined(separator: "  ")
             if tail.isEmpty {
@@ -539,9 +557,15 @@ enum TerminalPrompt {
             navParts.append("1-\(choices.count) jump")
         }
         navParts.append("q cancel")
-        let navHint = navParts.joined(separator: " · ")
+        let navHint = clipPlain(navParts.joined(separator: " · "), maxChars: max(20, width - 2))
         lines.append("  \(palette.faint(navHint))")
         return lines
+    }
+
+    private static func clipPlain(_ text: String, maxChars: Int) -> String {
+        guard maxChars > 0, text.count > maxChars else { return text }
+        if maxChars <= 3 { return String(text.prefix(maxChars)) }
+        return String(text.prefix(maxChars - 1)).trimmingCharacters(in: .whitespaces) + "…"
     }
 
     private static func styleBadge<Value>(

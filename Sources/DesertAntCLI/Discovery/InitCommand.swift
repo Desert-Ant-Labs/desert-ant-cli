@@ -151,13 +151,9 @@ enum ModelPicker {
         let choices: [PromptChoice<CuratedLLM>] = ranked.compactMap { item in
             guard let entry = LLMCatalog.resolve(item.id) else { return nil }
             let sizeText: String = {
-                if item.isCached {
-                    if let dl = item.downloadBytes {
-                        return "ready · \(LLMMemory.formatBytes(dl))"
-                    }
-                    return "ready"
+                if let dl = item.downloadBytes {
+                    return LLMMemory.formatBytes(dl)
                 }
-                if let dl = item.downloadBytes { return "\(LLMMemory.formatBytes(dl)) download" }
                 return "\(LLMMemory.formatBytes(item.estimatedMemoryBytes)) RAM"
             }()
 
@@ -179,7 +175,7 @@ enum ModelPicker {
             }
 
             let role = LLMCatalog.roleLabel(for: item.id)
-            let sub = "\(role) · \(sizeText) · \(truncate(item.summary, to: 36))"
+            let sub = "\(role) · \(sizeText)"
             return PromptChoice(
                 value: entry,
                 title: entry.id,
@@ -193,7 +189,7 @@ enum ModelPicker {
             choices.firstIndex { $0.value.id == id }
         } ?? 0
         let fitsCount = ranked.filter { $0.compatible && $0.fit != .tooLarge }.count
-        let defaultHint = "\(fitsCount) of \(ranked.count) fit on \(LLMMemory.hardwareSummary()) · larger models give stronger answers"
+        let defaultHint = "\(fitsCount) of \(ranked.count) fit on \(LLMMemory.hardwareSummary())"
         return TerminalPrompt.chooseStep(
             title,
             hint: hint ?? defaultHint,
@@ -654,24 +650,24 @@ struct InitCommand: AsyncParsableCommand {
                 PromptChoice(
                     value: .serve,
                     title: "Open Web Chat + Benchmark",
-                    subtitle: "Start local API server and open the browser UI",
+                    subtitle: "Local server + browser UI",
                     badge: "recommended",
                     badgeStyle: .accent
                 ),
                 PromptChoice(
                     value: .chat,
                     title: "Chat in your terminal",
-                    subtitle: "Pick a model for this machine and chat right here"
+                    subtitle: "Interactive chat right here"
                 ),
                 PromptChoice(
                     value: .benchmark,
                     title: "Benchmark this machine",
-                    subtitle: "Measure tok/s, first token, and memory on this machine"
+                    subtitle: "Measure tok/s, TTFT, and RAM"
                 ),
                 PromptChoice(
                     value: .specialist,
-                    title: "Try an instant specialist demo",
-                    subtitle: "Sub-second on-device demo: Redact PII, Emo, or Tongue"
+                    title: "Try a specialist demo",
+                    subtitle: "Redact PII, Emo, or Tongue"
                 ),
                 PromptChoice(
                     value: .skills,
@@ -681,7 +677,7 @@ struct InitCommand: AsyncParsableCommand {
                 PromptChoice(
                     value: .sdk,
                     title: "Add a model to an app",
-                    subtitle: "Copy-paste Swift, Kotlin, or JavaScript SDK setup"
+                    subtitle: "Swift, Kotlin, or JS SDK snippet"
                 ),
                 PromptChoice(
                     value: .storage,
