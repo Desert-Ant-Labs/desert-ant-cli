@@ -239,6 +239,11 @@ enum ChatStatusFile {
                 return "Running git \(cleanAction)"
             }
             return "Running git"
+        case "web_search":
+            if let q = stringArg("query") {
+                return "Searching web for \(truncate(q))"
+            }
+            return "Searching the web"
         case "web_fetch":
             if let raw = stringArg("url"), let host = URL(string: raw)?.host, !host.isEmpty {
                 return "Fetching \(host)"

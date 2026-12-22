@@ -77,7 +77,7 @@ struct Chat: AsyncParsableCommand {
     @Flag(name: .long, help: "Equip the local LLM with Desert Ant specialist tools (voz, redact, emo, tongue, eye, ...).")
     var tools = false
 
-    @Flag(name: .long, help: "Let the model read public web pages. It asks before each request.")
+    @Flag(name: .long, help: "Let the model search the web and read public pages. It asks before each request.")
     var web = false
 
     @Option(name: .long, help: "Working folder path for scoped file tools (overrides saved folder).")

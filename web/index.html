@@ -297,7 +297,7 @@
               <span id="workspace-btn-icon"></span>
               <span id="workspace-btn-label">Add folder</span>
             </button>
-            <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Allow reading public web pages (asks before each URL)">
+            <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Search the web and read public pages. You approve each request.">
               <span class="composer-pill-dot" aria-hidden="true"></span>
               <span id="web-toggle-icon"></span>
               <span>Web</span>
@@ -360,6 +360,31 @@
         </span>
         <div class="app-help" id="set-context-summary"></div>
         <p class="app-help" id="set-context-note" hidden></p>
+      </div>
+      <div class="app-field" id="set-web-search-field">
+        <span class="app-label">Web search</span>
+        <div class="web-search-box">
+          <div class="web-search-status-row">
+            <div class="web-search-copy">
+              <span class="web-search-status" id="set-web-status">Free Tavily search</span>
+              <span class="web-search-sub" id="set-web-sub">No account needed. Sign in to Tavily for 1,000 free searches a month.</span>
+            </div>
+            <div class="web-search-actions">
+              <button class="app-btn app-btn--outline" id="set-web-oauth-btn" type="button">Sign in with Tavily</button>
+              <button class="app-btn app-btn--outline" id="set-web-logout-btn" type="button" hidden>Sign out</button>
+            </div>
+          </div>
+          <details class="web-search-key-details" id="set-web-key-details">
+            <summary class="web-search-key-summary">Use an API key instead</summary>
+            <div class="web-search-key-row" id="set-web-key-row">
+              <input class="app-input" id="set-web-key" type="password" autocomplete="off" spellcheck="false" placeholder="tvly-..." aria-label="Tavily API key">
+              <button class="app-btn app-btn--outline" id="set-web-key-save" type="button">Save key</button>
+            </div>
+            <p class="web-search-key-hint">Create a free key at <a href="https://app.tavily.com/home" target="_blank" rel="noopener noreferrer">app.tavily.com</a>.</p>
+          </details>
+          <p class="web-search-feedback" id="set-web-feedback" hidden></p>
+        </div>
+        <p class="app-help" id="set-web-help">Web stays off until you turn it on in the chat bar. You approve each search and page before it runs.</p>
       </div>
       <div class="app-field">
         <span class="app-label">Enabled tools</span>

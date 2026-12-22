@@ -70,7 +70,7 @@ enum ChatSlashCommands {
         Command(name: "/compact", arguments: "[instructions]", description: "Summarize older turns to free context", aliases: nil, category: "session"),
         Command(name: "/clear", arguments: nil, description: "Reset conversation, context, and start a new transcript", aliases: nil, category: "session"),
         Command(name: "/tools", arguments: "[on|off]", description: "Toggle local Desert Ant specialist tools", aliases: nil, category: "tools"),
-        Command(name: "/web", arguments: "[on|off]", description: "Toggle per-URL public web reading (web_fetch)", aliases: nil, category: "tools"),
+        Command(name: "/web", arguments: "[on|off|status|login|key|logout]", description: "Toggle web search & fetch, or manage Tavily sign-in", aliases: nil, category: "tools"),
         Command(name: "/dir", arguments: "[path|off]", description: "Connect, inspect, or detach the local working folder", aliases: nil, category: "workspace"),
         Command(name: "/file", arguments: "<path|clear>", description: "Attach a local file to the next message", aliases: ["/attach"], category: "workspace"),
         Command(name: "/diff", arguments: "[path|git]", description: "Show recent edits or Git diff in the working folder", aliases: nil, category: "workspace"),

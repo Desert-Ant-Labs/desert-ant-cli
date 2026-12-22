@@ -206,7 +206,7 @@ Readers that ignore `assistant_delta` still receive the full reply in `assistant
 Written immediately before a tool runs.
 
 - `callId`: tool call identifier
-- `tool`: tool name (for example `workspace_edit_file`, `web_fetch`, `desertant_redact`)
+- `tool`: tool name (for example `workspace_edit_file`, `web_search`, `web_fetch`, `desertant_redact`)
 - `arguments`: parsed JSON value (object, never a double-encoded string)
 
 ### `approval_request`

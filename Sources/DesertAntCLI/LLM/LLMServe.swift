@@ -1486,6 +1486,24 @@ enum ServeRequestGuard {
         return names
     }
 
+    /// OAuth browser redirect returning from Tavily to the local Web Chat server.
+    /// Only allows top-level browser GET document navigations (no Origin header, Sec-Fetch-Mode navigate
+    /// and Sec-Fetch-Dest document when present); the handler itself requires a single-use random `state`
+    /// token and local/owner access.
+    static func isOAuthCallbackRoute(method: String, path: String, headers: [String: String]) -> Bool {
+        guard method == "GET", path == "/v1/web/search/oauth/callback" else { return false }
+        if headers["origin"] != nil { return false }
+        if let mode = headers["sec-fetch-mode"]?.trimmingCharacters(in: .whitespaces).lowercased(),
+           !mode.isEmpty, mode != "navigate" {
+            return false
+        }
+        if let dest = headers["sec-fetch-dest"]?.trimmingCharacters(in: .whitespaces).lowercased(),
+           !dest.isEmpty, dest != "document" {
+            return false
+        }
+        return true
+    }
+
     static func check(
         method: String,
         path: String,
@@ -1498,7 +1516,9 @@ enum ServeRequestGuard {
         guard isAllowedHost(host.name, extra: extraAllowedHosts) else {
             return .forbidden("Host '\(host.name)' is not allowed. Set DESERTANT_ALLOWED_HOSTS to add a name.")
         }
-        if method == "OPTIONS" || isOpenInferenceRoute(method: method, path: path) {
+        if method == "OPTIONS"
+            || isOpenInferenceRoute(method: method, path: path)
+            || isOAuthCallbackRoute(method: method, path: path, headers: headers) {
             return .allow
         }
         return isCrossOrigin(headers: headers) ? .forbidden("Cross-origin request blocked.") : .allow
@@ -3055,6 +3075,7 @@ struct Serve: AsyncParsableCommand {
         let localIPs = ServeRequestGuard.localInterfaceIPs(tailscale: tsInfo?.node)
         let trustLoopbackProxy = cfg.tailscaleHTTPS
         let pulls = ServePull.Jobs()
+        let tavilyOAuthPending = TavilyOAuth.PendingStore()
         let localServerURL: String = {
             let norm = ServeRequestGuard.normalizeHost(bindHost)
             if norm.isEmpty || norm == "0.0.0.0" || norm == "::" || norm == "localhost" || norm == "127.0.0.1" {
@@ -3110,6 +3131,7 @@ struct Serve: AsyncParsableCommand {
                             workspaceBox: workspaceBox,
                             isExposed: isExposed,
                             pulls: pulls,
+                            tavilyOAuthPending: tavilyOAuthPending,
                             uiEnabled: serveUI,
                             quiet: out.options.quiet,
                             palette: stderrPalette,
@@ -3761,6 +3783,7 @@ struct Serve: AsyncParsableCommand {
         workspaceBox: WorkspaceBox,
         isExposed: Bool,
         pulls: ServePull.Jobs,
+        tavilyOAuthPending: TavilyOAuth.PendingStore,
         uiEnabled: Bool,
         quiet: Bool,
         palette: Palette,
@@ -4339,6 +4362,330 @@ struct Serve: AsyncParsableCommand {
             )
             sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
             log.logEvent(route: "POST /v1/web/fetch", status: 200, detail: "\(host) (\(page.content.count) chars)", elapsedMs: elapsedMs)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/web/search", uiEnabled {
+            struct WebSearchReq: Decodable {
+                let query: String
+                let max_results: Double?
+                let topic: String?
+                let time_range: String?
+            }
+            guard let searchReq = try? JSONDecoder().decode(WebSearchReq.self, from: req.body) else {
+                let body = OpenAIFormat.encodeError(message: "Invalid JSON body.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body, allowCrossOrigin: false)
+                return
+            }
+            let start = Date().timeIntervalSinceReferenceDate
+            let maxResInt = searchReq.max_results.flatMap { $0.isFinite ? Int($0) : nil }
+            let args: WebSearchTool.SearchArgs
+            do {
+                args = try WebSearchTool.validateArgs(
+                    query: searchReq.query,
+                    maxResults: maxResInt,
+                    topic: searchReq.topic,
+                    timeRange: searchReq.time_range
+                )
+            } catch let error as WebSearchTool.SearchError {
+                let body = OpenAIFormat.encodeError(message: error.message)
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body, allowCrossOrigin: false)
+                return
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body, allowCrossOrigin: false)
+                return
+            }
+
+            final class SearchBox: @unchecked Sendable {
+                var output: WebSearchTool.SearchOutput?
+                var searchError: WebSearchTool.SearchError?
+                var otherError: String?
+            }
+            let box = SearchBox()
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    box.output = try await WebSearchTool.search(args)
+                } catch let error as WebSearchTool.SearchError {
+                    box.searchError = error
+                } catch {
+                    box.otherError = "\(error)"
+                }
+                sem.signal()
+            }
+            sem.wait()
+
+            let elapsedMs = (Date().timeIntervalSinceReferenceDate - start) * 1000.0
+            if let err = box.searchError {
+                struct SearchErrResp: Encodable {
+                    let ok: Bool
+                    let error: String
+                    let rateLimited: Bool
+                    let authFailed: Bool
+                }
+                let httpStatus = err.rateLimited ? "429 Too Many Requests" : (err.authFailed ? "401 Unauthorized" : "400 Bad Request")
+                let statusCode = err.rateLimited ? 429 : (err.authFailed ? 401 : 400)
+                let body = OpenAIFormat.encodeJSON(SearchErrResp(
+                    ok: false,
+                    error: err.message,
+                    rateLimited: err.rateLimited,
+                    authFailed: err.authFailed
+                ))
+                sendResponse(fd: fd, status: httpStatus, contentType: "application/json", body: body, allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/web/search", status: statusCode, detail: TerminalApprovalPrompt.sanitize(err.message, allowNewlines: false), elapsedMs: elapsedMs)
+                return
+            }
+            if let errMsg = box.otherError {
+                let body = OpenAIFormat.encodeError(message: errMsg)
+                sendResponse(fd: fd, status: "502 Bad Gateway", contentType: "application/json", body: body, allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/web/search", status: 502, detail: TerminalApprovalPrompt.sanitize(errMsg, allowNewlines: false), elapsedMs: elapsedMs)
+                return
+            }
+            guard let output = box.output else {
+                let body = OpenAIFormat.encodeError(message: "Could not complete web search.")
+                sendResponse(fd: fd, status: "502 Bad Gateway", contentType: "application/json", body: body, allowCrossOrigin: false)
+                return
+            }
+            struct SearchResp: Encodable {
+                let ok: Bool
+                let query: String
+                let provider: String
+                let authMode: String
+                let answer: String?
+                let results: [WebSearchTool.ResultItem]
+                let truncated: Bool
+            }
+            let resp = SearchResp(
+                ok: true,
+                query: output.query,
+                provider: output.provider,
+                authMode: output.authMode,
+                answer: output.answer,
+                results: output.results,
+                truncated: output.truncated
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp), allowCrossOrigin: false)
+            log.logEvent(route: "POST /v1/web/search", status: 200, detail: "\(output.results.count) results (\(output.authMode))", elapsedMs: elapsedMs)
+            return
+        }
+
+        if req.method == "GET", path == "/v1/web/search/status", uiEnabled {
+            struct WebSearchStatusResp: Encodable {
+                let provider: String
+                let mode: String
+                let configured: Bool
+                let maskedKey: String?
+                let hasRefreshToken: Bool
+                let canConfigure: Bool
+                let dashboardUrl: String
+            }
+            let st = TavilyAuth.status()
+            let resp = WebSearchStatusResp(
+                provider: st.provider,
+                mode: st.mode.rawValue,
+                configured: st.configured,
+                maskedKey: st.maskedKey,
+                hasRefreshToken: st.hasRefreshToken,
+                canConfigure: allowWorkspaceSwitch,
+                dashboardUrl: TavilyAuth.dashboardURL
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp), allowCrossOrigin: false)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/web/search/key", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Web search credentials can only be changed on the host machine or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body, allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/web/search/key", status: 403, detail: "blocked off this machine")
+                return
+            }
+            struct KeyReq: Decodable {
+                let action: String?
+                let key: String?
+            }
+            guard let keyReq = try? JSONDecoder().decode(KeyReq.self, from: req.body) else {
+                let body = OpenAIFormat.encodeError(message: "Invalid JSON body.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body, allowCrossOrigin: false)
+                return
+            }
+            do {
+                let act = (keyReq.action ?? "save").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                if act == "clear" || act == "logout" || act == "remove" {
+                    _ = try TavilyAuth.remove()
+                    log.logEvent(route: "POST /v1/web/search/key", status: 200, detail: "cleared Tavily credentials")
+                } else {
+                    let rawKey = (keyReq.key ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                    try TavilyAuth.saveAPIKey(rawKey)
+                    log.logEvent(route: "POST /v1/web/search/key", status: 200, detail: "saved Tavily API key")
+                }
+                struct WebSearchStatusResp: Encodable {
+                    let ok: Bool
+                    let provider: String
+                    let mode: String
+                    let configured: Bool
+                    let maskedKey: String?
+                    let hasRefreshToken: Bool
+                    let canConfigure: Bool
+                    let dashboardUrl: String
+                }
+                let st = TavilyAuth.status()
+                let resp = WebSearchStatusResp(
+                    ok: true,
+                    provider: st.provider,
+                    mode: st.mode.rawValue,
+                    configured: st.configured,
+                    maskedKey: st.maskedKey,
+                    hasRefreshToken: st.hasRefreshToken,
+                    canConfigure: allowWorkspaceSwitch,
+                    dashboardUrl: TavilyAuth.dashboardURL
+                )
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp), allowCrossOrigin: false)
+            } catch {
+                let body = OpenAIFormat.encodeError(message: error.localizedDescription)
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body, allowCrossOrigin: false)
+            }
+            return
+        }
+
+        if req.method == "POST", path == "/v1/web/search/oauth/start", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Tavily sign-in can only be started on the host machine or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body, allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/web/search/oauth/start", status: 403, detail: "blocked off this machine")
+                return
+            }
+            let forwardedProto = req.headers["x-forwarded-proto"]?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let scheme = (trustLoopbackProxy && (forwardedProto == "https" || isTailscaleOwner)) ? "https" : "http"
+            let rawHostHeader = req.headers["host"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "127.0.0.1:\(boundPort)"
+            guard let parsedAuth = ServeRequestGuard.parseAuthority(rawHostHeader),
+                  (ServeRequestGuard.isLoopbackBind(parsedAuth.name)
+                   || localIPs.contains(parsedAuth.name)
+                   || allowedHosts.contains(parsedAuth.name)) else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Host header must refer to this server to start Tavily sign-in.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body, allowCrossOrigin: false)
+                return
+            }
+            let formattedHost = parsedAuth.name.contains(":") ? "[\(parsedAuth.name)]" : parsedAuth.name
+            let canonicalAuthority = parsedAuth.port.map { "\(formattedHost):\($0)" } ?? formattedHost
+            let redirectURI = "\(scheme)://\(canonicalAuthority)/v1/web/search/oauth/callback"
+
+            final class OAuthStartBox: @unchecked Sendable {
+                var flow: TavilyOAuth.PendingFlow?
+                var errorMessage: String?
+            }
+            let box = OAuthStartBox()
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    box.flow = try await TavilyOAuth.startFlow(redirectURI: redirectURI)
+                } catch {
+                    box.errorMessage = error.localizedDescription
+                }
+                sem.signal()
+            }
+            sem.wait()
+
+            if let err = box.errorMessage {
+                let body = OpenAIFormat.encodeError(message: err)
+                sendResponse(fd: fd, status: "502 Bad Gateway", contentType: "application/json", body: body, allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/web/search/oauth/start", status: 502, detail: TerminalApprovalPrompt.sanitize(err, allowNewlines: false))
+                return
+            }
+            guard let flow = box.flow else {
+                let body = OpenAIFormat.encodeError(message: "Could not start Tavily sign-in.")
+                sendResponse(fd: fd, status: "502 Bad Gateway", contentType: "application/json", body: body, allowCrossOrigin: false)
+                return
+            }
+            tavilyOAuthPending.save(flow)
+            struct StartResp: Encodable {
+                let ok: Bool
+                let authUrl: String
+            }
+            sendResponse(
+                fd: fd,
+                status: "200 OK",
+                contentType: "application/json",
+                body: OpenAIFormat.encodeJSON(StartResp(ok: true, authUrl: flow.authURL.absoluteString)),
+                allowCrossOrigin: false
+            )
+            log.logEvent(route: "POST /v1/web/search/oauth/start", status: 200, detail: "started Tavily OAuth")
+            return
+        }
+
+        if req.method == "GET", path == "/v1/web/search/oauth/callback", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let html = TavilyOAuth.callbackErrorHTML("Tavily sign-in can only be finished on the host machine or your own Tailscale account.")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "text/html; charset=utf-8", body: Data(html.utf8), cacheControl: "no-store", allowCrossOrigin: false)
+                return
+            }
+            let queryItems: [String: String] = {
+                guard let comps = URLComponents(string: "http://127.0.0.1\(req.path)") else { return [:] }
+                var dict: [String: String] = [:]
+                for item in comps.queryItems ?? [] {
+                    if let v = item.value { dict[item.name] = v }
+                }
+                return dict
+            }()
+            guard let state = queryItems["state"], !state.isEmpty,
+                  let flow = tavilyOAuthPending.consume(state: state) else {
+                let html = TavilyOAuth.callbackErrorHTML("This sign-in link expired or was already used. Return to Web Chat and try again.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "text/html; charset=utf-8", body: Data(html.utf8), cacheControl: "no-store", allowCrossOrigin: false)
+                return
+            }
+            if let err = queryItems["error"] {
+                let desc = queryItems["error_description"] ?? err
+                let html = TavilyOAuth.callbackErrorHTML(desc)
+                sendResponse(fd: fd, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8), cacheControl: "no-store", allowCrossOrigin: false)
+                log.logEvent(route: "GET /v1/web/search/oauth/callback", status: 400, detail: TerminalApprovalPrompt.sanitize(desc, allowNewlines: false))
+                return
+            }
+            guard let code = queryItems["code"], !code.isEmpty else {
+                let html = TavilyOAuth.callbackErrorHTML("Tavily did not return an authorization code.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "text/html; charset=utf-8", body: Data(html.utf8), cacheControl: "no-store", allowCrossOrigin: false)
+                return
+            }
+
+            final class OAuthFinishBox: @unchecked Sendable {
+                var errorMessage: String?
+            }
+            let box = OAuthFinishBox()
+            let sem = DispatchSemaphore(value: 0)
+            Task {
+                do {
+                    let creds = try await TavilyOAuth.exchangeCode(code: code, flow: flow)
+                    try TavilyAuth.saveOAuth(
+                        accessToken: creds.accessToken ?? "",
+                        refreshToken: creds.refreshToken,
+                        expiresIn: creds.expiresAt.map { max(0, $0 - Date().timeIntervalSince1970) },
+                        clientId: flow.clientId
+                    )
+                } catch {
+                    box.errorMessage = error.localizedDescription
+                }
+                sem.signal()
+            }
+            sem.wait()
+
+            if let err = box.errorMessage {
+                let html = TavilyOAuth.callbackErrorHTML(err)
+                sendResponse(fd: fd, status: "502 Bad Gateway", contentType: "text/html; charset=utf-8", body: Data(html.utf8), cacheControl: "no-store", allowCrossOrigin: false)
+                log.logEvent(route: "GET /v1/web/search/oauth/callback", status: 502, detail: TerminalApprovalPrompt.sanitize(err, allowNewlines: false))
+                return
+            }
+            let html = TavilyOAuth.callbackSuccessHTML(autoClose: true)
+            sendResponse(fd: fd, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8), cacheControl: "no-store", allowCrossOrigin: false)
+            log.logEvent(route: "GET /v1/web/search/oauth/callback", status: 200, detail: "connected Tavily OAuth")
             return
         }
 

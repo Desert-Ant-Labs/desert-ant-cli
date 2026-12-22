@@ -265,7 +265,7 @@ final class WebFetchTests: XCTestCase {
 
     func testExecutorOffersWebFetchWhenOn() {
         let executor = ToolExecutor(specialists: false, workspace: nil, web: true, permissions: .denyAll)
-        XCTAssertEqual(executor.definitions().map(\.name), ["web_fetch"])
+        XCTAssertEqual(executor.definitions().map(\.name), ["web_search", "web_fetch"])
         XCTAssertFalse(executor.isEmpty)
     }
 

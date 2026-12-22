@@ -38,7 +38,10 @@ struct ToolExecutor {
     func definitions() -> [ServeToolDefinition] {
         var defs: [ServeToolDefinition] = []
         if let workspace { defs += WorkspaceScope.toolDefinitions(for: workspace) }
-        if web { defs.append(WebFetchTool.definition()) }
+        if web {
+            defs.append(WebSearchTool.definition())
+            defs.append(WebFetchTool.definition())
+        }
         if specialists { defs += SpecialistToolRegistry.definitions() }
         return defs
     }
@@ -52,6 +55,8 @@ struct ToolExecutor {
     /// Throws when the call can never run, such as a URL on the local network or an invalid edit.
     func action(for call: ParsedToolCall) throws -> ToolAction? {
         switch call.name {
+        case WebSearchTool.name:
+            return try WebSearchTool.action(for: call)
         case WebFetchTool.name:
             return try WebFetchTool.action(for: call)
         case "workspace_edit_file", "workspace_write_file":
@@ -101,6 +106,8 @@ struct ToolExecutor {
                     )
                 }
             }
+        } catch let error as WebSearchTool.SearchError {
+            return refusal(call, error.message)
         } catch let error as WebFetchTool.FetchError {
             return refusal(call, error.message)
         } catch {
@@ -109,6 +116,9 @@ struct ToolExecutor {
 
         willRun()
         defer { didRun() }
+        if call.name == WebSearchTool.name {
+            return await WebSearchTool.execute(call: call)
+        }
         if call.name == WebFetchTool.name {
             return await WebFetchTool.execute(
                 call: call,

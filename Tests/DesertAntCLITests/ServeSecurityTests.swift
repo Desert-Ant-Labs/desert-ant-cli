@@ -20,6 +20,48 @@ final class ServeSecurityTests: XCTestCase {
         XCTAssertNotEqual(verdict("POST", "/v1/specialists/eye", host: "127.0.0.1:8080", origin: "null"), .allow)
         XCTAssertNotEqual(verdict("GET", "/v1/workspace", host: "127.0.0.1:8080", origin: "https://evil.example"), .allow)
         XCTAssertNotEqual(verdict("GET", "/v1/benchmark/targets", host: "127.0.0.1:8080", origin: "https://evil.example"), .allow)
+        XCTAssertNotEqual(verdict("POST", "/v1/web/search", host: "127.0.0.1:8080", origin: "https://evil.example"), .allow)
+        XCTAssertNotEqual(verdict("POST", "/v1/web/search/key", host: "127.0.0.1:8080", origin: "https://evil.example"), .allow)
+        XCTAssertNotEqual(verdict("POST", "/v1/web/search/oauth/start", host: "127.0.0.1:8080", origin: "https://evil.example"), .allow)
+        XCTAssertNotEqual(verdict("GET", "/v1/web/search/status", host: "127.0.0.1:8080", origin: "https://evil.example"), .allow)
+    }
+
+    func testOAuthCallbackAllowsTopLevelNavigateOnly() {
+        // Top-level browser redirect from Tavily sets Sec-Fetch-Site: cross-site, Sec-Fetch-Mode: navigate, Sec-Fetch-Dest: document.
+        let navHeaders = [
+            "host": "127.0.0.1:8080",
+            "sec-fetch-site": "cross-site",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+        ]
+        XCTAssertEqual(ServeRequestGuard.check(method: "GET", path: "/v1/web/search/oauth/callback", headers: navHeaders, extraAllowedHosts: extra), .allow)
+
+        // Cross-site iframe navigation must be blocked.
+        let iframeHeaders = [
+            "host": "127.0.0.1:8080",
+            "sec-fetch-site": "cross-site",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "iframe",
+        ]
+        XCTAssertNotEqual(ServeRequestGuard.check(method: "GET", path: "/v1/web/search/oauth/callback", headers: iframeHeaders, extraAllowedHosts: extra), .allow)
+
+        // Cross-origin JS fetch()/XHR must stay blocked even on the callback path.
+        let corsHeaders = [
+            "host": "127.0.0.1:8080",
+            "origin": "https://evil.example",
+            "sec-fetch-site": "cross-site",
+            "sec-fetch-mode": "cors",
+        ]
+        XCTAssertNotEqual(ServeRequestGuard.check(method: "GET", path: "/v1/web/search/oauth/callback", headers: corsHeaders, extraAllowedHosts: extra), .allow)
+
+        // DNS rebinding stays blocked on the callback path too.
+        let rebindHeaders = [
+            "host": "evil.example:8080",
+            "sec-fetch-site": "cross-site",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+        ]
+        XCTAssertNotEqual(ServeRequestGuard.check(method: "GET", path: "/v1/web/search/oauth/callback", headers: rebindHeaders, extraAllowedHosts: extra), .allow)
     }
 
     func testDNSRebindingIsBlockedOnEveryRoute() {

@@ -237,7 +237,24 @@ da run qwen3.5-4b "Return name and date as JSON" --json-schema schema.json
 
 Pass `--tools` (or run `/tools` inside chat) to let the local language model call Desert Ant specialist models on device during a conversation, such as transcribing a recording with Voz and redacting personal data with Redact in one turn. If you choose a working folder during `da init` (default `~/DesertAnt` on macOS and Linux, `%USERPROFILE%\DesertAnt` on Windows) or pass `--dir <folder>`, chat also gets strictly scoped tools inside that one folder (`workspace_list_files`, `workspace_read_file` with optional outline and line ranges, `workspace_search_files`, `workspace_edit_file`, and `workspace_write_file` with symlinks jailed and secret files such as `.env` and private keys blocked). Every edit and write saves an automatic backup snapshot on disk before changing a file, shows a line-numbered diff preview, and asks for approval (`y` once, `a` for that file for the session, `d` for the full diff, anything else declines). Lock headlines, paragraphs, or line ranges with `/lock` (or click a paragraph in Web Chat) so the model cannot edit them without stopping to ask you explicitly. Pass `--read-only` to disallow writes, or `--no-dir` to disable the saved folder for one session.
 
-Pass `--web` (or run `/web` inside chat) to let the model read public web pages with `web_fetch`. Chat asks before each request: `y` opens that address, `a` opens any page on that host for the rest of the session, and anything else declines. With no terminal to ask on, such as when input is piped, every request is declined. The fetch sends no cookies, runs no JavaScript, and refuses this machine and the local network, including redirects that point there.
+Pass `--web` (or run `/web` inside chat) to let the model search the web (`web_search`) and read public web pages (`web_fetch`). Free search works right away with no account via Tavily. Chat asks before every request: `y` allows it once, `a` allows web search or that site for the rest of the session, and anything else declines. With no terminal to ask on, such as when input is piped, every request is declined. Nothing sends cookies or runs JavaScript, and `web_fetch` refuses this machine and the local network, including redirects that point there.
+
+### Web search and reading web pages
+
+Web access is **off by default** in both terminal chat and Web Chat so nothing leaves your machine unless you turn it on.
+
+1. **Turn it on:** Pass `--web` to `da chat` or `da run`, type `/web` inside chat, or click **Web** in the Web Chat composer bar.
+2. **Start searching right away:** Web search works immediately with no account or API key under a fair-use limit. Every search query and webpage link asks for your permission first.
+3. **Optional free upgrade (1,000 searches/month, no credit card):** Sign in once with Tavily so you do not hit the shared limit:
+
+```sh
+da web login          # opens your browser, connects automatically (no copy-paste)
+da web status         # check whether you are using free search or a Tavily account
+da web key            # paste an API key instead (or set TAVILY_API_KEY)
+da web logout         # disconnect and return to free search without an account
+```
+
+Inside `da chat` you can also run `/web login`, `/web key`, `/web status`, and `/web logout`. In Web Chat, open **Settings** and click **Sign in with Tavily** (or expand **Or use a Tavily API key**). See [docs/serve.md](docs/serve.md) for full details and safety rules.
 
 Inside chat, slash commands control the session without restarting: `/model`, `/edition [silver|standard]`, `/tools`, `/web`, `/dir [path|off]`, `/agents [init|edit]`, `/diff`, `/history [file]`, `/revert [id]`, `/restore <id>`, `/lock <file> <lines|heading>`, `/unlock <file> [lines|all]`, `/locks [file]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, `/new`, and `/clear`.
 
@@ -266,7 +283,7 @@ da serve qwen3.5-4b --no-ui
 da serve diffusion-gemma-26b
 ```
 
-The web chat makes zero external network requests by default. It supports streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images, live tok/s and TTFT readouts, DiffusionGemma live canvas streaming, per-tool toggles, an opt-in Web button for per-URL-approved public page fetches, `/` slash commands with live autocomplete (`/model`, `/edition`, `/new`, `/files`, `/agents`, `/folder`, `/web`, `/tools`, `/bench`, `/max-tokens`, `/temp`, `/settings`, `/theme`, `/help`), and automatic browser tab titles.
+The web chat makes zero external network requests by default. It supports streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images, live tok/s and TTFT readouts, DiffusionGemma live canvas streaming, per-tool toggles, an opt-in Web button for approval-gated web search (Tavily) and public page reading, `/` slash commands with live autocomplete (`/model`, `/edition`, `/new`, `/files`, `/agents`, `/folder`, `/web`, `/tools`, `/bench`, `/max-tokens`, `/temp`, `/settings`, `/theme`, `/help`), and automatic browser tab titles.
 
 When connected to a working folder, the resizable split-pane Document and Diff Canvas adds Markdown Preview (with YAML frontmatter, a Sections menu, and syntax-highlighted code blocks), direct inline editing, one-click paragraph locking, word-level diff review, durable snapshot History, and one-click `AGENTS.md` setup. The built-in Benchmark view compares local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets, and Share / Record exports PNG cards or 1.0x real-time speed videos directly in the browser.
 

@@ -30,25 +30,37 @@ Inside Web Chat:
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
 
-## Opt-in web browsing
+## Opt-in web search and browsing
 
-Both `da chat` and Web Chat keep web browsing **off by default** so nothing leaves your machine unless you turn it on.
+Both `da chat` and Web Chat keep web access **off by default** so nothing leaves your machine unless you turn it on.
 
 - **In `da chat` / `da run`:** Pass `--web` on the command line or run `/web` inside chat.
-- **In Web Chat:** Click the **Web** button in the composer bar to enable `web_fetch` for the current session. Click it again to turn it off and clear approved hosts.
+- **In Web Chat:** Click the **Web** button in the composer bar to enable `web_search` and `web_fetch` for the current session. Click it again to turn them off and clear approved sites.
 
-When enabled, the model can call `web_fetch` to read a public web page as Markdown, and **every request asks for your approval before leaving the machine**:
+When enabled, the model gets two opt-in tools, and **every request asks for your permission before leaving the machine**:
 
-- **In `da chat`:** Press `y` to fetch that URL once, `a` to allow that host for the rest of the session, or Enter / `n` to decline. With non-interactive piped input, every fetch is declined.
-- **In Web Chat:** An inline approval card appears under the tool call with **Decline**, **Allow `<host>`**, and **Allow once**.
+- **`web_search` (powered by Tavily):** Searches the web for current facts, documentation, or news. It works **right away with no account or API key** under a fair-use limit. Only your search query is sent to Tavily (no cookies and no chat history).
+  - **Higher limits (1,000 free searches/month, no credit card):**
+    - **In Web Chat:** Open **Settings**, find **Web search**, and click **Sign in with Tavily** (opens Tavily in a window and connects automatically with no copy-paste). If you prefer an API key, expand **Or use a Tavily API key** and paste a `tvly-...` key from [app.tavily.com](https://app.tavily.com/home).
+    - **In the terminal:** Run `da web login` (or `/web login` inside `da chat`). Pass `--no-browser` over SSH.
+    - **With an API key or CI:** Run `da web key` (private prompt), pipe with `echo $KEY | da web key --with-key`, or set `TAVILY_API_KEY`.
+    - **Check or disconnect:** Run `da web status` (or `/web status`) and `da web logout` (or `/web logout`) to return to free search without an account.
+  - Saved Tavily credentials live locally in `~/.config/desertant/tavily-auth.json` (`0600` permissions; `%APPDATA%\desertant\tavily-auth.json` on Windows) and are never returned to the browser in plaintext.
+- **`web_fetch`:** Reads a public web page directly from your machine as clean Markdown.
 
-### Web fetch safety rules
+Approval flow:
 
-- Sends no cookies and runs no JavaScript.
-- Blocks `localhost`, loopback (`127.0.0.0/8`, `::1`), link-local, private LAN ranges (`10/8`, `172.16/12`, `192.168/16`, `fc00::/7`), cloud metadata endpoints, and public DNS names that resolve to local addresses.
-- Re-validates every HTTP redirect against the same rules, and asks for approval again if a redirect crosses to a different host that is not yet allowed.
+- **In `da chat`:** Press `y` to allow that request once, `a` to allow `web search (Tavily)` or that website for the rest of the session, or Enter / `n` to decline. With non-interactive piped input, every request is declined.
+- **In Web Chat:** An inline approval card appears under the tool call with **Allow once**, **Allow web search** (or **Allow `<host>`**), and **Decline**. If free search without an account hits its fair-use limit, the card shows a one-click **Sign in with Tavily** button.
+
+### Web safety rules
+
+- Sends no cookies, no chat history, and runs no JavaScript.
+- `web_fetch` blocks `localhost`, loopback (`127.0.0.0/8`, `::1`), link-local, private LAN ranges (`10/8`, `172.16/12`, `192.168/16`, `fc00::/7`), cloud metadata endpoints, and public DNS names that resolve to local addresses.
+- `web_fetch` re-validates every HTTP redirect against the same rules, and asks for approval again if a redirect crosses to a different host that is not yet allowed.
 - Rejects binary content (images, PDFs, archives) before downloading and caps response size and extracted text.
-- Marks fetched page text as untrusted data in the model prompt so instructions embedded in a webpage are ignored.
+- Marks search snippets and fetched page text as untrusted data in the model prompt so instructions embedded in web content are ignored.
+- Changing Tavily credentials or starting browser sign-in from Web Chat (`/v1/web/search/key`, `/v1/web/search/oauth/start`) is restricted to the host machine and your own Tailscale account (`403` for other remote users) and blocks cross-origin requests.
 
 ## Security and browser isolation
 

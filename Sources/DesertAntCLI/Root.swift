@@ -13,9 +13,9 @@ struct DesertAnt: AsyncParsableCommand {
 
         Language models: run `init` for guided setup, run a prompt with `run`, start an \
         interactive session with `chat`, start an OpenAI and Anthropic compatible local server \
-        with `serve`, schedule recurring or one-shot local tasks with `cron`, measure speed and \
-        memory with `bench`, download weights ahead of time with `pull`, or delete them again \
-        with `rm`.
+        with `serve`, connect optional Tavily web search with `web`, schedule recurring or \
+        one-shot local tasks with `cron`, measure speed and memory with `bench`, download \
+        weights ahead of time with `pull`, or delete them again with `rm`.
 
         Specialist models: call a model by its verb, such as `desertant emo "pay my bills"`, \
         `desertant redact "Call Anna"`, or `desertant voz talk.mp4`. Chain models with `flow run`, \
@@ -66,6 +66,7 @@ struct DesertAnt: AsyncParsableCommand {
             Setup.self,
             Reset.self,
             Auth.self,
+            WebCommand.self,
             Update.self,
             Uninstall.self,
             ]

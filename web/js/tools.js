@@ -219,6 +219,15 @@ export function describeToolStep(call) {
       activeLabel: target ? `${entry.active} (${target})` : entry.active,
     };
   }
+  if (name === "web_search") {
+    const q = String(args.query || "").trim();
+    const short = q.length > 36 ? q.slice(0, 33) + "..." : q;
+    return {
+      verb: "Searched",
+      target: short || "web",
+      activeLabel: short ? `Searching web for ${short}` : "Searching web",
+    };
+  }
   if (name === "web_fetch") {
     const host = shortHostLabel(args.url) || "page";
     return { verb: "Fetched", target: host, activeLabel: `Fetching ${host}` };
