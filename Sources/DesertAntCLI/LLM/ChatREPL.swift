@@ -619,6 +619,8 @@ enum ChatREPL {
         )
 
         func syncStatusMetadata() {
+            let rules = toolPermissions.currentProjectRules.map(\.displayString)
+            let scopeLabel = autoEditEnabled ? (projectPerms.autoEdit ? "project" : "session") : "off"
             status.updateMetadata(
                 sessionId: sessionID,
                 transcript: transcript.filePath,
@@ -631,10 +633,17 @@ enum ChatREPL {
                 contextUsed: activePosition(),
                 contextWindow: activeContextLength(),
                 maxContextWindow: .some(activeMaxContextWindow()),
+                contextMode: (activeContextOption ?? .auto).wireString,
                 contextNote: .some(activeContextNote()),
+                webEnabled: webEnabled,
+                toolsEnabled: toolsEnabled,
+                maxTokens: .some(maxTokensOverride),
+                temperature: (Double(temperature) * 100.0).rounded() / 100.0,
                 autoEdit: autoEditEnabled,
+                autoEditScope: scopeLabel,
                 webAlwaysAllow: webAlwaysAllow,
-                projectAllowCount: toolPermissions.currentProjectRules.count
+                projectAllowCount: rules.count,
+                projectAllowRules: rules
             )
         }
         toolPermissions.setPersistenceHooks(
@@ -2920,15 +2929,18 @@ enum ChatREPL {
                     case "on", "true", "enable":
                         toolsEnabled = true
                         transcript.writeSessionInfo(toolsEnabled: true)
+                        syncStatusMetadata()
                         Terminal.writeError("  \(p.ok("✓")) \(p.dim("Local specialist tools enabled (\(Runners.all.count) models: voz, redact, tongue, emo, gist, eye, ...)."))\n\n")
                     case "off", "false", "disable":
                         toolsEnabled = false
                         transcript.writeSessionInfo(toolsEnabled: false)
+                        syncStatusMetadata()
                         if activeWorkspace == nil && !webEnabled { replayHistoryIntoSession() }
                         Terminal.writeError("  \(p.dim(activeWorkspace == nil ? "Local specialist tools disabled." : "Local specialist tools disabled. Working folder tools stay on until /dir off."))\n\n")
                     default:
                         toolsEnabled.toggle()
                         transcript.writeSessionInfo(toolsEnabled: toolsEnabled)
+                        syncStatusMetadata()
                         if !toolsEnabled && activeWorkspace == nil && !webEnabled { replayHistoryIntoSession() }
                         let state = toolsEnabled
                             ? "enabled (\(Runners.all.count) local specialists)"
@@ -2985,6 +2997,7 @@ enum ChatREPL {
                             }
                             webEnabled = true
                             transcript.writeSessionInfo(webEnabled: true)
+                            syncStatusMetadata()
                             Terminal.writeError("  \(p.ok("✓")) \(p.dim("Signed in to Tavily and turned web search and page reading on."))\n\n")
                         } catch {
                             Terminal.writeError("  \(p.err("Could not sign in to Tavily: \(error.localizedDescription)"))\n\n")
@@ -3010,6 +3023,7 @@ enum ChatREPL {
                             try TavilyAuth.saveAPIKey(rawKey)
                             webEnabled = true
                             transcript.writeSessionInfo(webEnabled: true)
+                            syncStatusMetadata()
                             Terminal.writeError("  \(p.ok("✓")) \(p.dim("Connected to Tavily with key \(TavilyAuth.masked(rawKey)) and turned web search and page reading on."))\n\n")
                         } catch {
                             Terminal.writeError("  \(p.err("\(error.localizedDescription)"))\n\n")
@@ -3028,6 +3042,7 @@ enum ChatREPL {
                     }
                     if webEnabled {
                         transcript.writeSessionInfo(webEnabled: true)
+                        syncStatusMetadata()
                         let st = TavilyAuth.status()
                         let authHint = st.mode == .keyless
                             ? " Free search works right away; run /web login anytime for 1,000 free searches/month."
@@ -3039,6 +3054,7 @@ enum ChatREPL {
                     } else {
                         transcript.writeSessionInfo(webEnabled: false)
                         toolPermissions.reset(kind: .network)
+                        syncStatusMetadata()
                         if !toolsEnabled && activeWorkspace == nil { replayHistoryIntoSession() }
                         Terminal.writeError("  \(p.dim("Web search and page reading off."))\n\n")
                     }
@@ -3070,6 +3086,9 @@ enum ChatREPL {
                         toolPermissions.setAutoEdit(true)
                         if sub == "save" || sub == "project" {
                             projectPerms.autoEdit = true
+                            try? PermissionStore.saveProject(projectPerms, in: ws)
+                        } else if projectPerms.autoEdit {
+                            projectPerms.autoEdit = false
                             try? PermissionStore.saveProject(projectPerms, in: ws)
                         }
                         syncStatusMetadata()
@@ -4075,6 +4094,7 @@ enum ChatREPL {
                         continue
                     }
                     temperature = val
+                    syncStatusMetadata()
                     Terminal.writeError(p.dim(String(format: "Temperature set to %.2f (%@).", val, temperatureMode(val))) + "\n\n")
                     continue
 
@@ -4086,9 +4106,11 @@ enum ChatREPL {
                     }
                     if arg.lowercased() == "auto" {
                         maxTokensOverride = nil
+                        syncStatusMetadata()
                         Terminal.writeError(p.dim("Max tokens set to auto (uncapped, up to the remaining context window).") + "\n\n")
                     } else if let n = Int(arg), n >= 1 {
                         maxTokensOverride = n
+                        syncStatusMetadata()
                         Terminal.writeError(p.dim("Max tokens set to \(n).") + "\n\n")
                     } else {
                         Terminal.writeError(p.warn("Pass a positive integer or `auto`, e.g. `/max-tokens 4096`.") + "\n\n")

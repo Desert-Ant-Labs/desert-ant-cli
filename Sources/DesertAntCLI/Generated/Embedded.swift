@@ -5052,24 +5052,29 @@ da chat --list-commands --json
 ```json
 {
   "approval": {
-    "keys": ["y", "a", "n", "d"],
+    "keys": ["y", "a", "p", "w", "n", "d"],
     "promptPrefix": "? ",
     "singleKey": true
   },
-  "cliVersion": "1.1.4",
+  "cliVersion": "1.2.0",
   "features": {
     "autoCompaction": true,
+    "autoEdit": true,
+    "cron": true,
     "escStop": true,
     "imagePathAttachments": true,
     "liveText": true,
     "liveTranscript": true,
     "noStartQuestions": true,
+    "projectAllowList": true,
     "queuedInput": true,
     "resumeById": true,
     "serverAutoDiscovery": true,
     "sessionNaming": true,
     "sharedServer": true,
-    "singleKeyApprovals": true
+    "singleKeyApprovals": true,
+    "statusFile": true,
+    "webAlwaysAllow": true
   },
   "flags": [
     "--resume",
@@ -5079,6 +5084,10 @@ da chat --list-commands --json
     "--dir",
     "--no-dir",
     "--read-only",
+    "--web",
+    "--auto-edit",
+    "--allow-web",
+    "--allow",
     "--server",
     "--no-server",
     "--list-commands",
@@ -5108,6 +5117,8 @@ da chat --list-commands --json
     "workingPrefix": "── "
   },
   "serverRegistryDirectory": "/Users/you/.cache/desert-ant/servers",
+  "statusDirectory": "/Users/you/.cache/desert-ant/status",
+  "statusSchemaVersion": 1,
   "transcriptDirectory": "/Users/you/.cache/desert-ant/sessions",
   "transcriptPathPattern": "<transcriptDirectory>/--<folder>--/<timestamp>_<sessionId>.jsonl",
   "transcriptVersion": 1
@@ -5315,6 +5326,23 @@ Written on `/undo` or `/retry`.
 3. **Single-key approvals:** Every tool approval starts with `? ` at column 0 (`? Edit notes.md (+1 -1 lines)` or `? Fetch https://example.com`) and accepts one keypress on a TTY with no Enter required (`y` once, `a` always for this session unless locked, `p` always in this project, `w` always allow web browsing, `d` full diff when truncated, `n` / `Esc` / `Enter` / `Ctrl-C` no).
 4. **Narrow status line:** The composer status bar stays on one line even at ~50 columns, dropping right-hand hints first, then `web`, then the working folder name before dropping the model name or context count.
 5. **Typing while working:** Pressing bare `Esc` (or `Ctrl-C`) stops the running turn immediately and keeps partial output produced so far. Typing a message and pressing Enter while a turn runs queues it, marks it as queued on screen, and sends it automatically when the current turn ends.
+
+## Live status file
+
+Every running `da chat` process writes an atomic JSON status snapshot at:
+
+```text
+~/.cache/desert-ant/status/<pid>.json
+```
+
+When `DESERTANT_CACHE` is set, `status` moves under `<DESERTANT_CACHE>/status`. Files are written with `0600` permissions, throttled to ~4 Hz during streaming, updated immediately on state transitions and setting changes, and removed on clean exit (`SIGHUP`/`SIGTERM` included).
+
+Key fields in schema version `1`:
+
+- **Process & session:** `schema`, `pid`, `sessionId`, `transcript`, `dir`, `name`, `server` (`"local"` or shared server URL)
+- **Live activity:** `state` (`idle`, `downloading`, `waiting_for_server`, `loading_model`, `reading_prompt`, `reading_results`, `thinking`, `responding`, `running_tool`, `compacting`, `awaiting_approval`, `error`), `working`, `label`, `detail`, `progress`, `tokens`, `turnStartedAt`, `phaseStartedAt`, `lastProgressAt`, `updatedAt`, `queued`, `tool`, `prompt` (with `options` and untruncated `diff`), `notice`
+- **Model & context:** `model`, `displayName`, `edition`, `contextUsed`, `contextWindow`, `maxContextWindow`, `contextMode` (`"auto"`, `"32k"`, `"64k"`, `"128k"`, `"256k"`, `"1m"`, `"max"`), `contextNote`
+- **Live session settings:** `webEnabled`, `webAlwaysAllow`, `toolsEnabled`, `maxTokens` (`null` means auto/uncapped), `temperature`, `autoEdit`, `autoEditScope` (`"off"`, `"session"`, `"project"`), `projectAllowCount`, `projectAllowRules` (display rules such as `"edit:docs/*.md"`, `"git:stage"`, `"web:docs.swift.org"`)
 
 ## Shared model server
 

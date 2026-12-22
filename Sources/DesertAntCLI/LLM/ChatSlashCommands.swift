@@ -146,6 +146,7 @@ enum ChatSlashCommands {
                 "--dir",
                 "--no-dir",
                 "--read-only",
+                "--web",
                 "--auto-edit",
                 "--allow-web",
                 "--allow",

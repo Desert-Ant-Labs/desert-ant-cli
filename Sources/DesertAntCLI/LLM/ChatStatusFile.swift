@@ -104,10 +104,17 @@ enum ChatStatusFile {
         var contextUsed: Int?
         var contextWindow: Int?
         var maxContextWindow: Int?
+        var contextMode: String?
         var contextNote: String?
+        var webEnabled: Bool?
+        var toolsEnabled: Bool?
+        var maxTokens: Int?
+        var temperature: Double?
         var autoEdit: Bool?
+        var autoEditScope: String?
         var webAlwaysAllow: Bool?
         var projectAllowCount: Int?
+        var projectAllowRules: [String]?
         var queued: [String]
         var tool: ActiveTool?
         var prompt: ActivePrompt?
@@ -335,10 +342,17 @@ enum ChatStatusFile {
                 contextUsed: nil,
                 contextWindow: nil,
                 maxContextWindow: nil,
+                contextMode: nil,
                 contextNote: nil,
+                webEnabled: nil,
+                toolsEnabled: nil,
+                maxTokens: nil,
+                temperature: nil,
                 autoEdit: nil,
+                autoEditScope: nil,
                 webAlwaysAllow: nil,
                 projectAllowCount: nil,
+                projectAllowRules: nil,
                 queued: [],
                 tool: nil,
                 prompt: nil,
@@ -399,10 +413,17 @@ enum ChatStatusFile {
             contextUsed: Int? = nil,
             contextWindow: Int? = nil,
             maxContextWindow: Int?? = nil,
+            contextMode: String? = nil,
             contextNote: String?? = nil,
+            webEnabled: Bool? = nil,
+            toolsEnabled: Bool? = nil,
+            maxTokens: Int?? = nil,
+            temperature: Double? = nil,
             autoEdit: Bool? = nil,
+            autoEditScope: String? = nil,
             webAlwaysAllow: Bool? = nil,
-            projectAllowCount: Int? = nil
+            projectAllowCount: Int? = nil,
+            projectAllowRules: [String]? = nil
         ) {
             mutate(immediate: true) { s, _ in
                 if let sessionId { s.sessionId = sessionId }
@@ -416,10 +437,17 @@ enum ChatStatusFile {
                 if let contextUsed { s.contextUsed = contextUsed }
                 if let contextWindow { s.contextWindow = contextWindow }
                 if let maxContextWindow { s.maxContextWindow = maxContextWindow }
+                if let contextMode { s.contextMode = contextMode }
                 if let contextNote { s.contextNote = contextNote }
+                if let webEnabled { s.webEnabled = webEnabled }
+                if let toolsEnabled { s.toolsEnabled = toolsEnabled }
+                if let maxTokens { s.maxTokens = maxTokens }
+                if let temperature { s.temperature = temperature }
                 if let autoEdit { s.autoEdit = autoEdit }
+                if let autoEditScope { s.autoEditScope = autoEditScope }
                 if let webAlwaysAllow { s.webAlwaysAllow = webAlwaysAllow }
                 if let projectAllowCount { s.projectAllowCount = projectAllowCount }
+                if let projectAllowRules { s.projectAllowRules = projectAllowRules }
             }
         }
 

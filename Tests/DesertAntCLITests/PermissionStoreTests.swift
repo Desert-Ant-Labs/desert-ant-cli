@@ -185,6 +185,7 @@ final class PermissionStoreTests: XCTestCase {
 
     func testCapabilitiesAndStatusFileExposePermissionsMetadata() {
         let caps = ChatSlashCommands.capabilities()
+        XCTAssertTrue(caps.flags.contains("--web"))
         XCTAssertTrue(caps.flags.contains("--auto-edit"))
         XCTAssertTrue(caps.flags.contains("--allow-web"))
         XCTAssertTrue(caps.flags.contains("--allow"))
@@ -199,11 +200,32 @@ final class PermissionStoreTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("da-status-perms-\(UUID().uuidString)").path
         defer { try? FileManager.default.removeItem(atPath: dir) }
         let writer = ChatStatusFile.Writer(directory: dir, installSignalCleanup: false)
-        writer.updateMetadata(autoEdit: true, webAlwaysAllow: true, projectAllowCount: 3)
+        writer.updateMetadata(
+            contextMode: "128k",
+            webEnabled: true,
+            toolsEnabled: false,
+            maxTokens: .some(4096),
+            temperature: 0.25,
+            autoEdit: true,
+            autoEditScope: "project",
+            webAlwaysAllow: true,
+            projectAllowCount: 2,
+            projectAllowRules: ["edit:docs/*.md", "web:docs.swift.org"]
+        )
         let snap = writer.currentSnapshot()
+        XCTAssertEqual(snap.contextMode, "128k")
+        XCTAssertEqual(snap.webEnabled, true)
+        XCTAssertEqual(snap.toolsEnabled, false)
+        XCTAssertEqual(snap.maxTokens, 4096)
+        XCTAssertEqual(snap.temperature, 0.25)
         XCTAssertEqual(snap.autoEdit, true)
+        XCTAssertEqual(snap.autoEditScope, "project")
         XCTAssertEqual(snap.webAlwaysAllow, true)
-        XCTAssertEqual(snap.projectAllowCount, 3)
+        XCTAssertEqual(snap.projectAllowCount, 2)
+        XCTAssertEqual(snap.projectAllowRules, ["edit:docs/*.md", "web:docs.swift.org"])
+
+        writer.updateMetadata(maxTokens: .some(nil))
+        XCTAssertNil(writer.currentSnapshot().maxTokens)
         writer.remove()
     }
 }
