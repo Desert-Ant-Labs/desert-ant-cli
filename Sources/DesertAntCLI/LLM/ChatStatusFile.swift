@@ -17,6 +17,7 @@ enum ChatStatusFile {
     enum State: String, Codable, Equatable, Sendable {
         case idle
         case downloading
+        case waitingForServer = "waiting_for_server"
         case loadingModel = "loading_model"
         case readingPrompt = "reading_prompt"
         case readingResults = "reading_results"
@@ -31,7 +32,7 @@ enum ChatStatusFile {
             switch self {
             case .idle, .error, .awaitingApproval:
                 return false
-            case .downloading, .loadingModel, .readingPrompt, .readingResults,
+            case .downloading, .waitingForServer, .loadingModel, .readingPrompt, .readingResults,
                  .thinking, .responding, .runningTool, .compacting:
                 return true
             }
@@ -41,7 +42,7 @@ enum ChatStatusFile {
         /// or compacting) without emitting tokens yet, so heartbeats advance `lastProgressAt`.
         var advancesProgressOnHeartbeat: Bool {
             switch self {
-            case .downloading, .loadingModel, .readingPrompt, .readingResults, .compacting:
+            case .downloading, .waitingForServer, .loadingModel, .readingPrompt, .readingResults, .compacting:
                 return true
             default:
                 return false

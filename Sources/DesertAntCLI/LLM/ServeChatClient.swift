@@ -8,6 +8,18 @@ import LLM
 /// a running `da serve` instance. All tools, workspace edits, approvals, and JSONL
 /// transcript writes still run locally inside `da chat`.
 enum ServeChatClient {
+    /// Raised when the connection to `da serve` fails or drops (or a proxy reports 502/503
+    /// while the server restarts). `hadPartialOutput` tells callers whether any reply text
+    /// was already streamed before the drop.
+    struct ConnectionLostError: Error, CustomStringConvertible, Equatable, Sendable {
+        let hadPartialOutput: Bool
+        let reason: String
+
+        var description: String {
+            "Lost connection to Desert Ant server: \(reason)"
+        }
+    }
+
     struct StreamResult: Sendable {
         let content: String
         let reasoning: String
@@ -458,9 +470,14 @@ enum ServeChatClient {
                     }
                 }
 
+                let hadPartial = !contentText.isEmpty || !reasoningText.isEmpty
+
                 if statusCode != 200 {
                     let bodyStr = String(data: errorBody, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
                     let msg = Self.extractErrorMessage(from: bodyStr) ?? "Server returned HTTP \(statusCode)."
+                    if statusCode == 502 || statusCode == 503 {
+                        return (c, tm, s, .failure(ConnectionLostError(hadPartialOutput: hadPartial, reason: msg)))
+                    }
                     return (c, tm, s, .failure(RunError(msg)))
                 }
 
@@ -469,7 +486,7 @@ enum ServeChatClient {
                 }
 
                 if let err = error, !cancelledByUser {
-                    return (c, tm, s, .failure(RunError("Lost connection to Desert Ant server: \(err.localizedDescription)")))
+                    return (c, tm, s, .failure(ConnectionLostError(hadPartialOutput: hadPartial, reason: err.localizedDescription)))
                 }
 
                 let now = Date().timeIntervalSinceReferenceDate

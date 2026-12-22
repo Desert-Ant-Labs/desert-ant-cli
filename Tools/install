@@ -25,7 +25,19 @@ if [[ "$os" == windows ]]; then
 fi
 
 mkdir -p "$home" "$bindir"
-tar -xzf "$here/$tarball" -C "$home"
+tmp_stage="$(mktemp -d)"
+trap 'rm -rf "$tmp_stage"' EXIT
+tar -xzf "$here/$tarball" -C "$tmp_stage"
+# Replace each item via unlink + rename instead of overwriting the running binary in place:
+# on macOS arm64, in-place overwrite invalidates the code signature of running `da chat` /
+# `da serve` processes and triggers SIGKILL from AMFI.
+for item in "$tmp_stage"/*; do
+  name="$(basename "$item")"
+  rm -rf "$home/.$name.new"
+  cp -R "$item" "$home/.$name.new"
+  rm -rf "$home/$name"
+  mv "$home/.$name.new" "$home/$name"
+done
 ln -sf "$home/desertant" "$bindir/desertant"
 ln -sf "$home/desertant" "$bindir/da"
 

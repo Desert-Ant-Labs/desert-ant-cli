@@ -310,6 +310,32 @@ enum ServeDiscovery {
         }
     }
 
+    /// Polls `/health` until the shared server comes back, `isCancelled()` turns true, or
+    /// `maxWaitSeconds` elapses. Used by `da chat` when a shared `da serve` restarts mid-session.
+    static func waitForServer(
+        baseURL: String,
+        maxWaitSeconds: TimeInterval = 60.0,
+        pollIntervalMs: UInt64 = 500,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
+        probe: (@Sendable (String) async -> HealthResponse?)? = nil
+    ) async -> HealthResponse? {
+        let deadline = Date().addingTimeInterval(max(0, maxWaitSeconds))
+        let sleepNs = max(10, pollIntervalMs) * 1_000_000
+        let runProbe: @Sendable (String) async -> HealthResponse? = probe ?? { url in
+            await probeHealth(baseURL: url, timeout: 0.8, requireDesertAntHeader: false)
+        }
+        while !Task.isCancelled && !isCancelled() {
+            if let health = await runProbe(baseURL) {
+                return health
+            }
+            if Date() >= deadline || Task.isCancelled || isCancelled() {
+                return nil
+            }
+            try? await Task.sleep(nanoseconds: sleepNs)
+        }
+        return nil
+    }
+
     struct ContextUpdateResponse: Decodable, Equatable, Sendable {
         let contextWindow: Int
         let maxContextWindow: Int?

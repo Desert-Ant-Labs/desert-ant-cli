@@ -1484,26 +1484,40 @@ enum ChatREPL {
                     var step = 0
                     while step <= maxToolRounds {
                         let isSynthesisRound = (maxToolRounds > 0 && step == maxToolRounds)
-                        let initialHealth: ServeDiscovery.HealthResponse? = step == 0
+                        var initialHealth: ServeDiscovery.HealthResponse? = step == 0
                             ? await ServeDiscovery.probeHealth(
                                 baseURL: remote.server.url,
                                 timeout: 0.25,
                                 requireDesertAntHeader: false
                             )
                             : nil
+                        let serverDownAtStart = (step == 0 && initialHealth == nil)
                         let initialIsLoading = step == 0 && (initialHealth?.isLoadingModel == true)
-                        let initialLabel: String = step == 0 ? (initialIsLoading ? "loading model" : "reading") : "Synthesizing"
+                        let initialLabel: String = {
+                            if serverDownAtStart { return "waiting for server" }
+                            if step == 0 { return initialIsLoading ? "loading model" : "reading" }
+                            return "Synthesizing"
+                        }()
                         if step == 0 {
-                            let warmPct = initialIsLoading ? initialHealth?.warming?.percent : nil
-                            let detail = (warmPct != nil && warmPct! > 0 && warmPct! < 100) ? "\(warmPct!)%" : nil
-                            let frac = warmPct.map { Double($0) / 100.0 }
-                            status.beginTurn(
-                                state: initialIsLoading ? .loadingModel : .readingPrompt,
-                                label: initialIsLoading ? "Loading model" : "Reading prompt",
-                                detail: detail,
-                                progress: frac,
-                                startedAtMs: turnStartedAtMs
-                            )
+                            if serverDownAtStart {
+                                status.beginTurn(
+                                    state: .waitingForServer,
+                                    label: "Waiting for server",
+                                    detail: remote.server.displayURL,
+                                    startedAtMs: turnStartedAtMs
+                                )
+                            } else {
+                                let warmPct = initialIsLoading ? initialHealth?.warming?.percent : nil
+                                let detail = (warmPct != nil && warmPct! > 0 && warmPct! < 100) ? "\(warmPct!)%" : nil
+                                let frac = warmPct.map { Double($0) / 100.0 }
+                                status.beginTurn(
+                                    state: initialIsLoading ? .loadingModel : .readingPrompt,
+                                    label: initialIsLoading ? "Loading model" : "Reading prompt",
+                                    detail: detail,
+                                    progress: frac,
+                                    startedAtMs: turnStartedAtMs
+                                )
+                            }
                         } else {
                             status.setPhase(.readingResults, label: "Reading results")
                         }
@@ -1518,6 +1532,38 @@ enum ChatREPL {
                         turnHooks.spinner = stepSpinner
                         turnHooks.isStreamingStdout = false
                         stepSpinner.start()
+
+                        if serverDownAtStart {
+                            guard let recovered = await ServeDiscovery.waitForServer(
+                                baseURL: remote.server.url,
+                                maxWaitSeconds: 60.0,
+                                isCancelled: { inputMonitor.isCancelled }
+                            ) else {
+                                stepSpinner.stop()
+                                turnHooks.spinner = nil
+                                turnHooks.isStreamingStdout = false
+                                if inputMonitor.isCancelled { break }
+                                throw RunError("Lost connection to Desert Ant server (\(remote.server.displayURL)). Timed out after 60s waiting for it to return.")
+                            }
+                            initialHealth = recovered
+                            if recovered.contextWindow > 0 {
+                                remote.contextLength = recovered.contextWindow
+                                remote.maxContextWindow = recovered.maxContextWindow
+                                remote.contextNote = recovered.contextNote
+                                backend = .remote(remote)
+                                syncStatusMetadata()
+                            }
+                            if recovered.isLoadingModel {
+                                let pct = recovered.warming?.percent
+                                let detail = (pct != nil && pct! > 0 && pct! < 100) ? "\(pct!)%" : nil
+                                let frac = pct.map { Double($0) / 100.0 }
+                                stepSpinner.update(label: "loading model")
+                                status.setPhase(.loadingModel, label: "Loading model", detail: detail, progress: frac)
+                            } else {
+                                stepSpinner.update(label: "reading")
+                                status.setPhase(.readingPrompt, label: "Reading prompt")
+                            }
+                        }
 
                         let stepDisplay = RemoteStepDisplay(
                             hideThink: hideThink,
@@ -1567,6 +1613,13 @@ enum ChatREPL {
                                     body()
                                 }
                             }
+
+                            func reset() {
+                                lock.withLock {
+                                    seenToken = false
+                                    pastLoading = false
+                                }
+                            }
                         }
                         let phaseGuard = PhaseGuard()
                         let pollServerURL = remote.server.url
@@ -1580,7 +1633,7 @@ enum ChatREPL {
                         }()
                         // Only poll `/health` while waiting for a model/edition swap or initial startup warm-up;
                         // once SSE `: da-phase: reading_prompt` arrives (or if already warm), SSE owns the phase.
-                        let shouldPollHealth = step == 0 && (initialIsLoading || expectingSwap)
+                        let shouldPollHealth = step == 0 && (initialHealth?.isLoadingModel == true || expectingSwap)
                         let healthPollTask: Task<Void, Never>? = shouldPollHealth ? Task { [pollServerURL, targetModelID, targetEditionSlug, expectingSwap, phaseGuard, inputMonitor, stepSpinner, status] in
                             while !Task.isCancelled && !phaseGuard.isPastLoading && !inputMonitor.isCancelled {
                                 try? await Task.sleep(nanoseconds: 500_000_000)
@@ -1622,65 +1675,118 @@ enum ChatREPL {
                         let modelSpec = "\(remote.modelID):\(editionSlug(remote.edition))"
 
                         let streamResult: ServeChatClient.StreamResult
-                        do {
-                            streamResult = try await ServeChatClient.streamCompletion(
-                                baseURL: remote.server.url,
-                                modelSpec: modelSpec,
-                                messages: wireMsgs,
-                                tools: toolDefs,
-                                toolChoice: isSynthesisRound ? "none" : (toolDefs.isEmpty ? nil : "auto"),
-                                maxTokens: maxTokensOverride,
-                                temperature: temperature,
-                                seed: req.seed,
-                                noThink: noThink,
-                                backendName: remote.server.backend,
-                                isCancelled: { inputMonitor.isCancelled },
-                                onPhase: { [currentStep = step] phase in
-                                    if phase == "loading_model" {
-                                        phaseGuard.runIfBeforeToken {
-                                            stepSpinner.update(label: "loading model")
-                                            status.setPhase(.loadingModel, label: "Loading model")
+                        var reconnectDeadline: Date? = nil
+                        var completedStream: ServeChatClient.StreamResult? = nil
+                        while completedStream == nil {
+                            do {
+                                completedStream = try await ServeChatClient.streamCompletion(
+                                    baseURL: remote.server.url,
+                                    modelSpec: modelSpec,
+                                    messages: wireMsgs,
+                                    tools: toolDefs,
+                                    toolChoice: isSynthesisRound ? "none" : (toolDefs.isEmpty ? nil : "auto"),
+                                    maxTokens: maxTokensOverride,
+                                    temperature: temperature,
+                                    seed: req.seed,
+                                    noThink: noThink,
+                                    backendName: remote.server.backend,
+                                    isCancelled: { inputMonitor.isCancelled },
+                                    onPhase: { [currentStep = step] phase in
+                                        if phase == "loading_model" {
+                                            phaseGuard.runIfBeforeToken {
+                                                stepSpinner.update(label: "loading model")
+                                                status.setPhase(.loadingModel, label: "Loading model")
+                                            }
+                                        } else if phase == "reading_prompt" {
+                                            healthPollTask?.cancel()
+                                            phaseGuard.transitionToPastLoading {
+                                                stepSpinner.update(label: currentStep == 0 ? "reading" : "Synthesizing")
+                                                status.setPhase(
+                                                    currentStep == 0 ? .readingPrompt : .readingResults,
+                                                    label: currentStep == 0 ? "Reading prompt" : "Reading results"
+                                                )
+                                            }
                                         }
-                                    } else if phase == "reading_prompt" {
+                                    },
+                                    onReasoningDelta: { delta in
                                         healthPollTask?.cancel()
-                                        phaseGuard.transitionToPastLoading {
-                                            stepSpinner.update(label: currentStep == 0 ? "reading" : "Synthesizing")
-                                            status.setPhase(
-                                                currentStep == 0 ? .readingPrompt : .readingResults,
-                                                label: currentStep == 0 ? "Reading prompt" : "Reading results"
-                                            )
+                                        phaseGuard.markTokenAndRun {
+                                            let tok = liveTokenCounter.addEstimated(forText: delta)
+                                            stepSpinner.setTokenCount(tok)
+                                            status.updateStreaming(state: .thinking, label: "Thinking", tokens: tok)
                                         }
+                                        liveEmitter.pushThinking(delta)
+                                        stepDisplay.pushReasoning(delta)
+                                    },
+                                    onContentDelta: { delta in
+                                        healthPollTask?.cancel()
+                                        phaseGuard.markTokenAndRun {
+                                            let tok = liveTokenCounter.addEstimated(forText: delta)
+                                            stepSpinner.setTokenCount(tok)
+                                            status.updateStreaming(state: .responding, label: "Responding", tokens: tok)
+                                        }
+                                        liveEmitter.pushAssistant(delta)
+                                        stepDisplay.pushContent(delta)
                                     }
-                                },
-                                onReasoningDelta: { delta in
-                                    healthPollTask?.cancel()
-                                    phaseGuard.markTokenAndRun {
-                                        let tok = liveTokenCounter.addEstimated(forText: delta)
-                                        stepSpinner.setTokenCount(tok)
-                                        status.updateStreaming(state: .thinking, label: "Thinking", tokens: tok)
-                                    }
-                                    liveEmitter.pushThinking(delta)
-                                    stepDisplay.pushReasoning(delta)
-                                },
-                                onContentDelta: { delta in
-                                    healthPollTask?.cancel()
-                                    phaseGuard.markTokenAndRun {
-                                        let tok = liveTokenCounter.addEstimated(forText: delta)
-                                        stepSpinner.setTokenCount(tok)
-                                        status.updateStreaming(state: .responding, label: "Responding", tokens: tok)
-                                    }
-                                    liveEmitter.pushAssistant(delta)
-                                    stepDisplay.pushContent(delta)
+                                )
+                            } catch let connErr as ServeChatClient.ConnectionLostError
+                                where !connErr.hadPartialOutput && !inputMonitor.isCancelled {
+                                healthPollTask?.cancel()
+                                let deadline = reconnectDeadline ?? Date().addingTimeInterval(60.0)
+                                reconnectDeadline = deadline
+                                let remaining = deadline.timeIntervalSinceNow
+                                guard remaining > 0.5 else {
+                                    stepSpinner.stop()
+                                    turnHooks.spinner = nil
+                                    turnHooks.isStreamingStdout = false
+                                    liveEmitter.finishStep()
+                                    throw RunError("Lost connection to Desert Ant server (\(remote.server.displayURL)). Timed out after 60s waiting for it to return.")
                                 }
-                            )
-                        } catch {
-                            healthPollTask?.cancel()
-                            stepSpinner.stop()
-                            turnHooks.spinner = nil
-                            turnHooks.isStreamingStdout = false
-                            liveEmitter.finishStep()
-                            throw error
+                                stepSpinner.update(label: "waiting for server")
+                                status.setPhase(.waitingForServer, label: "Waiting for server", detail: remote.server.displayURL)
+                                guard let recovered = await ServeDiscovery.waitForServer(
+                                    baseURL: remote.server.url,
+                                    maxWaitSeconds: remaining,
+                                    isCancelled: { inputMonitor.isCancelled }
+                                ) else {
+                                    stepSpinner.stop()
+                                    turnHooks.spinner = nil
+                                    turnHooks.isStreamingStdout = false
+                                    liveEmitter.finishStep()
+                                    if inputMonitor.isCancelled { throw connErr }
+                                    throw RunError("Lost connection to Desert Ant server (\(remote.server.displayURL)). Timed out after 60s waiting for it to return.")
+                                }
+                                if recovered.contextWindow > 0 {
+                                    remote.contextLength = recovered.contextWindow
+                                    remote.maxContextWindow = recovered.maxContextWindow
+                                    remote.contextNote = recovered.contextNote
+                                    backend = .remote(remote)
+                                    syncStatusMetadata()
+                                }
+                                phaseGuard.reset()
+                                if recovered.isLoadingModel {
+                                    let pct = recovered.warming?.percent
+                                    let detail = (pct != nil && pct! > 0 && pct! < 100) ? "\(pct!)%" : nil
+                                    let frac = pct.map { Double($0) / 100.0 }
+                                    stepSpinner.update(label: "loading model")
+                                    status.setPhase(.loadingModel, label: "Loading model", detail: detail, progress: frac)
+                                } else {
+                                    stepSpinner.update(label: step == 0 ? "reading" : "Synthesizing")
+                                    status.setPhase(
+                                        step == 0 ? .readingPrompt : .readingResults,
+                                        label: step == 0 ? "Reading prompt" : "Reading results"
+                                    )
+                                }
+                            } catch {
+                                healthPollTask?.cancel()
+                                stepSpinner.stop()
+                                turnHooks.spinner = nil
+                                turnHooks.isStreamingStdout = false
+                                liveEmitter.finishStep()
+                                throw error
+                            }
                         }
+                        streamResult = completedStream!
                         healthPollTask?.cancel()
 
                         let stepElapsedSecs = stepSpinner.stop()
