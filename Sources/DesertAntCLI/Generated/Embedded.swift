@@ -3739,10 +3739,12 @@ Local language models work faster and stay sharper when they read only what they
 
 Before an approved edit writes to disk, desertant checks that the file was not modified externally while you were reviewing the diff. If it changed, the apply is aborted and nothing is overwritten.
 
-## Approvals in terminal chat and Web Chat
+## Approvals, auto-edit, and project allowlists
 
-- **In `da chat`:** Each edit prints a word-wrapped diff preview and asks: `y` approves that change once, `a` approves edits to that file for the rest of the session, `d` prints the full diff, and Enter or `n` declines.
-- **In `da serve` (Web Chat):** Direct tool writes are blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply** to write the change or **Decline** to cancel.
+- **In `da chat`:** Each edit prints a word-wrapped diff preview and asks: `y` approves that change once, `a` approves edits to that file for the rest of the session, `p` adds that file to the project allowlist, `d` prints the full diff, and Enter or `n` declines.
+- **Auto-edit mode:** Pass `--auto-edit` to `da chat` or `da run`, or run `/auto-edit on` (`/auto-edit save` to keep it on for the project) inside chat. Auto-edit shows a warning and applies unlocked file edits in the working folder without asking. Locked lines and destructive Git actions (`commit`, `checkout`, `discard`, `stash`) still ask, and every edit saves a backup snapshot (`/revert` or `/history`).
+- **Project allowlist:** Run `/allow <pattern>` inside `da chat` (or pass `--allow <pattern>` on the command line) to pre-approve specific file globs (`docs/*.md`, `src/**`, `README.md`), safe Git staging (`git:stage`, `git:unstage`), or public web hosts (`web:docs.swift.org`, `web:*.github.com`). Rules are saved outside your folder in the workspace state directory (`permissions.json`, `0600`) so Git stays clean and untrusted repos cannot grant themselves permissions. Run `/allow` to inspect rules, `/allow rm <n>` to remove one, or `/allow clear` to reset.
+- **In `da serve` (Web Chat):** Direct tool writes remain blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply**, **Allow `<file>`**, **Allow in project**, or **Decline**. Open **Settings** to toggle **Auto-edit files** (with warning) or edit the **Project allowlist**.
 
 ## Protected line and paragraph locks
 
@@ -4940,8 +4942,8 @@ When enabled, the model gets two opt-in tools, and **every request asks for your
 
 Approval flow:
 
-- **In `da chat`:** Press `y` to allow that request once, `a` to allow `web search (Tavily)` or that website for the rest of the session, or Enter / `n` to decline. With non-interactive piped input, every request is declined.
-- **In Web Chat:** An inline approval card appears under the tool call with **Allow once**, **Allow Tavily** (or **Allow `<host>`**), and **Decline**. If free search without an account hits its fair-use limit, the card shows a one-click **Sign in with Tavily** button.
+- **In `da chat`:** Press `y` to allow that request once, `a` to allow `web search (Tavily)` or that website for the rest of the session, `p` to save it to the project allowlist, `w` to always allow public web browsing, or Enter / `n` to decline. Pass `--allow-web` or run `/web always` to skip per-request prompts (run `/web ask` to ask again). With non-interactive piped input, every request is declined unless `--allow-web` or a saved allow rule matches.
+- **In Web Chat:** An inline approval card appears under the tool call with **Allow once**, **Allow Tavily** (or **Allow `<host>`**), **Always allow web**, and **Decline**. You can also toggle **Always allow web browsing** in **Settings** (`GET`/`POST /v1/permissions`). Even with always-allow on, local and private network addresses stay blocked. If free search without an account hits its fair-use limit, the card shows a one-click **Sign in with Tavily** button.
 
 ### Web safety rules
 
@@ -5016,6 +5018,7 @@ Settings resolve in order from lowest to highest priority:
 | `GET /api/tags` | Ollama-compatible cached model listing |
 | `POST /api/pull` | Ollama-compatible model download stream (loopback only) |
 | `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (used by the Cron modal and built-in 15s live ticker) |
+| `GET/POST /v1/permissions` | Auto-edit, always-allow web, and project allowlist settings (host and owner Tailscale only) |
 | `GET /v1/tools`, `GET /health` | Active tool schemas and server health |
 
 Connect Pi, Claude Code, or OpenAI clients:
@@ -5309,7 +5312,7 @@ Written on `/undo` or `/retry`.
 
 1. **Startup progress (no questions):** With a model and `--dir` given, `da chat` asks nothing before the composer. Missing weights download on one status line (`Downloading Qwen4 35B-A3B  1.2GB of 19.0GB`), then load on one line (`Loading Qwen4 35B-A3B`).
 2. **Working line:** While a turn or tool runs, `da chat` draws a single fixed working line starting with `── ` and containing `Working`. While processing the prompt before the first token arrives it shows `── ⠋ Working · reading · 3s ──`; once tokens stream it shows the turn's live token count (`── ⠋ Working · 12s · 412 tokens ──` or `── ⠋ Working · 12s · 1.4k tokens ──`), plus `1 queued` when a follow-up message is waiting. It clears the line before any approval prompt, before streaming output, and when the turn ends.
-3. **Single-key approvals:** Every tool approval starts with `? ` at column 0 (`? Edit notes.md (+1 -1 lines)` or `? Fetch https://example.com`) and accepts one keypress on a TTY with no Enter required (`y` once, `a` always for this session unless locked, `d` full diff when truncated, `n` / `Esc` / `Enter` / `Ctrl-C` no).
+3. **Single-key approvals:** Every tool approval starts with `? ` at column 0 (`? Edit notes.md (+1 -1 lines)` or `? Fetch https://example.com`) and accepts one keypress on a TTY with no Enter required (`y` once, `a` always for this session unless locked, `p` always in this project, `w` always allow web browsing, `d` full diff when truncated, `n` / `Esc` / `Enter` / `Ctrl-C` no).
 4. **Narrow status line:** The composer status bar stays on one line even at ~50 columns, dropping right-hand hints first, then `web`, then the working folder name before dropping the model name or context count.
 5. **Typing while working:** Pressing bare `Esc` (or `Ctrl-C`) stops the running turn immediately and keeps partial output produced so far. Typing a message and pressing Enter while a turn runs queues it, marks it as queued on screen, and sends it automatically when the current turn ends.
 
@@ -12938,6 +12941,80 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   text-decoration: underline;
 }
 
+.perms-toggle-row {
+  border-top: 1px solid var(--chat-border);
+  padding-top: 9px;
+  align-items: flex-start;
+}
+
+#set-auto-edit-row {
+  border-top: none;
+  padding-top: 0;
+}
+
+.perms-warning {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid color-mix(in srgb, var(--chat-warn) 38%, transparent);
+  background: color-mix(in srgb, var(--chat-warn) 10%, var(--chat-surface));
+  color: var(--chat-ink);
+  font-size: 0.76rem;
+  line-height: 1.4;
+}
+
+.perms-allowlist {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--chat-border);
+  padding-top: 9px;
+}
+
+.perms-rules-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.perms-rule-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--chat-border);
+  background: var(--chat-surface);
+  color: var(--chat-ink);
+  font-family: var(--chat-font-mono);
+  font-size: 0.73rem;
+}
+
+.perms-rule-remove {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 0.85rem;
+  line-height: 1;
+}
+
+.perms-rule-remove:hover {
+  color: var(--chat-err);
+}
+
+.composer-autoedit-btn {
+  border-color: color-mix(in srgb, var(--chat-warn) 45%, var(--chat-border));
+  color: var(--chat-warn);
+}
+
+.composer-autoedit-btn .composer-pill-dot {
+  background: var(--chat-warn);
+  opacity: 1;
+}
+
 .tool-web-auth-cta {
   padding: 10px 12px;
   border-top: 1px solid var(--chat-border);
@@ -13364,6 +13441,10 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
               <span id="workspace-btn-icon"></span>
               <span id="workspace-btn-label">Add folder</span>
             </button>
+            <button class="composer-pill composer-autoedit-btn" id="autoedit-badge-btn" type="button" title="Auto-edit is on: unlocked files edit without asking. Click to configure." hidden>
+              <span class="composer-pill-dot" aria-hidden="true"></span>
+              <span>Auto-edit</span>
+            </button>
             <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Search the web and read public pages. You approve each request.">
               <span class="composer-pill-dot" aria-hidden="true"></span>
               <span id="web-toggle-icon"></span>
@@ -13449,9 +13530,38 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
             </div>
             <p class="web-search-key-hint">Create a free key at <a href="https://app.tavily.com/home" target="_blank" rel="noopener noreferrer">app.tavily.com</a>.</p>
           </details>
+          <label class="app-check perms-toggle-row" id="set-web-always-row">
+            <input type="checkbox" id="set-web-always">
+            <span class="tools-item-text">
+              <span class="tools-item-name">Always allow web browsing</span>
+              <span class="tools-item-desc">Run web searches and public page reads without asking each time. Local and private addresses stay blocked.</span>
+            </span>
+          </label>
           <p class="web-search-feedback" id="set-web-feedback" hidden></p>
         </div>
         <p class="app-help" id="set-web-help">Web stays off until you turn it on in the chat bar. You approve each search and page before it runs.</p>
+      </div>
+      <div class="app-field" id="set-permissions-field">
+        <span class="app-label">Editing &amp; project allowlist</span>
+        <div class="web-search-box">
+          <label class="app-check perms-toggle-row" id="set-auto-edit-row">
+            <input type="checkbox" id="set-auto-edit">
+            <span class="tools-item-text">
+              <span class="tools-item-name">Auto-edit files</span>
+              <span class="tools-item-desc" id="set-auto-edit-desc">Apply edits to unlocked files in the working folder without asking.</span>
+            </span>
+          </label>
+          <p class="perms-warning" id="set-auto-edit-warning" hidden>Auto-edit applies unlocked file changes without asking. Locked lines still ask, and every edit saves a backup in History.</p>
+          <div class="perms-allowlist" id="set-allowlist-wrap">
+            <div class="web-search-key-row">
+              <input class="app-input" id="set-allow-rule-input" type="text" autocomplete="off" spellcheck="false" placeholder="docs/*.md, src/**, or web:docs.swift.org" aria-label="Add project allowlist rule">
+              <button class="app-btn app-btn--outline" id="set-allow-rule-add" type="button">Add</button>
+            </div>
+            <div class="perms-rules-list" id="set-allow-rules-list"></div>
+          </div>
+          <p class="web-search-feedback" id="set-perms-feedback" hidden></p>
+        </div>
+        <p class="app-help" id="set-perms-help">Project allowlist rules are saved outside your folder so Git stays clean.</p>
       </div>
       <div class="app-field">
         <span class="app-label">Enabled tools</span>
@@ -13757,6 +13867,15 @@ const state = {
   canDownload: false,       // False when the server is reachable from other machines
   webEnabled: false,        // Opt-in per session; asks approval before each search or URL
   webSearchAuth: null,      // Cached /v1/web/search/status response
+  permissions: {
+    canConfigure: false,
+    workspaceActive: false,
+    workspaceName: null,
+    workspaceWritable: false,
+    autoEdit: false,
+    alwaysAllowWeb: false,
+    rules: [],
+  },
   tavilyOAuthPending: false,
   tavilyOAuthStartedAt: 0,
   allowedWebHosts: new Set(),
@@ -14120,10 +14239,36 @@ function bindEvents() {
   webBtn?.addEventListener("click", () => {
     setWebEnabled(!state.webEnabled);
     showToast(
-      state.webEnabled ? "Web on. You approve each request." : "Web off",
+      state.webEnabled
+        ? (state.permissions.alwaysAllowWeb ? "Web on (always allow)." : "Web on. You approve each request.")
+        : "Web off",
       state.webEnabled ? "success" : ""
     );
   });
+
+  el("autoedit-badge-btn")?.addEventListener("click", () => {
+    openSettingsModal();
+    setTimeout(() => el("set-auto-edit")?.focus(), 60);
+  });
+  el("set-web-always")?.addEventListener("change", (e) => {
+    void updatePermissions({ alwaysAllowWeb: Boolean(e.target.checked) });
+  });
+  el("set-auto-edit")?.addEventListener("change", (e) => {
+    void updatePermissions({ autoEdit: Boolean(e.target.checked) });
+  });
+  el("set-allow-rule-add")?.addEventListener("click", () => void addPermissionRuleFromInput());
+  el("set-allow-rule-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void addPermissionRuleFromInput();
+    }
+  });
+  el("set-allow-rules-list")?.addEventListener("click", (e) => {
+    const rmBtn = e.target.closest("[data-remove-rule]");
+    if (!rmBtn) return;
+    void updatePermissions({ removeRule: rmBtn.getAttribute("data-remove-rule") });
+  });
+  void refreshPermissions();
 
   el("settings-btn").addEventListener("click", openSettingsModal);
   el("settings-close").addEventListener("click", () => el("settings-modal").close());
@@ -15313,6 +15458,7 @@ async function saveWorkspaceFromModal() {
     }
     updateWorkspacePill(data);
     await initTools();
+    void refreshPermissions();
     el("workspace-modal")?.close();
     showToast(`Working folder ready: ${data.path} (${data.writable ? "read & write" : "read-only"})`);
   } catch {
@@ -15330,6 +15476,7 @@ async function clearWorkspaceFromModal() {
     if (resp.ok) {
       updateWorkspacePill({ active: false });
       await initTools();
+      void refreshPermissions();
       el("workspace-modal")?.close();
       showToast("Working folder disconnected");
     }
@@ -16896,6 +17043,7 @@ function mountInlinePlanApproval(slot, plan, onDecision) {
     `<div class="inline-approval-actions">` +
       `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply">${ICONS.check}<span>${isLocked ? "Override lock &amp; apply" : "Apply"}</span></button>` +
       (!isLocked ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-file">Allow ${escapeHTML(fileLabel)}</button>` : "") +
+      (!isLocked && state.permissions.canConfigure ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-project">Allow in project</button>` : "") +
       `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${isLocked ? "Keep locked" : "Decline"}</button>` +
     `</div>`;
 
@@ -16987,6 +17135,7 @@ function askWebApprovalOnCard(card, summary, host, signal, approvalSlot = null, 
       `<div class="tool-approval-actions">` +
         `<button class="app-btn ws-btn-apply" type="button" data-web-act="once">Allow once</button>` +
         (host ? `<button class="app-btn app-btn--outline" type="button" data-web-act="host">${escapeHTML(allowHostLabel)}</button>` : "") +
+        (state.permissions.canConfigure && !state.permissions.alwaysAllowWeb ? `<button class="app-btn app-btn--outline" type="button" data-web-act="always-web">Always allow web</button>` : "") +
         `<button class="app-btn app-btn--outline" type="button" data-web-act="decline">Decline</button>` +
       `</div>`;
     if (approvalSlot) {
@@ -17050,7 +17199,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
     const searchScope = "mcp.tavily.com";
     const preview = query.length > 80 ? query.slice(0, 77) + "..." : query;
     const promptTitle = `Search the web for "${preview}"`;
-    if (!state.allowedWebHosts.has(searchScope)) {
+    if (!state.permissions.alwaysAllowWeb && !state.allowedWebHosts.has(searchScope) && !matchesProjectWebRule(searchScope)) {
       hooks?.onApprovalStart?.();
       let decision;
       try {
@@ -17074,6 +17223,9 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
       }
       if (decision === "host") {
         state.allowedWebHosts.add(searchScope);
+      } else if (decision === "always-web") {
+        state.allowedWebHosts.add(searchScope);
+        await updatePermissions({ alwaysAllowWeb: true });
       }
     }
 
@@ -17166,7 +17318,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
     const requestApprovedHosts = new Set(state.allowedWebHosts);
 
     for (let redirectHop = 0; redirectHop < 5; redirectHop++) {
-      if (!requestApprovedHosts.has(targetHost)) {
+      if (!state.permissions.alwaysAllowWeb && !requestApprovedHosts.has(targetHost) && !matchesProjectWebRule(targetHost)) {
         const promptTitle = redirectHop === 0
           ? `Fetch ${targetUrl}`
           : `Follow redirect to ${targetUrl}`;
@@ -17191,6 +17343,9 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
         requestApprovedHosts.add(targetHost);
         if (decision === "host") {
           state.allowedWebHosts.add(targetHost);
+        } else if (decision === "always-web") {
+          state.allowedWebHosts.add(targetHost);
+          await updatePermissions({ alwaysAllowWeb: true });
         }
       }
 
@@ -17315,8 +17470,8 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
       }
       const plan = JSON.parse(planText);
 
-      // Locked lines ALWAYS require explicit user confirmation even when the file has a session grant.
-      let decision = (!plan.forcePrompt && workspacePane.hasFileGrant(plan.path)) ? "apply" : null;
+      // Locked lines ALWAYS require explicit user confirmation even when auto-edit or a rule matches.
+      let decision = (!plan.forcePrompt && (plan.autoApproved || workspacePane.hasFileGrant(plan.path))) ? "apply" : null;
       if (!decision) {
         card.querySelector(".tool-time").textContent = plan.forcePrompt ? "locked lines · awaiting approval" : "awaiting approval";
         card.classList.add("is-awaiting-approval");
@@ -17331,6 +17486,11 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
           hooks?.onApprovalEnd?.();
           card.classList.remove("is-awaiting-approval");
         }
+      }
+
+      if (decision === "allow-project" && !plan.forcePrompt && plan.path) {
+        await updatePermissions({ addRule: plan.path });
+        decision = "apply";
       }
 
       if (decision === "decline") {
@@ -18021,6 +18181,171 @@ async function clearTavilyCredentials() {
   }
 }
 
+function matchesProjectWebRule(host) {
+  const cleanHost = String(host || "").trim().toLowerCase();
+  if (!cleanHost) return false;
+  const rules = Array.isArray(state.permissions?.rules) ? state.permissions.rules : [];
+  for (const r of rules) {
+    if (r.kind !== "network") continue;
+    const p = String(r.pattern || "").trim().toLowerCase();
+    if (!p) continue;
+    if (p === "*" || p === "**" || p === cleanHost) return true;
+    if (p.startsWith("*.")) {
+      const dom = p.slice(2);
+      if (cleanHost === dom || cleanHost.endsWith("." + dom)) return true;
+    }
+    if (p.includes("*") || p.includes("?")) {
+      const rx = "^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$";
+      if (new RegExp(rx).test(cleanHost)) return true;
+    }
+  }
+  return false;
+}
+
+function setPermissionsFeedback(message, kind = "") {
+  const fb = el("set-perms-feedback");
+  if (!fb) return;
+  fb.className = "web-search-feedback" + (kind ? ` is-${kind}` : "");
+  fb.textContent = message || "";
+  fb.hidden = !message;
+}
+
+function renderPermissionsUI() {
+  const p = state.permissions || {};
+  const badge = el("autoedit-badge-btn");
+  if (badge) {
+    badge.hidden = !(p.workspaceActive && p.workspaceWritable && p.autoEdit);
+  }
+  const webAlwaysCb = el("set-web-always");
+  if (webAlwaysCb) {
+    webAlwaysCb.checked = Boolean(p.alwaysAllowWeb);
+    webAlwaysCb.disabled = !p.canConfigure;
+  }
+  const webHelp = el("set-web-help");
+  if (webHelp) {
+    webHelp.textContent = p.alwaysAllowWeb
+      ? "Web stays off until you turn it on in the chat bar. Public searches and page reads run without asking; local addresses stay blocked."
+      : "Web stays off until you turn it on in the chat bar. You approve each search and page before it runs.";
+  }
+  const autoEditCb = el("set-auto-edit");
+  const autoEditDesc = el("set-auto-edit-desc");
+  const autoEditWarn = el("set-auto-edit-warning");
+  const canEdit = Boolean(p.canConfigure && p.workspaceActive && p.workspaceWritable);
+  if (autoEditCb) {
+    autoEditCb.checked = Boolean(p.autoEdit && canEdit);
+    autoEditCb.disabled = !canEdit;
+  }
+  if (autoEditDesc) {
+    if (!p.workspaceActive) {
+      autoEditDesc.textContent = "Connect a writable working folder to enable auto-edit or project allowlist rules.";
+    } else if (!p.workspaceWritable) {
+      autoEditDesc.textContent = `Working folder ${p.workspaceName || ""} is read-only.`;
+    } else {
+      autoEditDesc.textContent = `Apply edits to unlocked files in ${p.workspaceName || "the working folder"} without asking.`;
+    }
+  }
+  if (autoEditWarn) {
+    autoEditWarn.textContent = `Auto-edit is on for ${p.workspaceName || "the working folder"}. Unlocked files edit without asking. Locked lines still ask, and every edit saves a backup in History.`;
+    autoEditWarn.hidden = !(p.autoEdit && canEdit);
+  }
+  const allowInput = el("set-allow-rule-input");
+  const allowAdd = el("set-allow-rule-add");
+  const canRules = Boolean(p.canConfigure && p.workspaceActive);
+  if (allowInput) allowInput.disabled = !canRules;
+  if (allowAdd) allowAdd.disabled = !canRules;
+
+  const listEl = el("set-allow-rules-list");
+  if (listEl) {
+    const rules = Array.isArray(p.rules) ? p.rules : [];
+    if (!rules.length) {
+      listEl.innerHTML = `<span class="app-help">${p.workspaceActive ? "No project allowlist rules yet." : "Connect a working folder to add rules."}</span>`;
+    } else {
+      listEl.innerHTML = rules.map((r) => (
+        `<span class="perms-rule-chip">` +
+          `<span>${escapeHTML(r.display || r.pattern)}</span>` +
+          (canRules ? `<button class="perms-rule-remove" type="button" data-remove-rule="${escapeHTML(r.display || r.pattern)}" aria-label="Remove rule">&times;</button>` : "") +
+        `</span>`
+      )).join("");
+    }
+  }
+}
+
+async function refreshPermissions() {
+  try {
+    const resp = await fetch("/v1/permissions");
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    state.permissions = {
+      canConfigure: Boolean(data.canConfigure),
+      workspaceActive: Boolean(data.workspaceActive),
+      workspaceName: data.workspaceName || null,
+      workspaceWritable: Boolean(data.workspaceWritable),
+      autoEdit: Boolean(data.autoEdit),
+      alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
+      rules: Array.isArray(data.rules) ? data.rules : [],
+    };
+    renderPermissionsUI();
+    return state.permissions;
+  } catch {
+    return null;
+  }
+}
+
+async function updatePermissions(patch) {
+  setPermissionsFeedback("");
+  try {
+    const resp = await fetch("/v1/permissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const msg = data?.error?.message || `HTTP ${resp.status}`;
+      setPermissionsFeedback(msg, "error");
+      showToast(msg);
+      renderPermissionsUI();
+      return false;
+    }
+    state.permissions = {
+      canConfigure: Boolean(data.canConfigure),
+      workspaceActive: Boolean(data.workspaceActive),
+      workspaceName: data.workspaceName || null,
+      workspaceWritable: Boolean(data.workspaceWritable),
+      autoEdit: Boolean(data.autoEdit),
+      alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
+      rules: Array.isArray(data.rules) ? data.rules : [],
+    };
+    renderPermissionsUI();
+    if (patch.autoEdit === true) {
+      showToast("Auto-edit is on. Locked lines still ask.");
+    } else if (patch.autoEdit === false) {
+      showToast("Auto-edit is off.");
+    } else if (patch.alwaysAllowWeb === true) {
+      showToast("Web browsing set to always allow.");
+    } else if (patch.alwaysAllowWeb === false) {
+      showToast("Web browsing set to ask each time.");
+    }
+    return true;
+  } catch (err) {
+    const msg = err?.message || "Could not update permissions.";
+    setPermissionsFeedback(msg, "error");
+    renderPermissionsUI();
+    return false;
+  }
+}
+
+async function addPermissionRuleFromInput() {
+  const input = el("set-allow-rule-input");
+  const raw = (input?.value || "").trim();
+  if (!raw) return;
+  const ok = await updatePermissions({ addRule: raw });
+  if (ok && input) {
+    input.value = "";
+    setPermissionsFeedback(`Added ${raw} to project allowlist.`, "ok");
+  }
+}
+
 function openSettingsModal() {
   closeToolsPopover();
   el("set-system").value = state.settings.systemPrompt;
@@ -18029,6 +18354,7 @@ function openSettingsModal() {
   const webKeyInput = el("set-web-key");
   if (webKeyInput) webKeyInput.value = "";
   setWebSearchFeedback("");
+  setPermissionsFeedback("");
   const ctxSelect = el("set-context");
   if (ctxSelect) {
     ctxSelect.dataset.dirty = "false";
@@ -18037,6 +18363,7 @@ function openSettingsModal() {
   renderSettingsContextInfo();
   void pollModelHealthOnce();
   void refreshWebSearchStatus();
+  void refreshPermissions();
 
   const disabledSet = getDisabledToolsSet();
   const list = el("settings-tools");

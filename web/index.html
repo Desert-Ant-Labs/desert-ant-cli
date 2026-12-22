@@ -307,6 +307,10 @@
               <span id="workspace-btn-icon"></span>
               <span id="workspace-btn-label">Add folder</span>
             </button>
+            <button class="composer-pill composer-autoedit-btn" id="autoedit-badge-btn" type="button" title="Auto-edit is on: unlocked files edit without asking. Click to configure." hidden>
+              <span class="composer-pill-dot" aria-hidden="true"></span>
+              <span>Auto-edit</span>
+            </button>
             <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Search the web and read public pages. You approve each request.">
               <span class="composer-pill-dot" aria-hidden="true"></span>
               <span id="web-toggle-icon"></span>
@@ -392,9 +396,38 @@
             </div>
             <p class="web-search-key-hint">Create a free key at <a href="https://app.tavily.com/home" target="_blank" rel="noopener noreferrer">app.tavily.com</a>.</p>
           </details>
+          <label class="app-check perms-toggle-row" id="set-web-always-row">
+            <input type="checkbox" id="set-web-always">
+            <span class="tools-item-text">
+              <span class="tools-item-name">Always allow web browsing</span>
+              <span class="tools-item-desc">Run web searches and public page reads without asking each time. Local and private addresses stay blocked.</span>
+            </span>
+          </label>
           <p class="web-search-feedback" id="set-web-feedback" hidden></p>
         </div>
         <p class="app-help" id="set-web-help">Web stays off until you turn it on in the chat bar. You approve each search and page before it runs.</p>
+      </div>
+      <div class="app-field" id="set-permissions-field">
+        <span class="app-label">Editing &amp; project allowlist</span>
+        <div class="web-search-box">
+          <label class="app-check perms-toggle-row" id="set-auto-edit-row">
+            <input type="checkbox" id="set-auto-edit">
+            <span class="tools-item-text">
+              <span class="tools-item-name">Auto-edit files</span>
+              <span class="tools-item-desc" id="set-auto-edit-desc">Apply edits to unlocked files in the working folder without asking.</span>
+            </span>
+          </label>
+          <p class="perms-warning" id="set-auto-edit-warning" hidden>Auto-edit applies unlocked file changes without asking. Locked lines still ask, and every edit saves a backup in History.</p>
+          <div class="perms-allowlist" id="set-allowlist-wrap">
+            <div class="web-search-key-row">
+              <input class="app-input" id="set-allow-rule-input" type="text" autocomplete="off" spellcheck="false" placeholder="docs/*.md, src/**, or web:docs.swift.org" aria-label="Add project allowlist rule">
+              <button class="app-btn app-btn--outline" id="set-allow-rule-add" type="button">Add</button>
+            </div>
+            <div class="perms-rules-list" id="set-allow-rules-list"></div>
+          </div>
+          <p class="web-search-feedback" id="set-perms-feedback" hidden></p>
+        </div>
+        <p class="app-help" id="set-perms-help">Project allowlist rules are saved outside your folder so Git stays clean.</p>
       </div>
       <div class="app-field">
         <span class="app-label">Enabled tools</span>

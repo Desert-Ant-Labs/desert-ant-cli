@@ -80,6 +80,15 @@ struct Chat: AsyncParsableCommand {
     @Flag(name: .long, help: "Let the model search the web and read public pages. It asks before each request.")
     var web = false
 
+    @Flag(name: .customLong("allow-web"), help: "Turn web search and page reading on and run public requests without asking. Local addresses stay blocked.")
+    var allowWeb = false
+
+    @Flag(name: .customLong("auto-edit"), help: "Apply file edits in the working folder without asking. Locked lines and Git actions still ask.")
+    var autoEdit = false
+
+    @Option(name: .customLong("allow"), help: "Allow matching file or web patterns for this session (e.g. docs/*.md, src/**, web:docs.swift.org). Repeat for multiple rules.")
+    var allow: [String] = []
+
     @Option(name: .long, help: "Working folder path for scoped file tools (overrides saved folder).")
     var dir: String?
 
@@ -136,6 +145,19 @@ struct Chat: AsyncParsableCommand {
         }
         if continueLatest && resume != nil {
             throw ValidationError("Pass either --continue or --resume <id>, not both.")
+        }
+        if autoEdit && readOnly {
+            throw ValidationError("Pass either --auto-edit or --read-only, not both.")
+        }
+        if autoEdit && noDir {
+            throw ValidationError("--auto-edit requires a working folder. Omit --no-dir or pass --dir.")
+        }
+        for raw in allow {
+            do {
+                _ = try PermissionStore.parseRule(raw)
+            } catch {
+                throw ValidationError("Invalid --allow rule '\(raw)': \(error)")
+            }
         }
         if let sid = sessionId, ChatTranscript.sanitizeSessionID(sid) == nil {
             throw ValidationError("Invalid --session-id '\(sid)'. Use 1 to 64 letters, digits, '-' or '_'.")
@@ -276,7 +298,10 @@ struct Chat: AsyncParsableCommand {
                 maxSteps: maxSteps,
                 liveCanvas: !noLiveCanvas,
                 enableTools: tools || workspace != nil,
-                enableWeb: web,
+                enableWeb: web || allowWeb,
+                autoEdit: autoEdit,
+                allowWeb: allowWeb,
+                allowRules: try allow.map { try PermissionStore.parseRule($0) },
                 resumeSession: continueLatest || resume != nil,
                 resumedSession: resumedSession,
                 sessionName: name,

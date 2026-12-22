@@ -158,6 +158,15 @@ const state = {
   canDownload: false,       // False when the server is reachable from other machines
   webEnabled: false,        // Opt-in per session; asks approval before each search or URL
   webSearchAuth: null,      // Cached /v1/web/search/status response
+  permissions: {
+    canConfigure: false,
+    workspaceActive: false,
+    workspaceName: null,
+    workspaceWritable: false,
+    autoEdit: false,
+    alwaysAllowWeb: false,
+    rules: [],
+  },
   tavilyOAuthPending: false,
   tavilyOAuthStartedAt: 0,
   allowedWebHosts: new Set(),
@@ -521,10 +530,36 @@ function bindEvents() {
   webBtn?.addEventListener("click", () => {
     setWebEnabled(!state.webEnabled);
     showToast(
-      state.webEnabled ? "Web on. You approve each request." : "Web off",
+      state.webEnabled
+        ? (state.permissions.alwaysAllowWeb ? "Web on (always allow)." : "Web on. You approve each request.")
+        : "Web off",
       state.webEnabled ? "success" : ""
     );
   });
+
+  el("autoedit-badge-btn")?.addEventListener("click", () => {
+    openSettingsModal();
+    setTimeout(() => el("set-auto-edit")?.focus(), 60);
+  });
+  el("set-web-always")?.addEventListener("change", (e) => {
+    void updatePermissions({ alwaysAllowWeb: Boolean(e.target.checked) });
+  });
+  el("set-auto-edit")?.addEventListener("change", (e) => {
+    void updatePermissions({ autoEdit: Boolean(e.target.checked) });
+  });
+  el("set-allow-rule-add")?.addEventListener("click", () => void addPermissionRuleFromInput());
+  el("set-allow-rule-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void addPermissionRuleFromInput();
+    }
+  });
+  el("set-allow-rules-list")?.addEventListener("click", (e) => {
+    const rmBtn = e.target.closest("[data-remove-rule]");
+    if (!rmBtn) return;
+    void updatePermissions({ removeRule: rmBtn.getAttribute("data-remove-rule") });
+  });
+  void refreshPermissions();
 
   el("settings-btn").addEventListener("click", openSettingsModal);
   el("settings-close").addEventListener("click", () => el("settings-modal").close());
@@ -1714,6 +1749,7 @@ async function saveWorkspaceFromModal() {
     }
     updateWorkspacePill(data);
     await initTools();
+    void refreshPermissions();
     el("workspace-modal")?.close();
     showToast(`Working folder ready: ${data.path} (${data.writable ? "read & write" : "read-only"})`);
   } catch {
@@ -1731,6 +1767,7 @@ async function clearWorkspaceFromModal() {
     if (resp.ok) {
       updateWorkspacePill({ active: false });
       await initTools();
+      void refreshPermissions();
       el("workspace-modal")?.close();
       showToast("Working folder disconnected");
     }
@@ -3297,6 +3334,7 @@ function mountInlinePlanApproval(slot, plan, onDecision) {
     `<div class="inline-approval-actions">` +
       `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply">${ICONS.check}<span>${isLocked ? "Override lock &amp; apply" : "Apply"}</span></button>` +
       (!isLocked ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-file">Allow ${escapeHTML(fileLabel)}</button>` : "") +
+      (!isLocked && state.permissions.canConfigure ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-project">Allow in project</button>` : "") +
       `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${isLocked ? "Keep locked" : "Decline"}</button>` +
     `</div>`;
 
@@ -3388,6 +3426,7 @@ function askWebApprovalOnCard(card, summary, host, signal, approvalSlot = null, 
       `<div class="tool-approval-actions">` +
         `<button class="app-btn ws-btn-apply" type="button" data-web-act="once">Allow once</button>` +
         (host ? `<button class="app-btn app-btn--outline" type="button" data-web-act="host">${escapeHTML(allowHostLabel)}</button>` : "") +
+        (state.permissions.canConfigure && !state.permissions.alwaysAllowWeb ? `<button class="app-btn app-btn--outline" type="button" data-web-act="always-web">Always allow web</button>` : "") +
         `<button class="app-btn app-btn--outline" type="button" data-web-act="decline">Decline</button>` +
       `</div>`;
     if (approvalSlot) {
@@ -3451,7 +3490,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
     const searchScope = "mcp.tavily.com";
     const preview = query.length > 80 ? query.slice(0, 77) + "..." : query;
     const promptTitle = `Search the web for "${preview}"`;
-    if (!state.allowedWebHosts.has(searchScope)) {
+    if (!state.permissions.alwaysAllowWeb && !state.allowedWebHosts.has(searchScope) && !matchesProjectWebRule(searchScope)) {
       hooks?.onApprovalStart?.();
       let decision;
       try {
@@ -3475,6 +3514,9 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
       }
       if (decision === "host") {
         state.allowedWebHosts.add(searchScope);
+      } else if (decision === "always-web") {
+        state.allowedWebHosts.add(searchScope);
+        await updatePermissions({ alwaysAllowWeb: true });
       }
     }
 
@@ -3567,7 +3609,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
     const requestApprovedHosts = new Set(state.allowedWebHosts);
 
     for (let redirectHop = 0; redirectHop < 5; redirectHop++) {
-      if (!requestApprovedHosts.has(targetHost)) {
+      if (!state.permissions.alwaysAllowWeb && !requestApprovedHosts.has(targetHost) && !matchesProjectWebRule(targetHost)) {
         const promptTitle = redirectHop === 0
           ? `Fetch ${targetUrl}`
           : `Follow redirect to ${targetUrl}`;
@@ -3592,6 +3634,9 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
         requestApprovedHosts.add(targetHost);
         if (decision === "host") {
           state.allowedWebHosts.add(targetHost);
+        } else if (decision === "always-web") {
+          state.allowedWebHosts.add(targetHost);
+          await updatePermissions({ alwaysAllowWeb: true });
         }
       }
 
@@ -3716,8 +3761,8 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
       }
       const plan = JSON.parse(planText);
 
-      // Locked lines ALWAYS require explicit user confirmation even when the file has a session grant.
-      let decision = (!plan.forcePrompt && workspacePane.hasFileGrant(plan.path)) ? "apply" : null;
+      // Locked lines ALWAYS require explicit user confirmation even when auto-edit or a rule matches.
+      let decision = (!plan.forcePrompt && (plan.autoApproved || workspacePane.hasFileGrant(plan.path))) ? "apply" : null;
       if (!decision) {
         card.querySelector(".tool-time").textContent = plan.forcePrompt ? "locked lines · awaiting approval" : "awaiting approval";
         card.classList.add("is-awaiting-approval");
@@ -3732,6 +3777,11 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
           hooks?.onApprovalEnd?.();
           card.classList.remove("is-awaiting-approval");
         }
+      }
+
+      if (decision === "allow-project" && !plan.forcePrompt && plan.path) {
+        await updatePermissions({ addRule: plan.path });
+        decision = "apply";
       }
 
       if (decision === "decline") {
@@ -4422,6 +4472,171 @@ async function clearTavilyCredentials() {
   }
 }
 
+function matchesProjectWebRule(host) {
+  const cleanHost = String(host || "").trim().toLowerCase();
+  if (!cleanHost) return false;
+  const rules = Array.isArray(state.permissions?.rules) ? state.permissions.rules : [];
+  for (const r of rules) {
+    if (r.kind !== "network") continue;
+    const p = String(r.pattern || "").trim().toLowerCase();
+    if (!p) continue;
+    if (p === "*" || p === "**" || p === cleanHost) return true;
+    if (p.startsWith("*.")) {
+      const dom = p.slice(2);
+      if (cleanHost === dom || cleanHost.endsWith("." + dom)) return true;
+    }
+    if (p.includes("*") || p.includes("?")) {
+      const rx = "^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$";
+      if (new RegExp(rx).test(cleanHost)) return true;
+    }
+  }
+  return false;
+}
+
+function setPermissionsFeedback(message, kind = "") {
+  const fb = el("set-perms-feedback");
+  if (!fb) return;
+  fb.className = "web-search-feedback" + (kind ? ` is-${kind}` : "");
+  fb.textContent = message || "";
+  fb.hidden = !message;
+}
+
+function renderPermissionsUI() {
+  const p = state.permissions || {};
+  const badge = el("autoedit-badge-btn");
+  if (badge) {
+    badge.hidden = !(p.workspaceActive && p.workspaceWritable && p.autoEdit);
+  }
+  const webAlwaysCb = el("set-web-always");
+  if (webAlwaysCb) {
+    webAlwaysCb.checked = Boolean(p.alwaysAllowWeb);
+    webAlwaysCb.disabled = !p.canConfigure;
+  }
+  const webHelp = el("set-web-help");
+  if (webHelp) {
+    webHelp.textContent = p.alwaysAllowWeb
+      ? "Web stays off until you turn it on in the chat bar. Public searches and page reads run without asking; local addresses stay blocked."
+      : "Web stays off until you turn it on in the chat bar. You approve each search and page before it runs.";
+  }
+  const autoEditCb = el("set-auto-edit");
+  const autoEditDesc = el("set-auto-edit-desc");
+  const autoEditWarn = el("set-auto-edit-warning");
+  const canEdit = Boolean(p.canConfigure && p.workspaceActive && p.workspaceWritable);
+  if (autoEditCb) {
+    autoEditCb.checked = Boolean(p.autoEdit && canEdit);
+    autoEditCb.disabled = !canEdit;
+  }
+  if (autoEditDesc) {
+    if (!p.workspaceActive) {
+      autoEditDesc.textContent = "Connect a writable working folder to enable auto-edit or project allowlist rules.";
+    } else if (!p.workspaceWritable) {
+      autoEditDesc.textContent = `Working folder ${p.workspaceName || ""} is read-only.`;
+    } else {
+      autoEditDesc.textContent = `Apply edits to unlocked files in ${p.workspaceName || "the working folder"} without asking.`;
+    }
+  }
+  if (autoEditWarn) {
+    autoEditWarn.textContent = `Auto-edit is on for ${p.workspaceName || "the working folder"}. Unlocked files edit without asking. Locked lines still ask, and every edit saves a backup in History.`;
+    autoEditWarn.hidden = !(p.autoEdit && canEdit);
+  }
+  const allowInput = el("set-allow-rule-input");
+  const allowAdd = el("set-allow-rule-add");
+  const canRules = Boolean(p.canConfigure && p.workspaceActive);
+  if (allowInput) allowInput.disabled = !canRules;
+  if (allowAdd) allowAdd.disabled = !canRules;
+
+  const listEl = el("set-allow-rules-list");
+  if (listEl) {
+    const rules = Array.isArray(p.rules) ? p.rules : [];
+    if (!rules.length) {
+      listEl.innerHTML = `<span class="app-help">${p.workspaceActive ? "No project allowlist rules yet." : "Connect a working folder to add rules."}</span>`;
+    } else {
+      listEl.innerHTML = rules.map((r) => (
+        `<span class="perms-rule-chip">` +
+          `<span>${escapeHTML(r.display || r.pattern)}</span>` +
+          (canRules ? `<button class="perms-rule-remove" type="button" data-remove-rule="${escapeHTML(r.display || r.pattern)}" aria-label="Remove rule">&times;</button>` : "") +
+        `</span>`
+      )).join("");
+    }
+  }
+}
+
+async function refreshPermissions() {
+  try {
+    const resp = await fetch("/v1/permissions");
+    if (!resp.ok) return null;
+    const data = await resp.json();
+    state.permissions = {
+      canConfigure: Boolean(data.canConfigure),
+      workspaceActive: Boolean(data.workspaceActive),
+      workspaceName: data.workspaceName || null,
+      workspaceWritable: Boolean(data.workspaceWritable),
+      autoEdit: Boolean(data.autoEdit),
+      alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
+      rules: Array.isArray(data.rules) ? data.rules : [],
+    };
+    renderPermissionsUI();
+    return state.permissions;
+  } catch {
+    return null;
+  }
+}
+
+async function updatePermissions(patch) {
+  setPermissionsFeedback("");
+  try {
+    const resp = await fetch("/v1/permissions", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(patch),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      const msg = data?.error?.message || `HTTP ${resp.status}`;
+      setPermissionsFeedback(msg, "error");
+      showToast(msg);
+      renderPermissionsUI();
+      return false;
+    }
+    state.permissions = {
+      canConfigure: Boolean(data.canConfigure),
+      workspaceActive: Boolean(data.workspaceActive),
+      workspaceName: data.workspaceName || null,
+      workspaceWritable: Boolean(data.workspaceWritable),
+      autoEdit: Boolean(data.autoEdit),
+      alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
+      rules: Array.isArray(data.rules) ? data.rules : [],
+    };
+    renderPermissionsUI();
+    if (patch.autoEdit === true) {
+      showToast("Auto-edit is on. Locked lines still ask.");
+    } else if (patch.autoEdit === false) {
+      showToast("Auto-edit is off.");
+    } else if (patch.alwaysAllowWeb === true) {
+      showToast("Web browsing set to always allow.");
+    } else if (patch.alwaysAllowWeb === false) {
+      showToast("Web browsing set to ask each time.");
+    }
+    return true;
+  } catch (err) {
+    const msg = err?.message || "Could not update permissions.";
+    setPermissionsFeedback(msg, "error");
+    renderPermissionsUI();
+    return false;
+  }
+}
+
+async function addPermissionRuleFromInput() {
+  const input = el("set-allow-rule-input");
+  const raw = (input?.value || "").trim();
+  if (!raw) return;
+  const ok = await updatePermissions({ addRule: raw });
+  if (ok && input) {
+    input.value = "";
+    setPermissionsFeedback(`Added ${raw} to project allowlist.`, "ok");
+  }
+}
+
 function openSettingsModal() {
   closeToolsPopover();
   el("set-system").value = state.settings.systemPrompt;
@@ -4430,6 +4645,7 @@ function openSettingsModal() {
   const webKeyInput = el("set-web-key");
   if (webKeyInput) webKeyInput.value = "";
   setWebSearchFeedback("");
+  setPermissionsFeedback("");
   const ctxSelect = el("set-context");
   if (ctxSelect) {
     ctxSelect.dataset.dirty = "false";
@@ -4438,6 +4654,7 @@ function openSettingsModal() {
   renderSettingsContextInfo();
   void pollModelHealthOnce();
   void refreshWebSearchStatus();
+  void refreshPermissions();
 
   const disabledSet = getDisabledToolsSet();
   const list = el("settings-tools");

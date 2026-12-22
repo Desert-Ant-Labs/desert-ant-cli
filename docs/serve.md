@@ -50,8 +50,8 @@ When enabled, the model gets two opt-in tools, and **every request asks for your
 
 Approval flow:
 
-- **In `da chat`:** Press `y` to allow that request once, `a` to allow `web search (Tavily)` or that website for the rest of the session, or Enter / `n` to decline. With non-interactive piped input, every request is declined.
-- **In Web Chat:** An inline approval card appears under the tool call with **Allow once**, **Allow Tavily** (or **Allow `<host>`**), and **Decline**. If free search without an account hits its fair-use limit, the card shows a one-click **Sign in with Tavily** button.
+- **In `da chat`:** Press `y` to allow that request once, `a` to allow `web search (Tavily)` or that website for the rest of the session, `p` to save it to the project allowlist, `w` to always allow public web browsing, or Enter / `n` to decline. Pass `--allow-web` or run `/web always` to skip per-request prompts (run `/web ask` to ask again). With non-interactive piped input, every request is declined unless `--allow-web` or a saved allow rule matches.
+- **In Web Chat:** An inline approval card appears under the tool call with **Allow once**, **Allow Tavily** (or **Allow `<host>`**), **Always allow web**, and **Decline**. You can also toggle **Always allow web browsing** in **Settings** (`GET`/`POST /v1/permissions`). Even with always-allow on, local and private network addresses stay blocked. If free search without an account hits its fair-use limit, the card shows a one-click **Sign in with Tavily** button.
 
 ### Web safety rules
 
@@ -126,6 +126,7 @@ Settings resolve in order from lowest to highest priority:
 | `GET /api/tags` | Ollama-compatible cached model listing |
 | `POST /api/pull` | Ollama-compatible model download stream (loopback only) |
 | `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (used by the Cron modal and built-in 15s live ticker) |
+| `GET/POST /v1/permissions` | Auto-edit, always-allow web, and project allowlist settings (host and owner Tailscale only) |
 | `GET /v1/tools`, `GET /health` | Active tool schemas and server health |
 
 Connect Pi, Claude Code, or OpenAI clients:

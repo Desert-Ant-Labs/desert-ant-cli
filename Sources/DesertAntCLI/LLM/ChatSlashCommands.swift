@@ -43,6 +43,9 @@ enum ChatSlashCommands {
         let autoCompaction: Bool
         let cron: Bool
         let statusFile: Bool
+        let autoEdit: Bool
+        let projectAllowList: Bool
+        let webAlwaysAllow: Bool
     }
 
     struct CapabilitiesPayload: Encodable, Equatable, Sendable {
@@ -70,7 +73,9 @@ enum ChatSlashCommands {
         Command(name: "/compact", arguments: "[instructions]", description: "Summarize older turns to free context", aliases: nil, category: "session"),
         Command(name: "/clear", arguments: nil, description: "Reset conversation, context, and start a new transcript", aliases: nil, category: "session"),
         Command(name: "/tools", arguments: "[on|off]", description: "Toggle local Desert Ant specialist tools", aliases: nil, category: "tools"),
-        Command(name: "/web", arguments: "[on|off|status|login|key|logout]", description: "Toggle web search & fetch, or manage Tavily sign-in", aliases: nil, category: "tools"),
+        Command(name: "/web", arguments: "[on|off|always|ask|status|login|key|logout]", description: "Toggle web search & fetch, approvals, or Tavily sign-in", aliases: nil, category: "tools"),
+        Command(name: "/auto-edit", arguments: "[on|off|save]", description: "Auto-approve file edits in the working folder (locked lines and Git still ask)", aliases: ["/autoedit"], category: "workspace"),
+        Command(name: "/allow", arguments: "[list|add <pattern>|rm <n|pattern>|clear]", description: "Manage project allowlist rules and approval settings", aliases: ["/permissions"], category: "workspace"),
         Command(name: "/dir", arguments: "[path|off]", description: "Connect, inspect, or detach the local working folder", aliases: nil, category: "workspace"),
         Command(name: "/file", arguments: "<path|clear>", description: "Attach a local file to the next message", aliases: ["/attach"], category: "workspace"),
         Command(name: "/diff", arguments: "[path|git]", description: "Show recent edits or Git diff in the working folder", aliases: nil, category: "workspace"),
@@ -141,6 +146,9 @@ enum ChatSlashCommands {
                 "--dir",
                 "--no-dir",
                 "--read-only",
+                "--auto-edit",
+                "--allow-web",
+                "--allow",
                 "--server",
                 "--no-server",
                 "--list-commands",
@@ -149,7 +157,7 @@ enum ChatSlashCommands {
             approval: ApprovalCapabilities(
                 promptPrefix: "? ",
                 singleKey: true,
-                keys: ["y", "a", "n", "d"]
+                keys: ["y", "a", "p", "w", "n", "d"]
             ),
             screen: ScreenCapabilities(
                 workingPrefix: "── ",
@@ -170,7 +178,10 @@ enum ChatSlashCommands {
                 noStartQuestions: true,
                 autoCompaction: true,
                 cron: true,
-                statusFile: true
+                statusFile: true,
+                autoEdit: true,
+                projectAllowList: true,
+                webAlwaysAllow: true
             )
         )
     }

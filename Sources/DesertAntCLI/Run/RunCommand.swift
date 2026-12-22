@@ -97,6 +97,15 @@ struct Run: AsyncParsableCommand {
     @Flag(name: .long, help: "Let a language model search the web and read public pages. It asks before each request.")
     var web = false
 
+    @Flag(name: .customLong("allow-web"), help: "Turn web search and page reading on and run public requests without asking. Local addresses stay blocked.")
+    var allowWeb = false
+
+    @Flag(name: .customLong("auto-edit"), help: "Apply file edits in --dir without asking. Locked lines and Git actions still ask.")
+    var autoEdit = false
+
+    @Option(name: .customLong("allow"), help: "Allow matching file or web patterns for this run (e.g. docs/*.md, web:docs.swift.org). Repeat for multiple rules.")
+    var allow: [String] = []
+
     @Option(name: .customLong("dir"), help: "Grant scoped folder tools (list, read, search, and write unless --read-only) inside this local folder.")
     var dir: String?
 
@@ -124,6 +133,19 @@ struct Run: AsyncParsableCommand {
         if readOnly && dir == nil {
             throw ValidationError("--read-only applies to --dir. Pass the folder with --dir.")
         }
+        if autoEdit && readOnly {
+            throw ValidationError("Pass either --auto-edit or --read-only, not both.")
+        }
+        if autoEdit && dir == nil {
+            throw ValidationError("--auto-edit applies to --dir. Pass the folder with --dir.")
+        }
+        for raw in allow {
+            do {
+                _ = try PermissionStore.parseRule(raw)
+            } catch {
+                throw ValidationError("Invalid --allow rule '\(raw)': \(error)")
+            }
+        }
     }
 
     private func llmRequest(
@@ -133,7 +155,8 @@ struct Run: AsyncParsableCommand {
         explicitInput: String?,
         workspace: WorkspaceScope?
     ) -> LLMRun.Request {
-        LLMRun.Request(
+        let parsedAllowRules = allow.compactMap { try? PermissionStore.parseRule($0) }
+        return LLMRun.Request(
             modelQuery: modelQuery,
             modelPath: modelPath,
             modelDir: modelDir,
@@ -159,7 +182,10 @@ struct Run: AsyncParsableCommand {
             maxSteps: maxSteps,
             liveCanvas: !noLiveCanvas,
             enableTools: tools || workspace != nil,
-            enableWeb: web,
+            enableWeb: web || allowWeb,
+            autoEdit: autoEdit,
+            allowWeb: allowWeb,
+            allowRules: parsedAllowRules,
             jsonSchema: jsonSchema,
             workspace: workspace
         )

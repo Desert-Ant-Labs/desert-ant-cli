@@ -105,6 +105,9 @@ enum ChatStatusFile {
         var contextWindow: Int?
         var maxContextWindow: Int?
         var contextNote: String?
+        var autoEdit: Bool?
+        var webAlwaysAllow: Bool?
+        var projectAllowCount: Int?
         var queued: [String]
         var tool: ActiveTool?
         var prompt: ActivePrompt?
@@ -333,6 +336,9 @@ enum ChatStatusFile {
                 contextWindow: nil,
                 maxContextWindow: nil,
                 contextNote: nil,
+                autoEdit: nil,
+                webAlwaysAllow: nil,
+                projectAllowCount: nil,
                 queued: [],
                 tool: nil,
                 prompt: nil,
@@ -393,7 +399,10 @@ enum ChatStatusFile {
             contextUsed: Int? = nil,
             contextWindow: Int? = nil,
             maxContextWindow: Int?? = nil,
-            contextNote: String?? = nil
+            contextNote: String?? = nil,
+            autoEdit: Bool? = nil,
+            webAlwaysAllow: Bool? = nil,
+            projectAllowCount: Int? = nil
         ) {
             mutate(immediate: true) { s, _ in
                 if let sessionId { s.sessionId = sessionId }
@@ -408,6 +417,9 @@ enum ChatStatusFile {
                 if let contextWindow { s.contextWindow = contextWindow }
                 if let maxContextWindow { s.maxContextWindow = maxContextWindow }
                 if let contextNote { s.contextNote = contextNote }
+                if let autoEdit { s.autoEdit = autoEdit }
+                if let webAlwaysAllow { s.webAlwaysAllow = webAlwaysAllow }
+                if let projectAllowCount { s.projectAllowCount = projectAllowCount }
             }
         }
 

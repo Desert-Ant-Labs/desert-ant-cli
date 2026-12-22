@@ -552,30 +552,21 @@ enum ChatREPL {
             writeFreshSessionHeader()
         }
 
-        func syncStatusMetadata() {
-            status.updateMetadata(
-                sessionId: sessionID,
-                transcript: transcript.filePath,
-                dir: .some(activeWorkspace?.rootURL.path),
-                name: .some(sessionName),
-                server: activeServerURL() ?? "local",
-                model: activeModelID(),
-                displayName: activeDisplayName(),
-                edition: activeEdition().shortLabel,
-                contextUsed: activePosition(),
-                contextWindow: activeContextLength(),
-                maxContextWindow: .some(activeMaxContextWindow()),
-                contextNote: .some(activeContextNote())
-            )
-        }
-        syncStatusMetadata()
-        status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
+        var globalPerms = PermissionStore.loadGlobal()
+        var projectPerms = activeWorkspace.map { PermissionStore.loadProject(in: $0) } ?? PermissionStore.ProjectSettings()
+        var autoEditEnabled = (activeWorkspace?.writable == true) && (req.autoEdit || projectPerms.autoEdit)
+        var webAlwaysAllow = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
 
         // MARK: - Approval Observer Wiring
 
         let turnHooks = ActiveTurnHooks()
         let toolPermissions = ToolPermissions.terminal(
             palette: p,
+            autoEdit: autoEditEnabled,
+            alwaysAllowWeb: webAlwaysAllow,
+            projectRules: projectPerms.rules,
+            sessionRules: req.allowRules,
+            canSaveProjectRule: activeWorkspace != nil,
             observer: ToolApprovalObserver(
                 beforePrompt: {
                     turnHooks.pauseForApproval()
@@ -627,6 +618,44 @@ enum ChatREPL {
             )
         )
 
+        func syncStatusMetadata() {
+            status.updateMetadata(
+                sessionId: sessionID,
+                transcript: transcript.filePath,
+                dir: .some(activeWorkspace?.rootURL.path),
+                name: .some(sessionName),
+                server: activeServerURL() ?? "local",
+                model: activeModelID(),
+                displayName: activeDisplayName(),
+                edition: activeEdition().shortLabel,
+                contextUsed: activePosition(),
+                contextWindow: activeContextLength(),
+                maxContextWindow: .some(activeMaxContextWindow()),
+                contextNote: .some(activeContextNote()),
+                autoEdit: autoEditEnabled,
+                webAlwaysAllow: webAlwaysAllow,
+                projectAllowCount: toolPermissions.currentProjectRules.count
+            )
+        }
+        toolPermissions.setPersistenceHooks(
+            onSaveProjectRule: { rule in
+                guard let ws = activeWorkspace else { return }
+                if !projectPerms.rules.contains(rule) {
+                    projectPerms.rules.append(rule)
+                }
+                try? PermissionStore.saveProject(projectPerms, in: ws)
+                syncStatusMetadata()
+            },
+            onEnableAlwaysWeb: {
+                webAlwaysAllow = true
+                globalPerms.alwaysAllowWeb = true
+                try? PermissionStore.saveGlobal(globalPerms)
+                syncStatusMetadata()
+            }
+        )
+        syncStatusMetadata()
+        status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
+
         func printHeader() {
             guard !out.options.quiet else { return }
             let extraWorkspaceTools = activeWorkspace.map { $0.writable ? 5 : 3 } ?? 0
@@ -649,12 +678,17 @@ enum ChatREPL {
                 toolCount: Runners.all.count + extraWorkspaceTools,
                 workspace: activeWorkspace,
                 webEnabled: webEnabled,
+                autoEdit: autoEditEnabled,
+                webAlwaysAllow: webAlwaysAllow,
                 diffusionOptions: activeDiffusionOptions(),
                 resumedTurnCount: resumedTurns,
                 sessionName: sessionName,
                 serverURL: activeServerURL(),
                 palette: p
             )
+            if autoEditEnabled {
+                Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: activeWorkspace?.displayName)))\n\n")
+            }
             if !pendingFiles.isEmpty {
                 let names = pendingFiles.map(\.displayPath).joined(separator: ", ")
                 Terminal.writeError("  \(p.dim("Attached for next turn: \(names)"))\n\n")
@@ -2787,6 +2821,8 @@ enum ChatREPL {
                     contextLength: activeContextLength(),
                     workspace: activeWorkspace,
                     webEnabled: webEnabled,
+                    autoEdit: autoEditEnabled,
+                    webAlwaysAllow: webAlwaysAllow,
                     palette: p
                 )
                 let draftToRestore = pendingDraftText
@@ -2906,6 +2942,29 @@ enum ChatREPL {
                     let webSub = webParts.first.map { String($0).lowercased() } ?? ""
                     let webRest = webParts.count > 1 ? String(webParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
                     switch webSub {
+                    case "always", "auto":
+                        webEnabled = true
+                        webAlwaysAllow = true
+                        globalPerms.alwaysAllowWeb = true
+                        try? PermissionStore.saveGlobal(globalPerms)
+                        toolPermissions.setAlwaysAllowWeb(true)
+                        transcript.writeSessionInfo(webEnabled: true)
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim(PermissionStore.webAlwaysAllowNotice)) \(p.faint("Run /web ask to ask each time."))\n\n")
+                        continue
+                    case "ask", "prompt":
+                        webAlwaysAllow = false
+                        globalPerms.alwaysAllowWeb = false
+                        try? PermissionStore.saveGlobal(globalPerms)
+                        if let ws = activeWorkspace, projectPerms.allowWeb {
+                            projectPerms.allowWeb = false
+                            try? PermissionStore.saveProject(projectPerms, in: ws)
+                        }
+                        toolPermissions.setAlwaysAllowWeb(false)
+                        toolPermissions.reset(kind: .network)
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Web browsing set to ask before each request."))\n\n")
+                        continue
                     case "status":
                         let st = TavilyAuth.status()
                         let modeDesc: String = {
@@ -2916,7 +2975,8 @@ enum ChatREPL {
                             case .keyless: return "free search, no account needed (run /web login for 1,000 free/mo)"
                             }
                         }()
-                        Terminal.writeError("  \(p.dim("Web:")) \(webEnabled ? p.ok("on") : p.faint("off"))  ·  \(p.dim("Search:")) \(p.ink(modeDesc))\n\n")
+                        let approvalDesc = webAlwaysAllow ? "always allow (saved)" : "ask each time"
+                        Terminal.writeError("  \(p.dim("Web:")) \(webEnabled ? p.ok("on") : p.faint("off"))  ·  \(p.dim("Approvals:")) \(p.ink(approvalDesc))  ·  \(p.dim("Search:")) \(p.ink(modeDesc))\n\n")
                         continue
                     case "login":
                         do {
@@ -2963,7 +3023,7 @@ enum ChatREPL {
                     case "off", "false", "disable": webEnabled = false
                     case "": webEnabled.toggle()
                     default:
-                        Terminal.writeError("  \(p.warn("Use /web [on|off|status|login|key|logout]."))\n\n")
+                        Terminal.writeError("  \(p.warn("Use /web [on|off|always|ask|status|login|key|logout]."))\n\n")
                         continue
                     }
                     if webEnabled {
@@ -2972,12 +3032,174 @@ enum ChatREPL {
                         let authHint = st.mode == .keyless
                             ? " Free search works right away; run /web login anytime for 1,000 free searches/month."
                             : ""
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Web search and page reading on. You approve each request before it goes out.\(authHint)"))\n\n")
+                        let approvalNote = webAlwaysAllow
+                            ? "Public requests run without asking (run /web ask to ask each time)."
+                            : "You approve each request before it goes out (run /web always to skip prompts)."
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Web search and page reading on. \(approvalNote)\(authHint)"))\n\n")
                     } else {
                         transcript.writeSessionInfo(webEnabled: false)
                         toolPermissions.reset(kind: .network)
                         if !toolsEnabled && activeWorkspace == nil { replayHistoryIntoSession() }
                         Terminal.writeError("  \(p.dim("Web search and page reading off."))\n\n")
+                    }
+                    continue
+
+                case "/auto-edit", "/autoedit":
+                    let sub = arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    switch sub {
+                    case "":
+                        let stateLabel = autoEditEnabled ? "on" : "off"
+                        let savedNote = projectPerms.autoEdit ? " (saved for this project)" : ""
+                        Terminal.writeError("  \(p.dim("Auto-edit:")) \(autoEditEnabled ? p.warn(stateLabel) : p.faint(stateLabel))\(p.faint(savedNote))\n")
+                        if autoEditEnabled {
+                            Terminal.writeError("  \(p.warn("!")) \(p.dim(PermissionStore.autoEditWarning(folderName: activeWorkspace?.displayName)))\n")
+                        } else {
+                            Terminal.writeError("  \(p.faint("Use /auto-edit on, /auto-edit save (for this project), or /auto-edit off."))\n")
+                        }
+                        Terminal.writeError("\n")
+                    case "on", "true", "enable", "save", "project":
+                        guard let ws = activeWorkspace else {
+                            Terminal.writeError("  \(p.warn("Connect a working folder first with /dir <folder>."))\n\n")
+                            continue
+                        }
+                        guard ws.writable else {
+                            Terminal.writeError("  \(p.warn("Working folder '\(ws.displayName)' is read-only. Reconnect it writable to use auto-edit."))\n\n")
+                            continue
+                        }
+                        autoEditEnabled = true
+                        toolPermissions.setAutoEdit(true)
+                        if sub == "save" || sub == "project" {
+                            projectPerms.autoEdit = true
+                            try? PermissionStore.saveProject(projectPerms, in: ws)
+                        }
+                        syncStatusMetadata()
+                        let savedTag = (sub == "save" || sub == "project") ? " Saved for \(ws.displayName)." : ""
+                        Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: ws.displayName)))\(p.dim(savedTag))\n\n")
+                    case "off", "false", "disable":
+                        autoEditEnabled = false
+                        toolPermissions.setAutoEdit(false)
+                        if let ws = activeWorkspace, projectPerms.autoEdit {
+                            projectPerms.autoEdit = false
+                            try? PermissionStore.saveProject(projectPerms, in: ws)
+                        }
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Auto-edit is off. File edits ask before writing."))\n\n")
+                    default:
+                        Terminal.writeError("  \(p.warn("Use /auto-edit [on|off|save]."))\n\n")
+                    }
+                    continue
+
+                case "/allow", "/permissions":
+                    let allowParts = arg.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
+                    let allowSub = allowParts.first.map { String($0).lowercased() } ?? ""
+                    let allowRest = allowParts.count > 1 ? String(allowParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+
+                    func printPermissionsOverview() {
+                        let editDesc = autoEditEnabled
+                            ? (projectPerms.autoEdit ? "on (saved for project)" : "on (session)")
+                            : "off (ask each edit)"
+                        let webDesc = webAlwaysAllow ? "always allow (saved)" : "ask each time"
+                        Terminal.writeError("  \(p.dim("Auto-edit:")) \(autoEditEnabled ? p.warn(editDesc) : p.ink(editDesc))  ·  \(p.dim("Web:")) \(p.ink(webDesc))\n")
+                        let pRules = toolPermissions.currentProjectRules
+                        if let ws = activeWorkspace {
+                            if pRules.isEmpty {
+                                Terminal.writeError("  \(p.dim("Project allowlist (\(ws.displayName)):")) \(p.faint("empty"))\n")
+                            } else {
+                                Terminal.writeError("  \(p.dim("Project allowlist (\(ws.displayName)):"))\n")
+                                for (idx, rule) in pRules.enumerated() {
+                                    Terminal.writeError("    \(p.faint("\(idx + 1).")) \(p.ink(rule.displayString))\n")
+                                }
+                            }
+                        }
+                        let sRules = toolPermissions.currentSessionRules
+                        if !sRules.isEmpty {
+                            Terminal.writeError("  \(p.dim("Session rules:")) \(p.ink(sRules.map(\.displayString).joined(separator: ", ")))\n")
+                        }
+                        let sGrants = toolPermissions.currentSessionGrants
+                        if !sGrants.isEmpty {
+                            let labels = sGrants.map { "\($0.kind.rawValue):\($0.scope)" }.joined(separator: ", ")
+                            Terminal.writeError("  \(p.dim("Session grants:")) \(p.faint(labels))\n")
+                        }
+                        Terminal.writeError("  \(p.faint("Add: /allow docs/*.md  ·  /allow web:docs.swift.org  ·  /allow rm <n>  ·  /allow clear"))\n\n")
+                    }
+
+                    switch allowSub {
+                    case "", "list", "status":
+                        printPermissionsOverview()
+                    case "clear":
+                        projectPerms.rules = []
+                        if let ws = activeWorkspace {
+                            try? PermissionStore.saveProject(projectPerms, in: ws)
+                        }
+                        toolPermissions.setProjectRules([], canSave: activeWorkspace != nil)
+                        toolPermissions.reset()
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Cleared project allowlist rules and session grants."))\n\n")
+                    case "rm", "remove", "delete":
+                        guard !allowRest.isEmpty else {
+                            Terminal.writeError("  \(p.warn("Pass a rule number or pattern: /allow rm 1 or /allow rm docs/*.md."))\n\n")
+                            continue
+                        }
+                        var updated = toolPermissions.currentProjectRules
+                        let removed: PermissionStore.Rule?
+                        if let idx = Int(allowRest), idx >= 1, idx <= updated.count {
+                            removed = updated.remove(at: idx - 1)
+                        } else if let parsed = try? PermissionStore.parseRule(allowRest),
+                                  let matchIdx = updated.firstIndex(of: parsed) {
+                            removed = updated.remove(at: matchIdx)
+                        } else if let matchIdx = updated.firstIndex(where: { $0.displayString.lowercased() == allowRest.lowercased() || $0.pattern.lowercased() == allowRest.lowercased() }) {
+                            removed = updated.remove(at: matchIdx)
+                        } else {
+                            removed = nil
+                        }
+                        guard let removed else {
+                            Terminal.writeError("  \(p.warn("No project allowlist rule matching '\(allowRest)'."))\n\n")
+                            continue
+                        }
+                        projectPerms.rules = updated
+                        if let ws = activeWorkspace {
+                            try? PermissionStore.saveProject(projectPerms, in: ws)
+                        }
+                        toolPermissions.setProjectRules(updated, canSave: activeWorkspace != nil)
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed allowlist rule \(removed.displayString)."))\n\n")
+                    case "web":
+                        webEnabled = true
+                        webAlwaysAllow = true
+                        globalPerms.alwaysAllowWeb = true
+                        try? PermissionStore.saveGlobal(globalPerms)
+                        toolPermissions.setAlwaysAllowWeb(true)
+                        transcript.writeSessionInfo(webEnabled: true)
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim(PermissionStore.webAlwaysAllowNotice))\n\n")
+                    case "edit", "edits":
+                        guard let ws = activeWorkspace, ws.writable else {
+                            Terminal.writeError("  \(p.warn("Connect a writable working folder first with /dir <folder>."))\n\n")
+                            continue
+                        }
+                        autoEditEnabled = true
+                        toolPermissions.setAutoEdit(true)
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: ws.displayName)))\n\n")
+                    default:
+                        let rawPattern = allowSub == "add" ? allowRest : arg.trimmingCharacters(in: .whitespacesAndNewlines)
+                        do {
+                            let rule = try PermissionStore.parseRule(rawPattern)
+                            if let ws = activeWorkspace {
+                                if !projectPerms.rules.contains(rule) {
+                                    projectPerms.rules.append(rule)
+                                    try? PermissionStore.saveProject(projectPerms, in: ws)
+                                }
+                                toolPermissions.addProjectRule(rule)
+                                syncStatusMetadata()
+                                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Allowed \(rule.displayString) in \(ws.displayName) (saved)."))\n\n")
+                            } else {
+                                toolPermissions.addSessionRule(rule)
+                                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Allowed \(rule.displayString) for this session."))\n\n")
+                            }
+                        } catch {
+                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                        }
                     }
                     continue
 
@@ -3155,6 +3377,10 @@ enum ChatREPL {
                         }
                     } else if arg.lowercased() == "off" || arg.lowercased() == "clear" {
                         activeWorkspace = nil
+                        projectPerms = PermissionStore.ProjectSettings()
+                        autoEditEnabled = false
+                        toolPermissions.setAutoEdit(false)
+                        toolPermissions.setProjectRules([], canSave: false)
                         toolPermissions.reset(kind: .write)
                         editHistory = WorkspaceEditHistory()
                         lockStore = WorkspaceLockStore()
@@ -3172,6 +3398,14 @@ enum ChatREPL {
                                     workspaceRoot: scope.rootURL
                                 )
                                 lockStore = WorkspaceLockStore(storageDirectory: scope.stateDirectory)
+                                projectPerms = PermissionStore.loadProject(in: scope)
+                                autoEditEnabled = scope.writable && (req.autoEdit || projectPerms.autoEdit)
+                                toolPermissions.setAutoEdit(autoEditEnabled)
+                                toolPermissions.setProjectRules(projectPerms.rules, canSave: true)
+                                if projectPerms.allowWeb {
+                                    webAlwaysAllow = true
+                                    toolPermissions.setAlwaysAllowWeb(true)
+                                }
                             }
                             activeWorkspace = scope
                             toolsEnabled = true
@@ -3182,6 +3416,9 @@ enum ChatREPL {
                             )
                             syncStatusMetadata()
                             Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working folder set to")) \(p.ink(scope.shortPath)) \(p.faint("(read & write, saved)"))\n\n")
+                            if autoEditEnabled {
+                                Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: scope.displayName)))\n\n")
+                            }
                         } catch {
                             Terminal.writeError("  \(p.warn("\(error)"))\n\n")
                         }

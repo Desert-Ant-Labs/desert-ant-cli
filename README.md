@@ -256,7 +256,7 @@ da web logout         # disconnect and return to free search without an account
 
 Inside `da chat` you can also run `/web login`, `/web key`, `/web status`, and `/web logout`. In Web Chat, open **Settings** and click **Sign in with Tavily** (or expand **Use an API key instead**). See [docs/serve.md](docs/serve.md) for full details and safety rules.
 
-Inside chat, slash commands control the session without restarting: `/model`, `/edition [silver|standard]`, `/context [auto|32k|128k|1m|max|<n>]`, `/tools`, `/web`, `/dir [path|off]`, `/agents [init|edit]`, `/diff`, `/history [file]`, `/revert [id]`, `/restore <id>`, `/lock <file> <lines|heading>`, `/unlock <file> [lines|all]`, `/locks [file]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, `/new`, and `/clear`.
+Inside chat, slash commands control the session without restarting: `/model`, `/edition [silver|standard]`, `/context [auto|32k|128k|1m|max|<n>]`, `/tools`, `/web [on|off|always|ask|status|login|key|logout]`, `/auto-edit [on|off|save]`, `/allow [list|<pattern>|rm|clear]`, `/dir [path|off]`, `/agents [init|edit]`, `/diff`, `/history [file]`, `/revert [id]`, `/restore <id>`, `/lock <file> <lines|heading>`, `/unlock <file> [lines|all]`, `/locks [file]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, `/new`, and `/clear`.
 
 ### Writing, targeted editing, locks, and `AGENTS.md`
 

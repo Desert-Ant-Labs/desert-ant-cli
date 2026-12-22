@@ -509,6 +509,8 @@ enum ChatChrome {
         toolCount: Int,
         workspace: WorkspaceScope? = nil,
         webEnabled: Bool = false,
+        autoEdit: Bool = false,
+        webAlwaysAllow: Bool = false,
         diffusionOptions: LLMDiffusionOptions?,
         resumedTurnCount: Int,
         sessionName: String? = nil,
@@ -544,6 +546,8 @@ enum ChatChrome {
         toolCount: Int,
         workspace: WorkspaceScope? = nil,
         webEnabled: Bool = false,
+        autoEdit: Bool = false,
+        webAlwaysAllow: Bool = false,
         diffusionOptions: LLMDiffusionOptions?,
         resumedTurnCount: Int,
         sessionName: String? = nil,
@@ -583,8 +587,11 @@ enum ChatChrome {
         if toolsEnabled {
             metaParts.append("\(toolCount) tools")
         }
+        if autoEdit {
+            metaParts.append("auto-edit")
+        }
         if webEnabled {
-            metaParts.append("web on")
+            metaParts.append(webAlwaysAllow ? "web auto" : "web on")
         }
         let metaLine = metaParts.joined(separator: " · ")
 
@@ -663,6 +670,8 @@ enum ChatChrome {
         editionLabel: String,
         workspaceLabel: String?,
         webEnabled: Bool,
+        autoEdit: Bool = false,
+        webAlwaysAllow: Bool = false,
         position: Int,
         contextLength: Int,
         width: Int,
@@ -673,10 +682,12 @@ enum ChatChrome {
         let ctxPart = "\(posK)/\(ctxK) ctx"
         let modelWithEdition = "\(displayName) (\(editionLabel))"
         let rightRaw = "/help · /model · /edition"
+        let webTag = webAlwaysAllow ? "web auto" : "web"
 
         var fullParts = [modelWithEdition]
         if let ws = workspaceLabel, !ws.isEmpty { fullParts.append(ws) }
-        if webEnabled { fullParts.append("web") }
+        if autoEdit { fullParts.append("auto-edit") }
+        if webEnabled { fullParts.append(webTag) }
         fullParts.append(ctxPart)
         let fullLeft = fullParts.joined(separator: " · ")
 
@@ -691,12 +702,12 @@ enum ChatChrome {
             return "  \(p.faint(fullLeft))"
         }
 
-        // 3. Drop `web` tag if present
-        if webEnabled {
-            var withoutWeb = [modelWithEdition]
-            if let ws = workspaceLabel, !ws.isEmpty { withoutWeb.append(ws) }
-            withoutWeb.append(ctxPart)
-            let s = withoutWeb.joined(separator: " · ")
+        // 3. Drop `web` / `auto-edit` tags if present
+        if webEnabled || autoEdit {
+            var withoutTags = [modelWithEdition]
+            if let ws = workspaceLabel, !ws.isEmpty { withoutTags.append(ws) }
+            withoutTags.append(ctxPart)
+            let s = withoutTags.joined(separator: " · ")
             if s.count <= width {
                 return "  \(p.faint(s))"
             }
@@ -749,6 +760,8 @@ enum ChatChrome {
         contextLength: Int,
         workspace: WorkspaceScope?,
         webEnabled: Bool,
+        autoEdit: Bool = false,
+        webAlwaysAllow: Bool = false,
         palette p: Palette
     ) -> LineEditor.ComposerChrome? {
         guard p.enabled else { return nil }
@@ -767,6 +780,8 @@ enum ChatChrome {
             editionLabel: editionLabel,
             workspaceLabel: wsLabel,
             webEnabled: webEnabled,
+            autoEdit: autoEdit,
+            webAlwaysAllow: webAlwaysAllow,
             position: position,
             contextLength: contextLength,
             width: width,

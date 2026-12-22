@@ -34,10 +34,12 @@ Local language models work faster and stay sharper when they read only what they
 
 Before an approved edit writes to disk, desertant checks that the file was not modified externally while you were reviewing the diff. If it changed, the apply is aborted and nothing is overwritten.
 
-## Approvals in terminal chat and Web Chat
+## Approvals, auto-edit, and project allowlists
 
-- **In `da chat`:** Each edit prints a word-wrapped diff preview and asks: `y` approves that change once, `a` approves edits to that file for the rest of the session, `d` prints the full diff, and Enter or `n` declines.
-- **In `da serve` (Web Chat):** Direct tool writes are blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply** to write the change or **Decline** to cancel.
+- **In `da chat`:** Each edit prints a word-wrapped diff preview and asks: `y` approves that change once, `a` approves edits to that file for the rest of the session, `p` adds that file to the project allowlist, `d` prints the full diff, and Enter or `n` declines.
+- **Auto-edit mode:** Pass `--auto-edit` to `da chat` or `da run`, or run `/auto-edit on` (`/auto-edit save` to keep it on for the project) inside chat. Auto-edit shows a warning and applies unlocked file edits in the working folder without asking. Locked lines and destructive Git actions (`commit`, `checkout`, `discard`, `stash`) still ask, and every edit saves a backup snapshot (`/revert` or `/history`).
+- **Project allowlist:** Run `/allow <pattern>` inside `da chat` (or pass `--allow <pattern>` on the command line) to pre-approve specific file globs (`docs/*.md`, `src/**`, `README.md`), safe Git staging (`git:stage`, `git:unstage`), or public web hosts (`web:docs.swift.org`, `web:*.github.com`). Rules are saved outside your folder in the workspace state directory (`permissions.json`, `0600`) so Git stays clean and untrusted repos cannot grant themselves permissions. Run `/allow` to inspect rules, `/allow rm <n>` to remove one, or `/allow clear` to reset.
+- **In `da serve` (Web Chat):** Direct tool writes remain blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply**, **Allow `<file>`**, **Allow in project**, or **Decline**. Open **Settings** to toggle **Auto-edit files** (with warning) or edit the **Project allowlist**.
 
 ## Protected line and paragraph locks
 

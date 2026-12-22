@@ -4386,6 +4386,98 @@ struct Serve: AsyncParsableCommand {
             return
         }
 
+        if req.method == "GET", path == "/v1/permissions", uiEnabled {
+            let body = encodePermissionsState(workspace: workspace, canConfigure: allowWorkspaceSwitch)
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/permissions", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Permission settings can only be changed on the machine running `da serve` or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/permissions", status: 403, detail: "blocked off this machine")
+                return
+            }
+            struct UpdatePermsReq: Decodable {
+                let autoEdit: Bool?
+                let alwaysAllowWeb: Bool?
+                let addRule: String?
+                let removeRule: String?
+                let clearRules: Bool?
+            }
+            guard let upd = try? JSONDecoder().decode(UpdatePermsReq.self, from: req.body) else {
+                let body = OpenAIFormat.encodeError(message: "Invalid JSON body.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+            do {
+                if let alwaysWeb = upd.alwaysAllowWeb {
+                    var globalPerms = PermissionStore.loadGlobal()
+                    globalPerms.alwaysAllowWeb = alwaysWeb
+                    try PermissionStore.saveGlobal(globalPerms)
+                    if !alwaysWeb, let ws = workspace {
+                        var proj = PermissionStore.loadProject(in: ws)
+                        if proj.allowWeb {
+                            proj.allowWeb = false
+                            try PermissionStore.saveProject(proj, in: ws)
+                        }
+                    }
+                }
+                if let autoEdit = upd.autoEdit {
+                    guard let ws = workspace else {
+                        throw RunError("Connect a working folder before turning on auto-edit.")
+                    }
+                    if autoEdit && !ws.writable {
+                        throw RunError("Working folder '\(ws.displayName)' is read-only. Reconnect it writable to use auto-edit.")
+                    }
+                    var proj = PermissionStore.loadProject(in: ws)
+                    proj.autoEdit = autoEdit
+                    try PermissionStore.saveProject(proj, in: ws)
+                }
+                if upd.clearRules == true {
+                    if let ws = workspace {
+                        var proj = PermissionStore.loadProject(in: ws)
+                        proj.rules = []
+                        try PermissionStore.saveProject(proj, in: ws)
+                    }
+                }
+                if let rawAdd = upd.addRule?.trimmingCharacters(in: .whitespacesAndNewlines), !rawAdd.isEmpty {
+                    guard let ws = workspace else {
+                        throw RunError("Connect a working folder to save project allowlist rules.")
+                    }
+                    let rule = try PermissionStore.parseRule(rawAdd)
+                    var proj = PermissionStore.loadProject(in: ws)
+                    if !proj.rules.contains(rule) {
+                        proj.rules.append(rule)
+                        try PermissionStore.saveProject(proj, in: ws)
+                    }
+                }
+                if let rawRm = upd.removeRule?.trimmingCharacters(in: .whitespacesAndNewlines), !rawRm.isEmpty {
+                    if let ws = workspace {
+                        var proj = PermissionStore.loadProject(in: ws)
+                        let parsed = try? PermissionStore.parseRule(rawRm)
+                        proj.rules.removeAll { r in
+                            r == parsed
+                                || r.displayString.lowercased() == rawRm.lowercased()
+                                || r.pattern.lowercased() == rawRm.lowercased()
+                        }
+                        try PermissionStore.saveProject(proj, in: ws)
+                    }
+                }
+                let body = encodePermissionsState(workspace: workspace, canConfigure: allowWorkspaceSwitch)
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/permissions", status: 200, detail: "updated permissions")
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            }
+            return
+        }
+
         if req.method == "POST", path == "/v1/web/fetch", uiEnabled {
             struct WebFetchReq: Decodable {
                 let url: String
@@ -4416,6 +4508,10 @@ struct Serve: AsyncParsableCommand {
                 approved.insert(initialHost)
             }
             let approvedHosts = approved
+            let globalPerms = PermissionStore.loadGlobal()
+            let projectPerms = workspace.map { PermissionStore.loadProject(in: $0) } ?? PermissionStore.ProjectSettings()
+            let allowAllPublicWeb = globalPerms.alwaysAllowWeb || projectPerms.allowWeb
+            let projectWebRules = projectPerms.rules.filter { $0.kind == .network }
 
             final class FetchBox: @unchecked Sendable {
                 var page: WebFetchTool.Page?
@@ -4428,7 +4524,10 @@ struct Serve: AsyncParsableCommand {
                 do {
                     box.page = try await WebFetchTool.fetch(url, authorizeRedirect: { next in
                         let nextHost = next.host?.lowercased() ?? ""
-                        if approvedHosts.contains(nextHost) {
+                        if allowAllPublicWeb
+                            || approvedHosts.contains(nextHost)
+                            || projectWebRules.contains(where: { PermissionStore.matches(kind: .network, pattern: $0.pattern, scope: nextHost) })
+                        {
                             return .allowed
                         }
                         box.redirectURL = next
@@ -5400,6 +5499,7 @@ struct Serve: AsyncParsableCommand {
                     let readingMinutes: Int
                     let matchedBy: String?
                     let forcePrompt: Bool
+                    let autoApproved: Bool
                     let touchedLocks: [WorkspaceLock]
                     let warningLines: [String]
                     let lockDeclineMessage: String?
@@ -5451,6 +5551,11 @@ struct Serve: AsyncParsableCommand {
                     }
                     return DiffLineDTO(kind: k, lineNumber: line.lineNumber, text: line.text)
                 }
+                let projectPerms = PermissionStore.loadProject(in: ws)
+                let autoApproved = !mutation.action.forcePrompt && (
+                    (ws.writable && projectPerms.autoEdit && PermissionStore.isAutoEditEligible(mutation.action))
+                        || projectPerms.rules.contains(where: { PermissionStore.matches($0, action: mutation.action) })
+                )
                 let resp = PlanResp(
                     planId: entry.id,
                     tool: planReq.tool,
@@ -5466,6 +5571,7 @@ struct Serve: AsyncParsableCommand {
                     readingMinutes: stats.readingMinutes,
                     matchedBy: matchedBy,
                     forcePrompt: mutation.action.forcePrompt,
+                    autoApproved: autoApproved,
                     touchedLocks: mutation.touchedLocks,
                     warningLines: mutation.action.warningLines,
                     lockDeclineMessage: mutation.action.customDeclineMessage,
@@ -6929,5 +7035,38 @@ struct Serve: AsyncParsableCommand {
         }
         throw RunError("No graphical folder picker found (install zenity or kdialog, or type a folder path).")
         #endif
+    }
+
+    private static func encodePermissionsState(workspace: WorkspaceScope?, canConfigure: Bool) -> Data {
+        struct RuleDTO: Encodable {
+            let kind: String
+            let pattern: String
+            let display: String
+        }
+        struct PermsResp: Encodable {
+            let canConfigure: Bool
+            let workspaceActive: Bool
+            let workspaceName: String?
+            let workspaceWritable: Bool
+            let autoEdit: Bool
+            let alwaysAllowWeb: Bool
+            let rules: [RuleDTO]
+        }
+        let globalPerms = PermissionStore.loadGlobal()
+        let projectPerms = workspace.map { PermissionStore.loadProject(in: $0) } ?? PermissionStore.ProjectSettings()
+        let effectiveAutoEdit = (workspace?.writable == true) && projectPerms.autoEdit
+        let effectiveAlwaysWeb = globalPerms.alwaysAllowWeb || projectPerms.allowWeb
+        let resp = PermsResp(
+            canConfigure: canConfigure,
+            workspaceActive: workspace != nil,
+            workspaceName: workspace?.displayName,
+            workspaceWritable: workspace?.writable ?? false,
+            autoEdit: effectiveAutoEdit,
+            alwaysAllowWeb: effectiveAlwaysWeb,
+            rules: projectPerms.rules.map {
+                RuleDTO(kind: $0.kind.rawValue, pattern: $0.pattern, display: $0.displayString)
+            }
+        )
+        return OpenAIFormat.encodeJSON(resp)
     }
 }

@@ -306,8 +306,11 @@ enum LLMRun {
         let maxSteps: Int?
         let liveCanvas: Bool
         let enableTools: Bool
-        /// Offers web_search and web_fetch; the person approves each request.
+        /// Offers web_search and web_fetch; the person approves each request unless `allowWeb` is set.
         let enableWeb: Bool
+        let autoEdit: Bool
+        let allowWeb: Bool
+        let allowRules: [PermissionStore.Rule]
         let resumeSession: Bool
         let resumedSession: ChatTranscript.LoadedSession?
         let sessionName: String?
@@ -345,6 +348,9 @@ enum LLMRun {
             liveCanvas: Bool = true,
             enableTools: Bool = false,
             enableWeb: Bool = false,
+            autoEdit: Bool = false,
+            allowWeb: Bool = false,
+            allowRules: [PermissionStore.Rule] = [],
             resumeSession: Bool = false,
             resumedSession: ChatTranscript.LoadedSession? = nil,
             sessionName: String? = nil,
@@ -380,6 +386,9 @@ enum LLMRun {
             self.liveCanvas = liveCanvas
             self.enableTools = enableTools
             self.enableWeb = enableWeb
+            self.autoEdit = autoEdit
+            self.allowWeb = allowWeb
+            self.allowRules = allowRules
             self.resumeSession = resumeSession
             self.resumedSession = resumedSession
             self.sessionName = sessionName
@@ -646,11 +655,25 @@ enum LLMRun {
         let oneShotLocks = req.workspace.map {
             WorkspaceLockStore(storageDirectory: $0.stateDirectory)
         }
+        let globalPerms = PermissionStore.loadGlobal()
+        let projectPerms = req.workspace.map { PermissionStore.loadProject(in: $0) } ?? PermissionStore.ProjectSettings()
+        let effectiveAutoEdit = (req.workspace?.writable == true) && (req.autoEdit || projectPerms.autoEdit)
+        let effectiveAllowWeb = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
+        if effectiveAutoEdit && !out.options.quiet && !out.isJSON {
+            Terminal.writeError("  \(out.palette.warn("!")) \(out.palette.warn(PermissionStore.autoEditWarning(folderName: req.workspace?.displayName)))\n")
+        }
         let executor = ToolExecutor(
             specialists: req.enableTools,
             workspace: req.workspace,
             web: req.enableWeb,
-            permissions: ToolPermissions.terminal(palette: out.palette),
+            permissions: ToolPermissions.terminal(
+                palette: out.palette,
+                autoEdit: effectiveAutoEdit,
+                alwaysAllowWeb: effectiveAllowWeb,
+                projectRules: projectPerms.rules,
+                sessionRules: req.allowRules,
+                canSaveProjectRule: req.workspace != nil
+            ),
             editHistory: oneShotHistory,
             lockStore: oneShotLocks
         )
