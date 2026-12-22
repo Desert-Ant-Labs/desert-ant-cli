@@ -801,15 +801,73 @@ async function fetchModels() {
       if (Number(h?.context_window) > 0) {
         state.contextWindow = Number(h.context_window);
       }
-      if (h?.warmed === true && !h?.warming && !h?.loading && state.loadedModel) {
-        state.warmedModels.add(state.loadedModel);
-      } else if (h?.warmed === false && state.loadedModel) {
-        state.warmedModels.delete(state.loadedModel);
-      }
+      applyHealthModelStatus(h);
     }
   } catch {}
   await Promise.all([fetchCatalog("silver"), fetchCatalog("standard")]);
   renderModelOptions();
+}
+
+let modelHealthTimer = null;
+let modelHealthListenerBound = false;
+
+function applyHealthModelStatus(h) {
+  if (!h) return;
+  if (h.warmed === true && !h.warming && !h.loading && state.loadedModel) {
+    state.warmedModels.add(state.loadedModel);
+  } else if (h.warmed === false && state.loadedModel) {
+    state.warmedModels.delete(state.loadedModel);
+  }
+
+  const pill = el("model-status");
+  const label = el("model-status-text");
+  let activeText = "";
+  if (h.loading) {
+    activeText = `Loading ${h.loading.display_name || "model"}...`;
+  } else if (h.warming) {
+    const pct = Number(h.warming.percent) || 0;
+    activeText = pct > 0 && pct < 100 ? `Loading ${pct}%` : "Loading model...";
+  } else if (h.phase === "loading_model") {
+    activeText = "Loading model...";
+  }
+
+  if (pill && label) {
+    if (activeText) {
+      label.textContent = activeText;
+      pill.hidden = false;
+    } else {
+      pill.hidden = true;
+    }
+  }
+
+  if (!modelHealthListenerBound) {
+    modelHealthListenerBound = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible") {
+        void pollModelHealthOnce();
+      }
+    });
+  }
+
+  if (activeText) {
+    if (!modelHealthTimer) {
+      modelHealthTimer = setInterval(() => {
+        void pollModelHealthOnce();
+      }, 600);
+    }
+  } else if (modelHealthTimer) {
+    clearInterval(modelHealthTimer);
+    modelHealthTimer = null;
+  }
+}
+
+async function pollModelHealthOnce() {
+  try {
+    const resp = await fetch("/health");
+    if (!resp.ok) return;
+    const h = await resp.json();
+    applyHealthModelStatus(h);
+  } catch {}
 }
 
 // The models this machine can download in a given edition, and any download already running.
@@ -2338,6 +2396,7 @@ async function runAssistantResponse() {
       const loadPoll = awaitingReply ? setInterval(async () => {
         try {
           const health = await (await fetch("/health")).json();
+          applyHealthModelStatus(health);
           if (!awaitingReply) return;
           if (health.loading) {
             state.warmedModels.delete(activeSpec);

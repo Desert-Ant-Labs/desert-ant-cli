@@ -6030,3 +6030,34 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
     opacity: 0.65;
   }
 }
+
+.chat-model-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+  background: color-mix(in srgb, var(--chat-accent) 12%, transparent);
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+
+.chat-model-status[hidden] {
+  display: none;
+}
+
+.chat-model-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--chat-accent);
+  animation: chat-model-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes chat-model-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.88); }
+  50% { opacity: 1; transform: scale(1); }
+}
