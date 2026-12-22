@@ -2227,6 +2227,37 @@ final class ServeEngine: @unchecked Sendable {
             if isCancelled?() == true {
                 throw ClientCancelledError()
             }
+            let tokenizer = loaded.llm.tokenizer
+            let sanitizedOnDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = onDiffusionStep.map { cb in
+                { ev in
+                    let cleanCommitted = DiffusionCanvasText.clean(
+                        tokens: ev.committedTokens,
+                        fallbackText: ev.committedText,
+                        tokenizer: tokenizer,
+                        canvasIndex: ev.canvasIndex
+                    )
+                    let cleanDraft = DiffusionCanvasText.clean(
+                        tokens: ev.draftTokens,
+                        fallbackText: ev.draftText,
+                        tokenizer: tokenizer,
+                        canvasIndex: ev.canvasIndex
+                    )
+                    let cleaned = LLMDiffusionEvent(
+                        canvasIndex: ev.canvasIndex,
+                        step: ev.step,
+                        maxSteps: ev.maxSteps,
+                        committedTokens: ev.committedTokens,
+                        committedText: cleanCommitted,
+                        draftTokens: ev.draftTokens,
+                        draftText: cleanDraft,
+                        acceptedMask: ev.acceptedMask,
+                        meanEntropy: ev.meanEntropy,
+                        tokensAcceptedThisStep: ev.tokensAcceptedThisStep,
+                        isFinalStep: ev.isFinalStep
+                    )
+                    return cb(cleaned)
+                }
+            }
             var diffText = ""
             let diffRes = try LLMRuntime.streamTurn(
                 session: session,
@@ -2237,7 +2268,7 @@ final class ServeEngine: @unchecked Sendable {
                 tools: tools,
                 toolChoice: toolChoice,
                 reasoningEffort: reasoningEffort,
-                onDiffusionStep: onDiffusionStep
+                onDiffusionStep: sanitizedOnDiffusionStep
             ) { chunk in
                 let step = stopFilter.push(chunk)
                 if !step.emit.isEmpty {

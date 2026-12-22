@@ -534,6 +534,33 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertTrue(block[0].contains("step 3/48"))
         XCTAssertTrue(block[0].contains("3/5 tok"))
         XCTAssertTrue(block.joined(separator: "\n").contains("func binarySearch"))
+
+        // Leading Gemma 4 / DiffusionGemma thinking markers must be stripped from canvas 0.
+        XCTAssertEqual(
+            DiffusionCanvasText.stripThinkingMarkers("thought\n| Feature | SQLite |", canvasIndex: 0),
+            "| Feature | SQLite |"
+        )
+        XCTAssertEqual(
+            DiffusionCanvasText.stripThinkingMarkers("thought", canvasIndex: 0),
+            ""
+        )
+        XCTAssertEqual(
+            DiffusionCanvasText.stripThinkingMarkers("<|channel>thought\nplan<channel|>\n| A | B |", canvasIndex: 0),
+            "| A | B |"
+        )
+        XCTAssertEqual(
+            DiffusionCanvasText.stripThinkingMarkers("<|channel>thought\nstill drafting", canvasIndex: 0),
+            ""
+        )
+        XCTAssertEqual(
+            DiffusionCanvasText.stripThinkingMarkers("<think>reasoning</think>\nAnswer", canvasIndex: 0),
+            "Answer"
+        )
+        // Later canvases keep literal "thought\n" text untouched.
+        XCTAssertEqual(
+            DiffusionCanvasText.stripThinkingMarkers("thought\nmore text", canvasIndex: 1),
+            "thought\nmore text"
+        )
     }
 
     func testChatSessionStoreSaveListAndLatest() throws {

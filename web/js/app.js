@@ -1305,6 +1305,26 @@ function syncModelLoading() {
 function syncDiffusionBar() {
   state.isDiffusion = state.activeModel.toLowerCase().includes("diffusion") || (state.activeModel === BOOT.model && Boolean(BOOT.isDiffusion));
   el("diff-bar").classList.toggle("is-visible", state.isDiffusion);
+  document.body.classList.toggle("has-diff-bar", state.isDiffusion);
+}
+
+function cleanDiffusionCanvasText(text, canvasIndex) {
+  const s = String(text || "");
+  if (canvasIndex !== 0) return s;
+  const trimmed = s.replace(/^[\r\n]+/, "");
+  const pairs = [
+    ["<|channel>thought", "<channel|>"],
+    ["<think>", "</think>"],
+    ["<|content_thinking|>", "<|end_message|>"],
+  ];
+  for (const [openTag, closeTag] of pairs) {
+    if (trimmed.startsWith(openTag)) {
+      const closeIdx = trimmed.indexOf(closeTag, openTag.length);
+      if (closeIdx === -1) return "";
+      return trimmed.slice(closeIdx + closeTag.length).replace(/^[\r\n]+/, "");
+    }
+  }
+  return s.replace(/^[\r\n]*thought(?:\r?\n+|$)/, "");
 }
 
 async function initTools() {
@@ -2669,23 +2689,28 @@ async function runAssistantResponse() {
               diffEl.hidden = true;
               prevLockedLen = 0;
             } else {
-              diffEl.hidden = false;
-              const committed = ev.committed_text || "";
-              const draft = ev.draft_text || "";
-              const split = Math.min(prevLockedLen, committed.length);
-              prevLockedLen = committed.length;
-              const stable = committed.slice(0, split);
-              const fresh = committed.slice(split);
-              const rest = draft.startsWith(committed) ? draft.slice(committed.length) : draft;
-              const pct = Math.min(100, Math.round((ev.locked_tokens / Math.max(1, ev.total_tokens)) * 100));
-              diffEl.innerHTML =
-                `<div class="diff-head">` +
-                  `<span>canvas ${ev.canvas_index + 1} · step ${ev.step}/${ev.max_steps} · ${ev.locked_tokens}/${ev.total_tokens} locked (+${ev.accepted_this_step})</span>` +
-                  `<span>H=${Number(ev.mean_entropy).toFixed(3)}</span>` +
-                `</div>` +
-                `<div class="diff-track"><div class="diff-fill" style="width:${pct}%"></div></div>` +
-                `<div class="diff-text"><span class="tok-locked">${escapeHTML(stable)}</span><span class="tok-fresh">${escapeHTML(fresh)}</span><span class="tok-draft">${escapeHTML(rest)}</span></div>`;
-              scrollToBottom();
+              const committed = cleanDiffusionCanvasText(ev.committed_text, ev.canvas_index);
+              const draft = cleanDiffusionCanvasText(ev.draft_text, ev.canvas_index);
+              if (!committed.trim() && !draft.trim()) {
+                diffEl.hidden = true;
+                prevLockedLen = 0;
+              } else {
+                diffEl.hidden = false;
+                const split = Math.min(prevLockedLen, committed.length);
+                prevLockedLen = committed.length;
+                const stable = committed.slice(0, split);
+                const fresh = committed.slice(split);
+                const rest = draft.startsWith(committed) ? draft.slice(committed.length) : draft;
+                const pct = Math.min(100, Math.round((ev.locked_tokens / Math.max(1, ev.total_tokens)) * 100));
+                diffEl.innerHTML =
+                  `<div class="diff-head">` +
+                    `<span>canvas ${ev.canvas_index + 1} · step ${ev.step}/${ev.max_steps} · ${ev.locked_tokens}/${ev.total_tokens} locked (+${ev.accepted_this_step})</span>` +
+                    `<span>H=${Number(ev.mean_entropy).toFixed(3)}</span>` +
+                  `</div>` +
+                  `<div class="diff-track"><div class="diff-fill" style="width:${pct}%"></div></div>` +
+                  `<div class="diff-text"><span class="tok-locked">${escapeHTML(stable)}</span><span class="tok-fresh">${escapeHTML(fresh)}</span><span class="tok-draft">${escapeHTML(rest)}</span></div>`;
+                scrollToBottom();
+              }
             }
           }
 

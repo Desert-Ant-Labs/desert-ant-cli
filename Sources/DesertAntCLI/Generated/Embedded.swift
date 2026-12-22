@@ -6852,13 +6852,21 @@ body.app.chat-shell {
 }
 
 /* Fade the thread out under the toolbar as it scrolls */
+body.chat-shell {
+  --chat-top-clearance: 5.25rem;
+}
+
+body.chat-shell.has-diff-bar {
+  --chat-top-clearance: 7.75rem;
+}
+
 body.app.chat-shell::before {
   content: "";
   position: fixed;
   top: 0;
   left: 0;
   right: 0;
-  height: 5.75rem;
+  height: calc(var(--chat-top-clearance) + 0.5rem);
   background: linear-gradient(
     to bottom,
     var(--chat-canvas) 0%,
@@ -7462,7 +7470,8 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   overflow-y: auto;
   overflow-x: hidden;
   scroll-behavior: auto;
-  padding: 5.25rem var(--chat-gutter) 10.5rem;
+  padding: var(--chat-top-clearance) var(--chat-gutter) 10.5rem;
+  scroll-padding-top: var(--chat-top-clearance);
   -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
   mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
 }
@@ -7475,6 +7484,13 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   flex-direction: column;
   gap: var(--chat-turn-gap);
   min-height: 100%;
+}
+
+/* Keep short conversations anchored above the composer instead of leaving a
+   tall empty void underneath, while letting taller threads fill from the top
+   clearance down without clipping under the toolbar or Diffusion Canvas bar. */
+.chat-thread > .turn:not(.turn ~ .turn) {
+  margin-top: auto;
 }
 
 /* --- Empty state --------------------------------------------------------- */
@@ -10678,8 +10694,14 @@ dialog.studio-modal {
   .chat-record-btn {
     display: none;
   }
+  body.chat-shell {
+    --chat-top-clearance: 5.5rem;
+  }
+  body.chat-shell.has-diff-bar {
+    --chat-top-clearance: 9.25rem;
+  }
   .chat-scroll {
-    padding: 5.5rem 14px 9.5rem;
+    padding: var(--chat-top-clearance) 14px 9.5rem;
   }
   .chat-diff-bar {
     top: 56px;
@@ -14663,6 +14685,26 @@ function syncModelLoading() {
 function syncDiffusionBar() {
   state.isDiffusion = state.activeModel.toLowerCase().includes("diffusion") || (state.activeModel === BOOT.model && Boolean(BOOT.isDiffusion));
   el("diff-bar").classList.toggle("is-visible", state.isDiffusion);
+  document.body.classList.toggle("has-diff-bar", state.isDiffusion);
+}
+
+function cleanDiffusionCanvasText(text, canvasIndex) {
+  const s = String(text || "");
+  if (canvasIndex !== 0) return s;
+  const trimmed = s.replace(/^[\r\n]+/, "");
+  const pairs = [
+    ["<|channel>thought", "<channel|>"],
+    ["<think>", "</think>"],
+    ["<|content_thinking|>", "<|end_message|>"],
+  ];
+  for (const [openTag, closeTag] of pairs) {
+    if (trimmed.startsWith(openTag)) {
+      const closeIdx = trimmed.indexOf(closeTag, openTag.length);
+      if (closeIdx === -1) return "";
+      return trimmed.slice(closeIdx + closeTag.length).replace(/^[\r\n]+/, "");
+    }
+  }
+  return s.replace(/^[\r\n]*thought(?:\r?\n+|$)/, "");
 }
 
 async function initTools() {
@@ -16027,23 +16069,28 @@ async function runAssistantResponse() {
               diffEl.hidden = true;
               prevLockedLen = 0;
             } else {
-              diffEl.hidden = false;
-              const committed = ev.committed_text || "";
-              const draft = ev.draft_text || "";
-              const split = Math.min(prevLockedLen, committed.length);
-              prevLockedLen = committed.length;
-              const stable = committed.slice(0, split);
-              const fresh = committed.slice(split);
-              const rest = draft.startsWith(committed) ? draft.slice(committed.length) : draft;
-              const pct = Math.min(100, Math.round((ev.locked_tokens / Math.max(1, ev.total_tokens)) * 100));
-              diffEl.innerHTML =
-                `<div class="diff-head">` +
-                  `<span>canvas ${ev.canvas_index + 1} · step ${ev.step}/${ev.max_steps} · ${ev.locked_tokens}/${ev.total_tokens} locked (+${ev.accepted_this_step})</span>` +
-                  `<span>H=${Number(ev.mean_entropy).toFixed(3)}</span>` +
-                `</div>` +
-                `<div class="diff-track"><div class="diff-fill" style="width:${pct}%"></div></div>` +
-                `<div class="diff-text"><span class="tok-locked">${escapeHTML(stable)}</span><span class="tok-fresh">${escapeHTML(fresh)}</span><span class="tok-draft">${escapeHTML(rest)}</span></div>`;
-              scrollToBottom();
+              const committed = cleanDiffusionCanvasText(ev.committed_text, ev.canvas_index);
+              const draft = cleanDiffusionCanvasText(ev.draft_text, ev.canvas_index);
+              if (!committed.trim() && !draft.trim()) {
+                diffEl.hidden = true;
+                prevLockedLen = 0;
+              } else {
+                diffEl.hidden = false;
+                const split = Math.min(prevLockedLen, committed.length);
+                prevLockedLen = committed.length;
+                const stable = committed.slice(0, split);
+                const fresh = committed.slice(split);
+                const rest = draft.startsWith(committed) ? draft.slice(committed.length) : draft;
+                const pct = Math.min(100, Math.round((ev.locked_tokens / Math.max(1, ev.total_tokens)) * 100));
+                diffEl.innerHTML =
+                  `<div class="diff-head">` +
+                    `<span>canvas ${ev.canvas_index + 1} · step ${ev.step}/${ev.max_steps} · ${ev.locked_tokens}/${ev.total_tokens} locked (+${ev.accepted_this_step})</span>` +
+                    `<span>H=${Number(ev.mean_entropy).toFixed(3)}</span>` +
+                  `</div>` +
+                  `<div class="diff-track"><div class="diff-fill" style="width:${pct}%"></div></div>` +
+                  `<div class="diff-text"><span class="tok-locked">${escapeHTML(stable)}</span><span class="tok-fresh">${escapeHTML(fresh)}</span><span class="tok-draft">${escapeHTML(rest)}</span></div>`;
+                scrollToBottom();
+              }
             }
           }
 
