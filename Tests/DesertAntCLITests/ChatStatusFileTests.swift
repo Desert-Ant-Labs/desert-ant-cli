@@ -145,4 +145,67 @@ final class ChatStatusFileTests: XCTestCase {
         let report = Doctor.buildReport()
         XCTAssertTrue(report.statusDir.hasSuffix("/status"))
     }
+
+    func testContextCapMetadataAndHealthDecoding() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-status-ctx-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let writer = ChatStatusFile.Writer(pid: 55112, directory: dir.path, heartbeatSeconds: 0, installSignalCleanup: false)
+        let rawLegacyNote = "Context is 139264 tokens, not the model's 1048576-token maximum: the model and its KV caches at 1048576 tokens need 36.8GB, more than this GPU's 26.8GB Metal working set"
+        let formattedLegacy = ChatChrome.formatContextNote(rawLegacyNote)
+        XCTAssertEqual(
+            formattedLegacy,
+            "The model and its context cache at 1M tokens need 36.8GB, more than the 26.8GB of available GPU memory."
+        )
+        let rawNewNote = "Context is 139264 tokens, not the model's 1048576-token maximum: at 1048576 tokens the model and its context cache need 36.8GB, more than the 26.8GB of available GPU memory"
+        let formattedNote = ChatChrome.formatContextNote(rawNewNote)
+        XCTAssertEqual(
+            formattedNote,
+            "At 1M tokens the model and its context cache need 36.8GB, more than the 26.8GB of available GPU memory."
+        )
+        // Formatting is idempotent.
+        XCTAssertEqual(ChatChrome.formatContextNote(formattedNote), formattedNote)
+        let note = try XCTUnwrap(formattedNote)
+        writer.updateMetadata(
+            contextWindow: 139_264,
+            maxContextWindow: .some(1_048_576),
+            contextNote: .some(note)
+        )
+        let capped = try readSnapshot(at: writer.path)
+        XCTAssertEqual(capped.contextWindow, 139_264)
+        XCTAssertEqual(capped.maxContextWindow, 1_048_576)
+        XCTAssertEqual(capped.contextNote, note)
+
+        // Switching to a model that fits full native context clears contextNote.
+        writer.updateMetadata(
+            contextWindow: 262_144,
+            maxContextWindow: .some(262_144),
+            contextNote: .some(nil)
+        )
+        let uncapped = try readSnapshot(at: writer.path)
+        XCTAssertEqual(uncapped.contextWindow, 262_144)
+        XCTAssertEqual(uncapped.maxContextWindow, 262_144)
+        XCTAssertNil(uncapped.contextNote)
+
+        XCTAssertEqual(ChatChrome.formatContextWindow(139_264, maxContextLength: 1_048_576), "136K/1M ctx")
+        XCTAssertEqual(ChatChrome.formatContextWindow(1_048_576, maxContextLength: 1_048_576), "1M ctx")
+        XCTAssertEqual(ChatChrome.formatContextWindow(262_144, maxContextLength: nil), "256K ctx")
+
+        let json = """
+        {
+          "status": "ok",
+          "model": "qwen4-35b-a3b",
+          "edition": "desertAntSilver",
+          "backend": "Metal",
+          "context_window": 139264,
+          "max_context_window": 1048576,
+          "context_note": "\(note)"
+        }
+        """
+        let decoded = try JSONDecoder().decode(ServeDiscovery.HealthResponse.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.contextWindow, 139_264)
+        XCTAssertEqual(decoded.maxContextWindow, 1_048_576)
+        XCTAssertEqual(decoded.contextNote, note)
+    }
 }

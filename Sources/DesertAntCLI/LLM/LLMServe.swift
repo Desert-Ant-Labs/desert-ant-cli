@@ -806,9 +806,12 @@ enum AnthropicFormat {
         let stopSequences: [String]?
         let tools: [ToolParam]?
         let toolChoice: String?
+        /// Mapped from Anthropic's `thinking` object (`{ "type": "disabled" }` -> `"0"`,
+        /// `{ "type": "enabled", "budget_tokens": ... }` -> `"0.7"`, `{ "type": "adaptive" }` -> `nil`).
+        let reasoningEffort: String?
 
         private enum CodingKeys: String, CodingKey {
-            case model, system, messages, stream, temperature, tools
+            case model, system, messages, stream, temperature, tools, thinking
             case maxTokens = "max_tokens"
             case stopSequences = "stop_sequences"
             case toolChoice = "tool_choice"
@@ -817,6 +820,16 @@ enum AnthropicFormat {
         private struct ToolChoiceObject: Decodable {
             let type: String?
             let name: String?
+        }
+
+        private struct ThinkingObject: Decodable {
+            let type: String?
+            let budgetTokens: Int?
+
+            private enum CodingKeys: String, CodingKey {
+                case type
+                case budgetTokens = "budget_tokens"
+            }
         }
 
         init(from decoder: Decoder) throws {
@@ -841,6 +854,22 @@ enum AnthropicFormat {
                 toolChoice = tcObj.name ?? tcObj.type
             } else {
                 toolChoice = nil
+            }
+            if let th = try? c.decodeIfPresent(ThinkingObject.self, forKey: .thinking) {
+                switch th.type?.lowercased() {
+                case "disabled", "none", "off":
+                    reasoningEffort = "0"
+                case "enabled":
+                    if let b = th.budgetTokens, b <= 0 {
+                        reasoningEffort = "0"
+                    } else {
+                        reasoningEffort = "0.7"
+                    }
+                default:
+                    reasoningEffort = nil
+                }
+            } else {
+                reasoningEffort = nil
             }
         }
 
@@ -3048,7 +3077,7 @@ struct Serve: AsyncParsableCommand {
             : p.editionLabel(loaded.edition.shortLabel)
         let cpuSuffix = backend == "CPU" ? " · CPU" : ""
         let machine = LLMMemory.hardwareSummary() + cpuSuffix
-        let ctxK = contextLength >= 1024 ? "\(contextLength / 1024)K ctx" : "\(contextLength) ctx"
+        let ctxLabel = ChatChrome.formatContextWindow(contextLength, maxContextLength: loaded.llm.info.maxPositions)
         let mem = LLMMemory.formatBytes(LLMMemory.currentDirtyBytes())
         let toolCount = SpecialistToolRegistry.definitions().count + (workspace.map { $0.writable ? 5 : 3 } ?? 0)
         let clickableURL = p.enabled
@@ -3060,7 +3089,7 @@ struct Serve: AsyncParsableCommand {
             Terminal.writeError("  \(p.mark(Brand.mark)) \(p.wordmark(Brand.name))  \(p.faint(Brand.line))\n\n")
         }
         Terminal.writeError("  \(p.model(loaded.displayName))  \(edBadge)  \(p.ok("● ready"))\n")
-        Terminal.writeError("  \(p.dim("\(machine)  ·  \(ctxK)  ·  \(mem)  ·  \(toolCount) local tools"))\n")
+        Terminal.writeError("  \(p.dim("\(machine)  ·  \(ctxLabel)  ·  \(mem)  ·  \(toolCount) local tools"))\n")
         Terminal.writeError("  \(p.rule(width - 2))\n")
 
         let addrLabel = uiEnabled ? "Web chat" : (tailscaleNote != nil ? "Tailscale" : "Address")
@@ -3083,6 +3112,9 @@ struct Serve: AsyncParsableCommand {
                     : "No auth. Anyone on this network can use this server."
             }
             Terminal.writeError("  \(p.dim("Access".padding(toLength: 14, withPad: " ", startingAt: 0)))\(p.faint(note))\n")
+        }
+        if let ctxNote = ChatChrome.formatContextNote(loaded.llm.defaultContextNote) {
+            Terminal.writeError("  \(p.dim("Context".padding(toLength: 14, withPad: " ", startingAt: 0)))\(p.faint(ctxNote))\n")
         }
         if let memWarning = WeightWarmer.memoryHeadroomWarning(
             fileSizeBytes: loaded.fileSizeBytes,
@@ -5015,7 +5047,17 @@ struct Serve: AsyncParsableCommand {
                 }
             }
             let call = ParsedToolCall(id: "ws_\(UUID().uuidString.prefix(8))", name: toolName, arguments: args)
-            let result = ws.execute(call: call, locks: workspaceBox.planStore.locks)
+            let maxReadBytes: Int? = {
+                guard toolName == "workspace_read_file" else { return nil }
+                if let rawHeader = req.headers["x-desert-ant-max-read-bytes"],
+                   let parsed = Int(rawHeader.trimmingCharacters(in: .whitespaces)),
+                   parsed > 0 {
+                    return max(1024, min(parsed, WorkspaceScope.maxReadBytes))
+                }
+                let ctxLen = engine.currentSnapshot().contextLength
+                return ChatCompaction.readByteBudget(contextWindow: ctxLen, usedTokens: 0)
+            }()
+            let result = ws.execute(call: call, locks: workspaceBox.planStore.locks, maxReadBytes: maxReadBytes)
             let status = result.isError ? "400 Bad Request" : "200 OK"
             sendResponse(fd: fd, status: status, contentType: "application/json", body: Data(result.jsonPayload.utf8))
             log.logEvent(route: "POST /v1/workspace/\(toolName)", status: result.isError ? 400 : 200, detail: result.summary, elapsedMs: result.elapsedMs)
@@ -5042,6 +5084,8 @@ struct Serve: AsyncParsableCommand {
                 let edition: String
                 let backend: String
                 let context_window: Int
+                let max_context_window: Int?
+                let context_note: String?
                 let warmed: Bool
                 let phase: String?
                 let memory_headroom_bytes: UInt64
@@ -5052,12 +5096,15 @@ struct Serve: AsyncParsableCommand {
             let health = engine.healthSnapshot()
             let totalRAM = LLMMemory.physicalMemoryBytes
             let headroom = totalRAM > health.loaded.fileSizeBytes ? (totalRAM - health.loaded.fileSizeBytes) : 0
+            let maxPos = health.loaded.llm.info.maxPositions
             let body = OpenAIFormat.encodeJSON(Health(
                 status: "ok",
                 model: health.loaded.modelID,
                 edition: health.loaded.edition.rawValue,
                 backend: health.backendName,
                 context_window: health.contextLength,
+                max_context_window: maxPos > 0 ? maxPos : nil,
+                context_note: ChatChrome.formatContextNote(health.loaded.llm.defaultContextNote),
                 warmed: health.warmed,
                 phase: health.phase,
                 memory_headroom_bytes: headroom,
@@ -5727,7 +5774,9 @@ struct Serve: AsyncParsableCommand {
         let msgID = "msg_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(16))"
         let modelName = msgReq.model?.isEmpty == false ? msgReq.model! : snap.loaded.modelID
         let maxTokens = msgReq.requestedMaxTokens
-        let temp = msgReq.temperature ?? 0
+        // Match OpenAI's default sampling temperature (0.6) when omitted so thinking models
+        // such as Qwen3.5 4B do not loop in greedy hidden thinking on short prompts.
+        let temp = msgReq.temperature ?? 0.6
         let extraStops = msgReq.stopSequences ?? []
 
         if msgReq.stream == true {
@@ -5752,6 +5801,7 @@ struct Serve: AsyncParsableCommand {
                     extraStops: extraStops,
                     tools: usesNativeTools ? toolDefs : [],
                     toolChoice: msgReq.toolChoice,
+                    reasoningEffort: msgReq.reasoningEffort,
                     isCancelled: { ServeSocket.peerHasClosed(fd) }
                 ) { chunk in
                     let gated = gate.push(chunk)
@@ -5853,6 +5903,7 @@ struct Serve: AsyncParsableCommand {
                 extraStops: extraStops,
                 tools: usesNativeTools ? toolDefs : [],
                 toolChoice: msgReq.toolChoice,
+                reasoningEffort: msgReq.reasoningEffort,
                 isCancelled: { ServeSocket.peerHasClosed(fd) }
             ) { [clientStillConnected = ServeSocket.keepAliveCheck(fd)] _ in clientStillConnected() }
 

@@ -836,14 +836,53 @@ enum LLMRun {
                 }
                 turnMessages.append(.assistant(turn.text))
                 var responses: [String] = []
+                var pendingResponseTokens = 0
+                let roundCtxWin = max(4096, session.contextLength)
+                let roundBaseUsed = max(session.position, ChatCompaction.estimateTokens(for: turnMessages))
                 for call in parsed.toolCalls {
-                    let exec = await executor.execute(call)
+                    let usedForCall = roundBaseUsed + pendingResponseTokens
+                    let readBudget = ChatCompaction.readByteBudget(
+                        contextWindow: roundCtxWin,
+                        usedTokens: usedForCall,
+                        toolCount: parsed.toolCalls.count
+                    )
+                    let respBudget = ChatCompaction.toolResponseByteBudget(
+                        contextWindow: roundCtxWin,
+                        usedTokens: usedForCall,
+                        toolCount: parsed.toolCalls.count
+                    )
+                    let exec = await executor.execute(call, maxReadBytes: readBudget)
                     if !out.options.quiet && !out.isJSON {
                         ChatChrome.printToolCall(exec, palette: out.palette)
                     }
-                    responses.append("<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(exec.jsonPayload)\n</tool_response>")
+                    let (boundedPayload, _) = ChatCompaction.trimToolPayload(
+                        exec.jsonPayload,
+                        toolName: call.name,
+                        maxBytes: respBudget
+                    )
+                    let responseXML = "<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(boundedPayload)\n</tool_response>"
+                    responses.append(responseXML)
+                    pendingResponseTokens += ChatCompaction.estimateTokens(for: .user(responseXML))
                 }
+                let estBeforeResponses = ChatCompaction.estimateTokens(for: turnMessages)
+                let roundOverhead = max(0, roundBaseUsed - estBeforeResponses)
                 turnMessages.append(.user(responses.joined(separator: "\n")))
+                if ChatCompaction.shouldCompact(
+                    contextTokens: ChatCompaction.estimateTokens(for: turnMessages) + roundOverhead,
+                    contextWindow: roundCtxWin
+                ) {
+                    _ = ChatCompaction.microCompact(in: &turnMessages, contextWindow: roundCtxWin, overheadTokens: roundOverhead)
+                    if ChatCompaction.shouldCompact(
+                        contextTokens: ChatCompaction.estimateTokens(for: turnMessages) + roundOverhead,
+                        contextWindow: roundCtxWin
+                    ) {
+                        _ = ChatCompaction.trimOversizedToolResponses(
+                            in: &turnMessages,
+                            contextWindow: roundCtxWin,
+                            overheadTokens: roundOverhead
+                        )
+                    }
+                }
             }
             result = lastTurn!
         }

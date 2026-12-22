@@ -435,7 +435,7 @@ function safeCalculate(expr) {
 }
 
 /** Runs one tool call: built-ins locally, working folder tools through /v1/workspace, specialists through /v1/specialists. */
-export async function executeToolCall(call, signal) {
+export async function executeToolCall(call, signal, options = null) {
   const name = call?.function?.name || "";
   const t0 = performance.now();
   let args = {};
@@ -469,9 +469,13 @@ export async function executeToolCall(call, signal) {
     }
 
     if (name.startsWith("workspace_")) {
+      const headers = { "Content-Type": "application/json" };
+      if (name === "workspace_read_file" && Number(options?.maxReadBytes) > 0) {
+        headers["X-Desert-Ant-Max-Read-Bytes"] = String(Math.floor(Number(options.maxReadBytes)));
+      }
       const resp = await fetch(`/v1/workspace/${encodeURIComponent(name)}`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(args),
         signal,
       });

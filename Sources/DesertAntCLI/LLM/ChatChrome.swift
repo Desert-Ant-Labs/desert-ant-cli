@@ -329,6 +329,69 @@ enum ChatChrome {
         return "  \(bar)  \(content)\(String(repeating: " ", count: pad))  \(bar)\n"
     }
 
+    static func formatContextTokens(_ count: Int) -> String {
+        if count >= 1_048_576 && count % 1_048_576 == 0 {
+            return "\(count / 1_048_576)M"
+        }
+        if count >= 1024 {
+            return "\(count / 1024)K"
+        }
+        return "\(count)"
+    }
+
+    static func formatContextWindow(_ contextLength: Int, maxContextLength: Int? = nil) -> String {
+        let active = formatContextTokens(contextLength)
+        if let maxLen = maxContextLength, maxLen > contextLength {
+            return "\(active)/\(formatContextTokens(maxLen)) ctx"
+        }
+        return "\(active) ctx"
+    }
+
+    /// Formats a raw SDK `defaultContextNote` as one plain reason sentence that stands cleanly
+    /// after a summary such as "Capped at 136K of the model's 1M." or "136K of 1M tokens".
+    static func formatContextNote(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return nil }
+        if text.hasPrefix("Context is "), let colon = text.range(of: ": ") {
+            text = String(text[colon.upperBound...]).trimmingCharacters(in: .whitespaces)
+        }
+        guard !text.isEmpty else { return nil }
+        // Translate low-level SDK memory jargon from older core releases into plain language.
+        text = text.replacingOccurrences(of: "KV caches", with: "context cache")
+        if let regex = try? NSRegularExpression(pattern: #"this GPU's ([0-9.]+[A-Za-z]+) Metal working set"#) {
+            let ns = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                if match.numberOfRanges >= 2, let swiftRange = Range(match.range, in: text) {
+                    let size = ns.substring(with: match.range(at: 1))
+                    text.replaceSubrange(swiftRange, with: "the \(size) of available GPU memory")
+                }
+            }
+        }
+        text = text.replacingOccurrences(of: "Metal working set", with: "available GPU memory")
+        // Shorten raw token counts such as "at 1048576 tokens" -> "at 1M tokens".
+        if let regex = try? NSRegularExpression(pattern: #"\bat ([0-9]{4,}) tokens\b"#) {
+            let ns = text as NSString
+            let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+            for match in matches.reversed() {
+                if match.numberOfRanges >= 2,
+                   let count = Int(ns.substring(with: match.range(at: 1))),
+                   count >= 1024, count % 1024 == 0,
+                   let swiftRange = Range(match.range, in: text) {
+                    text.replaceSubrange(swiftRange, with: "at \(formatContextTokens(count)) tokens")
+                }
+            }
+        }
+        if let first = text.first {
+            text = first.uppercased() + text.dropFirst()
+        }
+        if let last = text.last, !".!?".contains(last) {
+            text.append(".")
+        }
+        return text
+    }
+
     static func printSessionHeader(
         loaded: LoadedLLM,
         session: LLMSession,
@@ -346,6 +409,8 @@ enum ChatChrome {
             edition: loaded.edition,
             backend: session.backend == .cpu ? "CPU" : nil,
             contextLength: session.contextLength,
+            maxContextLength: loaded.llm.info.maxPositions > 0 ? loaded.llm.info.maxPositions : nil,
+            contextNote: formatContextNote(loaded.llm.defaultContextNote),
             toolsEnabled: toolsEnabled,
             toolCount: toolCount,
             workspace: workspace,
@@ -363,6 +428,8 @@ enum ChatChrome {
         edition: LLMEdition,
         backend: String?,
         contextLength: Int,
+        maxContextLength: Int? = nil,
+        contextNote: String? = nil,
         toolsEnabled: Bool,
         toolCount: Int,
         workspace: WorkspaceScope? = nil,
@@ -380,7 +447,7 @@ enum ChatChrome {
         let backendSuffix = backend.map { " · \($0)" } ?? ""
         let machine = LLMMemory.hardwareSummary()
             .replacingOccurrences(of: "  ·  ", with: " · ") + backendSuffix
-        let ctxK = contextLength >= 1024 ? "\(contextLength / 1024)K ctx" : "\(contextLength) ctx"
+        let ctxK = formatContextWindow(contextLength, maxContextLength: maxContextLength)
 
         var metaParts: [String] = []
         if let serverURL, !serverURL.isEmpty {
@@ -410,6 +477,9 @@ enum ChatChrome {
 
         if !p.enabled || width < 40 {
             Terminal.writeError("\n  \(displayName) (\(edition.shortLabel)) · \(metaLine)\n")
+            if let note = contextNote, !note.isEmpty {
+                Terminal.writeError("  \(note)\n")
+            }
             if let name = sessionName, !name.isEmpty {
                 Terminal.writeError("  Session: \(name)\n")
             }
@@ -447,6 +517,9 @@ enum ChatChrome {
         Terminal.writeError(boxRow(row2, innerWidth: innerWidth, palette: p))
         Terminal.writeError(botBorder)
 
+        if let note = contextNote, !note.isEmpty {
+            Terminal.writeError("  \(p.faint(note))\n")
+        }
         if let name = sessionName, !name.isEmpty {
             Terminal.writeError("  \(p.faint("Session:")) \(p.dim(name))\n")
         }

@@ -1423,6 +1423,19 @@ enum ChatTranscript {
         /// Flushes any buffered deltas and writes the final `thinking` and `assistant` records
         /// carrying the matching `itemId`s. Safe to call on normal completion, tool call handoff,
         /// or mid-stream Esc cancellation.
+        /// Discards buffered deltas for an aborted step (such as an overflowed thinking round
+        /// that is about to be compacted and retried) without emitting a finalized record.
+        func discardStep() {
+            lock.withLock {
+                thinkingBuffer = ""
+                thinkingTotal = ""
+                thinkingFinalized = true
+                assistantBuffer = ""
+                assistantTotal = ""
+                assistantFinalized = true
+            }
+        }
+
         func finishStep(
             finalThinking: String? = nil,
             finalAssistant: String? = nil,

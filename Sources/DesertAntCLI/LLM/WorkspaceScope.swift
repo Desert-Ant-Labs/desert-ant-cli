@@ -670,7 +670,7 @@ struct WorkspaceScope: Sendable, Equatable {
         name == "workspace_edit_file" || name == "workspace_write_file"
     }
 
-    func execute(call: ParsedToolCall, locks: WorkspaceLockStore? = nil) -> ToolExecutionResult {
+    func execute(call: ParsedToolCall, locks: WorkspaceLockStore? = nil, maxReadBytes: Int? = nil) -> ToolExecutionResult {
         let start = Date().timeIntervalSinceReferenceDate
         let ms = { (Date().timeIntervalSinceReferenceDate - start) * 1000.0 }
         let activeLocks = locks ?? WorkspaceLockStore(storageDirectory: stateDirectory)
@@ -765,9 +765,10 @@ struct WorkspaceScope: Sendable, Equatable {
                 let offset = intArg("offset", in: call.arguments)
                 let limit = intArg("limit", in: call.arguments)
                 let wantNumbers = boolArg("line_numbers", in: call.arguments) ?? true
-                let result = try readFile(path: relPath, offset: offset, limit: limit)
+                let effectiveMaxBytes = maxReadBytes.map { max(1024, min($0, Self.maxReadBytes)) } ?? Self.maxReadBytes
+                let result = try readFile(path: relPath, offset: offset, limit: limit, maxBytes: effectiveMaxBytes)
                 let lockContent: String
-                if (offset != nil || limit != nil) && result.bytes <= 512 * 1024 {
+                if (offset != nil || limit != nil || result.truncated) && result.bytes <= 512 * 1024 {
                     lockContent = (try? readFile(path: relPath))?.content ?? result.content
                 } else {
                     lockContent = result.content
@@ -781,9 +782,21 @@ struct WorkspaceScope: Sendable, Equatable {
                 let stats = WorkspaceOutline.documentStats(for: result.content)
                 let nextOffset: Int? = result.endLine < result.totalLines ? (result.endLine + 1) : nil
                 let approxPrefix = result.estimatedTotalLines ? "~" : ""
-                let continuationNote: String? = nextOffset.map { next in
-                    "Showing lines \(result.startLine)-\(result.endLine) of \(approxPrefix)\(result.totalLines). Pass offset=\(next) to continue reading."
-                }
+                let continuationNote: String? = {
+                    if let next = nextOffset {
+                        if effectiveMaxBytes < Self.maxReadBytes && result.hitByteCap {
+                            return "Showing lines \(result.startLine)-\(result.endLine) of \(approxPrefix)\(result.totalLines) (capped to fit remaining context). Pass offset=\(next) to continue reading, or pass outline=true / use workspace_search_files to jump to a section."
+                        }
+                        return "Showing lines \(result.startLine)-\(result.endLine) of \(approxPrefix)\(result.totalLines). Pass offset=\(next) to continue reading."
+                    }
+                    if result.hitByteCap {
+                        if effectiveMaxBytes < Self.maxReadBytes {
+                            return "Line \(result.startLine) was truncated to fit remaining context."
+                        }
+                        return "Line \(result.startLine) was truncated at the read size limit."
+                    }
+                    return nil
+                }()
                 let formattedContent: String = {
                     guard wantNumbers, !result.content.isEmpty, result.startLine > 0 else { return result.content }
                     let lines = WorkspaceDiff.splitLines(result.content)
@@ -935,6 +948,7 @@ struct WorkspaceScope: Sendable, Equatable {
         let truncated: Bool
         let content: String
         let estimatedTotalLines: Bool
+        let hitByteCap: Bool
 
         init(
             relativePath: String,
@@ -944,7 +958,8 @@ struct WorkspaceScope: Sendable, Equatable {
             endLine: Int,
             truncated: Bool,
             content: String,
-            estimatedTotalLines: Bool = false
+            estimatedTotalLines: Bool = false,
+            hitByteCap: Bool = false
         ) {
             self.relativePath = relativePath
             self.bytes = bytes
@@ -954,6 +969,7 @@ struct WorkspaceScope: Sendable, Equatable {
             self.truncated = truncated
             self.content = content
             self.estimatedTotalLines = estimatedTotalLines
+            self.hitByteCap = hitByteCap
         }
     }
 
@@ -1273,9 +1289,10 @@ struct WorkspaceScope: Sendable, Equatable {
     }
 
     /// Streams `rawPath` in 64 KB chunks so multi-megabyte files can be sliced at any `offset`/`limit`
-    /// without loading the whole file into memory. Caps output at `maxReadLines` (2000) or `maxReadBytes`
-    /// (50 KB), whichever is hit first, never splitting a line mid-character.
-    func readFile(path rawPath: String, offset: Int? = nil, limit: Int? = nil) throws -> ReadResult {
+    /// without loading the whole file into memory. Caps output at `maxReadLines` (2000) or `maxBytes`
+    /// (default `maxReadBytes` = 50 KB, or a smaller per-call context budget), never splitting a line mid-character.
+    func readFile(path rawPath: String, offset: Int? = nil, limit: Int? = nil, maxBytes: Int = WorkspaceScope.maxReadBytes) throws -> ReadResult {
+        let effectiveMaxBytes = max(256, min(maxBytes, Self.maxReadBytes))
         let url = try resolve(rawPath)
         let fm = FileManager.default
         var isDir: ObjCBool = false
@@ -1323,13 +1340,14 @@ struct WorkspaceScope: Sendable, Equatable {
             }
             totalLines += 1
             if currentLineNumber >= requestedStart && currentLineNumber < requestedEndExclusive && !hitCap {
-                if clean.count > Self.maxReadBytes {
-                    let cut = Self.trimIncompleteUTF8Tail(clean.prefix(Self.maxReadBytes))
+                if clean.count > effectiveMaxBytes {
+                    let cut = Self.trimIncompleteUTF8Tail(clean.prefix(effectiveMaxBytes))
                     guard let clippedBase = String(data: cut, encoding: .utf8) else {
                         throw RunError("'\(rawPath)' is binary and cannot be read as UTF-8 text. Use a specialist tool (for example desertant_voz or desertant_eye) if it is audio or an image.")
                     }
                     if storedLines.isEmpty {
-                        let clipped = clippedBase + "... [line truncated at 50 KB]"
+                        let kb = max(1, (effectiveMaxBytes + 512) / 1024)
+                        let clipped = clippedBase + "... [line truncated at \(kb) KB]"
                         storedLines.append(clipped)
                         storedBytes = clipped.utf8.count
                     }
@@ -1339,7 +1357,7 @@ struct WorkspaceScope: Sendable, Equatable {
                         throw RunError("'\(rawPath)' is binary and cannot be read as UTF-8 text. Use a specialist tool (for example desertant_voz or desertant_eye) if it is audio or an image.")
                     }
                     let addBytes = lineStr.utf8.count + (storedLines.isEmpty ? 0 : 1)
-                    if !storedLines.isEmpty && storedBytes + addBytes > Self.maxReadBytes {
+                    if !storedLines.isEmpty && storedBytes + addBytes > effectiveMaxBytes {
                         hitCap = true
                     } else {
                         storedLines.append(lineStr)
@@ -1378,7 +1396,7 @@ struct WorkspaceScope: Sendable, Equatable {
                 } else {
                     // Only accumulate bytes we may actually need to decode (or cap runaway 1 GB single lines).
                     let needLine = currentLineNumber >= requestedStart && currentLineNumber < requestedEndExclusive && !hitCap
-                    if needLine && pendingLineBytes.count <= Self.maxReadBytes + 64 {
+                    if needLine && pendingLineBytes.count <= effectiveMaxBytes + 64 {
                         pendingLineBytes.append(chunk[cursor...])
                     } else if !needLine && pendingLineBytes.isEmpty {
                         // Record that a non-empty trailing line exists without buffering its contents.
@@ -1443,7 +1461,8 @@ struct WorkspaceScope: Sendable, Equatable {
             endLine: max(requestedStart, endLine),
             truncated: truncated,
             content: joined,
-            estimatedTotalLines: estimated
+            estimatedTotalLines: estimated,
+            hitByteCap: hitCap
         )
     }
 

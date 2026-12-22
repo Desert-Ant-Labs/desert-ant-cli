@@ -149,6 +149,8 @@ const state = {
   loadingModel: null,       // The model:edition a preload is bringing in, if any
   warmedModels: new Set(),  // Models that have completed at least one real turn since loading
   contextWindow: 32768,
+  maxContextWindow: null,
+  contextNote: null,
   compaction: { summary: null, readFiles: [], modifiedFiles: [] },
   catalog: [],              // Current picker edition catalog
   catalogByEdition: { silver: [], standard: [] },
@@ -819,6 +821,12 @@ function healthModelSpec(h) {
 
 function applyHealthModelStatus(h) {
   if (!h) return;
+  if (Number(h.context_window) > 0) {
+    state.contextWindow = Number(h.context_window);
+  }
+  state.maxContextWindow = Number(h.max_context_window) > 0 ? Number(h.max_context_window) : null;
+  state.contextNote = typeof h.context_note === "string" && h.context_note.trim() ? h.context_note.trim() : null;
+  renderSettingsContextInfo();
   const hSpec = healthModelSpec(h) || state.loadedModel;
   if (hSpec && !h.loading) {
     if (state.loadedModel && state.loadedModel !== hSpec) {
@@ -1157,9 +1165,15 @@ function selectModel(id, editionKey = state.activeEdition) {
   const ed = normalizeEditionKey(editionKey);
   const edLabel = editionDisplayLabel(ed);
   const displayName = modelDisplayName(id);
+  const prevSpec = modelWireSpec(state.activeModel, state.activeEdition);
+  const nextSpec = modelWireSpec(id, ed);
   state.activeModel = id;
   state.activeEdition = ed;
   state.pickerEdition = ed;
+  if (prevSpec !== nextSpec) {
+    state.maxContextWindow = null;
+    state.contextNote = null;
+  }
   el("model-label").textContent = displayName;
   el("edition-badge").textContent = edLabel;
   el("input").placeholder = `Message ${displayName}...`;
@@ -2336,9 +2350,23 @@ async function runAssistantResponse() {
 
   try {
     const tools = activeToolDefinitions();
+    let retriedOverflowThisTurn = false;
+    const latestUserPrompt = (() => {
+      for (let i = state.messages.length - 1; i >= 0; i--) {
+        if (state.messages[i]?.role === "user") {
+          const c = state.messages[i].content;
+          return typeof c === "string" ? c : "";
+        }
+      }
+      return "";
+    })();
 
     for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
       const isFinalSynthesisRound = round === MAX_TOOL_ROUNDS;
+      const savedFinalThinking = finalThinking;
+      const savedAccumulatedThinkMs = accumulatedThinkMs;
+      const savedCompletedRoundsTokens = completedRoundsTokens;
+      let roundUsage = null;
       partialAnswer = "";
       const apiMessages = [];
       const systemContent = buildSessionSystemPrompt(isFinalSynthesisRound ? [] : tools);
@@ -2356,15 +2384,27 @@ async function runAssistantResponse() {
       const activeSpec = modelWireSpec(state.activeModel, state.activeEdition);
       const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
       const compactReserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
+      const systemTokens = systemContent ? estimateMessageTokens({ role: "system", content: systemContent }) : 0;
       const projectedTokens = estimateMessagesTokens(apiMessages);
       if (projectedTokens > ctxWin - compactReserve && state.messages.length >= 3) {
-        setPhase("Compacting context...", { touchActivity: true });
-        const compacted = await compactWebConversation({
-          reason: "threshold",
-          signal,
-          insertBeforeEl: turn,
-        });
-        if (compacted) {
+        let changed = microCompactWebMessages(ctxWin, systemTokens);
+        if (estimateMessagesTokens(state.messages) + systemTokens > ctxWin - compactReserve) {
+          setPhase("Compacting context...", { touchActivity: true });
+          const compacted = await compactWebConversation({
+            reason: "threshold",
+            activeUserRequest: latestUserPrompt,
+            signal,
+            insertBeforeEl: turn,
+          });
+          if (signal.aborted || runId !== state.runSeq) {
+            throw new DOMException("Aborted", "AbortError");
+          }
+          if (compacted) changed = true;
+          if (estimateMessagesTokens(state.messages) + systemTokens > ctxWin - compactReserve) {
+            if (trimWebOversizedToolMessages(ctxWin, systemTokens)) changed = true;
+          }
+        }
+        if (changed) {
           apiMessages.length = 0;
           if (systemContent) apiMessages.push({ role: "system", content: systemContent });
           apiMessages.push(...state.messages);
@@ -2648,7 +2688,10 @@ async function runAssistantResponse() {
             lastFinishReason = finish;
           }
           if (chunk.timings) lastTimings = chunk.timings;
-          if (chunk.usage) lastUsage = chunk.usage;
+          if (chunk.usage) {
+            roundUsage = chunk.usage;
+            lastUsage = chunk.usage;
+          }
         }
       }
 
@@ -2657,19 +2700,71 @@ async function runAssistantResponse() {
       const roundEstTok = roundCharCount > 0
         ? Math.max(roundChunkCount, Math.round(roundCharCount / 3.8))
         : roundChunkCount;
-      const roundExactTok = Number(lastUsage?.completion_tokens || 0);
+      const roundExactTok = Number(roundUsage?.completion_tokens || 0);
       completedRoundsTokens += Math.max(roundEstTok, roundExactTok);
       roundChunkCount = 0;
       roundCharCount = 0;
 
       const parts = getRoundParts();
+      const roundToolCalls = [...toolCallsByIndex.values()];
+
+      // One-shot automatic overflow recovery: if the model ran out of context mid-thinking
+      // with zero visible reply (and wasn't capped by an explicit user Max tokens setting),
+      // micro-compact / compact / trim and retry this round once cleanly without polluting thinking UI.
+      const totalRoundCtx = Number(roundUsage?.prompt_tokens || 0) + Number(roundUsage?.completion_tokens || 0);
+      const hitContextOverflow = roundFinishReason === "length"
+        && !parts.answer
+        && roundToolCalls.length === 0
+        && !state.settings.maxTokens
+        && !retriedOverflowThisTurn
+        && totalRoundCtx >= Math.floor(ctxWin * 0.85);
+      if (hitContextOverflow) {
+        retriedOverflowThisTurn = true;
+        setPhase("Compacting context to retry...", { touchActivity: true });
+        const tokensBeforeOverflow = estimateMessagesTokens(state.messages) + systemTokens;
+        let didShrink = microCompactWebMessages(ctxWin, systemTokens, { keepRecentToolRounds: 1, force: true });
+        const compacted = await compactWebConversation({
+          reason: "overflow",
+          activeUserRequest: latestUserPrompt,
+          signal,
+          insertBeforeEl: turn,
+        });
+        if (signal.aborted || runId !== state.runSeq) {
+          throw new DOMException("Aborted", "AbortError");
+        }
+        if (compacted && (estimateMessagesTokens(state.messages) + systemTokens) < tokensBeforeOverflow) {
+          didShrink = true;
+        }
+        const tightTarget = !didShrink ? Math.max(2048, Math.floor((tokensBeforeOverflow * 3) / 4)) : null;
+        if (trimWebOversizedToolMessages(ctxWin, systemTokens, tightTarget)) didShrink = true;
+        if (didShrink) {
+          finalThinking = savedFinalThinking;
+          accumulatedThinkMs = savedAccumulatedThinkMs;
+          completedRoundsTokens = savedCompletedRoundsTokens;
+          roundThinkStart = null;
+          latestThoughtLine = "";
+          currentRoundThinkingLen = 0;
+          if (finalThinking) {
+            thinkEl.hidden = false;
+            finalizeThinkDisplay(finalThinking, false);
+          } else {
+            thinkEl.hidden = true;
+            thinkEl.dataset.streaming = "false";
+            thinkStart = null;
+            const bodyEl = thinkEl.querySelector(".think-body");
+            if (bodyEl) bodyEl.innerHTML = "";
+          }
+          round -= 1;
+          continue;
+        }
+      }
+
       if (parts.thinking) {
         finalThinking = finalThinking ? `${finalThinking}\n\n---\n\n${parts.thinking}` : parts.thinking;
         thinkEl.hidden = false;
         finalizeThinkDisplay(finalThinking, false);
       }
 
-      const roundToolCalls = [...toolCallsByIndex.values()];
       if (roundToolCalls.length > 0 && !isFinalSynthesisRound) {
         state.messages.push({
           role: "assistant",
@@ -2690,8 +2785,12 @@ async function runAssistantResponse() {
             setPhase(describeActiveToolStep(call), { touchActivity: true });
             const card = appendToolCard(toolListEl, call);
             scrollToBottom();
+            const usedForCall = estimateMessagesTokens(state.messages) + systemTokens;
+            const readBudget = computeWebReadByteBudget(usedForCall, roundToolCalls.length);
+            const respBudget = computeWebToolByteBudget(usedForCall, roundToolCalls.length);
             const result = await runToolCallWithApproval(call, card, signal, {
               approvalSlot,
+              maxReadBytes: readBudget,
               onApprovalStart: () => {
                 awaitingUserApproval = true;
                 setPhase("Waiting for approval", { touchActivity: true });
@@ -2713,11 +2812,12 @@ async function runAssistantResponse() {
             }
             syncStepsSummary(true);
             toolRuns.push({ name: call.function.name, elapsedMs: result.elapsedMs, ok: result.ok });
+            const boundedContent = trimWebToolPayload(result.content, call.function.name, respBudget);
             state.messages.push({
               role: "tool",
               tool_call_id: call.id,
               name: call.function.name,
-              content: result.content,
+              content: boundedContent,
             });
             scrollToBottom();
           }
@@ -2725,6 +2825,28 @@ async function runAssistantResponse() {
           runningTools = false;
           awaitingUserApproval = false;
           syncStepsSummary(false);
+        }
+        // If tool outputs pushed the conversation past the compaction threshold mid-turn,
+        // try zero-latency micro-compaction first, then escalate to LLM compaction + trim fallback.
+        const midCtxWin = Math.max(4096, Number(state.contextWindow) || 32768);
+        const midReserve = Math.min(16384, Math.max(2048, Math.floor(midCtxWin * 0.20)));
+        if (estimateMessagesTokens(state.messages) + systemTokens > Math.max(1024, midCtxWin - midReserve)) {
+          microCompactWebMessages(midCtxWin, systemTokens);
+          if (estimateMessagesTokens(state.messages) + systemTokens > Math.max(1024, midCtxWin - midReserve)) {
+            setPhase("Compacting context...", { touchActivity: true });
+            await compactWebConversation({
+              reason: "threshold",
+              activeUserRequest: latestUserPrompt,
+              signal,
+              insertBeforeEl: turn,
+            });
+            if (signal.aborted || runId !== state.runSeq) {
+              throw new DOMException("Aborted", "AbortError");
+            }
+            if (estimateMessagesTokens(state.messages) + systemTokens > Math.max(1024, midCtxWin - midReserve)) {
+              trimWebOversizedToolMessages(midCtxWin, systemTokens);
+            }
+          }
         }
         // Send the tool results back for the next model turn.
         continue;
@@ -3330,7 +3452,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
     }
   }
 
-  const res = await executeToolCall(call, signal);
+  const res = await executeToolCall(call, signal, { maxReadBytes: hooks?.maxReadBytes });
   if (name === "workspace_read_file" && res.ok && args.path) {
     res.viewPath = args.path;
     res.viewLabel = "Open";
@@ -3621,11 +3743,42 @@ function bindStudioEvents() {
 
 // --- Settings and lightbox -------------------------------------------------
 
+function formatContextTokens(n) {
+  if (!Number.isFinite(n) || n <= 0) return "";
+  if (n >= 1048576 && n % 1048576 === 0) return `${n / 1048576}M`;
+  if (n >= 1024) return `${Math.round(n / 1024)}K`;
+  return String(n);
+}
+
+function renderSettingsContextInfo() {
+  const summaryEl = el("set-context-summary");
+  const noteEl = el("set-context-note");
+  if (!summaryEl || !noteEl) return;
+  const active = Number(state.contextWindow) || 0;
+  const maxPos = Number(state.maxContextWindow) || 0;
+  if (maxPos > active && active > 0) {
+    summaryEl.textContent = `${formatContextTokens(active)} of ${formatContextTokens(maxPos)} tokens`;
+  } else if (active > 0) {
+    summaryEl.textContent = `${formatContextTokens(active)} tokens`;
+  } else {
+    summaryEl.textContent = "Auto";
+  }
+  if (state.contextNote) {
+    noteEl.textContent = state.contextNote;
+    noteEl.hidden = false;
+  } else {
+    noteEl.textContent = "";
+    noteEl.hidden = true;
+  }
+}
+
 function openSettingsModal() {
   closeToolsPopover();
   el("set-system").value = state.settings.systemPrompt;
   el("set-temp").value = String(state.settings.temperature);
   el("set-max-tokens").value = state.settings.maxTokens ? String(state.settings.maxTokens) : "";
+  renderSettingsContextInfo();
+  void pollModelHealthOnce();
 
   const disabledSet = getDisabledToolsSet();
   const list = el("settings-tools");
@@ -3782,7 +3935,230 @@ function estimateMessageTokens(msg) {
       chars += String(tc?.function?.name || "").length + String(tc?.function?.arguments || "").length;
     }
   }
-  return Math.max(1, Math.ceil(chars / 4)) + 4;
+  const divisor = msg.role === "tool" ? 2 : 4;
+  return Math.max(1, Math.ceil(chars / divisor)) + 4;
+}
+
+function computeWebReadByteBudget(usedTokens, toolCount = 1) {
+  const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
+  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
+  const usable = Math.max(0, ctxWin - reserve - Math.max(0, usedTokens));
+  const share = Math.max(512, Math.floor(usable / Math.max(4, Math.max(1, toolCount) * 2)));
+  const respCap = computeWebToolByteBudget(usedTokens, toolCount);
+  const rawBudget = Math.min(share * 2, Math.floor(respCap * 0.62));
+  return Math.max(1024, Math.min(50 * 1024, rawBudget));
+}
+
+function computeWebToolByteBudget(usedTokens, toolCount = 1) {
+  const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
+  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
+  const usable = Math.max(0, ctxWin - reserve - Math.max(0, usedTokens));
+  const share = Math.max(768, Math.floor(usable / Math.max(3, Math.max(1, toolCount) * 2)));
+  return Math.max(1536, Math.min(80 * 1024, share * 2));
+}
+
+function safeSliceHead(str, maxLen) {
+  let out = str.slice(0, maxLen);
+  if (out.length > 0) {
+    const code = out.charCodeAt(out.length - 1);
+    if (code >= 0xD800 && code <= 0xDBFF) out = out.slice(0, -1);
+  }
+  return out;
+}
+
+function safeSliceTail(str, startIdx) {
+  let idx = Math.max(0, startIdx);
+  if (idx < str.length) {
+    const code = str.charCodeAt(idx);
+    if (code >= 0xDC00 && code <= 0xDFFF) idx += 1;
+  }
+  return str.slice(idx);
+}
+
+function trimWebToolPayload(text, toolName, maxChars) {
+  const str = String(text || "");
+  const cap = Math.max(512, maxChars);
+  if (str.length <= cap) return str;
+  let hint = "\n... [tool output trimmed to fit remaining context]";
+  if (toolName === "workspace_read_file") {
+    hint = "\n... [output trimmed to fit remaining context; call workspace_read_file with offset and limit, or outline: true / workspace_search_files]";
+  } else if (toolName === "workspace_search_files") {
+    hint = "\n... [search output trimmed to fit remaining context; narrow with path, glob, or files_only: true]";
+  } else if (toolName === "workspace_git") {
+    hint = "\n... [git output trimmed to fit remaining context; narrow with path, stat: true, or limit]";
+  }
+  if (toolName === "workspace_read_file") {
+    const approxSuffix = `\n[... ${str.length} chars omitted]${hint}`;
+    const keep = Math.max(256, cap - approxSuffix.length);
+    let cut = safeSliceHead(str, keep);
+    const nl = cut.lastIndexOf("\n");
+    if (nl > cut.length / 2) cut = cut.slice(0, nl);
+    const omitted = Math.max(1, str.length - cut.length);
+    return `${cut}\n[... ${omitted} chars omitted]${hint}`;
+  }
+  // 60/40 head-and-tail truncation for diffs, searches, logs, and web pages.
+  const approxMarker = `\n\n[... ${str.length} chars omitted ...]${hint}\n\n`;
+  const keepTotal = Math.max(256, cap - approxMarker.length);
+  const headBudget = Math.max(128, Math.floor(keepTotal * 0.6));
+  const tailBudget = Math.max(96, keepTotal - headBudget);
+  let head = safeSliceHead(str, headBudget);
+  const hnl = head.lastIndexOf("\n");
+  if (hnl > head.length / 2) head = head.slice(0, hnl);
+  let tail = safeSliceTail(str, Math.max(head.length, str.length - tailBudget));
+  const tnl = tail.indexOf("\n");
+  if (tnl >= 0 && tnl < tail.length / 2) tail = tail.slice(tnl + 1);
+  const omitted = Math.max(1, str.length - head.length - tail.length);
+  return `${head}\n\n[... ${omitted} chars omitted ...]${hint}\n\n${tail}`;
+}
+
+function webToolResponseSucceeded(body) {
+  const trimmed = String(body || "").trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object") {
+      if (typeof parsed.error === "string" && parsed.error.length > 0) return false;
+      if (parsed.ok === false || parsed.declined === true) return false;
+    }
+  } catch {}
+  return true;
+}
+
+function microCompactWebMessages(ctxWin, overheadTokens = 0, { keepRecentToolRounds = 2, force = false } = {}) {
+  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
+  const targetMax = Math.max(1024, ctxWin - reserve);
+  const extra = Math.max(0, Number(overheadTokens) || 0);
+  if (!force && estimateMessagesTokens(state.messages) + extra <= targetMax) return false;
+
+  const responseByCallId = new Map();
+  for (let i = 0; i < state.messages.length; i++) {
+    const m = state.messages[i];
+    if (m?.role === "tool" && m.tool_call_id) {
+      responseByCallId.set(m.tool_call_id, m.content);
+    }
+  }
+
+  const callsById = new Map();
+  const latestMutatedByPath = new Map();
+  const latestReadByKey = new Map();
+  for (let i = 0; i < state.messages.length; i++) {
+    const m = state.messages[i];
+    if (m?.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
+    for (const tc of m.tool_calls) {
+      const name = tc?.function?.name || "";
+      let args = {};
+      try {
+        args = typeof tc?.function?.arguments === "string" ? JSON.parse(tc.function.arguments) : (tc?.function?.arguments || {});
+      } catch {}
+      const path = typeof args?.path === "string" ? args.path.trim() : "";
+      const normPath = path.replace(/\\/g, "/").replace(/^(\.\/)+/, "").toLowerCase();
+      const readKey = name === "workspace_read_file" && normPath
+        ? `${normPath}#${Number(args.offset) || 1}#${Number(args.limit) || 0}#${args.outline ? 1 : 0}`
+        : null;
+      const succeeded = tc?.id ? webToolResponseSucceeded(responseByCallId.get(tc.id)) : false;
+      if (succeeded) {
+        if ((name === "workspace_edit_file" || name === "workspace_write_file") && normPath) {
+          latestMutatedByPath.set(normPath, i);
+        }
+        if (readKey) latestReadByKey.set(readKey, i);
+      }
+      if (tc?.id) callsById.set(tc.id, { name, path, normPath, readKey });
+    }
+  }
+
+  // Group contiguous `role === "tool"` messages into tool rounds so parallel tool calls
+  // in the newest rounds stay protected together.
+  const rounds = [];
+  let curRound = null;
+  for (let i = 0; i < state.messages.length; i++) {
+    if (state.messages[i]?.role === "tool") {
+      if (!curRound) {
+        curRound = [];
+        rounds.push(curRound);
+      }
+      curRound.push(i);
+    } else {
+      curRound = null;
+    }
+  }
+  const protectedRoundStart = Math.max(0, rounds.length - Math.max(0, keepRecentToolRounds));
+  let changed = false;
+  for (let r = 0; r < rounds.length; r++) {
+    const isStale = r < protectedRoundStart;
+    for (const idx of rounds[r]) {
+      const msg = state.messages[idx];
+      const body = String(msg?.content || "");
+      if (body.length <= 300) continue;
+      const meta = callsById.get(msg.tool_call_id);
+      const isSuperseded = Boolean(
+        meta?.name === "workspace_read_file" && (
+          (meta.normPath && (latestMutatedByPath.get(meta.normPath) ?? -1) > idx) ||
+          (meta.readKey && (latestReadByKey.get(meta.readKey) ?? -1) > idx)
+        )
+      );
+      const stillOver = force || (estimateMessagesTokens(state.messages) + extra > targetMax);
+      if (!isSuperseded && !(isStale && stillOver)) continue;
+
+      const kb = Math.max(1, Math.round(body.length / 1024));
+      let stub;
+      if (isSuperseded && meta?.path) {
+        stub = `[Superseded: ${meta.path} was edited or re-read later in this session]`;
+      } else if (msg.name === "workspace_read_file") {
+        try {
+          const j = JSON.parse(body);
+          const fp = j.path || meta?.path || "file";
+          stub = (j.startLine && j.endLine && j.totalLines)
+            ? `[Cleared earlier read of ${fp} (lines ${j.startLine}-${j.endLine} of ${j.totalLines}, ${kb}KB) to free context; pass offset=${j.startLine} to re-read]`
+            : `[Cleared earlier read of ${fp} (${kb}KB) to free context; re-read if needed]`;
+        } catch {
+          stub = `[Cleared earlier workspace_read_file output (${kb}KB) to free context; re-read if needed]`;
+        }
+      } else {
+        stub = `[Cleared earlier ${msg.name || "tool"} output (${kb}KB) to free context; re-run if needed]`;
+      }
+      if (stub.length < body.length) {
+        state.messages[idx] = { ...msg, content: stub };
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+function trimWebOversizedToolMessages(ctxWin, overheadTokens = 0, targetMaxOverride = null) {
+  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
+  const defaultTarget = Math.max(1024, ctxWin - reserve);
+  const targetMax = targetMaxOverride != null ? Math.max(1024, Math.min(targetMaxOverride, defaultTarget)) : defaultTarget;
+  const extra = Math.max(0, Number(overheadTokens) || 0);
+  const toolIndices = [];
+  for (let i = 0; i < state.messages.length; i++) {
+    if (state.messages[i]?.role === "tool") toolIndices.push(i);
+  }
+  if (!toolIndices.length) return false;
+  // Identify the newest contiguous tool round so parallel calls in the latest round are treated evenly.
+  let newestRoundStart = toolIndices[toolIndices.length - 1];
+  for (let p = toolIndices.length - 2; p >= 0; p--) {
+    if (toolIndices[p] === toolIndices[p + 1] - 1) newestRoundStart = toolIndices[p];
+    else break;
+  }
+  let didTrimAny = false;
+  for (let p = 0; p < toolIndices.length; p++) {
+    const total = estimateMessagesTokens(state.messages) + extra;
+    if (total <= targetMax) break;
+    const idx = toolIndices[p];
+    const msg = state.messages[idx];
+    const isNewest = idx >= newestRoundStart;
+    const curToks = estimateMessageTokens(msg);
+    const excess = total - targetMax;
+    const desiredToks = isNewest ? Math.max(512, curToks - excess - 256) : Math.min(curToks, 320);
+    if (desiredToks >= curToks) continue;
+    const trimmed = trimWebToolPayload(msg.content, msg.name || "", Math.max(512, desiredToks * 2));
+    if (trimmed.length < String(msg.content || "").length) {
+      state.messages[idx] = { ...msg, content: trimmed };
+      didTrimAny = true;
+    }
+  }
+  return didTrimAny;
 }
 
 function estimateMessagesTokens(list) {
@@ -3827,16 +4203,20 @@ function serializeMessagesForCompaction(messages, maxChars = 48000) {
       }
     } else if (m.role === "tool") {
       const raw = String(m.content || "").trim();
-      const body = raw.length > COMPACT_TOOL_MAX_CHARS
-        ? `${raw.slice(0, COMPACT_TOOL_MAX_CHARS)}\n\n[... ${raw.length - COMPACT_TOOL_MAX_CHARS} more characters truncated]`
-        : raw;
+      let body = raw;
+      if (raw.length > COMPACT_TOOL_MAX_CHARS) {
+        const headChars = Math.max(128, Math.floor((COMPACT_TOOL_MAX_CHARS - 48) * 0.6));
+        const tailChars = Math.max(64, (COMPACT_TOOL_MAX_CHARS - 48) - headChars);
+        const omitted = Math.max(1, raw.length - headChars - tailChars);
+        body = `${safeSliceHead(raw, headChars)}\n\n[... ${omitted} more characters truncated]\n\n${safeSliceTail(raw, raw.length - tailChars)}`;
+      }
       const label = m.name ? `[Tool result (${m.name})]` : "[Tool result]";
       parts.push(`${label}: ${body}`);
     }
   }
   const joined = parts.join("\n\n");
   if (joined.length <= maxChars) return joined;
-  return `[... ${joined.length - maxChars} earlier characters omitted ...]\n\n${joined.slice(-maxChars)}`;
+  return `[... ${joined.length - maxChars} earlier characters omitted ...]\n\n${safeSliceTail(joined, joined.length - maxChars)}`;
 }
 
 function stripFileOpsXML(text) {
@@ -3873,7 +4253,7 @@ function appendCompactionCard(info, insertBeforeEl = null) {
   scrollToBottom();
 }
 
-async function compactWebConversation({ reason = "threshold", customInstructions = "", signal = null, insertBeforeEl = null } = {}) {
+async function compactWebConversation({ reason = "threshold", customInstructions = "", activeUserRequest = "", signal = null, insertBeforeEl = null } = {}) {
   const msgs = state.messages;
   if (!msgs.length) return false;
   const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
@@ -3922,15 +4302,22 @@ async function compactWebConversation({ reason = "threshold", customInstructions
   const kept = msgs.slice(cutIdx);
   if (!toSummarize.length) return false;
 
+  if (reason !== "manual" && estimateMessagesTokens(toSummarize) < 512) return false;
+
   const tokensBefore = estimateMessagesTokens(msgs);
   const maxSerializedChars = Math.max(2048, Math.floor(ctxWin * 0.55 * 3.5));
   const serialized = serializeMessagesForCompaction(toSummarize, maxSerializedChars);
   let userPrompt = `<conversation>\n${serialized}\n</conversation>\n\n`;
   if (state.compaction.summary) {
     userPrompt += `<previous-summary>\n${stripFileOpsXML(state.compaction.summary)}\n</previous-summary>\n\n`;
-    userPrompt += "Update the <previous-summary> with the new <conversation>. Preserve relevant goals, constraints, and decisions; move completed work to Done; update In Progress and Next Steps. Output exact Markdown sections: ## Goal, ## Constraints & Preferences, ## Progress (### Done, ### In Progress, ### Blocked), ## Key Decisions, ## Next Steps, ## Critical Context.";
+  }
+  if (activeUserRequest) {
+    userPrompt += `<active-user-request>\n${safeSliceHead(String(activeUserRequest), 1000)}\n</active-user-request>\n\n`;
+  }
+  if (state.compaction.summary) {
+    userPrompt += "Update the <previous-summary> with the new <conversation>. If the user started a new request or topic, replace the old Active Request completely and move finished or superseded tasks under Earlier Completed Work so old tasks do not distract the next reply. Preserve relevant constraints and decisions; move completed work to Done; update In Progress and Next Steps. Output exact Markdown sections: ## Active Request, ## Earlier Completed Work, ## Constraints & Preferences, ## Progress (### Done, ### In Progress, ### Blocked), ## Key Decisions, ## Next Steps, ## Critical Context.";
   } else {
-    userPrompt += "Summarize the <conversation> into a concise handoff checkpoint with exact Markdown sections: ## Goal, ## Constraints & Preferences, ## Progress (### Done, ### In Progress, ### Blocked), ## Key Decisions, ## Next Steps, ## Critical Context.";
+    userPrompt += "Summarize the <conversation> into a concise handoff checkpoint with exact Markdown sections: ## Active Request, ## Earlier Completed Work, ## Constraints & Preferences, ## Progress (### Done, ### In Progress, ### Blocked), ## Key Decisions, ## Next Steps, ## Critical Context.";
   }
   if (customInstructions) {
     userPrompt += `\n\nAdditional focus: ${customInstructions}`;
@@ -3971,7 +4358,7 @@ async function compactWebConversation({ reason = "threshold", customInstructions
     if (readFiles.length) xmlParts.push(`<read-files>\n${readFiles.join("\n")}\n</read-files>`);
     if (modifiedFiles.length) xmlParts.push(`<modified-files>\n${modifiedFiles.join("\n")}\n</modified-files>`);
     const prevBase = state.compaction.summary ? stripFileOpsXML(state.compaction.summary) : "";
-    const summary = (cleaned || prevBase || "## Goal\nContinue the active conversation from the recent messages below.")
+    const summary = (cleaned || prevBase || "## Active Request\nContinue the active conversation from the recent messages below.")
       + (xmlParts.length ? `\n\n${xmlParts.join("\n\n")}` : "");
 
     state.compaction = { summary, readFiles, modifiedFiles };
@@ -4334,13 +4721,6 @@ function runSlashCommand(cmd, arg) {
       return;
     }
 
-    case "/git":
-      return filter([
-        { cmd: "/git", runArg: "status", name: "status", args: "", desc: "Branch and changed files", fill: "/git status" },
-        { cmd: "/git", runArg: "diff", name: "diff", args: "", desc: "Uncommitted diff", fill: "/git diff" },
-        { cmd: "/git", runArg: "log", name: "log", args: "", desc: "Recent commits", fill: "/git log" },
-        { cmd: "/git", runArg: "branch", name: "branch", args: "", desc: "Local branches", fill: "/git branch" },
-      ]);
     case "/web": {
       let next = !state.webEnabled;
       if (/^(on|true|1|enable)$/i.test(arg)) next = true;

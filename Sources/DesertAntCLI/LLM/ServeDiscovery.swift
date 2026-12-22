@@ -59,6 +59,8 @@ enum ServeDiscovery {
         let edition: String
         let backend: String
         let contextWindow: Int
+        let maxContextWindow: Int?
+        let contextNote: String?
         let warmed: Bool?
         let phase: String?
         let loading: LoadingInfo?
@@ -86,6 +88,8 @@ enum ServeDiscovery {
         private enum CodingKeys: String, CodingKey {
             case status, model, edition, backend, warmed, phase, loading, warming
             case contextWindow = "context_window"
+            case maxContextWindow = "max_context_window"
+            case contextNote = "context_note"
         }
     }
 
@@ -99,6 +103,8 @@ enum ServeDiscovery {
         let edition: String
         let backend: String
         let contextWindow: Int
+        var maxContextWindow: Int? = nil
+        var contextNote: String? = nil
         let pid: Int?
     }
 
@@ -328,6 +334,8 @@ enum ServeDiscovery {
             edition: normalizedEd,
             backend: health.backend,
             contextWindow: health.contextWindow,
+            maxContextWindow: health.maxContextWindow,
+            contextNote: health.contextNote,
             pid: pid
         )
     }

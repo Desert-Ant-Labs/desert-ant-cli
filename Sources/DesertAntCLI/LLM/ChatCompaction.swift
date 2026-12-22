@@ -109,17 +109,20 @@ enum ChatCompaction {
     """
 
     static let initialSummarizationPrompt = """
-    Summarize the conversation above into a concise, accurate handoff checkpoint so work can continue seamlessly. Use these exact Markdown sections:
+    Summarize the conversation above into a concise, accurate handoff checkpoint so work can continue without losing context. Use these exact Markdown sections:
 
-    ## Goal
-    [What the user is trying to accomplish]
+    ## Active Request
+    [Only what the user is asking for right now]
+
+    ## Earlier Completed Work
+    - [Brief summary of finished earlier tasks if still relevant, or "(none)"]
 
     ## Constraints & Preferences
     - [Requirements, style rules, or constraints mentioned by the user, or "(none)"]
 
     ## Progress
     ### Done
-    - [x] [Completed tasks]
+    - [x] [Completed steps for the active request]
 
     ### In Progress
     - [ ] [Active work]
@@ -140,11 +143,12 @@ enum ChatCompaction {
     """
 
     static let updateSummarizationPrompt = """
-    Update the <previous-summary> above by incorporating the new conversation in <conversation>. Preserve still-relevant goals, constraints, and decisions; move completed work to Done; update In Progress and Next Steps; drop details that are no longer relevant.
+    Update the <previous-summary> above by incorporating the new conversation in <conversation>. If the user started a new request or topic, replace the old Active Request completely and move finished or superseded tasks under Earlier Completed Work so old tasks do not distract the next reply. Preserve still-relevant constraints and decisions; move completed work to Done; update In Progress and Next Steps; drop details that are no longer relevant.
 
     Output the full updated summary using these exact Markdown sections:
 
-    ## Goal
+    ## Active Request
+    ## Earlier Completed Work
     ## Constraints & Preferences
     ## Progress
     ### Done
@@ -169,17 +173,468 @@ enum ChatCompaction {
         return contextTokens > max(1024, contextWindow - effective.reserveTokens)
     }
 
-    /// Conservative chars/4 token estimate (matching Pi's `estimateTokens`), omitting `<think>` blocks.
+    /// Conservative token estimate, omitting `<think>` blocks.
+    /// Tool responses (JSON, line numbers, tables, digits) tokenize much more densely than
+    /// English prose (~1.7-2.5 bytes/token vs ~4 bytes/token), so `<tool_response>` messages
+    /// and punctuation/digit-heavy text use a conservative divisor to prevent silent overflows.
     static func estimateTokens(for message: LLMMessage) -> Int {
         let visible = message.role == .assistant
             ? ThinkStreamFilter.stripThinkBlocks(message.content)
             : message.content
         guard !visible.isEmpty else { return 0 }
-        return max(1, Int(ceil(Double(visible.utf8.count) / 4.0)))
+        let byteCount = visible.utf8.count
+        if isToolResponseMessage(message) {
+            return max(1, (byteCount + 1) / 2)
+        }
+        // Sample up to the first 4096 bytes to detect dense numeric/JSON/table content.
+        let sampleLen = min(byteCount, 4096)
+        var denseBytes = 0
+        for b in visible.utf8.prefix(sampleLen) {
+            let isLetter = (b >= 65 && b <= 90) || (b >= 97 && b <= 122)
+            let isSpace = (b == 32)
+            if !isLetter && !isSpace {
+                denseBytes += 1
+            }
+        }
+        let divisor: Double = (sampleLen >= 128 && Double(denseBytes) / Double(sampleLen) > 0.35) ? 2.5 : 4.0
+        return max(1, Int((Double(byteCount) / divisor).rounded(.up)))
     }
 
     static func estimateTokens(for messages: [LLMMessage]) -> Int {
         messages.reduce(0) { $0 + estimateTokens(for: $1) + 4 }
+    }
+
+    // MARK: - Context-Aware Tool & Read Budgets
+
+    /// Computes how many raw file bytes `workspace_read_file` may return so a single read
+    /// takes at most a quarter of the remaining usable context (or less when multiple tools
+    /// run in the same round), while leaving headroom below `toolResponseByteBudget` for
+    /// line numbers, JSON escaping, and pagination/lock metadata.
+    static func readByteBudget(
+        contextWindow: Int,
+        usedTokens: Int,
+        toolCount: Int = 1,
+        maxCapBytes: Int = WorkspaceScope.maxReadBytes
+    ) -> Int {
+        let cap = max(256, maxCapBytes)
+        let window = max(4096, contextWindow)
+        let effective = Settings.defaults(forContextWindow: window)
+        let usableRemaining = max(0, window - effective.reserveTokens - max(0, usedTokens))
+        let divisor = max(4, max(1, toolCount) * 2)
+        let shareTokens = max(512, usableRemaining / divisor)
+        // Dense tables, numbers, line-number prefixes, and JSON escaping tokenize around ~2 bytes/token.
+        let respCap = toolResponseByteBudget(contextWindow: window, usedTokens: usedTokens, toolCount: toolCount)
+        let rawBudget = min(shareTokens * 2, (respCap * 62) / 100)
+        return min(cap, max(1024, rawBudget))
+    }
+
+    /// Computes the maximum UTF-8 byte budget for any single `<tool_response>` payload
+    /// given the remaining usable context window.
+    static func toolResponseByteBudget(
+        contextWindow: Int,
+        usedTokens: Int,
+        toolCount: Int = 1
+    ) -> Int {
+        let window = max(4096, contextWindow)
+        let effective = Settings.defaults(forContextWindow: window)
+        let usableRemaining = max(0, window - effective.reserveTokens - max(0, usedTokens))
+        let divisor = max(3, max(1, toolCount) * 2)
+        let shareTokens = max(768, usableRemaining / divisor)
+        return max(1536, min(80 * 1024, shareTokens * 2))
+    }
+
+    /// Trims a single tool payload to `maxBytes` on a UTF-8/line boundary when a tool's
+    /// raw response exceeds its share of remaining context, appending an actionable hint.
+    /// File reads use pure head truncation so `offset=` pagination stays sequential;
+    /// non-read tools (git diffs, search results, web pages, logs) use 60/40 head-and-tail
+    /// truncation so trailing errors, totals, and conclusions are preserved.
+    static func trimToolPayload(
+        _ payload: String,
+        toolName: String,
+        maxBytes: Int
+    ) -> (payload: String, wasTrimmed: Bool) {
+        let cap = max(512, maxBytes)
+        let data = Data(payload.utf8)
+        guard data.count > cap else { return (payload, false) }
+
+        let hint: String
+        switch toolName {
+        case "workspace_read_file":
+            hint = "\n... [output trimmed to fit remaining context; call workspace_read_file with offset and limit, or outline: true / workspace_search_files]"
+        case "workspace_search_files":
+            hint = "\n... [search output trimmed to fit remaining context; narrow with path, glob, or files_only: true]"
+        case "workspace_git":
+            hint = "\n... [git output trimmed to fit remaining context; narrow with path, stat: true, or limit]"
+        default:
+            hint = "\n... [tool output trimmed to fit remaining context]"
+        }
+
+        if toolName == "workspace_read_file" {
+            let approxSuffix = "\n[... \(data.count) bytes omitted]\(hint)"
+            let keepBudget = max(256, cap - approxSuffix.utf8.count)
+            let cut = WorkspaceScope.trimIncompleteUTF8Tail(data.prefix(keepBudget))
+            var prefixStr = String(decoding: cut, as: UTF8.self)
+            if let lastNL = prefixStr.lastIndex(of: "\n"),
+               prefixStr.distance(from: prefixStr.startIndex, to: lastNL) > prefixStr.count / 2 {
+                prefixStr = String(prefixStr[..<lastNL])
+            }
+            let omittedBytes = max(1, data.count - prefixStr.utf8.count)
+            let suffix = "\n[... \(omittedBytes) bytes omitted]\(hint)"
+            return (prefixStr + suffix, true)
+        }
+
+        // Head-and-tail (60% head / 40% tail) for diffs, searches, logs, and web pages.
+        let approxMarker = "\n\n[... \(data.count) bytes omitted ...]\(hint)\n\n"
+        let keepTotal = max(256, cap - approxMarker.utf8.count)
+        let headBudget = max(128, (keepTotal * 60) / 100)
+        let tailBudget = max(96, keepTotal - headBudget)
+
+        let headCut = WorkspaceScope.trimIncompleteUTF8Tail(data.prefix(headBudget))
+        var headStr = String(decoding: headCut, as: UTF8.self)
+        if let lastNL = headStr.lastIndex(of: "\n"),
+           headStr.distance(from: headStr.startIndex, to: lastNL) > headStr.count / 2 {
+            headStr = String(headStr[..<lastNL])
+        }
+
+        let tailStartOffset = max(headCut.count, data.count - tailBudget)
+        var tailSlice = data[tailStartOffset...]
+        // Advance past any leading UTF-8 continuation bytes (0b10xxxxxx).
+        while let first = tailSlice.first, (first & 0xC0) == 0x80 {
+            tailSlice = tailSlice.dropFirst()
+        }
+        var tailStr = String(decoding: tailSlice, as: UTF8.self)
+        if let firstNL = tailStr.firstIndex(of: "\n"),
+           tailStr.distance(from: tailStr.startIndex, to: firstNL) < tailStr.count / 2 {
+            tailStr = String(tailStr[tailStr.index(after: firstNL)...])
+        }
+
+        let omittedBytes = max(1, data.count - headStr.utf8.count - tailStr.utf8.count)
+        let marker = "\n\n[... \(omittedBytes) bytes omitted ...]\(hint)\n\n"
+        return (headStr + marker + tailStr, true)
+    }
+
+    struct MicroCompactResult: Equatable, Sendable {
+        let clearedCount: Int
+        let supersededCount: Int
+        let tokensBefore: Int
+        let tokensAfter: Int
+    }
+
+    /// Zero-latency deterministic micro-compaction run BEFORE escalating to an LLM summary:
+    /// 1. Deduplicates superseded `workspace_read_file` responses (files that were later edited
+    ///    or re-read with the same slice).
+    /// 2. Masks stale `<tool_response>` bodies older than the newest `keepRecentToolRounds`
+    ///    with compact 1-line metadata stubs (preserving paths, line ranges, and tool IDs).
+    /// Returns `nil` if no tool responses were cleared.
+    @discardableResult
+    static func microCompact(
+        in messages: inout [LLMMessage],
+        contextWindow: Int,
+        keepRecentToolRounds: Int = 2,
+        settings: Settings? = nil,
+        overheadTokens: Int = 0,
+        force: Bool = false
+    ) -> MicroCompactResult? {
+        let window = max(4096, contextWindow)
+        let effective = settings ?? Settings.defaults(forContextWindow: window)
+        let extraOverhead = max(0, overheadTokens)
+        let targetMaxTokens = max(1024, window - effective.reserveTokens)
+        let tokensBefore = estimateTokens(for: messages) + extraOverhead
+        guard force || tokensBefore > targetMaxTokens else { return nil }
+
+        struct CallMeta {
+            let name: String
+            let path: String?
+            let readKey: String?
+            let argSummary: String
+        }
+
+        func stringField(_ key: String, in obj: [String: ToolJSONValue]) -> String? {
+            if case .string(let s)? = obj[key] {
+                let t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : t
+            }
+            return nil
+        }
+        func intField(_ key: String, in obj: [String: ToolJSONValue]) -> Int? {
+            if case .number(let n)? = obj[key], n.isFinite, n >= Double(Int.min), n < Double(Int.max) {
+                return Int(n)
+            }
+            return nil
+        }
+        func normalizedPath(_ raw: String) -> String {
+            var s = raw.replacingOccurrences(of: "\\", with: "/")
+            while s.hasPrefix("./") { s = String(s.dropFirst(2)) }
+            return WorkspaceScope.normalizedPathKey(s)
+        }
+        func responseSucceeded(_ body: String) -> Bool {
+            let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return false }
+            if let data = trimmed.data(using: .utf8),
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                if let err = json["error"] as? String, !err.isEmpty { return false }
+                if let ok = json["ok"] as? Bool, !ok { return false }
+                if let declined = json["declined"] as? Bool, declined { return false }
+            }
+            return true
+        }
+
+        struct IndexedCall {
+            let id: String?
+            let meta: CallMeta
+        }
+
+        var callsByMsgIndex: [Int: [IndexedCall]] = [:]
+        var latestMutatedMsgByPath: [String: Int] = [:]
+        var latestReadMsgByKey: [String: Int] = [:]
+
+        for (idx, msg) in messages.enumerated() where msg.role == .assistant {
+            let strippedContent = ThinkStreamFilter.stripThinkBlocks(msg.content)
+            let parsed = ServeToolCodec.parseToolCalls(from: strippedContent)
+            var explicitIDs: [String?] = []
+            if let tcRegex = try? NSRegularExpression(pattern: #"<tool_call>\s*([\s\S]*?)\s*</tool_call>"#) {
+                let ns = strippedContent as NSString
+                for m in tcRegex.matches(in: strippedContent, range: NSRange(location: 0, length: ns.length)) {
+                    let rawJSON = ns.substring(with: m.range(at: 1))
+                    if let data = rawJSON.data(using: .utf8),
+                       let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+                       let idStr = obj["id"] as? String, !idStr.isEmpty {
+                        explicitIDs.append(idStr)
+                    } else {
+                        explicitIDs.append(nil)
+                    }
+                }
+            }
+            let alignedIDs = explicitIDs.count == parsed.toolCalls.count ? explicitIDs : []
+
+            // Look ahead at the paired `<tool_response>` message (if present) so failed or declined
+            // edits/reads never mark an earlier valid read as superseded.
+            let pairedResponseBlocks: [(name: String, id: String, body: String)] = {
+                let nextIdx = idx + 1
+                guard nextIdx < messages.count, isToolResponseMessage(messages[nextIdx]) else { return [] }
+                return extractToolResponseBlocks(from: messages[nextIdx].content)
+            }()
+
+            var indexedCalls: [IndexedCall] = []
+            for (pos, tc) in parsed.toolCalls.enumerated() {
+                let obj: [String: ToolJSONValue] = {
+                    if case .object(let d) = tc.arguments { return d }
+                    return [:]
+                }()
+                let path = stringField("path", in: obj)
+                let normPath = path.map(normalizedPath)
+                let readKey: String? = {
+                    guard tc.name == "workspace_read_file", let p = normPath else { return nil }
+                    let off = intField("offset", in: obj) ?? 1
+                    let lim = intField("limit", in: obj) ?? 0
+                    let outl = (obj["outline"] == .bool(true)) ? 1 : 0
+                    return "\(p)#\(off)#\(lim)#\(outl)"
+                }()
+                let eid = pos < alignedIDs.count ? alignedIDs[pos] : nil
+                let callSucceeded: Bool = {
+                    guard !pairedResponseBlocks.isEmpty else { return false }
+                    if let eid, let matched = pairedResponseBlocks.first(where: { $0.id == eid }) {
+                        return responseSucceeded(matched.body)
+                    }
+                    if pos < pairedResponseBlocks.count {
+                        return responseSucceeded(pairedResponseBlocks[pos].body)
+                    }
+                    return false
+                }()
+                if callSucceeded {
+                    if (tc.name == "workspace_edit_file" || tc.name == "workspace_write_file"), let p = normPath {
+                        latestMutatedMsgByPath[p] = idx
+                    }
+                    if let rk = readKey {
+                        latestReadMsgByKey[rk] = idx
+                    }
+                }
+                let meta = CallMeta(
+                    name: tc.name,
+                    path: path,
+                    readKey: readKey,
+                    argSummary: ChatChrome.formatToolArgs(tc.arguments, maxChars: 60)
+                )
+                indexedCalls.append(IndexedCall(id: eid ?? tc.id, meta: meta))
+            }
+            callsByMsgIndex[idx] = indexedCalls
+        }
+
+        let toolIndices = messages.indices.filter { isToolResponseMessage(messages[$0]) }
+        guard !toolIndices.isEmpty else { return nil }
+        let protectedStart = max(0, toolIndices.count - max(0, keepRecentToolRounds))
+
+        func formatStub(name: String, meta: CallMeta?, body: String, superseded: Bool) -> String {
+            let kb = max(1, (body.utf8.count + 512) / 1024)
+            let resolvedName = !name.isEmpty ? name : (meta?.name ?? "tool")
+            if superseded, let p = meta?.path {
+                return "[Superseded: \(p) was edited or re-read later in this session]"
+            }
+            if resolvedName == "workspace_read_file",
+               let data = body.data(using: .utf8),
+               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                let path = (json["path"] as? String) ?? meta?.path ?? "file"
+                if let start = json["startLine"] as? Int, let end = json["endLine"] as? Int, let total = json["totalLines"] as? Int {
+                    return "[Cleared earlier read of \(path) (lines \(start)-\(end) of \(total), \(kb)KB) to free context; call workspace_read_file(path=\"\(path)\", offset=\(start)) to re-read]"
+                }
+                return "[Cleared earlier read of \(path) (\(kb)KB) to free context; call workspace_read_file to re-read]"
+            }
+            let detail = (meta?.argSummary.isEmpty == false) ? "(\(meta!.argSummary))" : ""
+            return "[Cleared earlier \(resolvedName)\(detail) output (\(kb)KB) to free context; re-run if needed]"
+        }
+
+        var supersededCount = 0
+        var clearedCount = 0
+
+        for (pos, idx) in toolIndices.enumerated() {
+            let isStaleRound = pos < protectedStart
+            let currentTotal = estimateTokens(for: messages) + extraOverhead
+            let needMaskMore = force || currentTotal > targetMaxTokens
+
+            let original = messages[idx].content
+            let blocks = extractToolResponseBlocks(from: original)
+            guard !blocks.isEmpty else { continue }
+            let pairedCalls = (idx > 0) ? (callsByMsgIndex[idx - 1] ?? []) : []
+
+            var changed = false
+            let rebuiltParts: [String] = blocks.enumerated().map { (blockIdx, block) in
+                var attrs: [String] = []
+                if !block.name.isEmpty { attrs.append("name=\"\(block.name)\"") }
+                if !block.id.isEmpty { attrs.append("id=\"\(block.id)\"") }
+                let openTag = attrs.isEmpty ? "<tool_response>" : "<tool_response \(attrs.joined(separator: " "))>"
+                guard block.body.utf8.count > 300 else {
+                    return "\(openTag)\n\(block.body)\n</tool_response>"
+                }
+                let meta: CallMeta? = {
+                    if !block.id.isEmpty, let matched = pairedCalls.first(where: { $0.id == block.id }) {
+                        return matched.meta
+                    }
+                    if blockIdx < pairedCalls.count {
+                        return pairedCalls[blockIdx].meta
+                    }
+                    return nil
+                }()
+                let isSuperseded: Bool = {
+                    guard let meta, meta.name == "workspace_read_file" else { return false }
+                    if let p = meta.path.map(normalizedPath), let mutIdx = latestMutatedMsgByPath[p], mutIdx > idx {
+                        return true
+                    }
+                    if let rk = meta.readKey, let readIdx = latestReadMsgByKey[rk], readIdx > idx {
+                        return true
+                    }
+                    return false
+                }()
+                let shouldClear = isSuperseded || (isStaleRound && needMaskMore)
+                if shouldClear {
+                    let stub = formatStub(name: block.name, meta: meta, body: block.body, superseded: isSuperseded)
+                    if stub.utf8.count < block.body.utf8.count {
+                        changed = true
+                        if isSuperseded { supersededCount += 1 }
+                        clearedCount += 1
+                        return "\(openTag)\n\(stub)\n</tool_response>"
+                    }
+                }
+                return "\(openTag)\n\(block.body)\n</tool_response>"
+            }
+
+            if changed {
+                messages[idx] = .user(rebuiltParts.joined(separator: "\n"))
+            }
+        }
+
+        guard clearedCount > 0 else { return nil }
+        let tokensAfter = estimateTokens(for: messages) + extraOverhead
+        return MicroCompactResult(
+            clearedCount: clearedCount,
+            supersededCount: supersededCount,
+            tokensBefore: tokensBefore,
+            tokensAfter: tokensAfter
+        )
+    }
+
+    struct ToolTrimResult: Equatable, Sendable {
+        let trimmedCount: Int
+        let tokensBefore: Int
+        let tokensAfter: Int
+    }
+
+    /// Safety net for mid-turn context overflows when compaction alone cannot shrink the active
+    /// conversation below threshold (for example, right after turn-start compaction when a single
+    /// tool round brings in more tokens than fit). Trims older `<tool_response>` messages first,
+    /// then trims the newest tool response proportionally so the next round has room to answer.
+    @discardableResult
+    static func trimOversizedToolResponses(
+        in messages: inout [LLMMessage],
+        contextWindow: Int,
+        settings: Settings? = nil,
+        overheadTokens: Int = 0,
+        targetMaxOverride: Int? = nil
+    ) -> ToolTrimResult? {
+        let window = max(4096, contextWindow)
+        let effective = settings ?? Settings.defaults(forContextWindow: window)
+        let extraOverhead = max(0, overheadTokens)
+        let defaultTarget = max(1024, window - effective.reserveTokens)
+        let targetMaxTokens = targetMaxOverride.map { max(1024, min($0, defaultTarget)) } ?? defaultTarget
+        let tokensBefore = estimateTokens(for: messages) + extraOverhead
+        guard tokensBefore > targetMaxTokens else { return nil }
+
+        let toolIndices = messages.indices.filter { isToolResponseMessage(messages[$0]) }
+        guard !toolIndices.isEmpty else { return nil }
+
+        var trimmedCount = 0
+        // Trim oldest tool responses down to a short stub first, preserving the newest round longest.
+        for (pos, idx) in toolIndices.enumerated() {
+            let currentTotal = estimateTokens(for: messages) + extraOverhead
+            guard currentTotal > targetMaxTokens else { break }
+
+            let isNewest = (pos == toolIndices.count - 1)
+            let msgTokens = estimateTokens(for: messages[idx])
+            let excessTokens = currentTotal - targetMaxTokens
+            let desiredTokens: Int
+            if !isNewest {
+                desiredTokens = min(msgTokens, 320)
+            } else {
+                desiredTokens = max(512, msgTokens - excessTokens - 256)
+            }
+            guard desiredTokens < msgTokens else { continue }
+
+            let desiredBytes = max(512, desiredTokens * 2)
+            let original = messages[idx].content
+            let blocks = extractToolResponseBlocks(from: original)
+            let rebuilt: String
+            if blocks.isEmpty {
+                let (trimmed, didTrim) = trimToolPayload(original, toolName: "", maxBytes: desiredBytes)
+                guard didTrim else { continue }
+                rebuilt = trimmed
+            } else {
+                let perBlockBytes = max(512, desiredBytes / max(1, blocks.count))
+                var didAnyTrim = false
+                let parts: [String] = blocks.map { block in
+                    let (trimmedBody, didTrim) = trimToolPayload(block.body, toolName: block.name, maxBytes: perBlockBytes)
+                    if didTrim { didAnyTrim = true }
+                    var attrs: [String] = []
+                    if !block.name.isEmpty { attrs.append("name=\"\(block.name)\"") }
+                    if !block.id.isEmpty { attrs.append("id=\"\(block.id)\"") }
+                    let openTag = attrs.isEmpty ? "<tool_response>" : "<tool_response \(attrs.joined(separator: " "))>"
+                    return "\(openTag)\n\(trimmedBody)\n</tool_response>"
+                }
+                guard didAnyTrim else { continue }
+                rebuilt = parts.joined(separator: "\n")
+            }
+
+            if rebuilt.utf8.count < original.utf8.count {
+                messages[idx] = .user(rebuilt)
+                trimmedCount += 1
+            }
+        }
+
+        guard trimmedCount > 0 else { return nil }
+        let tokensAfter = estimateTokens(for: messages) + extraOverhead
+        return ToolTrimResult(
+            trimmedCount: trimmedCount,
+            tokensBefore: tokensBefore,
+            tokensAfter: tokensAfter
+        )
     }
 
     // MARK: - Turn & Message Cut-Point Planning
@@ -365,10 +820,21 @@ enum ChatCompaction {
         }
     }
 
+    /// Head-and-tail truncation for tool results inside compaction summarization input
+    /// so the summarizer sees both the opening context and trailing errors/conclusions.
     static func truncateToolResult(_ text: String, maxChars: Int = toolResultMaxChars) -> String {
-        guard text.count > maxChars else { return text }
-        let omitted = text.count - maxChars
-        return "\(String(text.prefix(maxChars)))\n\n[... \(omitted) more characters truncated]"
+        let cap = max(1, maxChars)
+        guard text.count > cap else { return text }
+        guard cap >= 96 else { return String(text.prefix(cap)) }
+        let approxMarkerLen = 48
+        let keepTotal = max(32, cap - approxMarkerLen)
+        let headChars = max(16, (keepTotal * 60) / 100)
+        let tailChars = max(16, keepTotal - headChars)
+        guard headChars + tailChars < text.count else {
+            return String(text.prefix(cap))
+        }
+        let omitted = max(1, text.count - headChars - tailChars)
+        return "\(String(text.prefix(headChars)))\n\n[... \(omitted) more characters truncated]\n\n\(String(text.suffix(tailChars)))"
     }
 
     /// Serializes conversation messages into plain labeled text so the summarizer never
@@ -423,22 +889,59 @@ enum ChatCompaction {
         return "[... \(omitted) earlier characters omitted to fit context window ...]\n\n" + String(joined.suffix(cap))
     }
 
-    private static func extractToolResponseBlocks(from raw: String) -> [(name: String, body: String)] {
-        guard let regex = try? NSRegularExpression(
-            pattern: #"<tool_response(?:\s+name="([^"]*)")?[^>]*>([\s\S]*?)</tool_response>"#,
-            options: []
-        ) else {
+    /// Parses top-level `<tool_response ...>\n...\n</tool_response>` blocks without being fooled
+    /// by literal `</tool_response>` text inside file reads, search results, or git diffs.
+    private static func extractToolResponseBlocks(from raw: String) -> [(name: String, id: String, body: String)] {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("<tool_response"), trimmed.hasSuffix("</tool_response>") else {
             return []
         }
-        let ns = raw as NSString
-        let matches = regex.matches(in: raw, range: NSRange(location: 0, length: ns.length))
-        return matches.map { m in
-            let name = m.range(at: 1).location != NSNotFound ? ns.substring(with: m.range(at: 1)) : ""
-            let body = m.range(at: 2).location != NSNotFound
-                ? ns.substring(with: m.range(at: 2)).trimmingCharacters(in: .whitespacesAndNewlines)
-                : ""
-            return (name, body)
+        let nameRegex = try? NSRegularExpression(pattern: #"\bname="([^"]*)""#)
+        let idRegex = try? NSRegularExpression(pattern: #"\bid="([^"]*)""#)
+
+        let separator = "</tool_response>\n<tool_response"
+        var chunks: [String] = []
+        var cursor = trimmed.startIndex
+        while cursor < trimmed.endIndex {
+            if let hit = trimmed.range(of: separator, range: cursor..<trimmed.endIndex) {
+                let closeEnd = trimmed.index(hit.lowerBound, offsetBy: "</tool_response>".count)
+                chunks.append(String(trimmed[cursor..<closeEnd]))
+                cursor = trimmed.index(after: closeEnd)
+            } else {
+                chunks.append(String(trimmed[cursor..<trimmed.endIndex]))
+                break
+            }
         }
+
+        var result: [(name: String, id: String, body: String)] = []
+        result.reserveCapacity(chunks.count)
+        for chunk in chunks {
+            guard chunk.hasPrefix("<tool_response"),
+                  chunk.hasSuffix("</tool_response>"),
+                  let gt = chunk.firstIndex(of: ">") else {
+                return []
+            }
+            let attrStart = chunk.index(chunk.startIndex, offsetBy: "<tool_response".count)
+            let attrStr = String(chunk[attrStart..<gt])
+            let attrNS = attrStr as NSString
+            let attrRange = NSRange(location: 0, length: attrNS.length)
+            let name: String = {
+                guard let hit = nameRegex?.firstMatch(in: attrStr, range: attrRange),
+                      hit.range(at: 1).location != NSNotFound else { return "" }
+                return attrNS.substring(with: hit.range(at: 1))
+            }()
+            let id: String = {
+                guard let hit = idRegex?.firstMatch(in: attrStr, range: attrRange),
+                      hit.range(at: 1).location != NSNotFound else { return "" }
+                return attrNS.substring(with: hit.range(at: 1))
+            }()
+            let bodyStart = chunk.index(after: gt)
+            let bodyEnd = chunk.index(chunk.endIndex, offsetBy: -"</tool_response>".count)
+            guard bodyStart <= bodyEnd else { return [] }
+            let body = String(chunk[bodyStart..<bodyEnd]).trimmingCharacters(in: .whitespacesAndNewlines)
+            result.append((name, id, body))
+        }
+        return result
     }
 
     static func formatFileOperationsXML(readFiles: [String], modifiedFiles: [String]) -> String {
@@ -474,7 +977,8 @@ enum ChatCompaction {
         messagesToSummarize: [LLMMessage],
         previousSummary: String?,
         customInstructions: String?,
-        contextWindow: Int
+        contextWindow: Int,
+        activeUserRequest: String? = nil
     ) -> [LLMMessage] {
         // Reserve ~40% of context window for system prompt, previous summary, and output summary.
         let maxSerializedChars = max(2048, Int(Double(max(4096, contextWindow)) * 0.55 * 3.5))
@@ -483,6 +987,12 @@ enum ChatCompaction {
         if let prev = previousSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !prev.isEmpty {
             let cleanPrev = stripFileOperationsXML(from: prev)
             prompt += "<previous-summary>\n\(cleanPrev)\n</previous-summary>\n\n"
+        }
+        if let active = activeUserRequest?.trimmingCharacters(in: .whitespacesAndNewlines), !active.isEmpty {
+            let clipped = active.count > 1000 ? String(active.prefix(1000)) + "..." : active
+            prompt += "<active-user-request>\n\(clipped)\n</active-user-request>\n\n"
+        }
+        if let prev = previousSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !prev.isEmpty {
             prompt += updateSummarizationPrompt
         } else {
             prompt += initialSummarizationPrompt
@@ -510,7 +1020,7 @@ enum ChatCompaction {
             if let prev = previousSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !prev.isEmpty {
                 base = stripFileOperationsXML(from: prev)
             } else {
-                base = "## Goal\nContinue the active conversation from the recent messages below."
+                base = "## Active Request\nContinue the active conversation from the recent messages below."
             }
         }
         let (readFiles, modifiedFiles) = fileOps.computeLists()

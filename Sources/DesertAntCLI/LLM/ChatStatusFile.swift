@@ -102,6 +102,8 @@ enum ChatStatusFile {
         var edition: String?
         var contextUsed: Int?
         var contextWindow: Int?
+        var maxContextWindow: Int?
+        var contextNote: String?
         var queued: [String]
         var tool: ActiveTool?
         var prompt: ActivePrompt?
@@ -323,6 +325,8 @@ enum ChatStatusFile {
                 edition: nil,
                 contextUsed: nil,
                 contextWindow: nil,
+                maxContextWindow: nil,
+                contextNote: nil,
                 queued: [],
                 tool: nil,
                 prompt: nil,
@@ -369,7 +373,8 @@ enum ChatStatusFile {
         }
 
         /// Updates session metadata (`sessionId`, `transcript`, `dir`, `name`, `server`, `model`,
-        /// `displayName`, `edition`, `contextUsed`, `contextWindow`) and writes immediately.
+        /// `displayName`, `edition`, `contextUsed`, `contextWindow`, `maxContextWindow`, `contextNote`)
+        /// and writes immediately.
         func updateMetadata(
             sessionId: String? = nil,
             transcript: String? = nil,
@@ -380,7 +385,9 @@ enum ChatStatusFile {
             displayName: String? = nil,
             edition: String? = nil,
             contextUsed: Int? = nil,
-            contextWindow: Int? = nil
+            contextWindow: Int? = nil,
+            maxContextWindow: Int?? = nil,
+            contextNote: String?? = nil
         ) {
             mutate(immediate: true) { s, _ in
                 if let sessionId { s.sessionId = sessionId }
@@ -393,6 +400,8 @@ enum ChatStatusFile {
                 if let edition { s.edition = edition }
                 if let contextUsed { s.contextUsed = contextUsed }
                 if let contextWindow { s.contextWindow = contextWindow }
+                if let maxContextWindow { s.maxContextWindow = maxContextWindow }
+                if let contextNote { s.contextNote = contextNote }
             }
         }
 

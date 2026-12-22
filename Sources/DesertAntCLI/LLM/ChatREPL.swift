@@ -11,6 +11,8 @@ enum ChatREPL {
         var displayName: String
         var edition: LLMEdition
         var contextLength: Int
+        var maxContextWindow: Int? = nil
+        var contextNote: String? = nil
         var estimatedPosition: Int
     }
 
@@ -274,6 +276,8 @@ enum ChatREPL {
             displayName: targetDisplayName,
             edition: targetEdition,
             contextLength: max(1024, server.contextWindow),
+            maxContextWindow: server.maxContextWindow,
+            contextNote: server.contextNote,
             estimatedPosition: 0
         )
     }
@@ -349,6 +353,25 @@ enum ChatREPL {
             switch backend {
             case .local(_, let session): return session.contextLength
             case .remote(let r): return r.contextLength
+            }
+        }
+
+        func activeMaxContextWindow() -> Int? {
+            switch backend {
+            case .local(let loaded, _):
+                let maxPos = loaded.llm.info.maxPositions
+                return maxPos > 0 ? maxPos : nil
+            case .remote(let r):
+                return r.maxContextWindow
+            }
+        }
+
+        func activeContextNote() -> String? {
+            switch backend {
+            case .local(let loaded, _):
+                return ChatChrome.formatContextNote(loaded.llm.defaultContextNote)
+            case .remote(let r):
+                return ChatChrome.formatContextNote(r.contextNote)
             }
         }
 
@@ -534,7 +557,9 @@ enum ChatREPL {
                 displayName: activeDisplayName(),
                 edition: activeEdition().shortLabel,
                 contextUsed: activePosition(),
-                contextWindow: activeContextLength()
+                contextWindow: activeContextLength(),
+                maxContextWindow: .some(activeMaxContextWindow()),
+                contextNote: .some(activeContextNote())
             )
         }
         syncStatusMetadata()
@@ -612,6 +637,8 @@ enum ChatREPL {
                 edition: activeEdition(),
                 backend: backendBadge,
                 contextLength: activeContextLength(),
+                maxContextLength: activeMaxContextWindow(),
+                contextNote: activeContextNote(),
                 toolsEnabled: toolsEnabled,
                 toolCount: Runners.all.count + extraWorkspaceTools,
                 workspace: activeWorkspace,
@@ -703,9 +730,14 @@ enum ChatREPL {
                     baseURL: r.server.url,
                     timeout: 0.8,
                     requireDesertAntHeader: false
-                ), (LLMCatalog.resolve(health.model)?.id ?? health.model).lowercased() == nextModelID.lowercased(),
+                ), health.matches(modelID: nextModelID, editionSlug: editionSlug(nextEdition)),
                    health.contextWindow > 0 {
                     r.contextLength = health.contextWindow
+                    r.maxContextWindow = health.maxContextWindow
+                    r.contextNote = health.contextNote
+                } else {
+                    r.maxContextWindow = nil
+                    r.contextNote = nil
                 }
                 r.modelID = nextModelID
                 r.displayName = nextDisplay
@@ -1026,22 +1058,97 @@ enum ChatREPL {
         func compactActiveConversationIfNeeded(
             _ convo: inout [LLMMessage],
             reason: ChatCompaction.Reason = .threshold,
+            knownTokens: Int = 0,
+            promptOverhead: Int = 0,
+            activeUserRequest: String? = nil,
+            force: Bool = false,
             isCancelled: @escaping @Sendable () -> Bool = { false }
-        ) async -> Int? {
+        ) async -> (didShrink: Bool, newTurnStartIndex: Int?) {
             let ctxWin = activeContextLength()
-            let est = max(activePosition(), ChatCompaction.estimateTokens(for: convo))
-            guard ChatCompaction.shouldCompact(contextTokens: est, contextWindow: ctxWin) else {
-                return nil
+            let estConvo = ChatCompaction.estimateTokens(for: convo)
+            // Keep overhead strictly bounded to prompt-side schema/framing overhead (never discarded thinking tokens).
+            let overhead = min(max(0, promptOverhead), max(4096, ctxWin / 4))
+            // When caller passes knownTokens (computed without discarded thinking tokens), do not mix
+            // activePosition() back in, which includes thinking tokens from the finished round.
+            let est = knownTokens > 0
+                ? max(knownTokens, estConvo + overhead)
+                : max(activePosition(), estConvo + overhead)
+            guard force || ChatCompaction.shouldCompact(contextTokens: est, contextWindow: ctxWin) else {
+                return (false, nil)
             }
+
+            var didShrink = false
+            // Stage 1: Zero-latency micro-compaction (deduplicate superseded reads and mask stale tool outputs)
+            // before paying for an LLM summarization pass.
+            if let micro = ChatCompaction.microCompact(
+                in: &convo,
+                contextWindow: ctxWin,
+                keepRecentToolRounds: force ? 1 : 2,
+                overheadTokens: overhead,
+                force: force
+            ) {
+                didShrink = true
+                if case .local(_, let session) = backend {
+                    session.reset()
+                    chatPrefixCache.reset()
+                } else if case .remote(var r) = backend {
+                    r.estimatedPosition = micro.tokensAfter
+                    backend = .remote(r)
+                }
+                if !force && !ChatCompaction.shouldCompact(contextTokens: micro.tokensAfter, contextWindow: ctxWin) {
+                    if !out.options.quiet {
+                        let beforeStr = ChatChrome.formatCompactCount(micro.tokensBefore)
+                        let afterStr = ChatChrome.formatCompactCount(micro.tokensAfter)
+                        let noun = micro.clearedCount == 1 ? "result" : "results"
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Cleared \(micro.clearedCount) earlier tool \(noun) (\(beforeStr) -> \(afterStr) tokens)."))\n")
+                    }
+                    return (true, nil)
+                }
+            }
+
+            let estAfterMicro = ChatCompaction.estimateTokens(for: convo) + overhead
+            if !force && !ChatCompaction.shouldCompact(contextTokens: estAfterMicro, contextWindow: ctxWin) {
+                return (didShrink, nil)
+            }
+
+            func applyToolTrimFallback(in messages: inout [LLMMessage], tightOverflow: Bool = false) -> Bool {
+                let tightTarget: Int? = tightOverflow
+                    ? max(2048, ((ChatCompaction.estimateTokens(for: messages) + overhead) * 3) / 4)
+                    : nil
+                guard let trimmed = ChatCompaction.trimOversizedToolResponses(
+                    in: &messages,
+                    contextWindow: ctxWin,
+                    overheadTokens: overhead,
+                    targetMaxOverride: tightTarget
+                ) else {
+                    return false
+                }
+                if case .local(_, let session) = backend {
+                    session.reset()
+                    chatPrefixCache.reset()
+                } else if case .remote(var r) = backend {
+                    r.estimatedPosition = trimmed.tokensAfter
+                    backend = .remote(r)
+                }
+                if !out.options.quiet {
+                    let beforeStr = ChatChrome.formatCompactCount(trimmed.tokensBefore)
+                    let afterStr = ChatChrome.formatCompactCount(trimmed.tokensAfter)
+                    let ctxLabel = ChatChrome.formatCompactCount(ctxWin)
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Trimmed tool output to fit \(ctxLabel) context (\(beforeStr) -> \(afterStr) tokens)."))\n")
+                }
+                return true
+            }
+
             guard let plan = ChatCompaction.prepareMessageCompaction(
                 messages: convo,
                 previousSummary: compactionSummary,
                 previousReadFiles: compactionReadFiles,
                 previousModifiedFiles: compactionModifiedFiles,
                 contextWindow: ctxWin,
-                knownTokensBefore: est
-            ) else {
-                return nil
+                knownTokensBefore: estAfterMicro
+            ), ChatCompaction.estimateTokens(for: plan.messagesToSummarize) >= 512 else {
+                if applyToolTrimFallback(in: &convo, tightOverflow: force) { didShrink = true }
+                return (didShrink, nil)
             }
 
             let compactSpinner = ChatSpinner(
@@ -1064,15 +1171,17 @@ enum ChatREPL {
                     messagesToSummarize: plan.messagesToSummarize,
                     previousSummary: plan.previousSummary,
                     customInstructions: nil,
-                    contextWindow: ctxWin
+                    contextWindow: ctxWin,
+                    activeUserRequest: activeUserRequest
                 )
                 rawOutput = try await runSummarizationModelCall(messages: sumMessages, isCancelled: isCancelled)
                 compactSpinner.stop()
             } catch {
                 compactSpinner.stop()
-                return nil
+                if applyToolTrimFallback(in: &convo) { didShrink = true }
+                return (didShrink, nil)
             }
-            guard !isCancelled() else { return nil }
+            guard !isCancelled() else { return (didShrink, nil) }
 
             let finalized = ChatCompaction.finalizeSummary(
                 rawModelOutput: rawOutput,
@@ -1094,7 +1203,24 @@ enum ChatREPL {
             convo = rebuilt
             turns.removeAll()
 
-            let tokensAfter = ChatCompaction.estimateTokens(for: convo)
+            // If the kept tool round itself still exceeds the compaction threshold (or force overflow
+            // failed to shrink the prompt), trim it so the next round has room to answer.
+            let postCompactTokens = ChatCompaction.estimateTokens(for: convo) + overhead
+            if ChatCompaction.shouldCompact(contextTokens: postCompactTokens, contextWindow: ctxWin)
+                || (force && postCompactTokens >= estAfterMicro) {
+                let tightTarget: Int? = (force && postCompactTokens >= estAfterMicro)
+                    ? max(2048, (estAfterMicro * 3) / 4)
+                    : nil
+                _ = ChatCompaction.trimOversizedToolResponses(
+                    in: &convo,
+                    contextWindow: ctxWin,
+                    overheadTokens: overhead,
+                    targetMaxOverride: tightTarget
+                )
+            }
+
+            let tokensAfter = ChatCompaction.estimateTokens(for: convo) + overhead
+            let shrank = didShrink || tokensAfter < estAfterMicro
             if case .local(_, let session) = backend {
                 session.reset()
                 chatPrefixCache.reset()
@@ -1119,7 +1245,7 @@ enum ChatREPL {
                 let afterStr = ChatChrome.formatCompactCount(tokensAfter)
                 Terminal.writeError("  \(p.ok("✓")) \(p.dim("Compacted context mid-turn (\(beforeStr) -> \(afterStr) tokens)."))\n")
             }
-            return newTurnStartIndex
+            return (shrank, newTurnStartIndex)
         }
 
         // MARK: - Turn Execution
@@ -1238,9 +1364,13 @@ enum ChatREPL {
                     var finalReply = ""
                     var finalResult: ServeChatClient.StreamResult?
                     var lastPromptTokens = 0
+                    var lastRoundCompletionTokens = 0
                     var totalTurnCompletionTokens = 0
+                    var compactedSinceLastPrompt = false
+                    var retriedOverflowThisTurn = false
 
-                    for step in 0...maxToolRounds {
+                    var step = 0
+                    while step <= maxToolRounds {
                         let isSynthesisRound = (maxToolRounds > 0 && step == maxToolRounds)
                         let initialHealth: ServeDiscovery.HealthResponse? = step == 0
                             ? await ServeDiscovery.probeHealth(
@@ -1393,7 +1523,7 @@ enum ChatREPL {
                                 noThink: noThink,
                                 backendName: remote.server.backend,
                                 isCancelled: { inputMonitor.isCancelled },
-                                onPhase: { phase in
+                                onPhase: { [currentStep = step] phase in
                                     if phase == "loading_model" {
                                         phaseGuard.runIfBeforeToken {
                                             stepSpinner.update(label: "loading model")
@@ -1402,10 +1532,10 @@ enum ChatREPL {
                                     } else if phase == "reading_prompt" {
                                         healthPollTask?.cancel()
                                         phaseGuard.transitionToPastLoading {
-                                            stepSpinner.update(label: step == 0 ? "reading" : "Synthesizing")
+                                            stepSpinner.update(label: currentStep == 0 ? "reading" : "Synthesizing")
                                             status.setPhase(
-                                                step == 0 ? .readingPrompt : .readingResults,
-                                                label: step == 0 ? "Reading prompt" : "Reading results"
+                                                currentStep == 0 ? .readingPrompt : .readingResults,
+                                                label: currentStep == 0 ? "Reading prompt" : "Reading results"
                                             )
                                         }
                                     }
@@ -1446,7 +1576,13 @@ enum ChatREPL {
                         turnHooks.isStreamingStdout = false
                         finalResult = streamResult
                         lastPromptTokens = streamResult.metrics.promptTokens
+                        lastRoundCompletionTokens = streamResult.metrics.generatedTokens
                         totalTurnCompletionTokens += streamResult.metrics.generatedTokens
+                        compactedSinceLastPrompt = false
+                        if lastPromptTokens > 0 {
+                            remote.estimatedPosition = lastPromptTokens + lastRoundCompletionTokens
+                            backend = .remote(remote)
+                        }
                         liveTokenCounter.syncAtLeast(stepStartTokens + streamResult.metrics.generatedTokens)
 
                         stepDisplay.finish()
@@ -1454,19 +1590,62 @@ enum ChatREPL {
                         let trimmedReasoning = streamResult.reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
                         let cleanContent = ServeToolCodec.stripFramingTokens(from: streamResult.content)
                             .trimmingCharacters(in: .whitespacesAndNewlines)
-                        liveEmitter.finishStep(
-                            finalThinking: trimmedReasoning.isEmpty ? nil : trimmedReasoning,
-                            finalAssistant: cleanContent.isEmpty ? nil : cleanContent,
-                            thinkingElapsedMs: stepElapsedSecs * 1000.0
-                        )
 
                         if streamResult.toolCalls.isEmpty || isSynthesisRound || streamResult.cancelled || inputMonitor.isCancelled {
+                            let roundUsed = lastPromptTokens + lastRoundCompletionTokens
+                            let ctxWin = activeContextLength()
+                            let promptSchemaOverhead = max(0, lastPromptTokens - ChatCompaction.estimateTokens(for: convo))
+                            let hitContextOverflow = streamResult.finishReason == "length"
+                                && cleanContent.isEmpty
+                                && streamResult.toolCalls.isEmpty
+                                && maxTokensOverride == nil
+                                && !streamResult.cancelled
+                                && !inputMonitor.isCancelled
+                                && !retriedOverflowThisTurn
+                                && roundUsed >= Int(Double(max(4096, ctxWin)) * 0.85)
+                            if hitContextOverflow {
+                                retriedOverflowThisTurn = true
+                                let compactOutcome = await compactActiveConversationIfNeeded(
+                                    &convo,
+                                    reason: .overflow,
+                                    knownTokens: roundUsed,
+                                    promptOverhead: promptSchemaOverhead,
+                                    activeUserRequest: userText,
+                                    force: true,
+                                    isCancelled: { inputMonitor.isCancelled }
+                                )
+                                if compactOutcome.didShrink {
+                                    liveEmitter.discardStep()
+                                    if let newStart = compactOutcome.newTurnStartIndex {
+                                        turnStartIndex = newStart
+                                    }
+                                    remote.estimatedPosition = activePosition()
+                                    compactedSinceLastPrompt = true
+                                    if !inputMonitor.isCancelled {
+                                        if !out.options.quiet {
+                                            Terminal.writeError("  \(p.dim("Context filled before the reply; compacted and retrying..."))\n")
+                                        }
+                                        continue
+                                    }
+                                }
+                            }
+                            liveEmitter.finishStep(
+                                finalThinking: trimmedReasoning.isEmpty ? nil : trimmedReasoning,
+                                finalAssistant: cleanContent.isEmpty ? nil : cleanContent,
+                                thinkingElapsedMs: stepElapsedSecs * 1000.0
+                            )
                             finalReply = cleanContent
                             if !finalReply.isEmpty {
                                 convo.append(.assistant(finalReply))
                             }
                             break
                         }
+
+                        liveEmitter.finishStep(
+                            finalThinking: trimmedReasoning.isEmpty ? nil : trimmedReasoning,
+                            finalAssistant: cleanContent.isEmpty ? nil : cleanContent,
+                            thinkingElapsedMs: stepElapsedSecs * 1000.0
+                        )
 
                         var assistantToolText = cleanContent
                         for call in streamResult.toolCalls {
@@ -1476,6 +1655,9 @@ enum ChatREPL {
                         convo.append(.assistant(assistantToolText))
 
                         var responses: [String] = []
+                        var pendingResponseTokens = 0
+                        let roundCtxWin = activeContextLength()
+                        let roundBaseUsed = max(lastPromptTokens, ChatCompaction.estimateTokens(for: convo))
                         for call in streamResult.toolCalls {
                             transcript.writeToolCall(callId: call.id, tool: call.name, arguments: call.arguments)
                             let shortID = SpecialistToolRegistry.resolveSpecialistID(from: call.name) ?? call.name
@@ -1492,49 +1674,95 @@ enum ChatREPL {
                             turnHooks.spinner = toolSpinner
                             let statusSummary = ChatStatusFile.formatToolSummary(name: call.name, arguments: call.arguments)
                             status.beginTool(callId: call.id, name: call.name, summary: statusSummary)
+                            let usedForCall = roundBaseUsed + pendingResponseTokens
+                            let readBudget = ChatCompaction.readByteBudget(
+                                contextWindow: roundCtxWin,
+                                usedTokens: usedForCall,
+                                toolCount: streamResult.toolCalls.count
+                            )
+                            let respBudget = ChatCompaction.toolResponseByteBudget(
+                                contextWindow: roundCtxWin,
+                                usedTokens: usedForCall,
+                                toolCount: streamResult.toolCalls.count
+                            )
                             let exec = await executor.execute(
                                 call,
+                                maxReadBytes: readBudget,
                                 willRun: { toolSpinner.start() },
                                 didRun: { toolSpinner.stop() }
                             )
                             status.endTool(callId: call.id)
                             toolSpinner.stop()
                             turnHooks.spinner = nil
+                            let (boundedPayload, _) = ChatCompaction.trimToolPayload(
+                                exec.jsonPayload,
+                                toolName: call.name,
+                                maxBytes: respBudget
+                            )
                             ChatChrome.printToolCall(call: call, result: exec, palette: p)
                             transcript.writeToolResult(
                                 callId: call.id,
                                 tool: call.name,
                                 text: exec.summary,
-                                payload: exec.jsonPayload,
+                                payload: boundedPayload,
                                 isError: exec.isError,
                                 declined: exec.declined,
                                 elapsedMs: exec.elapsedMs,
                                 edit: exec.editMetadata
                             )
-                            responses.append("<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(exec.jsonPayload)\n</tool_response>")
+                            let responseXML = "<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(boundedPayload)\n</tool_response>"
+                            responses.append(responseXML)
+                            pendingResponseTokens += ChatCompaction.estimateTokens(for: .user(responseXML))
                             if inputMonitor.isCancelled { break }
                         }
                         if inputMonitor.isCancelled { break }
+                        let estBeforeRoundResponse = ChatCompaction.estimateTokens(for: convo)
+                        let roundPromptOverhead = max(0, lastPromptTokens - estBeforeRoundResponse)
                         convo.append(.user(responses.joined(separator: "\n")))
-                        if let newStart = await compactActiveConversationIfNeeded(&convo, reason: .threshold, isCancelled: { inputMonitor.isCancelled }) {
-                            turnStartIndex = newStart
+                        let roundKnownTokens = max(lastPromptTokens + pendingResponseTokens, ChatCompaction.estimateTokens(for: convo) + roundPromptOverhead)
+                        let compactOutcome = await compactActiveConversationIfNeeded(
+                            &convo,
+                            reason: .threshold,
+                            knownTokens: roundKnownTokens,
+                            promptOverhead: roundPromptOverhead,
+                            activeUserRequest: userText,
+                            isCancelled: { inputMonitor.isCancelled }
+                        )
+                        if compactOutcome.didShrink {
+                            if let newStart = compactOutcome.newTurnStartIndex {
+                                turnStartIndex = newStart
+                            }
+                            remote.estimatedPosition = activePosition()
+                            compactedSinceLastPrompt = true
                         }
+                        step += 1
                     }
 
                     let wasStopped = inputMonitor.isCancelled || (finalResult?.cancelled == true)
+                    var contextMetadataChanged = false
                     if let health = await ServeDiscovery.probeHealth(
                         baseURL: remote.server.url,
                         timeout: 0.5,
                         requireDesertAntHeader: false
                     ), health.contextWindow > 0 {
+                        if remote.contextLength != health.contextWindow
+                            || remote.maxContextWindow != health.maxContextWindow
+                            || remote.contextNote != health.contextNote {
+                            contextMetadataChanged = true
+                        }
                         remote.contextLength = health.contextWindow
+                        remote.maxContextWindow = health.maxContextWindow
+                        remote.contextNote = health.contextNote
                     }
-                    if lastPromptTokens > 0 {
-                        remote.estimatedPosition = lastPromptTokens + totalTurnCompletionTokens
-                    } else {
+                    if !compactedSinceLastPrompt && lastPromptTokens > 0 {
+                        remote.estimatedPosition = lastPromptTokens + lastRoundCompletionTokens
+                    } else if !compactedSinceLastPrompt {
                         remote.estimatedPosition += (userText.count + finalReply.count) / 4
                     }
                     backend = .remote(remote)
+                    if contextMetadataChanged {
+                        syncStatusMetadata()
+                    }
 
                     if let res = finalResult {
                         let recordedMessages = turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [.user(userText), .assistant(finalReply)]
@@ -1646,8 +1874,10 @@ enum ChatREPL {
                     var finalReply = ""
                     var finalResult: LLMStreamResult?
                     var totalTurnGenerated = 0
+                    var retriedOverflowThisTurn = false
 
-                    for step in 0...maxToolRounds {
+                    var step = 0
+                    while step <= maxToolRounds {
                         let isSynthesisRound = step == maxToolRounds
                         if step == 0 {
                             status.beginTurn(state: .readingPrompt, label: "Reading prompt", startedAtMs: turnStartedAtMs)
@@ -1789,6 +2019,38 @@ enum ChatREPL {
                             }
                             finalReply = ServeToolCodec.stripFramingTokens(from: ThinkStreamFilter.stripThinkBlocks(parsed.content))
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
+                            let localHitOverflow = !stepResult.metrics.stopped
+                                && finalReply.isEmpty
+                                && parsed.toolCalls.isEmpty
+                                && maxTokensOverride == nil
+                                && !stepInterrupted
+                                && !retriedOverflowThisTurn
+                                && session.position >= Int(Double(max(4096, session.contextLength)) * 0.85)
+                            if localHitOverflow {
+                                retriedOverflowThisTurn = true
+                                let localPromptOverhead = max(0, stepResult.metrics.promptTokens - ChatCompaction.estimateTokens(for: convo))
+                                let compactOutcome = await compactActiveConversationIfNeeded(
+                                    &convo,
+                                    reason: .overflow,
+                                    knownTokens: session.position,
+                                    promptOverhead: localPromptOverhead,
+                                    activeUserRequest: userText,
+                                    force: true,
+                                    isCancelled: { inputMonitor.isCancelled }
+                                )
+                                if compactOutcome.didShrink {
+                                    liveEmitter.discardStep()
+                                    if let newStart = compactOutcome.newTurnStartIndex {
+                                        adjustedTurnStart = newStart
+                                    }
+                                    if !inputMonitor.isCancelled {
+                                        if !out.options.quiet {
+                                            Terminal.writeError("  \(p.dim("Context filled before the reply; compacted and retrying..."))\n")
+                                        }
+                                        continue
+                                    }
+                                }
+                            }
                             liveEmitter.finishStep(
                                 finalThinking: extractedThink.isEmpty ? nil : extractedThink,
                                 finalAssistant: finalReply.isEmpty ? nil : finalReply,
@@ -1837,6 +2099,9 @@ enum ChatREPL {
                         convo.append(.assistant(usesNativeTools ? stepResult.text : ThinkStreamFilter.stripThinkBlocks(stepResult.text)))
 
                         var responses: [String] = []
+                        var pendingResponseTokens = 0
+                        let roundCtxWin = activeContextLength()
+                        let roundBaseUsed = max(session.position, ChatCompaction.estimateTokens(for: convo))
                         for call in parsed.toolCalls {
                             transcript.writeToolCall(callId: call.id, tool: call.name, arguments: call.arguments)
                             let shortID = SpecialistToolRegistry.resolveSpecialistID(from: call.name) ?? call.name
@@ -1853,33 +2118,63 @@ enum ChatREPL {
                             turnHooks.spinner = toolSpinner
                             let statusSummary = ChatStatusFile.formatToolSummary(name: call.name, arguments: call.arguments)
                             status.beginTool(callId: call.id, name: call.name, summary: statusSummary)
+                            let usedForCall = roundBaseUsed + pendingResponseTokens
+                            let readBudget = ChatCompaction.readByteBudget(
+                                contextWindow: roundCtxWin,
+                                usedTokens: usedForCall,
+                                toolCount: parsed.toolCalls.count
+                            )
+                            let respBudget = ChatCompaction.toolResponseByteBudget(
+                                contextWindow: roundCtxWin,
+                                usedTokens: usedForCall,
+                                toolCount: parsed.toolCalls.count
+                            )
                             let exec = await executor.execute(
                                 call,
+                                maxReadBytes: readBudget,
                                 willRun: { toolSpinner.start() },
                                 didRun: { toolSpinner.stop() }
                             )
                             status.endTool(callId: call.id)
                             toolSpinner.stop()
                             turnHooks.spinner = nil
+                            let (boundedPayload, _) = ChatCompaction.trimToolPayload(
+                                exec.jsonPayload,
+                                toolName: call.name,
+                                maxBytes: respBudget
+                            )
                             ChatChrome.printToolCall(call: call, result: exec, palette: p)
                             transcript.writeToolResult(
                                 callId: call.id,
                                 tool: call.name,
                                 text: exec.summary,
-                                payload: exec.jsonPayload,
+                                payload: boundedPayload,
                                 isError: exec.isError,
                                 declined: exec.declined,
                                 elapsedMs: exec.elapsedMs,
                                 edit: exec.editMetadata
                             )
-                            responses.append("<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(exec.jsonPayload)\n</tool_response>")
+                            let responseXML = "<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(boundedPayload)\n</tool_response>"
+                            responses.append(responseXML)
+                            pendingResponseTokens += ChatCompaction.estimateTokens(for: .user(responseXML))
                             if inputMonitor.isCancelled { break }
                         }
                         if inputMonitor.isCancelled { break }
+                        let estBeforeLocalResp = ChatCompaction.estimateTokens(for: convo)
+                        let localPromptOverhead = max(0, stepResult.metrics.promptTokens - estBeforeLocalResp)
                         convo.append(.user(responses.joined(separator: "\n")))
-                        if let newStart = await compactActiveConversationIfNeeded(&convo, reason: .threshold, isCancelled: { inputMonitor.isCancelled }) {
+                        let compactOutcome = await compactActiveConversationIfNeeded(
+                            &convo,
+                            reason: .threshold,
+                            knownTokens: stepResult.metrics.promptTokens + pendingResponseTokens,
+                            promptOverhead: localPromptOverhead,
+                            activeUserRequest: userText,
+                            isCancelled: { inputMonitor.isCancelled }
+                        )
+                        if let newStart = compactOutcome.newTurnStartIndex {
                             adjustedTurnStart = newStart
                         }
+                        step += 1
                     }
 
                     if let res = finalResult {

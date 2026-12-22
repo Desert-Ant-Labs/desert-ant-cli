@@ -66,6 +66,7 @@ struct ToolExecutor {
     /// question, so a spinner never draws over the prompt.
     func execute(
         _ call: ParsedToolCall,
+        maxReadBytes: Int? = nil,
         willRun: () -> Void = {},
         didRun: () -> Void = {}
     ) async -> ToolExecutionResult {
@@ -132,7 +133,7 @@ struct ToolExecutor {
             return res
         }
         if let workspace, WorkspaceScope.isWorkspaceTool(call.name) {
-            return workspace.execute(call: call, locks: activeLocks)
+            return workspace.execute(call: call, locks: activeLocks, maxReadBytes: maxReadBytes)
         }
         if let workspace {
             return await SpecialistToolRegistry.executeScoped(

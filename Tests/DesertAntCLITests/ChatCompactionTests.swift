@@ -335,4 +335,262 @@ final class ChatCompactionTests: XCTestCase {
         XCTAssertEqual(plan.summarizedTurnCount, 1)
         XCTAssertTrue(plan.keptTurns.isEmpty)
     }
+
+    func testReadByteBudgetScalesToRemainingContextAndParallelCalls() {
+        // 32K window, 3K already used -> ~23.2K usable remaining after 20% reserve -> 1/4 share * 2 bytes/tok ~= 11.6 KB.
+        let fresh32K = ChatCompaction.readByteBudget(contextWindow: 32768, usedTokens: 3000, toolCount: 1)
+        XCTAssertGreaterThanOrEqual(fresh32K, 8 * 1024)
+        XCTAssertLessThan(fresh32K, 16 * 1024)
+
+        // Tighter remaining budget shrinks read cap proportionally.
+        let tight32K = ChatCompaction.readByteBudget(contextWindow: 32768, usedTokens: 20_000, toolCount: 1)
+        XCTAssertLessThan(tight32K, fresh32K)
+        XCTAssertGreaterThanOrEqual(tight32K, 1024)
+
+        // Multiple parallel tool calls in one round share the budget rather than each taking 1/4.
+        let parallel32K = ChatCompaction.readByteBudget(contextWindow: 32768, usedTokens: 3000, toolCount: 3)
+        XCTAssertLessThan(parallel32K, fresh32K)
+
+        // 128K window approaches WorkspaceScope.maxReadBytes while staying below toolResponseByteBudget.
+        let fresh128K = ChatCompaction.readByteBudget(contextWindow: 131_072, usedTokens: 4000, toolCount: 1)
+        let resp128K = ChatCompaction.toolResponseByteBudget(contextWindow: 131_072, usedTokens: 4000, toolCount: 1)
+        XCTAssertGreaterThanOrEqual(fresh128K, 40 * 1024)
+        XCTAssertLessThanOrEqual(fresh128K, WorkspaceScope.maxReadBytes)
+        XCTAssertLessThan(fresh128K, resp128K)
+    }
+
+    func testWorkspaceReadFileHonorsContextByteCapAndReportsOffsetNote() throws {
+        let scope = try WorkspaceScope(directory: tempDir.path, writable: true)
+        let bigFile = tempDir.appendingPathComponent("quotable-numbers.md")
+        let rows = (1...500).map { i in
+            "| Row \(i) | 123.45 tok/s | 98.7% | 24,576 MB | Apple M4 Max | Benchmark note \(i) |"
+        }.joined(separator: "\n")
+        try rows.write(to: bigFile, atomically: true, encoding: .utf8)
+
+        let call = ParsedToolCall(
+            id: "read_1",
+            name: "workspace_read_file",
+            arguments: .object(["path": .string("quotable-numbers.md")])
+        )
+        let res = scope.execute(call: call, maxReadBytes: 8192)
+        XCTAssertFalse(res.isError)
+
+        let json = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(res.jsonPayload.utf8)) as? [String: Any])
+        XCTAssertEqual(json["truncated"] as? Bool, true)
+        let endLine = try XCTUnwrap(json["endLine"] as? Int)
+        let totalLines = try XCTUnwrap(json["totalLines"] as? Int)
+        let nextOffset = try XCTUnwrap(json["nextOffset"] as? Int)
+        XCTAssertEqual(totalLines, 500)
+        XCTAssertLessThan(endLine, 200)
+        XCTAssertEqual(nextOffset, endLine + 1)
+        let note = try XCTUnwrap(json["note"] as? String)
+        XCTAssertTrue(note.contains("capped to fit remaining context"))
+        XCTAssertTrue(note.contains("offset=\(nextOffset)"))
+
+        // Follow-up slice with offset resumes at the exact next line.
+        let nextCall = ParsedToolCall(
+            id: "read_2",
+            name: "workspace_read_file",
+            arguments: .object([
+                "path": .string("quotable-numbers.md"),
+                "offset": .number(Double(nextOffset)),
+            ])
+        )
+        let res2 = scope.execute(call: nextCall, maxReadBytes: 8192)
+        let json2 = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(res2.jsonPayload.utf8)) as? [String: Any])
+        XCTAssertEqual(json2["startLine"] as? Int, nextOffset)
+        XCTAssertTrue((json2["content"] as? String)?.contains("Row \(nextOffset)") == true)
+    }
+
+    func testToolResponseTokenEstimatorWeightsDenseToolPayloadsConservatively() {
+        let denseTable = String(repeating: "| 123.4 | 567.8 | 90.1% |\n", count: 2000) // ~52 KB
+        let msg = LLMMessage.user("<tool_response name=\"workspace_read_file\" id=\"c1\">\n\(denseTable)\n</tool_response>")
+        let est = ChatCompaction.estimateTokens(for: msg)
+        // Must trigger 32K compaction threshold (~26.2K) rather than underestimating at ~13K.
+        XCTAssertGreaterThan(est, 24_000)
+    }
+
+    func testTrimOversizedToolResponsesRecoversSingleRoundMidTurnOverflow() throws {
+        // Reproduces turn-start compaction followed immediately by one huge tool read on 32K context.
+        let hugePayload = String(repeating: "  12 | | 123.45 tok/s | 98.7% | 32K | quotable number |\n", count: 1200)
+        var convo: [LLMMessage] = [
+            .system("You are a helpful assistant."),
+            .user("[Earlier conversation compacted into a handoff summary]\n\n## Goal\nWrite 10 tweets."),
+            .assistant("Understood. I have the compacted context and will continue from here."),
+            .user("Write 10 tweets from press/quotable-numbers.md"),
+            .assistant("<tool_call>\n{\"id\":\"call_42\",\"name\":\"workspace_read_file\",\"arguments\":{\"path\":\"press/quotable-numbers.md\"}}\n</tool_call>"),
+            .user("<tool_response name=\"workspace_read_file\" id=\"call_42\">\n\(hugePayload)\n</tool_response>"),
+        ]
+
+        let trimmed = try XCTUnwrap(ChatCompaction.trimOversizedToolResponses(in: &convo, contextWindow: 32768))
+        XCTAssertEqual(trimmed.trimmedCount, 1)
+        XCTAssertGreaterThan(trimmed.tokensBefore, 32768 - 6553)
+        XCTAssertLessThanOrEqual(trimmed.tokensAfter, 32768 - 6553)
+        XCTAssertEqual(convo[3].content, "Write 10 tweets from press/quotable-numbers.md")
+        // Wrapper attributes (`name` and `id`) and actionable continuation hint must survive trimming.
+        XCTAssertTrue(convo[5].content.hasPrefix("<tool_response name=\"workspace_read_file\" id=\"call_42\">"))
+        XCTAssertTrue(convo[5].content.contains("offset and limit"))
+        XCTAssertTrue(convo[5].content.hasSuffix("</tool_response>"))
+    }
+
+    func testTrimOversizedToolResponsesTrimsOlderRoundsBeforeNewest() throws {
+        let olderPayload = String(repeating: "old_line_1234567890\n", count: 2500) // ~50 KB -> ~25K tokens
+        let newerPayload = String(repeating: "new_line_abcdef\n", count: 400)      // ~6.4 KB -> ~3.2K tokens
+        var convo: [LLMMessage] = [
+            .system("System prompt."),
+            .user("Compare two files"),
+            .assistant("<tool_call>\n{\"id\":\"c1\",\"name\":\"workspace_read_file\",\"arguments\":{\"path\":\"old.md\"}}\n</tool_call>"),
+            .user("<tool_response name=\"workspace_read_file\" id=\"c1\">\n\(olderPayload)\n</tool_response>"),
+            .assistant("<tool_call>\n{\"id\":\"c2\",\"name\":\"workspace_read_file\",\"arguments\":{\"path\":\"new.md\"}}\n</tool_call>"),
+            .user("<tool_response name=\"workspace_read_file\" id=\"c2\">\n\(newerPayload)\n</tool_response>"),
+        ]
+
+        let trimmed = try XCTUnwrap(ChatCompaction.trimOversizedToolResponses(in: &convo, contextWindow: 32768))
+        XCTAssertEqual(trimmed.trimmedCount, 1)
+        XCTAssertLessThanOrEqual(trimmed.tokensAfter, 32768 - 6553)
+        // Older tool response trimmed, newest kept completely intact.
+        XCTAssertTrue(convo[3].content.contains("bytes omitted"))
+        XCTAssertFalse(convo[5].content.contains("bytes omitted"))
+    }
+
+    func testReadBudgetLeavesHeadroomUnderResponseBudgetAndHandlesEmbeddedCloseTag() throws {
+        // Parallel reads must stay comfortably below toolResponseByteBudget so JSON metadata survives intact.
+        for count in 1...4 {
+            let readCap = ChatCompaction.readByteBudget(contextWindow: 32768, usedTokens: 4000, toolCount: count)
+            let respCap = ChatCompaction.toolResponseByteBudget(contextWindow: 32768, usedTokens: 4000, toolCount: count)
+            XCTAssertLessThan(readCap, respCap, "toolCount=\(count) must leave headroom for JSON + line numbers")
+        }
+
+        // Literal `</tool_response>` inside a read file must not break block parsing or skip trimming.
+        let bodyWithEmbeddedTag = "let tag = \"</tool_response>\"\n" + String(repeating: "code_line_1234567890\n", count: 3000)
+        var convo: [LLMMessage] = [
+            .system("System."),
+            .user("Inspect ChatCompaction.swift"),
+            .assistant("<tool_call>\n{\"id\":\"c9\",\"name\":\"workspace_read_file\",\"arguments\":{\"path\":\"ChatCompaction.swift\"}}\n</tool_call>"),
+            .user("<tool_response name=\"workspace_read_file\" id=\"c9\">\n\(bodyWithEmbeddedTag)\n</tool_response>"),
+        ]
+        let trimmed = try XCTUnwrap(ChatCompaction.trimOversizedToolResponses(
+            in: &convo,
+            contextWindow: 32768,
+            overheadTokens: 3000
+        ))
+        XCTAssertEqual(trimmed.trimmedCount, 1)
+        XCTAssertLessThanOrEqual(trimmed.tokensAfter, 32768 - 6553)
+        XCTAssertTrue(convo[3].content.hasPrefix("<tool_response name=\"workspace_read_file\" id=\"c9\">"))
+        XCTAssertTrue(convo[3].content.contains("bytes omitted"))
+        XCTAssertTrue(convo[3].content.hasSuffix("</tool_response>"))
+    }
+
+    func testMicroCompactDeduplicatesSupersededReadsAndMasksStaleRoundsZeroLatency() throws {
+        let bigRead1 = "{\"path\":\"notes.md\",\"startLine\":1,\"endLine\":120,\"totalLines\":400,\"content\":\"\(String(repeating: "line\n", count: 2500))\"}"
+        let bigSearch = String(repeating: "match_line_abcdef\n", count: 1000)
+        let recentRead = "{\"path\":\"stats.py\",\"startLine\":1,\"endLine\":40,\"totalLines\":40,\"content\":\"\(String(repeating: "def f(): pass\n", count: 60))\"}"
+        var convo: [LLMMessage] = [
+            .system("System."),
+            .user("Edit notes.md and stats.py"),
+            // Round 1: reads notes.md (later edited in round 2 -> superseded!)
+            .assistant("<tool_call>\n{\"id\":\"c1\",\"name\":\"workspace_read_file\",\"arguments\":{\"path\":\"notes.md\"}}\n</tool_call>"),
+            .user("<tool_response name=\"workspace_read_file\" id=\"c1\">\n\(bigRead1)\n</tool_response>"),
+            // Round 2: edits notes.md + large search (stale because 2 newer tool rounds follow)
+            .assistant("<tool_call>\n{\"id\":\"c2\",\"name\":\"workspace_edit_file\",\"arguments\":{\"path\":\"notes.md\"}}\n</tool_call>\n<tool_call>\n{\"id\":\"c3\",\"name\":\"workspace_search_files\",\"arguments\":{\"query\":\"median\"}}\n</tool_call>"),
+            .user("<tool_response name=\"workspace_edit_file\" id=\"c2\">\n{\"ok\":true}\n</tool_response>\n<tool_response name=\"workspace_search_files\" id=\"c3\">\n\(bigSearch)\n</tool_response>"),
+            // Round 3 (protected recent round)
+            .assistant("<tool_call>\n{\"id\":\"c4\",\"name\":\"workspace_read_file\",\"arguments\":{\"path\":\"stats.py\"}}\n</tool_call>"),
+            .user("<tool_response name=\"workspace_read_file\" id=\"c4\">\n\(recentRead)\n</tool_response>"),
+            // Round 4 (protected recent round)
+            .assistant("<tool_call>\n{\"id\":\"c5\",\"name\":\"workspace_git\",\"arguments\":{\"action\":\"status\"}}\n</tool_call>"),
+            .user("<tool_response name=\"workspace_git\" id=\"c5\">\n{\"clean\":false}\n</tool_response>"),
+        ]
+
+        let res = try XCTUnwrap(ChatCompaction.microCompact(
+            in: &convo,
+            contextWindow: 16384,
+            keepRecentToolRounds: 2,
+            force: true
+        ))
+        XCTAssertEqual(res.supersededCount, 1)
+        XCTAssertEqual(res.clearedCount, 2)
+        XCTAssertLessThan(res.tokensAfter, res.tokensBefore)
+        // Superseded read replaced with tombstone, preserving id="c1".
+        XCTAssertTrue(convo[3].content.contains("id=\"c1\""))
+        XCTAssertTrue(convo[3].content.contains("[Superseded: notes.md"))
+        // Stale search masked, while short edit result and both newest rounds remain verbatim.
+        XCTAssertTrue(convo[5].content.contains("id=\"c3\""))
+        XCTAssertTrue(convo[5].content.contains("[Cleared earlier workspace_search_files"))
+        XCTAssertTrue(convo[5].content.contains("{\"ok\":true}"))
+        XCTAssertTrue(convo[7].content.contains("def f(): pass"))
+    }
+
+    func testHeadAndTailTruncationPreservesTrailingErrorsAndActiveUserRequest() {
+        let headMarker = "BEGIN_DIFF_HEADER\n"
+        let tailMarker = "\nFINAL_ERROR: AssertionError in test_median"
+        let middle = String(repeating: "unchanged context line 1234567890\n", count: 400)
+        let diff = headMarker + middle + tailMarker
+
+        let (trimmed, didTrim) = ChatCompaction.trimToolPayload(diff, toolName: "workspace_git", maxBytes: 2048)
+        XCTAssertTrue(didTrim)
+        XCTAssertTrue(trimmed.contains("BEGIN_DIFF_HEADER"))
+        XCTAssertTrue(trimmed.contains("FINAL_ERROR: AssertionError in test_median"))
+        XCTAssertTrue(trimmed.contains("bytes omitted"))
+
+        let msgs = ChatCompaction.buildSummarizationMessages(
+            messagesToSummarize: [.user("Old task"), .assistant("Finished old task.")],
+            previousSummary: "## Active Request\nOld task",
+            customInstructions: nil,
+            contextWindow: 32768,
+            activeUserRequest: "Write 10 tweets from press/quotable-numbers.md"
+        )
+        XCTAssertTrue(msgs[1].content.contains("<active-user-request>\nWrite 10 tweets from press/quotable-numbers.md\n</active-user-request>"))
+        XCTAssertTrue(msgs[1].content.contains("## Active Request"))
+        XCTAssertTrue(msgs[1].content.contains("## Earlier Completed Work"))
+
+        // Small maxChars in truncateToolResult must never overlap or expand input.
+        let sample = String(repeating: "a", count: 150)
+        XCTAssertLessThanOrEqual(ChatCompaction.truncateToolResult(sample, maxChars: 80).count, 80)
+        XCTAssertLessThanOrEqual(ChatCompaction.truncateToolResult(sample, maxChars: 120).count, 130)
+    }
+
+    func testMicroCompactIgnoresDeclinedEditsAndDoesNotSupersedeNonReadTools() throws {
+        let validRead = "{\"path\":\"notes.md\",\"startLine\":1,\"endLine\":20,\"totalLines\":20,\"content\":\"\(String(repeating: "body\n", count: 120))\"}"
+        let bigGitDiff = String(repeating: "+diff line 1234567890\n", count: 40)
+        var convo: [LLMMessage] = [
+            .system("System."),
+            .user("Check git diff and edit notes.md"),
+            // Round 1: read notes.md + git diff on notes.md
+            .assistant("<tool_call>\n{\"id\":\"c1\",\"name\":\"workspace_read_file\",\"arguments\":{\"path\":\"notes.md\"}}\n</tool_call>\n<tool_call>\n{\"id\":\"c2\",\"name\":\"workspace_git\",\"arguments\":{\"action\":\"diff\",\"path\":\"notes.md\"}}\n</tool_call>"),
+            .user("<tool_response name=\"workspace_read_file\" id=\"c1\">\n\(validRead)\n</tool_response>\n<tool_response name=\"workspace_git\" id=\"c2\">\n\(bigGitDiff)\n</tool_response>"),
+            // Round 2: declined edit on notes.md -> MUST NOT supersede the earlier read!
+            .assistant("<tool_call>\n{\"id\":\"c3\",\"name\":\"workspace_edit_file\",\"arguments\":{\"path\":\"notes.md\"}}\n</tool_call>"),
+            .user("<tool_response name=\"workspace_edit_file\" id=\"c3\">\n{\"error\":\"User declined the edit.\"}\n</tool_response>"),
+        ]
+        let res = ChatCompaction.microCompact(
+            in: &convo,
+            contextWindow: 32768,
+            keepRecentToolRounds: 2,
+            force: true
+        )
+        // Both rounds are within keepRecentToolRounds=2 and the edit failed, so nothing should be superseded.
+        XCTAssertNil(res)
+        XCTAssertTrue(convo[3].content.contains("body\n"))
+        XCTAssertTrue(convo[3].content.contains("+diff line"))
+    }
+
+    func testAnthropicMessagesRequestDecodesThinkingControl() throws {
+        let disabledJSON = Data(#"{"model":"qwen3.5-4b","max_tokens":256,"thinking":{"type":"disabled"},"messages":[{"role":"user","content":"Say hello in five words"}]}"#.utf8)
+        let disabled = try AnthropicFormat.parseMessagesRequest(disabledJSON)
+        XCTAssertNil(disabled.temperature)
+        XCTAssertEqual(disabled.reasoningEffort, "0")
+
+        let enabledJSON = Data(#"{"model":"qwen3.5-4b","max_tokens":256,"thinking":{"type":"enabled","budget_tokens":1024},"messages":[{"role":"user","content":"Hi"}]}"#.utf8)
+        let enabled = try AnthropicFormat.parseMessagesRequest(enabledJSON)
+        XCTAssertEqual(enabled.reasoningEffort, "0.7")
+
+        let zeroBudgetJSON = Data(#"{"model":"qwen3.5-4b","max_tokens":256,"thinking":{"type":"enabled","budget_tokens":0},"messages":[{"role":"user","content":"Hi"}]}"#.utf8)
+        let zeroBudget = try AnthropicFormat.parseMessagesRequest(zeroBudgetJSON)
+        XCTAssertEqual(zeroBudget.reasoningEffort, "0")
+
+        let omittedJSON = Data(#"{"model":"qwen3.5-4b","max_tokens":256,"messages":[{"role":"user","content":"Hi"}]}"#.utf8)
+        let omitted = try AnthropicFormat.parseMessagesRequest(omittedJSON)
+        XCTAssertNil(omitted.reasoningEffort)
+    }
 }
