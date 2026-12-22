@@ -189,7 +189,8 @@ enum LLMMemory {
         "Desert Ant SDK \(Version.core)"
     }
 
-    /// Current physical memory footprint (`phys_footprint` on macOS, `VmRSS` on Linux).
+    /// Current active memory footprint (`phys_footprint` on macOS, `RssAnon + RssShmem` on Linux).
+    /// Excludes clean file-backed mmap pages so mapped `.antk` weights are not counted as dirty memory.
     static func currentDirtyBytes() -> UInt64 {
         #if canImport(Darwin)
         var info = task_vm_info_data_t()
@@ -203,7 +204,6 @@ enum LLMMemory {
         }
         return result == KERN_SUCCESS ? UInt64(info.phys_footprint) : 0
         #elseif os(Linux)
-        // Resident physical pages used by the process, including active mapped .antk weights and KV cache.
         guard let status = try? String(contentsOfFile: "/proc/self/status", encoding: .utf8) else { return 0 }
         return linuxDirtyBytes(fromProcStatus: status)
         #else
@@ -211,9 +211,53 @@ enum LLMMemory {
         #endif
     }
 
-    /// Reads resident physical memory from `/proc/<pid>/status`, in bytes.
-    /// Prefers `VmRSS:` when present and non-zero, falling back to `RssAnon + RssFile + RssShmem`.
+    /// Total resident physical memory (`VmRSS` on Linux, nil on platforms without a separate RSS figure).
+    static func currentRSSBytes() -> UInt64? {
+        currentMemorySnapshot().rssBytes
+    }
+
+    /// Reads active dirty memory and (on Linux) total `VmRSS` in one `/proc/self/status` read.
+    static func currentMemorySnapshot() -> (dirtyBytes: UInt64, rssBytes: UInt64?) {
+        #if os(Linux)
+        guard let status = try? String(contentsOfFile: "/proc/self/status", encoding: .utf8) else {
+            return (0, nil)
+        }
+        let dirty = linuxDirtyBytes(fromProcStatus: status)
+        let rss = linuxRSSBytes(fromProcStatus: status)
+        return (dirty, rss > 0 ? rss : nil)
+        #else
+        return (currentDirtyBytes(), nil)
+        #endif
+    }
+
+    /// Reads anonymous + shared resident memory (`RssAnon + RssShmem`) from `/proc/<pid>/status`, in bytes,
+    /// leaving out clean file-backed `RssFile` pages from mapped `.antk` weights.
+    /// Falls back to `VmRSS:` only when neither `RssAnon:` nor `RssShmem:` is present.
     static func linuxDirtyBytes(fromProcStatus status: String) -> UInt64 {
+        var anonShmemKiB: UInt64 = 0
+        var sawAnonOrShmem = false
+        var vmRSSKiB: UInt64 = 0
+        for line in status.split(separator: "\n") {
+            if line.hasPrefix("RssAnon:") || line.hasPrefix("RssShmem:") {
+                let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                if fields.count >= 2, let value = UInt64(fields[1]) {
+                    anonShmemKiB += value
+                    sawAnonOrShmem = true
+                }
+            } else if line.hasPrefix("VmRSS:") {
+                let fields = line.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                if fields.count >= 2, let value = UInt64(fields[1]) {
+                    vmRSSKiB = value
+                }
+            }
+        }
+        let kib = sawAnonOrShmem ? anonShmemKiB : vmRSSKiB
+        return kib * 1024
+    }
+
+    /// Reads total resident memory (`VmRSS`, falling back to `RssAnon + RssFile + RssShmem`)
+    /// from `/proc/<pid>/status`, in bytes.
+    static func linuxRSSBytes(fromProcStatus status: String) -> UInt64 {
         var vmRSSKiB: UInt64 = 0
         var sumKiB: UInt64 = 0
         for line in status.split(separator: "\n") {

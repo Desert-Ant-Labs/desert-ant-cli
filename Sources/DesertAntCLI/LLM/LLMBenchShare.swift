@@ -421,14 +421,11 @@ enum LLMBenchShare {
     }
 
     private static func processMemoryColumnTitle(for specs: LLMSystemSpecs, compact: Bool = false) -> String {
-        if specs.unifiedMemory {
-            return compact ? "DIRTY RAM" : "DIRTY MEMORY"
-        }
-        return compact ? "RESIDENT RAM" : "RESIDENT MEMORY"
+        return compact ? "DIRTY RAM" : "DIRTY MEMORY"
     }
 
     private static func processMemoryMarkdownLabel(for specs: LLMSystemSpecs) -> String {
-        specs.unifiedMemory ? "Dirty memory" : "Resident memory"
+        return "Dirty memory"
     }
 
     private static func dirtyMemorySubline(for report: Bench.Report) -> String {

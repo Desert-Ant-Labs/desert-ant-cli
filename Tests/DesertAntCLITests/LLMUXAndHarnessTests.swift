@@ -286,7 +286,97 @@ final class LLMUXAndHarnessTests: XCTestCase {
         let modelsJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: modelsData) as? [String: Any])
         let firstModel = try XCTUnwrap((modelsJSON["data"] as? [[String: Any]])?.first)
         XCTAssertEqual(firstModel["context_window"] as? Int, 32768)
+        XCTAssertEqual(firstModel["max_model_len"] as? Int, 32768)
+        XCTAssertEqual((firstModel["meta"] as? [String: Any])?["n_ctx"] as? Int, 32768)
         XCTAssertEqual(firstModel["max_tokens"] as? Int, 32752)
+
+        // Zero context window is omitted rather than emitted as max_model_len: 0.
+        let zeroCtxData = OpenAIFormat.encodeModelsList(
+            activeModelID: "qwen4-35b-a3b", activeEdition: .desertAntSilver, created: 1_700_000_000, contextWindow: 0
+        )
+        let zeroCtxJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: zeroCtxData) as? [String: Any])
+        let zeroModel = try XCTUnwrap((zeroCtxJSON["data"] as? [[String: Any]])?.first)
+        XCTAssertNil(zeroModel["max_model_len"])
+        XCTAssertNil(zeroModel["meta"])
+
+        // Benchmark harness OpenAI fields: ignore_eos, min_tokens, draft counts, cached_tokens, RSS, TTFT prefill fallback
+        let benchReqPayload = """
+        {
+          "model": "qwen4-35b-a3b",
+          "messages": [{"role": "user", "content": "Write 64 tokens"}],
+          "max_tokens": 64,
+          "min_tokens": 32,
+          "ignore_eos": true,
+          "tools": [{"type": "function", "function": {"name": "read", "description": "Read", "parameters": {"type": "object"}}}]
+        }
+        """.data(using: .utf8)!
+        let benchReq = try OpenAIFormat.parseChatRequest(benchReqPayload)
+        XCTAssertEqual(benchReq.ignoreEOS, true)
+        XCTAssertEqual(benchReq.minTokens, 32)
+        XCTAssertEqual(benchReq.tools?.count, 1)
+
+        let nativeStops: Set<Int> = [151645, 151643]
+        XCTAssertFalse(ServeEngine.shouldStopOnNativeToken(token: 151645, emittedCount: 10, nativeStops: nativeStops, ignoreEOS: true, minTokens: 0))
+        XCTAssertFalse(ServeEngine.shouldStopOnNativeToken(token: 151645, emittedCount: 32, nativeStops: nativeStops, ignoreEOS: false, minTokens: 32))
+        XCTAssertTrue(ServeEngine.shouldStopOnNativeToken(token: 151645, emittedCount: 33, nativeStops: nativeStops, ignoreEOS: false, minTokens: 32))
+        XCTAssertFalse(ServeEngine.shouldStopOnNativeToken(token: 42, emittedCount: 33, nativeStops: nativeStops, ignoreEOS: false, minTokens: 32))
+
+        let fallbackPrefill = ServeEngine.effectivePromptTokPerSec(
+            evaluatedPromptTokens: 250, systemPrefillSeconds: 0, genPrefillSeconds: 0, firstTokenSeconds: 0.05
+        )
+        XCTAssertEqual(fallbackPrefill.totalPrefillSeconds, 0.05, accuracy: 1e-6)
+        XCTAssertEqual(fallbackPrefill.promptTokPerSec, 5000.0, accuracy: 0.01)
+
+        let combinedPrefill = ServeEngine.effectivePromptTokPerSec(
+            evaluatedPromptTokens: 600, systemPrefillSeconds: 0.02, genPrefillSeconds: 0, firstTokenSeconds: 0.10
+        )
+        XCTAssertEqual(combinedPrefill.totalPrefillSeconds, 0.12, accuracy: 1e-6)
+        XCTAssertEqual(combinedPrefill.promptTokPerSec, 5000.0, accuracy: 0.01)
+
+        let subMsPrefill = ServeEngine.effectivePromptTokPerSec(
+            evaluatedPromptTokens: 16, systemPrefillSeconds: 0, genPrefillSeconds: 0.0004, firstTokenSeconds: 0.0004
+        )
+        XCTAssertEqual(subMsPrefill.promptTokPerSec, 40000.0, accuracy: 0.1)
+
+        let draftedMetrics = LLMGenerationMetrics(
+            promptTokens: 300,
+            generatedTokens: 128,
+            prefillSeconds: 0.03,
+            decodeSeconds: 0.2,
+            ttftMs: 30,
+            promptTokPerSec: 10_000,
+            decodeTokPerSec: 640,
+            dirtyMemoryBytes: 1_500_000_000,
+            rssMemoryBytes: 28_000_000_000,
+            cachedPromptTokens: 180,
+            draftedTokens: 96,
+            acceptedDraftTokens: 74,
+            stopped: true,
+            speculative: true,
+            backend: "CUDA"
+        )
+        let draftedData = OpenAIFormat.encodeCompletion(
+            id: "chatcmpl-bench", created: 1_700_000_000, model: "qwen4-35b-a3b",
+            content: "done", reasoningContent: nil, metrics: draftedMetrics
+        )
+        let draftedJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: draftedData) as? [String: Any])
+        let draftedUsage = try XCTUnwrap(draftedJSON["usage"] as? [String: Any])
+        XCTAssertEqual((draftedUsage["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int, 180)
+        let draftedTimings = try XCTUnwrap(draftedJSON["timings"] as? [String: Any])
+        XCTAssertEqual(draftedTimings["draft_n"] as? Int, 96)
+        XCTAssertEqual(draftedTimings["draft_n_accepted"] as? Int, 74)
+        XCTAssertEqual(draftedTimings["dirty_memory_bytes"] as? UInt64, 1_500_000_000)
+        XCTAssertEqual(draftedTimings["rss_memory_bytes"] as? UInt64, 28_000_000_000)
+
+        let plainData = OpenAIFormat.encodeCompletion(
+            id: "chatcmpl-plain", created: 1_700_000_000, model: "qwen4-35b-a3b",
+            content: "done", reasoningContent: nil, metrics: metrics
+        )
+        let plainJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: plainData) as? [String: Any])
+        let plainTimings = try XCTUnwrap(plainJSON["timings"] as? [String: Any])
+        XCTAssertNil(plainTimings["draft_n"])
+        XCTAssertNil(plainTimings["draft_n_accepted"])
+        XCTAssertNil(plainTimings["rss_memory_bytes"])
 
         let tagsData = OpenAIFormat.encodeOllamaTags(activeModelID: "qwen4-35b-a3b", activeEdition: .desertAntSilver)
         let tagsJSON = try XCTUnwrap(JSONSerialization.jsonObject(with: tagsData) as? [String: Any])

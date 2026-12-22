@@ -113,6 +113,8 @@ enum OpenAIFormat {
         let stream: Bool?
         let maxTokens: Int?
         let maxCompletionTokens: Int?
+        let minTokens: Int?
+        let ignoreEOS: Bool?
         let temperature: Float?
         let seed: UInt64?
         let stop: [String]?
@@ -127,6 +129,8 @@ enum OpenAIFormat {
             case model, messages, stream, temperature, seed, stop, tools, diffusion
             case maxTokens = "max_tokens"
             case maxCompletionTokens = "max_completion_tokens"
+            case minTokens = "min_tokens"
+            case ignoreEOS = "ignore_eos"
             case toolChoice = "tool_choice"
             case reasoningEffort = "reasoning_effort"
             case responseFormat = "response_format"
@@ -156,6 +160,8 @@ enum OpenAIFormat {
             stream = try c.decodeIfPresent(Bool.self, forKey: .stream)
             maxTokens = try c.decodeIfPresent(Int.self, forKey: .maxTokens)
             maxCompletionTokens = try c.decodeIfPresent(Int.self, forKey: .maxCompletionTokens)
+            minTokens = try c.decodeIfPresent(Int.self, forKey: .minTokens)
+            ignoreEOS = try c.decodeIfPresent(Bool.self, forKey: .ignoreEOS)
             temperature = try c.decodeIfPresent(Float.self, forKey: .temperature)
             seed = try c.decodeIfPresent(UInt64.self, forKey: .seed)
             tools = try c.decodeIfPresent([ToolParam].self, forKey: .tools)
@@ -220,9 +226,25 @@ enum OpenAIFormat {
     }
 
     struct Usage: Encodable, Equatable {
+        struct PromptTokensDetails: Encodable, Equatable {
+            let cached_tokens: Int
+        }
         let prompt_tokens: Int
         let completion_tokens: Int
         let total_tokens: Int
+        let prompt_tokens_details: PromptTokensDetails?
+
+        init(
+            prompt_tokens: Int,
+            completion_tokens: Int,
+            total_tokens: Int,
+            cached_tokens: Int? = nil
+        ) {
+            self.prompt_tokens = prompt_tokens
+            self.completion_tokens = completion_tokens
+            self.total_tokens = total_tokens
+            self.prompt_tokens_details = cached_tokens.map { PromptTokensDetails(cached_tokens: $0) }
+        }
     }
 
     struct Timings: Encodable, Equatable {
@@ -230,6 +252,27 @@ enum OpenAIFormat {
         let prompt_tok_per_sec: Double
         let ttft_ms: Double
         let dirty_memory_bytes: UInt64
+        let rss_memory_bytes: UInt64?
+        let draft_n: Int?
+        let draft_n_accepted: Int?
+
+        init(
+            tok_per_sec: Double,
+            prompt_tok_per_sec: Double,
+            ttft_ms: Double,
+            dirty_memory_bytes: UInt64,
+            rss_memory_bytes: UInt64? = nil,
+            draft_n: Int? = nil,
+            draft_n_accepted: Int? = nil
+        ) {
+            self.tok_per_sec = tok_per_sec
+            self.prompt_tok_per_sec = prompt_tok_per_sec
+            self.ttft_ms = ttft_ms
+            self.dirty_memory_bytes = dirty_memory_bytes
+            self.rss_memory_bytes = rss_memory_bytes
+            self.draft_n = draft_n
+            self.draft_n_accepted = draft_n_accepted
+        }
     }
 
     struct CompletionChoice: Encodable {
@@ -303,12 +346,17 @@ enum OpenAIFormat {
     }
 
     struct ModelEntry: Encodable {
+        struct Meta: Encodable {
+            let n_ctx: Int
+        }
         let id: String
         let object: String
         let created: Int
         let owned_by: String
         let edition: String?
         let context_window: Int?
+        let max_model_len: Int?
+        let meta: Meta?
         let max_tokens: Int?
         /// Human-readable name, such as "Gemma 4 E4B", for pickers.
         let display_name: String?
@@ -551,13 +599,17 @@ enum OpenAIFormat {
             usage: Usage(
                 prompt_tokens: metrics.promptTokens,
                 completion_tokens: metrics.generatedTokens,
-                total_tokens: metrics.promptTokens + metrics.generatedTokens
+                total_tokens: metrics.promptTokens + metrics.generatedTokens,
+                cached_tokens: metrics.cachedPromptTokens
             ),
             timings: Timings(
                 tok_per_sec: round2(metrics.decodeTokPerSec),
                 prompt_tok_per_sec: round2(metrics.promptTokPerSec),
                 ttft_ms: round2(metrics.ttftMs),
-                dirty_memory_bytes: metrics.dirtyMemoryBytes
+                dirty_memory_bytes: metrics.dirtyMemoryBytes,
+                rss_memory_bytes: metrics.rssMemoryBytes,
+                draft_n: metrics.draftedTokens > 0 ? metrics.draftedTokens : nil,
+                draft_n_accepted: metrics.draftedTokens > 0 ? metrics.acceptedDraftTokens : nil
             )
         )
         return encodeJSON(resp)
@@ -610,7 +662,9 @@ enum OpenAIFormat {
         contextWindow: Int? = nil,
         extraDir: String? = nil
     ) -> Data {
-        let defaultMaxOut = contextWindow.map { LLMRuntime.usableContextBudget($0) }
+        let validCtx = contextWindow.flatMap { $0 > 0 ? $0 : nil }
+        let defaultMaxOut = validCtx.map { LLMRuntime.usableContextBudget($0) }
+        let modelMeta = validCtx.map { ModelEntry.Meta(n_ctx: $0) }
         var entries: [ModelEntry] = [
             ModelEntry(
                 id: activeModelID,
@@ -618,7 +672,9 @@ enum OpenAIFormat {
                 created: created,
                 owned_by: "desert-ant-labs",
                 edition: activeEdition.rawValue,
-                context_window: contextWindow,
+                context_window: validCtx,
+                max_model_len: validCtx,
+                meta: modelMeta,
                 max_tokens: defaultMaxOut,
                 display_name: LLMCatalog.resolve(activeModelID)?.displayName
             )
@@ -631,8 +687,10 @@ enum OpenAIFormat {
                     created: created,
                     owned_by: "desert-ant-labs",
                     edition: local.edition.rawValue,
-                    context_window: contextWindow,
-                    max_tokens: defaultMaxOut,
+                    context_window: nil,
+                    max_model_len: nil,
+                    meta: nil,
+                    max_tokens: nil,
                     display_name: item.displayName
                 ))
             }
@@ -2176,12 +2234,41 @@ final class ServeEngine: @unchecked Sendable {
         )
     }
 
+    /// Returns true when a generated token should terminate decoding in the token callback
+    /// because `min_tokens` forced EOS tokens out of the engine's stop set during the prefix.
+    static func shouldStopOnNativeToken(
+        token: Int,
+        emittedCount: Int,
+        nativeStops: Set<Int>,
+        ignoreEOS: Bool,
+        minTokens: Int
+    ) -> Bool {
+        guard !ignoreEOS, minTokens > 0, emittedCount > minTokens else { return false }
+        return nativeStops.contains(token)
+    }
+
+    /// Computes prompt prefill speed in tok/s, combining optional system-prefix prefill with
+    /// suffix prefill (falling back to first-token latency when a backend leaves `genPrefillSeconds` at 0).
+    static func effectivePromptTokPerSec(
+        evaluatedPromptTokens: Int,
+        systemPrefillSeconds: Double = 0,
+        genPrefillSeconds: Double,
+        firstTokenSeconds: Double?
+    ) -> (totalPrefillSeconds: Double, promptTokPerSec: Double) {
+        let genSec = genPrefillSeconds > 0 ? genPrefillSeconds : (firstTokenSeconds ?? 0)
+        let total = max(0, systemPrefillSeconds) + max(0, genSec)
+        guard total >= 0.0001, evaluatedPromptTokens >= 4 else { return (total, 0) }
+        return (total, Double(evaluatedPromptTokens) / total)
+    }
+
     func generate(
         messages: [LLMMessage],
         maxTokens: Int?,
         temperature: Float,
         seed: UInt64,
         extraStops: [String],
+        ignoreEOS: Bool = false,
+        minTokens: Int? = nil,
         tools: [ServeToolDefinition] = [],
         toolChoice: String? = nil,
         reasoningEffort: String? = nil,
@@ -2220,10 +2307,13 @@ final class ServeEngine: @unchecked Sendable {
             }
             return onChunk(chunk)
         }
-        // Keep model-native EOS / turn-end stop tokens in the sampler, while matching all
-        // user-supplied `extraStops` on decoded text so both single-token and multi-token stop
-        // sequences stop cleanly, never leak into streams, and report the exact matched string.
-        let stops = LLMRuntime.stopTokens(for: loaded.llm)
+        // Keep model-native EOS / turn-end stop tokens in the sampler unless `ignore_eos` or
+        // `min_tokens` is set; user-supplied `extraStops` match on decoded text so both single-
+        // and multi-token stop sequences stop cleanly and never leak into streams.
+        let nativeStops = LLMRuntime.stopTokens(for: loaded.llm)
+        let effectiveMinTokens = max(0, minTokens ?? 0)
+        let suppressNativeStopsInEngine = ignoreEOS || effectiveMinTokens > 0
+        let stops = suppressNativeStopsInEngine ? Set<Int>() : nativeStops
         var stopFilter = StopSequenceFilter(sequences: extraStops)
         let speculative = !noSpec && temperature <= 0
 
@@ -2237,13 +2327,17 @@ final class ServeEngine: @unchecked Sendable {
                 sessionContextLength: session.contextLength,
                 promptTokens: 0
             )
+            var resolvedDiffOpts = diffusionOptions ?? .default
+            if suppressNativeStopsInEngine {
+                resolvedDiffOpts.earlyEosStop = false
+            }
             let opts = LLMRuntime.makeOptions(
                 maxTokens: resolvedMax,
                 temperature: temperature,
                 seed: seed,
                 noSpec: noSpec,
                 stopTokens: stops,
-                diffusion: diffusionOptions ?? .default,
+                diffusion: resolvedDiffOpts,
                 thinking: requestedThinking
             )
             cachedTokens = []
@@ -2284,6 +2378,7 @@ final class ServeEngine: @unchecked Sendable {
                 }
             }
             var diffText = ""
+            var diffEmittedChunks = 0
             let diffRes = try LLMRuntime.streamTurn(
                 session: session,
                 llm: loaded.llm,
@@ -2293,8 +2388,16 @@ final class ServeEngine: @unchecked Sendable {
                 tools: tools,
                 toolChoice: toolChoice,
                 reasoningEffort: reasoningEffort,
+                ignoreEOS: ignoreEOS,
+                minTokens: effectiveMinTokens,
+                nativeStopTokens: nativeStops,
                 onDiffusionStep: sanitizedOnDiffusionStep
             ) { chunk in
+                diffEmittedChunks += 1
+                if effectiveMinTokens > 0 && diffEmittedChunks <= effectiveMinTokens {
+                    diffText += chunk
+                    return trackedOnChunk(chunk)
+                }
                 let step = stopFilter.push(chunk)
                 if !step.emit.isEmpty {
                     diffText += step.emit
@@ -2322,6 +2425,10 @@ final class ServeEngine: @unchecked Sendable {
                 promptTokPerSec: m.promptTokPerSec,
                 decodeTokPerSec: m.decodeTokPerSec,
                 dirtyMemoryBytes: m.dirtyMemoryBytes,
+                rssMemoryBytes: m.rssMemoryBytes,
+                cachedPromptTokens: m.cachedPromptTokens,
+                draftedTokens: m.draftedTokens,
+                acceptedDraftTokens: m.acceptedDraftTokens,
                 stopped: m.stopped || matched != nil,
                 matchedStopSequence: matched,
                 speculative: m.speculative,
@@ -2491,6 +2598,8 @@ final class ServeEngine: @unchecked Sendable {
                 resetCache = true
                 suffix = fullTokens
                 reusedPrefix = 0
+                systemPrefillSeconds = 0
+                systemPrefilledTokens = 0
             }
         }
 
@@ -2512,10 +2621,23 @@ final class ServeEngine: @unchecked Sendable {
         var fullText = ""
         let start = Date().timeIntervalSinceReferenceDate
         var firstTokenSeconds: Double? = nil
+        var emittedTokens = 0
+        var stoppedByNativeEOS = false
 
         let callback: (Int) -> Bool = { tok in
             if firstTokenSeconds == nil {
                 firstTokenSeconds = Date().timeIntervalSinceReferenceDate - start
+            }
+            emittedTokens += 1
+            if Self.shouldStopOnNativeToken(
+                token: tok,
+                emittedCount: emittedTokens,
+                nativeStops: nativeStops,
+                ignoreEOS: ignoreEOS,
+                minTokens: effectiveMinTokens
+            ) {
+                stoppedByNativeEOS = true
+                return false
             }
             let piece = decoder.push(tok)
             if !piece.isEmpty {
@@ -2526,15 +2648,22 @@ final class ServeEngine: @unchecked Sendable {
                 } else {
                     chunk = piece
                 }
-                let step = stopFilter.push(chunk)
-                if !step.emit.isEmpty {
-                    fullText += step.emit
-                    if !trackedOnChunk(step.emit) {
+                if effectiveMinTokens > 0 && emittedTokens <= effectiveMinTokens {
+                    fullText += chunk
+                    if !trackedOnChunk(chunk) {
                         return false
                     }
-                }
-                if step.matched != nil {
-                    return false
+                } else {
+                    let step = stopFilter.push(chunk)
+                    if !step.emit.isEmpty {
+                        fullText += step.emit
+                        if !trackedOnChunk(step.emit) {
+                            return false
+                        }
+                    }
+                    if step.matched != nil {
+                        return false
+                    }
                 }
             }
             return true
@@ -2576,25 +2705,33 @@ final class ServeEngine: @unchecked Sendable {
         }
 
         let matchedStop = stopFilter.matchedSequence
-        if matchedStop != nil {
-            // The last generated token(s) contained the trimmed stop sequence, so do not
-            // assume KV cache matches the trimmed assistant text on a follow-up request.
+        if matchedStop != nil || stoppedByNativeEOS {
+            // The last generated token(s) contained the trimmed stop sequence or callback EOS, so
+            // do not assume KV cache matches the trimmed assistant text on a follow-up request.
             cachedTokens = []
         } else {
             cachedTokens = fullTokens + gen.tokens
         }
         lastReusedPrefixTokens = reusedPrefix
 
-        let totalPrefillSec = systemPrefillSeconds + gen.prefillSeconds
-        let ttftSec = totalPrefillSec > 0 ? totalPrefillSec : (firstTokenSeconds ?? 0)
         let evaluatedPromptTokens = systemPrefilledTokens + max(gen.promptTokens, suffix.count)
-        let promptTps = (totalPrefillSec >= 0.001 && evaluatedPromptTokens >= 4)
-            ? Double(evaluatedPromptTokens) / totalPrefillSec
-            : 0
-        let decodeCount = max(0, gen.tokens.count)
+        let prefillTiming = Self.effectivePromptTokPerSec(
+            evaluatedPromptTokens: evaluatedPromptTokens,
+            systemPrefillSeconds: systemPrefillSeconds,
+            genPrefillSeconds: gen.prefillSeconds,
+            firstTokenSeconds: firstTokenSeconds
+        )
+        let totalPrefillSec = prefillTiming.totalPrefillSeconds
+        let ttftSec = totalPrefillSec
+        let promptTps = prefillTiming.promptTokPerSec
+        let decodeCount = max(0, gen.tokens.count - (stoppedByNativeEOS ? 1 : 0))
         let decodeTps = (gen.decodeSeconds > 0 && decodeCount >= 2) ? Double(decodeCount) / gen.decodeSeconds : 0
-        let dirty = LLMMemory.currentDirtyBytes()
+        let memSnap = LLMMemory.currentMemorySnapshot()
+        let genStats = session.lastGenerationStats
         let diff = session.lastDiffusionMetrics
+        // If a non-rewinding CPU MTP session silently replayed the full prefix during `send`,
+        // `gen.promptTokens` exceeds `suffix.count + 1` (allowing +1 for a single pending token).
+        let effectiveCachedPromptTokens = (!resetCache && gen.promptTokens > suffix.count + 1) ? 0 : reusedPrefix
 
         let metrics = LLMGenerationMetrics(
             promptTokens: fullTokens.count,
@@ -2604,10 +2741,14 @@ final class ServeEngine: @unchecked Sendable {
             ttftMs: ttftSec * 1000.0,
             promptTokPerSec: promptTps,
             decodeTokPerSec: decodeTps,
-            dirtyMemoryBytes: dirty,
-            stopped: gen.stopped || matchedStop != nil,
+            dirtyMemoryBytes: memSnap.dirtyBytes,
+            rssMemoryBytes: memSnap.rssBytes,
+            cachedPromptTokens: effectiveCachedPromptTokens,
+            draftedTokens: genStats?.draftedTokens ?? 0,
+            acceptedDraftTokens: genStats?.acceptedDraftTokens ?? 0,
+            stopped: gen.stopped || matchedStop != nil || stoppedByNativeEOS,
             matchedStopSequence: matchedStop,
-            speculative: speculative,
+            speculative: genStats?.usedSpeculation ?? speculative,
             backend: session.backend.displayName,
             tokensPerForward: diff?.tokensPerForward,
             denoisingSteps: diff?.denoisingSteps,
@@ -6093,6 +6234,22 @@ struct Serve: AsyncParsableCommand {
         let created = Int(Date().timeIntervalSince1970)
         let modelName = chatReq.model?.isEmpty == false ? chatReq.model! : snap.loaded.modelID
         let maxTokens = chatReq.requestedMaxTokens
+        if let requestedMin = chatReq.minTokens {
+            if requestedMin < 0 {
+                let body = OpenAIFormat.encodeError(message: "min_tokens must be non-negative.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/chat/completions", status: 400, detail: "negative min_tokens")
+                return
+            }
+            if let requestedMax = maxTokens, requestedMax > 0, requestedMin > requestedMax {
+                let body = OpenAIFormat.encodeError(message: "min_tokens cannot exceed max_tokens.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/chat/completions", status: 400, detail: "min_tokens > max_tokens")
+                return
+            }
+        }
+        let ignoreEOS = chatReq.ignoreEOS ?? false
+        let minTokens = chatReq.minTokens
         let temp = chatReq.temperature ?? (chatReq.responseFormat != nil ? 0 : 0.6)
         let seed = chatReq.seed ?? 0
         let extraStops = chatReq.stop ?? []
@@ -6160,6 +6317,8 @@ struct Serve: AsyncParsableCommand {
                     temperature: temp,
                     seed: seed,
                     extraStops: extraStops,
+                    ignoreEOS: ignoreEOS,
+                    minTokens: minTokens,
                     tools: usesNativeTools ? toolDefs : [],
                     toolChoice: chatReq.toolChoice,
                     reasoningEffort: chatReq.reasoningEffort,
@@ -6235,13 +6394,17 @@ struct Serve: AsyncParsableCommand {
                     usage: OpenAIFormat.Usage(
                         prompt_tokens: m.promptTokens,
                         completion_tokens: m.generatedTokens,
-                        total_tokens: m.promptTokens + m.generatedTokens
+                        total_tokens: m.promptTokens + m.generatedTokens,
+                        cached_tokens: m.cachedPromptTokens
                     ),
                     timings: OpenAIFormat.Timings(
                         tok_per_sec: OpenAIFormat.round2(m.decodeTokPerSec),
                         prompt_tok_per_sec: OpenAIFormat.round2(m.promptTokPerSec),
                         ttft_ms: OpenAIFormat.round2(m.ttftMs),
-                        dirty_memory_bytes: m.dirtyMemoryBytes
+                        dirty_memory_bytes: m.dirtyMemoryBytes,
+                        rss_memory_bytes: m.rssMemoryBytes,
+                        draft_n: m.draftedTokens > 0 ? m.draftedTokens : nil,
+                        draft_n_accepted: m.draftedTokens > 0 ? m.acceptedDraftTokens : nil
                     )
                 )
                 _ = writeAll(fd: fd, data: Data(finalEvent.utf8))
@@ -6265,6 +6428,8 @@ struct Serve: AsyncParsableCommand {
                 temperature: temp,
                 seed: seed,
                 extraStops: extraStops,
+                ignoreEOS: ignoreEOS,
+                minTokens: minTokens,
                 tools: usesNativeTools ? toolDefs : [],
                 toolChoice: chatReq.toolChoice,
                 reasoningEffort: chatReq.reasoningEffort,

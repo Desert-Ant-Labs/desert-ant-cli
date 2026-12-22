@@ -17,14 +17,26 @@ final class LinuxPortabilityTests: XCTestCase {
         XCTAssertEqual(WorkspaceConfig.expandPath("~/notes"), URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("notes").path)
     }
 
-    func testLinuxDirtyBytesReadsVmRSSWithComponentFallback() {
+    func testLinuxDirtyBytesExcludesFileMmapAndReportsTotalRSSSeparately() {
         let status = "Name:\tdesertant\nVmRSS:\t  900 kB\nRssAnon:\t  512 kB\nRssFile:\t  300 kB\nRssShmem:\t  88 kB\n"
-        XCTAssertEqual(LLMMemory.linuxDirtyBytes(fromProcStatus: status), 900 * 1024)
+        XCTAssertEqual(LLMMemory.linuxDirtyBytes(fromProcStatus: status), (512 + 88) * 1024)
+        XCTAssertEqual(LLMMemory.linuxRSSBytes(fromProcStatus: status), 900 * 1024)
+
+        let zeroAnon = "Name:\tdesertant\nVmRSS:\t  300 kB\nRssAnon:\t  0 kB\nRssFile:\t  300 kB\nRssShmem:\t  0 kB\n"
+        XCTAssertEqual(LLMMemory.linuxDirtyBytes(fromProcStatus: zeroAnon), 0)
+
+        let legacyKernel = "Name:\tdesertant\nVmRSS:\t  900 kB\n"
+        XCTAssertEqual(LLMMemory.linuxDirtyBytes(fromProcStatus: legacyKernel), 900 * 1024)
+
         let noVmRSS = "Name:\tdesertant\nRssAnon:\t  512 kB\nRssFile:\t  300 kB\nRssShmem:\t  88 kB\n"
-        XCTAssertEqual(LLMMemory.linuxDirtyBytes(fromProcStatus: noVmRSS), 900 * 1024)
+        XCTAssertEqual(LLMMemory.linuxDirtyBytes(fromProcStatus: noVmRSS), (512 + 88) * 1024)
+        XCTAssertEqual(LLMMemory.linuxRSSBytes(fromProcStatus: noVmRSS), 900 * 1024)
+
         XCTAssertEqual(LLMMemory.linuxDirtyBytes(fromProcStatus: ""), 0)
+        XCTAssertEqual(LLMMemory.linuxRSSBytes(fromProcStatus: ""), 0)
         #if os(Linux)
         XCTAssertGreaterThan(LLMMemory.currentDirtyBytes(), 0)
+        XCTAssertNotNil(LLMMemory.currentRSSBytes())
         #endif
     }
 

@@ -5008,11 +5008,12 @@ Settings resolve in order from lowest to highest priority:
 
 | Route | Purpose |
 | --- | --- |
-| `POST /v1/chat/completions` | OpenAI chat completions (streaming SSE, tool calling, cached model auto-swap) |
+| `POST /v1/chat/completions` | OpenAI chat completions (streaming SSE, tool calling, `ignore_eos`, `min_tokens`, `usage.prompt_tokens_details.cached_tokens`, `timings.draft_n`/`draft_n_accepted`, cached model auto-swap) |
 | `POST /v1/messages` | Anthropic Messages API (Claude Code compatible) |
 | `POST /v1/audio/transcriptions` | Local speech transcription with Voz |
 | `POST /v1/specialists/<id>` | Direct specialist model execution |
-| `GET /v1/models`, `GET /api/tags` | Loaded and cached model listing |
+| `GET /v1/models` | Loaded and cached model listing (`context_window`, `max_model_len`, `meta.n_ctx`) |
+| `GET /api/tags` | Ollama-compatible cached model listing |
 | `POST /api/pull` | Ollama-compatible model download stream (loopback only) |
 | `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (used by the Cron modal and built-in 15s live ticker) |
 | `GET /v1/tools`, `GET /health` | Active tool schemas and server health |

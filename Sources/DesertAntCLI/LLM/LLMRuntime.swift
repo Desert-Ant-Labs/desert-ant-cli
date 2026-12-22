@@ -45,6 +45,10 @@ struct LLMGenerationMetrics: Sendable, Encodable {
     let promptTokPerSec: Double
     let decodeTokPerSec: Double
     let dirtyMemoryBytes: UInt64
+    let rssMemoryBytes: UInt64?
+    let cachedPromptTokens: Int
+    let draftedTokens: Int
+    let acceptedDraftTokens: Int
     let stopped: Bool
     let matchedStopSequence: String?
     let speculative: Bool
@@ -62,6 +66,10 @@ struct LLMGenerationMetrics: Sendable, Encodable {
         promptTokPerSec: Double,
         decodeTokPerSec: Double,
         dirtyMemoryBytes: UInt64,
+        rssMemoryBytes: UInt64? = nil,
+        cachedPromptTokens: Int = 0,
+        draftedTokens: Int = 0,
+        acceptedDraftTokens: Int = 0,
         stopped: Bool,
         matchedStopSequence: String? = nil,
         speculative: Bool,
@@ -78,6 +86,10 @@ struct LLMGenerationMetrics: Sendable, Encodable {
         self.promptTokPerSec = promptTokPerSec
         self.decodeTokPerSec = decodeTokPerSec
         self.dirtyMemoryBytes = dirtyMemoryBytes
+        self.rssMemoryBytes = rssMemoryBytes
+        self.cachedPromptTokens = cachedPromptTokens
+        self.draftedTokens = draftedTokens
+        self.acceptedDraftTokens = acceptedDraftTokens
         self.stopped = stopped
         self.matchedStopSequence = matchedStopSequence
         self.speculative = speculative
@@ -955,6 +967,9 @@ enum LLMRuntime {
         tools: [ServeToolDefinition] = [],
         toolChoice: String? = nil,
         reasoningEffort: String? = nil,
+        ignoreEOS: Bool = false,
+        minTokens: Int = 0,
+        nativeStopTokens: Set<Int> = [],
         prefixCache: SessionPrefixCache? = nil,
         onCompaction: ((_ tokensBefore: Int, _ tokensAfter: Int, _ droppedMessages: Int, _ contextWindow: Int) -> Void)? = nil,
         onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = nil,
@@ -1161,6 +1176,8 @@ enum LLMRuntime {
                     resetCache = true
                     suffix = promptIDs
                     reusedPrefix = 0
+                    systemPrefillSeconds = 0
+                    systemPrefilledTokens = 0
                 }
             }
 
@@ -1195,10 +1212,23 @@ enum LLMRuntime {
         var fullText = ""
         let start = Date().timeIntervalSinceReferenceDate
         var firstTokenSeconds: Double? = nil
+        var emittedTokens = 0
+        var stoppedByNativeEOS = false
 
         let callback: (Int) -> Bool = { tok in
             if firstTokenSeconds == nil {
                 firstTokenSeconds = Date().timeIntervalSinceReferenceDate - start
+            }
+            emittedTokens += 1
+            if ServeEngine.shouldStopOnNativeToken(
+                token: tok,
+                emittedCount: emittedTokens,
+                nativeStops: nativeStopTokens,
+                ignoreEOS: ignoreEOS,
+                minTokens: minTokens
+            ) {
+                stoppedByNativeEOS = true
+                return false
             }
             let piece = decoder.push(tok)
             if !piece.isEmpty {
@@ -1227,7 +1257,11 @@ enum LLMRuntime {
         }()
 
         if let cache = prefixCache, !llm.info.isDiffusion {
-            cache.record(promptTokens: promptIDs, generatedTokens: gen.tokens, reusedPrefix: reusedPrefix)
+            if stoppedByNativeEOS {
+                cache.reset()
+            } else {
+                cache.record(promptTokens: promptIDs, generatedTokens: gen.tokens, reusedPrefix: reusedPrefix)
+            }
         }
 
         let tail = decoder.flush()
@@ -1238,16 +1272,19 @@ enum LLMRuntime {
             _ = onChunk(chunk)
         }
 
-        let totalPrefillSeconds = gen.prefillSeconds + systemPrefillSeconds
-        let ttftSec = totalPrefillSeconds > 0 ? totalPrefillSeconds : (firstTokenSeconds ?? 0)
+        let genPrefillSec = gen.prefillSeconds > 0 ? gen.prefillSeconds : (firstTokenSeconds ?? 0)
+        let totalPrefillSeconds = systemPrefillSeconds + genPrefillSec
+        let ttftSec = totalPrefillSeconds
         let evalPromptCount = max(gen.promptTokens, runTokens.count) + systemPrefilledTokens
-        let promptTps = (totalPrefillSeconds >= 0.001 && evalPromptCount >= 4)
+        let promptTps = (totalPrefillSeconds >= 0.0001 && evalPromptCount >= 4)
             ? Double(evalPromptCount) / totalPrefillSeconds
             : 0
-        let decodeCount = max(0, gen.tokens.count)
+        let decodeCount = max(0, gen.tokens.count - (stoppedByNativeEOS ? 1 : 0))
         let decodeTps = (gen.decodeSeconds > 0 && decodeCount >= 2) ? Double(decodeCount) / gen.decodeSeconds : 0
-        let dirty = LLMMemory.currentDirtyBytes()
+        let memSnap = LLMMemory.currentMemorySnapshot()
+        let genStats = session.lastGenerationStats
         let diff = session.lastDiffusionMetrics
+        let effectiveCachedPromptTokens = (useSend && gen.promptTokens > runTokens.count + 1) ? 0 : reusedPrefix
 
         let metrics = LLMGenerationMetrics(
             promptTokens: prefixCache != nil ? promptIDs.count : gen.promptTokens,
@@ -1257,9 +1294,13 @@ enum LLMRuntime {
             ttftMs: ttftSec * 1000.0,
             promptTokPerSec: promptTps,
             decodeTokPerSec: decodeTps,
-            dirtyMemoryBytes: dirty,
-            stopped: gen.stopped,
-            speculative: speculative,
+            dirtyMemoryBytes: memSnap.dirtyBytes,
+            rssMemoryBytes: memSnap.rssBytes,
+            cachedPromptTokens: effectiveCachedPromptTokens,
+            draftedTokens: genStats?.draftedTokens ?? 0,
+            acceptedDraftTokens: genStats?.acceptedDraftTokens ?? 0,
+            stopped: gen.stopped || stoppedByNativeEOS,
+            speculative: genStats?.usedSpeculation ?? speculative,
             backend: session.backend.displayName,
             tokensPerForward: diff?.tokensPerForward,
             denoisingSteps: diff?.denoisingSteps,
