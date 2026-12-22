@@ -24,15 +24,58 @@ enum ServeDiscovery {
     }
 
     struct HealthResponse: Decodable, Equatable, Sendable {
+        struct LoadingInfo: Decodable, Equatable, Sendable {
+            let model: String
+            let displayName: String
+            let elapsedMs: Int
+
+            private enum CodingKeys: String, CodingKey {
+                case model
+                case displayName = "display_name"
+                case elapsedMs = "elapsed_ms"
+            }
+        }
+
+        struct WarmingInfo: Decodable, Equatable, Sendable {
+            let model: String
+            let displayName: String
+            let bytesWarmed: UInt64
+            let bytesTotal: UInt64
+            let percent: Int
+            let elapsedMs: Int
+
+            private enum CodingKeys: String, CodingKey {
+                case model
+                case displayName = "display_name"
+                case bytesWarmed = "bytes_warmed"
+                case bytesTotal = "bytes_total"
+                case percent
+                case elapsedMs = "elapsed_ms"
+            }
+        }
+
         let status: String
         let model: String
         let edition: String
         let backend: String
         let contextWindow: Int
+        let warmed: Bool?
+        let phase: String?
+        let residentRatio: Double?
+        let loading: LoadingInfo?
+        let warming: WarmingInfo?
+
+        var isLoadingModel: Bool {
+            if loading != nil || warming != nil { return true }
+            if phase == "loading_model" { return true }
+            if warmed == false { return true }
+            return false
+        }
 
         private enum CodingKeys: String, CodingKey {
-            case status, model, edition, backend
+            case status, model, edition, backend, warmed, phase, loading, warming
             case contextWindow = "context_window"
+            case residentRatio = "resident_ratio"
         }
     }
 

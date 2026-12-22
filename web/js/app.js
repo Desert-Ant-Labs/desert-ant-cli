@@ -801,8 +801,10 @@ async function fetchModels() {
       if (Number(h?.context_window) > 0) {
         state.contextWindow = Number(h.context_window);
       }
-      if (h?.warmed === true && state.loadedModel) {
+      if (h?.warmed === true && !h?.warming && !h?.loading && state.loadedModel) {
         state.warmedModels.add(state.loadedModel);
+      } else if (h?.warmed === false && state.loadedModel) {
+        state.warmedModels.delete(state.loadedModel);
       }
     }
   } catch {}
@@ -2338,10 +2340,18 @@ async function runAssistantResponse() {
           const health = await (await fetch("/health")).json();
           if (!awaitingReply) return;
           if (health.loading) {
+            state.warmedModels.delete(activeSpec);
             setPhase(`Loading ${health.loading.display_name}...`);
-          } else if (health.warmed === false || !state.warmedModels.has(activeSpec)) {
+          } else if (health.warming) {
+            state.warmedModels.delete(activeSpec);
+            const pct = Number(health.warming.percent) || 0;
+            const name = health.warming.display_name || activeName;
+            setPhase(pct > 0 && pct < 100 ? `Loading ${name} (${pct}%)...` : `Loading ${name}...`);
+          } else if (health.phase === "loading_model" || health.warmed === false) {
+            state.warmedModels.delete(activeSpec);
             setPhase(`Loading ${activeName}...`);
           } else {
+            state.warmedModels.add(activeSpec);
             setPhase("Reading prompt");
           }
         } catch {}
@@ -2444,6 +2454,17 @@ async function runAssistantResponse() {
 
         for (const line of lines) {
           const trimmedLine = line.trim();
+          if (trimmedLine.startsWith(": da-phase:")) {
+            const srvPhase = trimmedLine.slice(": da-phase:".length).trim();
+            if (srvPhase === "loading_model") {
+              state.warmedModels.delete(activeSpec);
+              setPhase(`Loading ${activeName}...`, { touchActivity: true });
+            } else if (srvPhase === "reading_prompt") {
+              state.warmedModels.add(activeSpec);
+              setPhase(round === 0 ? "Reading prompt" : "Synthesizing", { touchActivity: true });
+            }
+            continue;
+          }
           if (!trimmedLine.startsWith("data:")) continue;
           const raw = trimmedLine.slice(5).trim();
           if (!raw || raw === "[DONE]") continue;

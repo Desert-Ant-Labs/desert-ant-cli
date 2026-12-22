@@ -29,6 +29,7 @@ enum ServeConfig {
         var tailscale: Bool?
         var tailscaleHTTPS: Bool?
         var publicAccess: Bool?
+        var keepWarm: Bool?
         var dir: String?
         var noDir: Bool?
         var readOnly: Bool?
@@ -53,6 +54,7 @@ enum ServeConfig {
         var tailscale: Bool
         var tailscaleHTTPS: Bool
         var publicAccess: Bool
+        var keepWarm: Bool
         var dir: String?
         var noDir: Bool
         var readOnly: Bool
@@ -81,6 +83,7 @@ enum ServeConfig {
         let tailscale: Bool?
         let tailscaleHTTPS: Bool?
         let publicAccess: Bool?
+        let keepWarm: Bool?
         let dir: String?
         let noDir: Bool?
         let readOnly: Bool?
@@ -95,6 +98,7 @@ enum ServeConfig {
             case noOpen, no_open
             case tailscaleHttps, tailscaleHTTPS, tailscale_https
             case `public`, publicAccess, public_access
+            case keepWarm, keep_warm
             case noDir, no_dir
             case readOnly, read_only
         }
@@ -129,6 +133,8 @@ enum ServeConfig {
             publicAccess = try c.decodeIfPresent(Bool.self, forKey: .`public`)
                 ?? (try c.decodeIfPresent(Bool.self, forKey: .publicAccess))
                 ?? (try c.decodeIfPresent(Bool.self, forKey: .public_access))
+            keepWarm = try c.decodeIfPresent(Bool.self, forKey: .keepWarm)
+                ?? (try c.decodeIfPresent(Bool.self, forKey: .keep_warm))
             dir = try c.decodeIfPresent(String.self, forKey: .dir)
             noDir = try c.decodeIfPresent(Bool.self, forKey: .noDir)
                 ?? (try c.decodeIfPresent(Bool.self, forKey: .no_dir))
@@ -248,6 +254,7 @@ enum ServeConfig {
         layer.tailscale = try parseEnvBool(env["DESERTANT_TAILSCALE"], key: "DESERTANT_TAILSCALE", sourceLabel: sourceLabel)
         layer.tailscaleHTTPS = try parseEnvBool(env["DESERTANT_TAILSCALE_HTTPS"], key: "DESERTANT_TAILSCALE_HTTPS", sourceLabel: sourceLabel)
         layer.publicAccess = try parseEnvBool(env["DESERTANT_PUBLIC"], key: "DESERTANT_PUBLIC", sourceLabel: sourceLabel)
+        layer.keepWarm = try parseEnvBool(env["DESERTANT_KEEP_WARM"], key: "DESERTANT_KEEP_WARM", sourceLabel: sourceLabel)
         layer.noDir = try parseEnvBool(env["DESERTANT_NO_DIR"], key: "DESERTANT_NO_DIR", sourceLabel: sourceLabel)
         layer.readOnly = try parseEnvBool(env["DESERTANT_READ_ONLY"], key: "DESERTANT_READ_ONLY", sourceLabel: sourceLabel)
         return layer
@@ -281,6 +288,7 @@ enum ServeConfig {
             tailscale: false,
             tailscaleHTTPS: false,
             publicAccess: false,
+            keepWarm: false,
             dir: nil,
             noDir: false,
             readOnly: false,
@@ -334,6 +342,7 @@ enum ServeConfig {
         layer.tailscale = section.tailscale
         layer.tailscaleHTTPS = section.tailscaleHTTPS
         layer.publicAccess = section.publicAccess
+        layer.keepWarm = section.keepWarm
         layer.noDir = section.noDir
         layer.readOnly = section.readOnly
         return layer
@@ -375,6 +384,7 @@ enum ServeConfig {
         if let v = layer.tailscale { target.tailscale = v }
         if let v = layer.tailscaleHTTPS { target.tailscaleHTTPS = v }
         if let v = layer.publicAccess { target.publicAccess = v }
+        if let v = layer.keepWarm { target.keepWarm = v }
 
         if let v = layer.dir {
             target.dir = v

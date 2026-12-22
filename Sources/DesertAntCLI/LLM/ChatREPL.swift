@@ -1186,8 +1186,19 @@ enum ChatREPL {
 
                     for step in 0...maxToolRounds {
                         let isSynthesisRound = (maxToolRounds > 0 && step == maxToolRounds)
+                        let initialLabel: String = await {
+                            guard step == 0 else { return "Synthesizing" }
+                            if let health = await ServeDiscovery.probeHealth(
+                                baseURL: remote.server.url,
+                                timeout: 0.25,
+                                requireDesertAntHeader: false
+                            ), health.isLoadingModel {
+                                return "loading the model"
+                            }
+                            return "reading"
+                        }()
                         let stepSpinner = ChatSpinner(
-                            label: step == 0 ? "reading" : "Synthesizing",
+                            label: initialLabel,
                             palette: p,
                             quiet: out.options.quiet,
                             startedAt: turnStartedAt,
@@ -1208,6 +1219,30 @@ enum ChatREPL {
                         )
                         let liveEmitter = ChatTranscript.LiveDeltaEmitter(writer: transcript)
                         let stepStartTokens = liveTokenCounter.total
+
+                        final class PhaseGuard: @unchecked Sendable {
+                            private let lock = NSLock()
+                            private var seenToken = false
+                            func markTokenSeen() { lock.withLock { seenToken = true } }
+                            var hasSeenToken: Bool { lock.withLock { seenToken } }
+                        }
+                        let phaseGuard = PhaseGuard()
+                        let pollServerURL = remote.server.url
+                        let healthPollTask: Task<Void, Never>? = step == 0 ? Task { [pollServerURL, phaseGuard, inputMonitor, stepSpinner] in
+                            while !Task.isCancelled && !phaseGuard.hasSeenToken && !inputMonitor.isCancelled {
+                                try? await Task.sleep(nanoseconds: 500_000_000)
+                                if Task.isCancelled || phaseGuard.hasSeenToken || inputMonitor.isCancelled { break }
+                                if let h = await ServeDiscovery.probeHealth(
+                                    baseURL: pollServerURL,
+                                    timeout: 0.4,
+                                    requireDesertAntHeader: false
+                                ) {
+                                    if Task.isCancelled || phaseGuard.hasSeenToken { break }
+                                    stepSpinner.update(label: h.isLoadingModel ? "loading the model" : "reading")
+                                }
+                            }
+                        } : nil
+                        defer { healthPollTask?.cancel() }
 
                         let stepMessages = isSynthesisRound
                             ? convo + [.user("Tool step limit reached. Answer the user's question directly using the tool results already collected above.")]
@@ -1232,13 +1267,25 @@ enum ChatREPL {
                                 noThink: noThink,
                                 backendName: remote.server.backend,
                                 isCancelled: { inputMonitor.isCancelled },
+                                onPhase: { phase in
+                                    guard !phaseGuard.hasSeenToken else { return }
+                                    if phase == "loading_model" {
+                                        stepSpinner.update(label: "loading the model")
+                                    } else if phase == "reading_prompt" {
+                                        stepSpinner.update(label: step == 0 ? "reading" : "Synthesizing")
+                                    }
+                                },
                                 onReasoningDelta: { delta in
+                                    phaseGuard.markTokenSeen()
+                                    healthPollTask?.cancel()
                                     let tok = liveTokenCounter.addEstimated(forText: delta)
                                     stepSpinner.setTokenCount(tok)
                                     liveEmitter.pushThinking(delta)
                                     stepDisplay.pushReasoning(delta)
                                 },
                                 onContentDelta: { delta in
+                                    phaseGuard.markTokenSeen()
+                                    healthPollTask?.cancel()
                                     let tok = liveTokenCounter.addEstimated(forText: delta)
                                     stepSpinner.setTokenCount(tok)
                                     liveEmitter.pushAssistant(delta)
@@ -1246,12 +1293,14 @@ enum ChatREPL {
                                 }
                             )
                         } catch {
+                            healthPollTask?.cancel()
                             stepSpinner.stop()
                             turnHooks.spinner = nil
                             turnHooks.isStreamingStdout = false
                             liveEmitter.finishStep()
                             throw error
                         }
+                        healthPollTask?.cancel()
 
                         let stepElapsedSecs = stepSpinner.stop()
                         turnHooks.spinner = nil

@@ -4914,6 +4914,7 @@ Inside Web Chat:
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
 - **Slash commands with autocomplete:** Type `/` in the composer to open a floating command menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/new`, `/clear`, `/files`, `/agents`, `/folder`, `/web [on|off]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`.
 - **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine or from another device signed into your own Tailscale account over `--tailscale-https`. On other users' devices or plain HTTP LAN/tailnet access, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
+- **Background weight warm-up and `--keep-warm`:** Right after `da serve` starts listening, it sequentially pages the active `.antk` weight file into RAM in the background (so MoE experts are already resident before the first prompt) while `/health` and Web Chat answer immediately. `/health` reports `warming` progress, `resident_ratio`, and `warmed`. If the model leaves less than 10 GB of RAM headroom, `da serve` warns that the OS may evict mapped pages while idle; pass `--keep-warm` (or `DESERTANT_KEEP_WARM=1` / `"keepWarm": true` in `config.json`) to gently re-warm evicted pages after idle periods or system wake.
 - **Live terminal shortcuts:** While `da serve` is running in a terminal, press `o` to open the browser, `m` to switch models, `e` to toggle Silver / Standard, `f` to change or toggle the working folder, `s` to switch model storage (local drive, external SSD, or custom folder), `h` for status, or `q` to stop.
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
@@ -4985,7 +4986,7 @@ Settings resolve in order from lowest to highest priority:
 1. Built-in defaults (`127.0.0.1`, port `8080`, backend `auto`)
 2. `~/.config/desertant/config.json` (`"serve"` object)
 3. An explicit `--env-file <path>` (only when passed; `.env` in the current directory is never auto-loaded)
-4. Process environment variables: `DESERTANT_MODEL`, `DESERTANT_HOST`, `DESERTANT_PORT`, `DESERTANT_CONTEXT`, `DESERTANT_EDITION`, `DESERTANT_BACKEND`, `DESERTANT_MODEL_PATH`, `DESERTANT_MODEL_DIR`, `DESERTANT_DIR`, `DESERTANT_NO_DIR`, `DESERTANT_READ_ONLY`, `DESERTANT_OPEN`, `DESERTANT_NO_OPEN`, `DESERTANT_NO_UI`, `DESERTANT_NO_SPEC`, `DESERTANT_TAILSCALE`, `DESERTANT_TAILSCALE_HTTPS`, `DESERTANT_PUBLIC`, and `DESERTANT_ALLOWED_HOSTS`
+4. Process environment variables: `DESERTANT_MODEL`, `DESERTANT_HOST`, `DESERTANT_PORT`, `DESERTANT_CONTEXT`, `DESERTANT_EDITION`, `DESERTANT_BACKEND`, `DESERTANT_MODEL_PATH`, `DESERTANT_MODEL_DIR`, `DESERTANT_DIR`, `DESERTANT_NO_DIR`, `DESERTANT_READ_ONLY`, `DESERTANT_OPEN`, `DESERTANT_NO_OPEN`, `DESERTANT_NO_UI`, `DESERTANT_NO_SPEC`, `DESERTANT_TAILSCALE`, `DESERTANT_TAILSCALE_HTTPS`, `DESERTANT_PUBLIC`, `DESERTANT_KEEP_WARM`, and `DESERTANT_ALLOWED_HOSTS`
 5. CLI flags on `da serve`, which always win for one-off runs
 
 ## API routes and coding agents
@@ -14114,8 +14115,10 @@ async function fetchModels() {
       if (Number(h?.context_window) > 0) {
         state.contextWindow = Number(h.context_window);
       }
-      if (h?.warmed === true && state.loadedModel) {
+      if (h?.warmed === true && !h?.warming && !h?.loading && state.loadedModel) {
         state.warmedModels.add(state.loadedModel);
+      } else if (h?.warmed === false && state.loadedModel) {
+        state.warmedModels.delete(state.loadedModel);
       }
     }
   } catch {}
@@ -15651,10 +15654,18 @@ async function runAssistantResponse() {
           const health = await (await fetch("/health")).json();
           if (!awaitingReply) return;
           if (health.loading) {
+            state.warmedModels.delete(activeSpec);
             setPhase(`Loading ${health.loading.display_name}...`);
-          } else if (health.warmed === false || !state.warmedModels.has(activeSpec)) {
+          } else if (health.warming) {
+            state.warmedModels.delete(activeSpec);
+            const pct = Number(health.warming.percent) || 0;
+            const name = health.warming.display_name || activeName;
+            setPhase(pct > 0 && pct < 100 ? `Loading ${name} (${pct}%)...` : `Loading ${name}...`);
+          } else if (health.phase === "loading_model" || health.warmed === false) {
+            state.warmedModels.delete(activeSpec);
             setPhase(`Loading ${activeName}...`);
           } else {
+            state.warmedModels.add(activeSpec);
             setPhase("Reading prompt");
           }
         } catch {}
@@ -15757,6 +15768,17 @@ async function runAssistantResponse() {
 
         for (const line of lines) {
           const trimmedLine = line.trim();
+          if (trimmedLine.startsWith(": da-phase:")) {
+            const srvPhase = trimmedLine.slice(": da-phase:".length).trim();
+            if (srvPhase === "loading_model") {
+              state.warmedModels.delete(activeSpec);
+              setPhase(`Loading ${activeName}...`, { touchActivity: true });
+            } else if (srvPhase === "reading_prompt") {
+              state.warmedModels.add(activeSpec);
+              setPhase(round === 0 ? "Reading prompt" : "Synthesizing", { touchActivity: true });
+            }
+            continue;
+          }
           if (!trimmedLine.startsWith("data:")) continue;
           const raw = trimmedLine.slice(5).trim();
           if (!raw || raw === "[DONE]") continue;

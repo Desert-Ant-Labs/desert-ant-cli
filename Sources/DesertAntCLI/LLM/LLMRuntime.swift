@@ -24,6 +24,7 @@ struct LLMGenerationMetrics: Sendable, Encodable {
     let decodeTokPerSec: Double
     let dirtyMemoryBytes: UInt64
     let stopped: Bool
+    let matchedStopSequence: String?
     let speculative: Bool
     let backend: String
     let tokensPerForward: Double?
@@ -40,6 +41,7 @@ struct LLMGenerationMetrics: Sendable, Encodable {
         decodeTokPerSec: Double,
         dirtyMemoryBytes: UInt64,
         stopped: Bool,
+        matchedStopSequence: String? = nil,
         speculative: Bool,
         backend: String,
         tokensPerForward: Double? = nil,
@@ -55,6 +57,7 @@ struct LLMGenerationMetrics: Sendable, Encodable {
         self.decodeTokPerSec = decodeTokPerSec
         self.dirtyMemoryBytes = dirtyMemoryBytes
         self.stopped = stopped
+        self.matchedStopSequence = matchedStopSequence
         self.speculative = speculative
         self.backend = backend
         self.tokensPerForward = tokensPerForward
@@ -66,6 +69,94 @@ struct LLMGenerationMetrics: Sendable, Encodable {
 struct LLMStreamResult: Sendable {
     let text: String
     let metrics: LLMGenerationMetrics
+}
+
+/// Incremental streaming matcher for user-supplied stop sequences (`stop` on `/v1/chat/completions`,
+/// `stop_sequences` on `/v1/messages`). Holds back only the shortest trailing suffix that could
+/// still complete a stop sequence so partial stop text never leaks into a stream, trims the
+/// matched sequence immediately, and reports which exact sequence triggered the stop.
+struct StopSequenceFilter: Sendable {
+    let sequences: [String]
+    private var pending: String = ""
+    private(set) var matchedSequence: String? = nil
+
+    var isEnabled: Bool { !sequences.isEmpty }
+    var didMatch: Bool { matchedSequence != nil }
+
+    init(sequences: [String]) {
+        var seen: Set<String> = []
+        var clean: [String] = []
+        for s in sequences where !s.isEmpty {
+            if seen.insert(s).inserted { clean.append(s) }
+        }
+        self.sequences = clean
+    }
+
+    mutating func push(_ chunk: String) -> (emit: String, matched: String?) {
+        guard matchedSequence == nil else { return ("", matchedSequence) }
+        guard !sequences.isEmpty else { return (chunk, nil) }
+        guard !chunk.isEmpty else { return ("", nil) }
+
+        pending += chunk
+
+        var earliestRange: Range<String.Index>? = nil
+        var earliestSeq: String? = nil
+        for seq in sequences {
+            if let r = pending.range(of: seq) {
+                if let best = earliestRange {
+                    if r.lowerBound < best.lowerBound
+                        || (r.lowerBound == best.lowerBound && seq.count > (earliestSeq?.count ?? 0)) {
+                        earliestRange = r
+                        earliestSeq = seq
+                    }
+                } else {
+                    earliestRange = r
+                    earliestSeq = seq
+                }
+            }
+        }
+
+        if let r = earliestRange, let seq = earliestSeq {
+            let safe = String(pending[..<r.lowerBound])
+            pending = ""
+            matchedSequence = seq
+            return (safe, seq)
+        }
+
+        let holdLen = longestPartialPrefixLength(in: pending)
+        let emitCount = pending.count - holdLen
+        guard emitCount > 0 else { return ("", nil) }
+        let splitIdx = pending.index(pending.startIndex, offsetBy: emitCount)
+        let emit = String(pending[..<splitIdx])
+        pending = String(pending[splitIdx...])
+        return (emit, nil)
+    }
+
+    mutating func finish() -> String {
+        guard matchedSequence == nil else {
+            pending = ""
+            return ""
+        }
+        let tail = pending
+        pending = ""
+        return tail
+    }
+
+    private func longestPartialPrefixLength(in text: String) -> Int {
+        var best = 0
+        let textCount = text.count
+        for seq in sequences {
+            let maxCheck = min(textCount, seq.count - 1)
+            guard maxCheck > best else { continue }
+            for len in stride(from: maxCheck, through: best + 1, by: -1) {
+                if text.suffix(len) == seq.prefix(len) {
+                    best = len
+                    break
+                }
+            }
+        }
+        return best
+    }
 }
 
 struct LLMPreflightResult: Sendable, Equatable {

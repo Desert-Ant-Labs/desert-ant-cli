@@ -185,6 +185,7 @@ enum ServeChatClient {
         noThink: Bool,
         backendName: String,
         isCancelled: @escaping @Sendable () -> Bool,
+        onPhase: (@Sendable (String) -> Void)? = nil,
         onReasoningDelta: @escaping @Sendable (String) -> Void,
         onContentDelta: @escaping @Sendable (String) -> Void
     ) async throws -> StreamResult {
@@ -222,6 +223,7 @@ enum ServeChatClient {
         let delegate = SSEStreamDelegate(
             backendName: backendName,
             isCancelled: isCancelled,
+            onPhase: onPhase,
             onReasoningDelta: onReasoningDelta,
             onContentDelta: onContentDelta
         )
@@ -232,6 +234,7 @@ enum ServeChatClient {
         private let lock = NSLock()
         private let backendName: String
         private let isCancelledCheck: @Sendable () -> Bool
+        private let onPhase: (@Sendable (String) -> Void)?
         private let onReasoningDelta: @Sendable (String) -> Void
         private let onContentDelta: @Sendable (String) -> Void
 
@@ -266,11 +269,13 @@ enum ServeChatClient {
         init(
             backendName: String,
             isCancelled: @escaping @Sendable () -> Bool,
+            onPhase: (@Sendable (String) -> Void)? = nil,
             onReasoningDelta: @escaping @Sendable (String) -> Void,
             onContentDelta: @escaping @Sendable (String) -> Void
         ) {
             self.backendName = backendName
             self.isCancelledCheck = isCancelled
+            self.onPhase = onPhase
             self.onReasoningDelta = onReasoningDelta
             self.onContentDelta = onContentDelta
         }
@@ -354,6 +359,13 @@ enum ServeChatClient {
         }
 
         private func processSSELine(_ line: String) {
+            if line.hasPrefix(": da-phase:") {
+                let phase = line.dropFirst(": da-phase:".count).trimmingCharacters(in: .whitespaces)
+                if !phase.isEmpty {
+                    onPhase?(phase)
+                }
+                return
+            }
             guard line.hasPrefix("data:") else { return }
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
             guard !payload.isEmpty, payload != "[DONE]" else { return }

@@ -917,7 +917,18 @@ enum AnthropicFormat {
         for tc in toolCalls {
             blocks.append(ContentBlock(type: "tool_use", id: tc.id, name: tc.name, input: tc.arguments))
         }
-        let stopReason = toolCalls.isEmpty ? (metrics.stopped ? "end_turn" : "max_tokens") : "tool_use"
+        let stopReason: String
+        let stopSequence: String?
+        if !toolCalls.isEmpty {
+            stopReason = "tool_use"
+            stopSequence = nil
+        } else if let matched = metrics.matchedStopSequence {
+            stopReason = "stop_sequence"
+            stopSequence = matched
+        } else {
+            stopReason = metrics.stopped ? "end_turn" : "max_tokens"
+            stopSequence = nil
+        }
         let resp = MessageResponse(
             id: id,
             type: "message",
@@ -925,7 +936,7 @@ enum AnthropicFormat {
             model: model,
             content: blocks,
             stop_reason: stopReason,
-            stop_sequence: nil,
+            stop_sequence: stopSequence,
             usage: Usage(input_tokens: metrics.promptTokens, output_tokens: metrics.generatedTokens)
         )
         return OpenAIFormat.encodeJSON(resp)
@@ -1030,7 +1041,8 @@ enum AnthropicFormat {
         stopped: Bool,
         inputTokens: Int,
         outputTokens: Int,
-        stopReasonOverride: String? = nil
+        stopReasonOverride: String? = nil,
+        stopSequence: String? = nil
     ) -> String {
         struct Delta: Encodable {
             let stop_reason: String
@@ -1041,12 +1053,23 @@ enum AnthropicFormat {
             let delta: Delta
             let usage: Usage
         }
-        let reason = stopReasonOverride ?? (stopped ? "end_turn" : "max_tokens")
+        let reason: String
+        let seq: String?
+        if let override = stopReasonOverride {
+            reason = override
+            seq = nil
+        } else if let stopSequence {
+            reason = "stop_sequence"
+            seq = stopSequence
+        } else {
+            reason = stopped ? "end_turn" : "max_tokens"
+            seq = nil
+        }
         return encodeSSE(
             event: "message_delta",
             payload: Event(
                 type: "message_delta",
-                delta: Delta(stop_reason: reason, stop_sequence: nil),
+                delta: Delta(stop_reason: reason, stop_sequence: seq),
                 usage: Usage(input_tokens: inputTokens, output_tokens: outputTokens)
             )
         )
@@ -1657,12 +1680,18 @@ final class ServeEngine: @unchecked Sendable {
     private var _editionPreference: LLMEditionPreference?
     let checkHardware: Bool
     private let lock = NSLock()
-    /// Guards `snapshot`, `loading`, and `_editionPreference` so health checks and page loads never wait on a
-    /// running generation or a model load.
+    /// Guards `snapshot`, `loading`, `warming`, `activePhase`, and `_editionPreference` so
+    /// health checks and page loads never wait on a running generation or a model load.
     private let snapshotLock = NSLock()
     private var snapshot: (loaded: LoadedLLM, backendName: String, contextLength: Int)
     private var loading: ModelLoad?
+    private var warming: WeightWarmer.Progress?
+    private var activePhase: String?
+    private var activeGenerations: Int = 0
+    private var warmGeneration: UInt64 = 0
+    private var cachedResidency: (checkedAt: TimeInterval, path: String, ratio: Double?)? = nil
     private var warmed = false
+    private let warmQueue = DispatchQueue(label: "com.desertant.serve.weightwarmer", qos: .utility)
     private var onModelSwap: ((_ modelID: String, _ edition: LLMEdition, _ contextLength: Int) -> Void)?
 
     func setModelSwapHandler(_ handler: ((_ modelID: String, _ edition: LLMEdition, _ contextLength: Int) -> Void)?) {
@@ -1732,11 +1761,202 @@ final class ServeEngine: @unchecked Sendable {
         session.reset()
     }
 
-    /// True once the currently loaded model has finished its first real request (and paged in weights).
+    /// True once the currently loaded model is warmed and its mapped weight pages are resident in RAM.
     var isWarmed: Bool {
-        snapshotLock.lock()
-        defer { snapshotLock.unlock() }
-        return warmed
+        let state = snapshotLock.withLock { (warmed, loading != nil, warming != nil) }
+        if state.1 || state.2 { return false }
+        if let ratio = currentResidentRatio(forceRefresh: false) {
+            return ratio >= WeightWarmer.warmResidencyThreshold
+        }
+        return state.0
+    }
+
+    var isBusy: Bool {
+        snapshotLock.withLock { activeGenerations > 0 || loading != nil || warming != nil }
+    }
+
+    func currentWarming() -> WeightWarmer.Progress? {
+        snapshotLock.withLock { warming }
+    }
+
+    func currentPhase() -> String? {
+        snapshotLock.withLock { activePhase }
+    }
+
+    private func setActivePhase(_ phase: String?) {
+        snapshotLock.withLock { activePhase = phase }
+    }
+
+    /// Returns the estimated RAM residency fraction (`0.0 ... 1.0`) of the active `.antk` weight
+    /// file using `mincore(2)` (cached for 2 s so rapid `/health` polling is O(1)).
+    func currentResidentRatio(forceRefresh: Bool = false) -> Double? {
+        let now = Date().timeIntervalSinceReferenceDate
+        let (weightPath, cached) = snapshotLock.withLock { (snapshot.loaded.weightPath, cachedResidency) }
+        guard !weightPath.isEmpty else { return nil }
+        if !forceRefresh, let cached, cached.path == weightPath, (now - cached.checkedAt) < 2.0 {
+            return cached.ratio
+        }
+        let ratio = WeightWarmer.measureResidency(path: weightPath)
+        snapshotLock.withLock {
+            if snapshot.loaded.weightPath == weightPath {
+                cachedResidency = (now, weightPath, ratio)
+            }
+        }
+        return ratio
+    }
+
+    /// Starts a full sequential background page-in of the active `.antk` weight file right after
+    /// the server begins listening (or swaps models) so every MoE expert is in RAM before the
+    /// first real prompt arrives. Pauses automatically while a live generation is running.
+    func startBackgroundWarmUp(reason: String = "startup") {
+        let (gen, snap): (UInt64, LoadedLLM) = snapshotLock.withLock {
+            warmGeneration &+= 1
+            return (warmGeneration, snapshot.loaded)
+        }
+        let weightPath = snap.weightPath
+        guard !weightPath.isEmpty else { return }
+
+        warmQueue.async { [weak self] in
+            guard let self else { return }
+            if let ratio = self.currentResidentRatio(forceRefresh: true), ratio >= 0.92 {
+                self.snapshotLock.withLock {
+                    if self.warmGeneration == gen {
+                        self.warmed = true
+                        self.warming = nil
+                    }
+                }
+                return
+            }
+
+            let startedAt = Date()
+            self.snapshotLock.withLock {
+                guard self.warmGeneration == gen else { return }
+                self.warming = WeightWarmer.Progress(
+                    modelID: snap.modelID,
+                    displayName: snap.displayName,
+                    bytesWarmed: 0,
+                    bytesTotal: snap.fileSizeBytes,
+                    startedAt: startedAt,
+                    reason: reason
+                )
+            }
+
+            let finished = WeightWarmer.warmFile(
+                at: weightPath,
+                shouldCancel: { [weak self] in
+                    guard let self else { return true }
+                    return self.snapshotLock.withLock { self.warmGeneration != gen }
+                },
+                shouldPause: { [weak self] in
+                    guard let self else { return false }
+                    return self.snapshotLock.withLock { self.activeGenerations > 0 }
+                },
+                onProgress: { [weak self] bytesWarmed, bytesTotal in
+                    guard let self else { return }
+                    self.snapshotLock.withLock {
+                        guard self.warmGeneration == gen else { return }
+                        self.warming = WeightWarmer.Progress(
+                            modelID: snap.modelID,
+                            displayName: snap.displayName,
+                            bytesWarmed: bytesWarmed,
+                            bytesTotal: bytesTotal,
+                            startedAt: startedAt,
+                            reason: reason
+                        )
+                    }
+                }
+            )
+
+            let postRatio = finished ? WeightWarmer.measureResidency(path: weightPath) : nil
+            let now = Date().timeIntervalSinceReferenceDate
+            self.snapshotLock.withLock {
+                guard self.warmGeneration == gen else { return }
+                self.warming = nil
+                if finished {
+                    self.warmed = true
+                    if self.snapshot.loaded.weightPath == weightPath {
+                        self.cachedResidency = (now, weightPath, postRatio ?? 1.0)
+                    }
+                }
+            }
+        }
+    }
+
+    func stopBackgroundWarmUp() {
+        snapshotLock.withLock {
+            warmGeneration &+= 1
+            warming = nil
+        }
+    }
+
+    /// If weight pages are not yet warm or were evicted by the OS while idle, pages them back in
+    /// sequentially at full NVMe bandwidth before prompt prefill begins, reporting `"loading_model"`.
+    private func ensureWeightsResidentIfNeeded(
+        isCancelled: (() -> Bool)?,
+        onPhase: ((String) -> Void)?
+    ) {
+        let snap = currentSnapshot().loaded
+        guard !snap.weightPath.isEmpty else { return }
+        let ratio = currentResidentRatio(forceRefresh: true)
+        let needsPageIn: Bool = {
+            if let ratio { return ratio < WeightWarmer.warmResidencyThreshold }
+            return !snapshotLock.withLock { warmed }
+        }()
+        guard needsPageIn else { return }
+
+        // Cancel any slower background warm-up so this foreground request gets 100% I/O bandwidth.
+        let gen: UInt64 = snapshotLock.withLock {
+            warmGeneration &+= 1
+            activePhase = "loading_model"
+            warming = WeightWarmer.Progress(
+                modelID: snap.modelID,
+                displayName: snap.displayName,
+                bytesWarmed: 0,
+                bytesTotal: snap.fileSizeBytes,
+                startedAt: Date(),
+                reason: "demand"
+            )
+            return warmGeneration
+        }
+        let startedAt = Date()
+        onPhase?("loading_model")
+
+        let finished = WeightWarmer.warmFile(
+            at: snap.weightPath,
+            shouldCancel: { [weak self] in
+                if isCancelled?() == true { return true }
+                guard let self else { return true }
+                return self.snapshotLock.withLock { self.warmGeneration != gen }
+            },
+            onProgress: { [weak self] bytesWarmed, bytesTotal in
+                guard let self else { return }
+                self.snapshotLock.withLock {
+                    guard self.warmGeneration == gen else { return }
+                    self.warming = WeightWarmer.Progress(
+                        modelID: snap.modelID,
+                        displayName: snap.displayName,
+                        bytesWarmed: bytesWarmed,
+                        bytesTotal: bytesTotal,
+                        startedAt: startedAt,
+                        reason: "demand"
+                    )
+                }
+            }
+        )
+
+        let postRatio = finished ? WeightWarmer.measureResidency(path: snap.weightPath) : nil
+        let now = Date().timeIntervalSinceReferenceDate
+        snapshotLock.withLock {
+            if warmGeneration == gen {
+                warming = nil
+            }
+            if finished {
+                warmed = true
+                if snapshot.loaded.weightPath == snap.weightPath {
+                    cachedResidency = (now, snap.weightPath, postRatio ?? 1.0)
+                }
+            }
+        }
     }
 
     private func setWarmed(_ flag: Bool) {
@@ -1786,6 +2006,7 @@ final class ServeEngine: @unchecked Sendable {
             return
         }
         let started = Date()
+        stopBackgroundWarmUp()
         setLoading(ModelLoad(modelID: target.id, displayName: target.displayName, startedAt: started))
         defer { setLoading(nil) }
         if !quiet {
@@ -1817,9 +2038,11 @@ final class ServeEngine: @unchecked Sendable {
         snapshotLock.lock()
         snapshot = (self.loaded, newSession.backend.displayName, newSession.contextLength)
         warmed = false
+        cachedResidency = nil
         let swapHandler = onModelSwap
         snapshotLock.unlock()
         swapHandler?(self.loaded.modelID, self.loaded.edition, newSession.contextLength)
+        startBackgroundWarmUp(reason: "swap")
         self.cachedTokens = []
         self.systemSnapshot = nil
         self.lastReusedPrefixTokens = 0
@@ -1844,12 +2067,37 @@ final class ServeEngine: @unchecked Sendable {
         reasoningEffort: String? = nil,
         diffusionOptions: LLMDiffusionOptions? = nil,
         onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = nil,
+        isCancelled: (() -> Bool)? = nil,
+        onPhase: ((String) -> Void)? = nil,
         onChunk: @escaping (String) -> Bool
     ) throws -> LLMStreamResult {
+        snapshotLock.withLock { activeGenerations += 1 }
+        defer {
+            snapshotLock.withLock {
+                activeGenerations = max(0, activeGenerations - 1)
+                activePhase = nil
+            }
+        }
         lock.lock()
         defer { lock.unlock() }
         defer { setWarmed(true) }
-        let stops = LLMRuntime.stopTokens(for: loaded.llm, extraStops: extraStops)
+
+        ensureWeightsResidentIfNeeded(isCancelled: isCancelled, onPhase: onPhase)
+        setActivePhase("reading_prompt")
+        onPhase?("reading_prompt")
+        var clearedPhase = false
+        let trackedOnChunk: (String) -> Bool = { chunk in
+            if !clearedPhase {
+                clearedPhase = true
+                self.setActivePhase(nil)
+            }
+            return onChunk(chunk)
+        }
+        // Keep model-native EOS / turn-end stop tokens in the sampler, while matching all
+        // user-supplied `extraStops` on decoded text so both single-token and multi-token stop
+        // sequences stop cleanly, never leak into streams, and report the exact matched string.
+        let stops = LLMRuntime.stopTokens(for: loaded.llm)
+        var stopFilter = StopSequenceFilter(sequences: extraStops)
         let speculative = !noSpec && temperature <= 0
 
         let requestedThinking: Bool? = {
@@ -1874,7 +2122,8 @@ final class ServeEngine: @unchecked Sendable {
             cachedTokens = []
             systemSnapshot = nil
             lastReusedPrefixTokens = 0
-            return try LLMRuntime.streamTurn(
+            var diffText = ""
+            let diffRes = try LLMRuntime.streamTurn(
                 session: session,
                 llm: loaded.llm,
                 messages: messages,
@@ -1883,9 +2132,41 @@ final class ServeEngine: @unchecked Sendable {
                 tools: tools,
                 toolChoice: toolChoice,
                 reasoningEffort: reasoningEffort,
-                onDiffusionStep: onDiffusionStep,
-                onChunk: onChunk
+                onDiffusionStep: onDiffusionStep
+            ) { chunk in
+                let step = stopFilter.push(chunk)
+                if !step.emit.isEmpty {
+                    diffText += step.emit
+                    if !trackedOnChunk(step.emit) { return false }
+                }
+                return step.matched == nil
+            }
+            let tail = stopFilter.finish()
+            if !tail.isEmpty {
+                diffText += tail
+                _ = trackedOnChunk(tail)
+            }
+            guard stopFilter.isEnabled else { return diffRes }
+            let matched = stopFilter.matchedSequence
+            let m = diffRes.metrics
+            let updatedMetrics = LLMGenerationMetrics(
+                promptTokens: m.promptTokens,
+                generatedTokens: m.generatedTokens,
+                prefillSeconds: m.prefillSeconds,
+                decodeSeconds: m.decodeSeconds,
+                ttftMs: m.ttftMs,
+                promptTokPerSec: m.promptTokPerSec,
+                decodeTokPerSec: m.decodeTokPerSec,
+                dirtyMemoryBytes: m.dirtyMemoryBytes,
+                stopped: m.stopped || matched != nil,
+                matchedStopSequence: matched,
+                speculative: m.speculative,
+                backend: m.backend,
+                tokensPerForward: m.tokensPerForward,
+                denoisingSteps: m.denoisingSteps,
+                canvasesCompleted: m.canvasesCompleted
             )
+            return LLMStreamResult(text: diffText, metrics: updatedMetrics)
         }
 
         guard let tokenizer = loaded.llm.tokenizer else {
@@ -2080,8 +2361,16 @@ final class ServeEngine: @unchecked Sendable {
                 } else {
                     chunk = piece
                 }
-                fullText += chunk
-                return onChunk(chunk)
+                let step = stopFilter.push(chunk)
+                if !step.emit.isEmpty {
+                    fullText += step.emit
+                    if !trackedOnChunk(step.emit) {
+                        return false
+                    }
+                }
+                if step.matched != nil {
+                    return false
+                }
             }
             return true
         }
@@ -2099,15 +2388,32 @@ final class ServeEngine: @unchecked Sendable {
             }
         }()
 
-        let tail = decoder.flush()
-        if !tail.isEmpty {
-            let chunk = (prefilledThinkTag != nil && !emittedThinkPrefix) ? (prefilledThinkTag! + tail) : tail
-            emittedThinkPrefix = true
-            fullText += chunk
-            _ = onChunk(chunk)
+        if !stopFilter.didMatch {
+            let decoderTail = decoder.flush()
+            if !decoderTail.isEmpty {
+                let chunk = (prefilledThinkTag != nil && !emittedThinkPrefix) ? (prefilledThinkTag! + decoderTail) : decoderTail
+                emittedThinkPrefix = true
+                let step = stopFilter.push(chunk)
+                if !step.emit.isEmpty {
+                    fullText += step.emit
+                    _ = trackedOnChunk(step.emit)
+                }
+            }
+            let stopTail = stopFilter.finish()
+            if !stopTail.isEmpty {
+                fullText += stopTail
+                _ = trackedOnChunk(stopTail)
+            }
         }
 
-        cachedTokens = fullTokens + gen.tokens
+        let matchedStop = stopFilter.matchedSequence
+        if matchedStop != nil {
+            // The last generated token(s) contained the trimmed stop sequence, so do not
+            // assume KV cache matches the trimmed assistant text on a follow-up request.
+            cachedTokens = []
+        } else {
+            cachedTokens = fullTokens + gen.tokens
+        }
         lastReusedPrefixTokens = reusedPrefix
 
         let totalPrefillSec = systemPrefillSeconds + gen.prefillSeconds
@@ -2130,7 +2436,8 @@ final class ServeEngine: @unchecked Sendable {
             promptTokPerSec: promptTps,
             decodeTokPerSec: decodeTps,
             dirtyMemoryBytes: dirty,
-            stopped: gen.stopped,
+            stopped: gen.stopped || matchedStop != nil,
+            matchedStopSequence: matchedStop,
             speculative: speculative,
             backend: session.backend.displayName,
             tokensPerForward: diff?.tokensPerForward,
@@ -2200,6 +2507,9 @@ struct Serve: AsyncParsableCommand {
 
     @Flag(name: .customLong("public"), help: "Allow other users on your tailnet to access --tailscale-https (default restricts access to your own Tailscale account).")
     var publicAccess = false
+
+    @Flag(name: .customLong("keep-warm"), help: "Re-warm evicted model pages in the background after idle or system wake.")
+    var keepWarm = false
 
     @Option(name: .long, help: "Working folder path for scoped file tools and specialists (overrides saved folder).")
     var dir: String?
@@ -2309,6 +2619,7 @@ struct Serve: AsyncParsableCommand {
             tailscale: tailscale ? true : nil,
             tailscaleHTTPS: tailscaleHTTPS ? true : nil,
             publicAccess: publicAccess ? true : nil,
+            keepWarm: keepWarm ? true : nil,
             dir: dir,
             noDir: noDir ? true : nil,
             readOnly: readOnly ? true : nil
@@ -2528,6 +2839,9 @@ struct Serve: AsyncParsableCommand {
             return !out.options.quiet && !global.json && Terminal.isTTY(STDIN_FILENO) && Terminal.isTTY(STDERR_FILENO)
             #endif
         }()
+        let tailscaleOwnerLogin = cfg.tailscaleHTTPS ? tsInfo?.node.ownerLogin : nil
+        let restrictToTailscaleOwner = cfg.tailscaleHTTPS && !cfg.publicAccess && tailscaleOwnerLogin != nil
+
         if !out.options.quiet {
             Self.printStartupPanel(
                 loaded: loaded,
@@ -2535,7 +2849,9 @@ struct Serve: AsyncParsableCommand {
                 contextLength: engine.session.contextLength,
                 baseURL: baseURL,
                 tailscaleNote: tailscaleNote,
+                tailscaleOwnerLogin: restrictToTailscaleOwner ? tailscaleOwnerLogin : nil,
                 isExposed: isExposed,
+                keepWarm: cfg.keepWarm,
                 workspace: workspaceBox.current,
                 uiEnabled: !cfg.noUI,
                 autoOpened: openDecision == .auto,
@@ -2544,6 +2860,12 @@ struct Serve: AsyncParsableCommand {
                 palette: stderrPalette
             )
         }
+        // Page all mapped weight slices into RAM in the background while `/health` and Web Chat already answer.
+        engine.startBackgroundWarmUp(reason: "startup")
+        defer { engine.stopBackgroundWarmUp() }
+        let keepWarmMonitor: KeepWarmMonitor? = cfg.keepWarm ? KeepWarmMonitor(engine: engine) : nil
+        keepWarmMonitor?.start()
+        defer { keepWarmMonitor?.stop() }
         if openDecision != .none {
             let launchURL = initialView.map { "\(baseURL)/?view=\($0)" } ?? baseURL
             Self.openInBrowser(launchURL)
@@ -2587,8 +2909,6 @@ struct Serve: AsyncParsableCommand {
         }()
         let localIPs = ServeRequestGuard.localInterfaceIPs(tailscale: tsInfo?.node)
         let trustLoopbackProxy = cfg.tailscaleHTTPS
-        let tailscaleOwnerLogin = cfg.tailscaleHTTPS ? tsInfo?.node.ownerLogin : nil
-        let restrictToTailscaleOwner = cfg.tailscaleHTTPS && !cfg.publicAccess && tailscaleOwnerLogin != nil
         let pulls = ServePull.Jobs()
         let localServerURL: String = {
             let norm = ServeRequestGuard.normalizeHost(bindHost)
@@ -2639,6 +2959,7 @@ struct Serve: AsyncParsableCommand {
                             trustLoopbackProxy: trustLoopbackProxy,
                             tailscaleOwnerLogin: tailscaleOwnerLogin,
                             restrictToTailscaleOwner: restrictToTailscaleOwner,
+                            keepWarmEnabled: cfg.keepWarm,
                             workspaceBox: workspaceBox,
                             isExposed: isExposed,
                             pulls: pulls,
@@ -2733,7 +3054,9 @@ struct Serve: AsyncParsableCommand {
         contextLength: Int,
         baseURL: String,
         tailscaleNote: String?,
+        tailscaleOwnerLogin: String? = nil,
         isExposed: Bool,
+        keepWarm: Bool = false,
         workspace: WorkspaceScope?,
         uiEnabled: Bool,
         autoOpened: Bool,
@@ -2773,10 +3096,24 @@ struct Serve: AsyncParsableCommand {
             Terminal.writeError("  \(p.dim("Folder".padding(toLength: 14, withPad: " ", startingAt: 0)))\(p.ink(ws.shortPath))  \(p.faint("(\(mode))"))\n")
         }
         if isExposed {
-            let note = (workspace?.writable == true)
-                ? "No auth. Anyone on this network can chat and edit this folder (--read-only or --no-dir)."
-                : "No auth. Anyone on this network can use this server."
+            let note: String
+            if let owner = tailscaleOwnerLogin {
+                note = "Private to \(owner) via Tailscale (pass --public to share on your tailnet)."
+            } else {
+                note = (workspace?.writable == true)
+                    ? "No auth. Anyone on this network can chat and edit this folder (--read-only or --no-dir)."
+                    : "No auth. Anyone on this network can use this server."
+            }
             Terminal.writeError("  \(p.dim("Access".padding(toLength: 14, withPad: " ", startingAt: 0)))\(p.faint(note))\n")
+        }
+        if let memWarning = WeightWarmer.memoryHeadroomWarning(
+            fileSizeBytes: loaded.fileSizeBytes,
+            keepWarm: keepWarm
+        ) {
+            let styled = keepWarm ? p.faint(memWarning) : p.warn(memWarning)
+            Terminal.writeError("  \(p.dim("Memory".padding(toLength: 14, withPad: " ", startingAt: 0)))\(styled)\n")
+        } else if keepWarm {
+            Terminal.writeError("  \(p.dim("Keep warm".padding(toLength: 14, withPad: " ", startingAt: 0)))\(p.faint("Enabled (re-warms evicted pages after idle or wake)."))\n")
         }
         Terminal.writeError("  \(p.dim("OpenAI".padding(toLength: 14, withPad: " ", startingAt: 0)))POST /v1/chat/completions  \(p.faint("tools, streaming, diffusion"))\n")
         Terminal.writeError("  \(p.dim("Anthropic".padding(toLength: 14, withPad: " ", startingAt: 0)))POST /v1/messages          \(p.faint("tools, streaming"))\n")
@@ -3270,6 +3607,7 @@ struct Serve: AsyncParsableCommand {
         trustLoopbackProxy: Bool,
         tailscaleOwnerLogin: String?,
         restrictToTailscaleOwner: Bool,
+        keepWarmEnabled: Bool,
         workspaceBox: WorkspaceBox,
         isExposed: Bool,
         pulls: ServePull.Jobs,
@@ -4712,6 +5050,14 @@ struct Serve: AsyncParsableCommand {
                 let display_name: String
                 let elapsed_ms: Int
             }
+            struct Warming: Encodable {
+                let model: String
+                let display_name: String
+                let bytes_warmed: UInt64
+                let bytes_total: UInt64
+                let percent: Int
+                let elapsed_ms: Int
+            }
             struct Health: Encodable {
                 let status: String
                 let model: String
@@ -4719,10 +5065,20 @@ struct Serve: AsyncParsableCommand {
                 let backend: String
                 let context_window: Int
                 let warmed: Bool
+                let phase: String?
+                let resident_ratio: Double?
+                let memory_headroom_bytes: UInt64
+                let keep_warm: Bool
                 let loading: Loading?
+                let warming: Warming?
             }
             let snap = engine.currentSnapshot()
             let load = engine.currentLoad()
+            let warm = engine.currentWarming()
+            let ratio = engine.currentResidentRatio(forceRefresh: false)
+            let roundedRatio = ratio.map { ($0 * 100.0).rounded() / 100.0 }
+            let totalRAM = LLMMemory.physicalMemoryBytes
+            let headroom = totalRAM > snap.loaded.fileSizeBytes ? (totalRAM - snap.loaded.fileSizeBytes) : 0
             let body = OpenAIFormat.encodeJSON(Health(
                 status: "ok",
                 model: snap.loaded.modelID,
@@ -4730,8 +5086,22 @@ struct Serve: AsyncParsableCommand {
                 backend: snap.backendName,
                 context_window: snap.contextLength,
                 warmed: engine.isWarmed,
+                phase: engine.currentPhase(),
+                resident_ratio: roundedRatio,
+                memory_headroom_bytes: headroom,
+                keep_warm: keepWarmEnabled,
                 loading: load.map {
                     Loading(model: $0.modelID, display_name: $0.displayName, elapsed_ms: Int(Date().timeIntervalSince($0.startedAt) * 1000))
+                },
+                warming: warm.map {
+                    Warming(
+                        model: $0.modelID,
+                        display_name: $0.displayName,
+                        bytes_warmed: $0.bytesWarmed,
+                        bytes_total: $0.bytesTotal,
+                        percent: $0.percent,
+                        elapsed_ms: Int(Date().timeIntervalSince($0.startedAt) * 1000)
+                    )
                 }
             ))
             sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
@@ -5202,7 +5572,11 @@ struct Serve: AsyncParsableCommand {
                     toolChoice: chatReq.toolChoice,
                     reasoningEffort: chatReq.reasoningEffort,
                     diffusionOptions: diffusionOpts,
-                    onDiffusionStep: onStep
+                    onDiffusionStep: onStep,
+                    isCancelled: { !clientStillConnected() },
+                    onPhase: { phase in
+                        _ = writeAll(fd: fd, data: Data(": da-phase: \(phase)\n\n".utf8))
+                    }
                 ) { chunk in
                     let ready = gate.push(chunk)
                     guard !ready.isEmpty else { return clientStillConnected() }
@@ -5476,7 +5850,8 @@ struct Serve: AsyncParsableCommand {
                     stopped: m.stopped,
                     inputTokens: m.promptTokens,
                     outputTokens: m.generatedTokens,
-                    stopReasonOverride: stopReasonOverride
+                    stopReasonOverride: stopReasonOverride,
+                    stopSequence: m.matchedStopSequence
                 ).utf8))
                 _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeMessageStop().utf8))
                 logRequest(route: "POST /v1/messages", stream: true, status: 200, metrics: m, toolCalls: emittedToolCalls, log: log)
