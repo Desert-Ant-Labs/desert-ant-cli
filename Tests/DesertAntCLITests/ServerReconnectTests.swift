@@ -109,6 +109,8 @@ final class ServerReconnectTests: XCTestCase {
             XCTAssertEqual(Set(list).count, list.count)
             for phrase in list {
                 XCTAssertFalse(phrase.isEmpty)
+                XCTAssertLessThanOrEqual(phrase.count, 12, "Keep ant status label compact: \(phrase)")
+                XCTAssertFalse(phrase.contains(" "), "Expected compact single-word label: \(phrase)")
                 XCTAssertFalse(phrase.contains("\u{2014}"))
                 XCTAssertFalse(phrase.contains("\u{2013}"))
             }

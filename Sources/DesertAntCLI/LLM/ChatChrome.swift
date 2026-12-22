@@ -15,35 +15,34 @@ enum AntStatusCopy {
     static let readingPrompt: [String] = [
         "Scouting",
         "Foraging",
-        "Sifting sand",
-        "Tracing trails",
-        "Surveying dunes",
-        "Mapping the nest",
-        "Tunnelling",
-        "Gathering crumbs",
-        "Checking the colony",
-        "Following scents",
+        "Sighting",
+        "Pacing",
+        "Sifting",
+        "Darting",
+        "Tracking",
+        "Surveying",
+        "Gathering",
     ]
 
     static let readingResults: [String] = [
-        "Sorting the haul",
-        "Hauling results",
-        "Stacking pieces",
-        "Connecting trails",
-        "Weighing findings",
-        "Carrying it back",
-        "Filing into the nest",
+        "Hauling",
+        "Homing",
+        "Sorting",
+        "Stashing",
+        "Carrying",
+        "Stacking",
+        "Weighing",
     ]
 
     static let thinking: [String] = [
-        "Foraging",
+        "Vectoring",
         "Tunnelling",
-        "Mapping routes",
+        "Mapping",
+        "Pacing",
+        "Plotting",
+        "Homing",
+        "Burrowing",
         "Sifting",
-        "Plotting the trail",
-        "Comparing paths",
-        "Weaving ideas",
-        "Tracing patterns",
     ]
 
     static func phrases(for phase: Phase) -> [String] {
