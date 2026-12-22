@@ -80,7 +80,7 @@ da chat --list-commands --json
 }
 ```
 
-`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ] }`, generated from the same registry that powers `/help` and composer `/` autocomplete.
+`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ] }`, generated from the same registry used by `/help` and composer `/` autocomplete.
 
 ## Starting, naming, and resuming sessions
 
@@ -172,7 +172,7 @@ For vision-capable models (such as Gemma 4, Qwen3.5, Qwen4, Ministral 3, and Dif
 
 ### `thinking_delta` and `thinking`
 
-While a step generates reasoning text, `da chat` emits coalesced `thinking_delta` records (flushed at most every 200 ms, or on each newline, whichever comes first), even when thinking is hidden on screen:
+While a step generates reasoning text, `da chat` emits coalesced `thinking_delta` records (flushed at most every 200ms, or on each newline, whichever comes first), even when thinking is hidden on screen:
 
 ```json
 {"id":"r_0012_a1b2c3","itemId":"i_0001_7c8d9e","text":"Checking notes.md\n","timestamp":"2026-12-21T19:05:13.100Z","turnId":"t_0001_ab12cd","type":"thinking_delta"}
@@ -188,7 +188,7 @@ Readers that ignore `thinking_delta` still receive the full reasoning in `thinki
 
 ### `assistant_delta` and `assistant`
 
-While a step streams reply Markdown, `da chat` emits coalesced `assistant_delta` records (flushed at most every 200 ms, or on each newline, whichever comes first), strictly after any `thinking_delta` / `thinking` records for that step:
+While a step streams reply Markdown, `da chat` emits coalesced `assistant_delta` records (flushed at most every 200ms, or on each newline, whichever comes first), strictly after any `thinking_delta` / `thinking` records for that step:
 
 ```json
 {"id":"r_0013_b2c3d4","itemId":"i_0002_1a2b3c","text":"Updated `notes.md`.\n","timestamp":"2026-12-21T19:05:13.420Z","turnId":"t_0001_ab12cd","type":"assistant_delta"}
@@ -276,7 +276,7 @@ Written on `/undo` or `/retry`.
 
 ## Terminal screen contract
 
-1. **Startup progress (no questions):** With a model and `--dir` given, `da chat` asks nothing before the composer. Missing weights download on one status line (`Downloading Qwen4 35B-A3B  1.2 GB of 19.0 GB`), then load on one line (`Loading Qwen4 35B-A3B`).
+1. **Startup progress (no questions):** With a model and `--dir` given, `da chat` asks nothing before the composer. Missing weights download on one status line (`Downloading Qwen4 35B-A3B  1.2GB of 19.0GB`), then load on one line (`Loading Qwen4 35B-A3B`).
 2. **Working line:** While a turn or tool runs, `da chat` draws a single fixed working line starting with `── ` and containing `Working`. While processing the prompt before the first token arrives it shows `── ⠋ Working · reading · 3s ──`; once tokens stream it shows the turn's live token count (`── ⠋ Working · 12s · 412 tokens ──` or `── ⠋ Working · 12s · 1.4k tokens ──`), plus `1 queued` when a follow-up message is waiting. It clears the line before any approval prompt, before streaming output, and when the turn ends.
 3. **Single-key approvals:** Every tool approval starts with `? ` at column 0 (`? Edit notes.md (+1 -1 lines)` or `? Fetch https://example.com`) and accepts one keypress on a TTY with no Enter required (`y` once, `a` always for this session unless locked, `d` full diff when truncated, `n` / `Esc` / `Enter` / `Ctrl-C` no).
 4. **Narrow status line:** The composer status bar stays on one line even at ~50 columns, dropping right-hand hints first, then `web`, then the working folder name before dropping the model name or context count.
@@ -305,7 +305,7 @@ When `DESERTANT_CACHE` is set, `sessions`, `servers`, and `downloads` all move u
 ```
 
 - `state` is `downloading`, `verifying`, `done`, `failed` (with `"error"`), or `cancelled`.
-- Progress writes are throttled to at most once every 500 ms; state transitions write immediately.
+- Progress writes are throttled to at most once every 500ms; state transitions write immediately.
 - Terminal state files stay on disk until the next download of that model and edition replaces them. A `downloading` file whose `pid` has exited means the process crashed.
 - Downloads are serialized per model and edition across processes: a second `da pull` or `/model` waits for the active download and exits with its result instead of downloading twice.
 - Sending `SIGTERM` to `pid` writes `"state": "cancelled"` and stops the download cleanly.

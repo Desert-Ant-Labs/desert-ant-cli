@@ -22,7 +22,7 @@ A Swift command-line tool, local LLM server, offline web chat, and MCP server th
 - `Sources/DesertAntCLI/Clipping/` is the clips pipeline (`ClipPipeline`, `Transcriber`, `MediaCutter`). It shares only `Output`, `Progress`, and `Destination` with the CLI.
 - `Sources/DesertAntCLI/IO/Inputs.swift` expands paths and folders for file verbs; `Destination.swift` enforces the no-overwrite file policy (`name-2.ext` unless `--force`).
 - `Sources/DesertAntCLI/Schema/` emits the agent tool catalog (`desertant schema --json`).
-- `web/` holds the zero-dependency offline Web Chat ES modules (`index.html`, `chat.css`, `theme.css`, `js/app.js`, `js/markdown.js`, `js/workspace-pane.js`, `js/tools.js`, `js/benchmark.js`, `js/share.js`, fonts, icons).
+- `web/` holds the zero-dependency offline Web Chat ES modules (`index.html`, `chat.css`, `theme.css`, `js/app.js`, `js/markdown.js`, `js/workspace-pane.js`, `js/tools.js`, `js/benchmark.js`, `js/studio.js`, fonts, icons).
 - `integrations/` holds the Claude Code, Codex, and Pi adapters (`desertant skills`).
 
 ## Security and editing invariants (do not break)
@@ -47,8 +47,6 @@ Discovery is driven entirely by `manifest.json`, vendored from the core ref in `
 - When editing `web/js/*.js`, run `node --check web/js/*.js` before `Tools/embed` and keep zero external runtime dependencies (offline-first).
 
 ## Build rules
-
-Title runs on MLX behind core's `MLX` package trait. A trait request in a manifest is unconditional, so `Package.swift` turns it on from `DESERTANT_MLX=1` at manifest time; `Tools/check`, `Tools/install`, and `Tools/package` set it on macOS, Linux and Windows never do, and the Title code is compiled behind `#if TITLE`. A plain `swift build` without the variable resolves a different graph and rebuilds the world, so on a Mac use `Tools/check` or `mise run check`.
 
 Write to stderr with `Terminal.writeError`, never `FileHandle.standardError`. On Windows, core's LiteRT log capture closes the stderr handle that `FileHandle` keeps from its first use, and the next write crashes. `RELEASING.md` covers the Windows package, installer, and tools.
 

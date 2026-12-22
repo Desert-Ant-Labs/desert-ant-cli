@@ -23,7 +23,7 @@ Every read, search, edit, and write stays strictly inside the granted folder:
 
 Local language models work faster and stay sharper when they read only what they need instead of stuffing whole files into context. The workspace tools are built around that:
 
-- **`workspace_list_files`:** Lists up to 120 files in the folder (or a subfolder) up to 4 levels deep, skipping build artifacts and hidden folders.
+- **`workspace_list_files`:** Lists up to 250 files by default in the folder (or a subfolder) up to 12 levels deep, skipping build artifacts and hidden folders.
 - **`workspace_read_file`:** Reads a whole file, an `outline: true` view (Markdown headings with line ranges, word counts, and estimated reading time, or code declarations with line numbers), or a line slice (`offset` and `limit`).
 - **`workspace_search_files`:** Searches across the folder or inside a single `path`, with optional surrounding `context` lines.
 - **`workspace_edit_file`:** Applies targeted changes to an existing file in three ways:

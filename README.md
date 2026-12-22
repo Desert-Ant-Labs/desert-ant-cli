@@ -254,9 +254,9 @@ da web key            # paste an API key instead (or set TAVILY_API_KEY)
 da web logout         # disconnect and return to free search without an account
 ```
 
-Inside `da chat` you can also run `/web login`, `/web key`, `/web status`, and `/web logout`. In Web Chat, open **Settings** and click **Sign in with Tavily** (or expand **Or use a Tavily API key**). See [docs/serve.md](docs/serve.md) for full details and safety rules.
+Inside `da chat` you can also run `/web login`, `/web key`, `/web status`, and `/web logout`. In Web Chat, open **Settings** and click **Sign in with Tavily** (or expand **Use an API key instead**). See [docs/serve.md](docs/serve.md) for full details and safety rules.
 
-Inside chat, slash commands control the session without restarting: `/model`, `/edition [silver|standard]`, `/tools`, `/web`, `/dir [path|off]`, `/agents [init|edit]`, `/diff`, `/history [file]`, `/revert [id]`, `/restore <id>`, `/lock <file> <lines|heading>`, `/unlock <file> [lines|all]`, `/locks [file]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, `/new`, and `/clear`.
+Inside chat, slash commands control the session without restarting: `/model`, `/edition [silver|standard]`, `/context [auto|32k|128k|1m|max|<n>]`, `/tools`, `/web`, `/dir [path|off]`, `/agents [init|edit]`, `/diff`, `/history [file]`, `/revert [id]`, `/restore <id>`, `/lock <file> <lines|heading>`, `/unlock <file> [lines|all]`, `/locks [file]`, `/file <path>`, `/code [lang]`, `/sessions`, `/copy [code]`, `/retry`, `/undo`, `/system`, `/temp`, `/max-tokens`, `/think`, `/bench`, `/save`, `/new`, and `/clear`.
 
 ### Writing, targeted editing, locks, and `AGENTS.md`
 
@@ -283,7 +283,7 @@ da serve qwen3.5-4b --no-ui
 da serve diffusion-gemma-26b
 ```
 
-The web chat makes zero external network requests by default. It supports streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images, live tok/s and TTFT readouts, DiffusionGemma live canvas streaming, per-tool toggles, an opt-in Web button for approval-gated web search (Tavily) and public page reading, `/` slash commands with live autocomplete (`/model`, `/edition`, `/new`, `/files`, `/agents`, `/folder`, `/web`, `/tools`, `/bench`, `/max-tokens`, `/temp`, `/settings`, `/theme`, `/help`), and automatic browser tab titles.
+The web chat makes zero external network requests by default. It supports streaming Markdown, tables, code copy buttons, drag-and-drop uploads for code, text, audio, video, and images (with native vision input on vision-capable models), live tok/s and TTFT readouts, live context window switching (`Auto`, `32K`, `128K`, `1M`, `Max`), first-load model warming progress in GB, DiffusionGemma live canvas streaming, per-tool toggles, an opt-in Web button for approval-gated web search (Tavily) and public page reading, `/` slash commands with live autocomplete (`/model`, `/edition`, `/new`, `/files`, `/agents`, `/folder`, `/web`, `/tools`, `/bench`, `/max-tokens`, `/temp`, `/settings`, `/theme`, `/help`), and automatic browser tab titles.
 
 When connected to a working folder, the resizable split-pane Document and Diff Canvas adds Markdown Preview (with YAML frontmatter, a Sections menu, and syntax-highlighted code blocks), direct inline editing, one-click paragraph locking, word-level diff review, durable snapshot History, and one-click `AGENTS.md` setup. The built-in Benchmark view compares local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets, and Share / Record exports PNG cards or 1.0x real-time speed videos directly in the browser.
 

@@ -24,8 +24,8 @@ Inside Web Chat:
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
 - **Slash commands with autocomplete:** Type `/` in the composer to open a floating command menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/new`, `/clear`, `/files`, `/agents`, `/folder`, `/web [on|off]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`.
-- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine or from another device signed into your own Tailscale account over `--tailscale-https`. On other users' devices or plain HTTP LAN/tailnet access, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
-- **Background weight warm-up and `--keep-warm`:** Right after `da serve` starts listening or swaps models, the server runs one background warm-up pass capped to leave 6GB of RAM for the OS and context. `/health` and Web Chat respond during warm-up, and the pass pauses if a live turn starts. `/health` reports `warming` progress and `warmed`. If a model leaves less than 10GB of RAM headroom, `da serve` prints a startup warning. Pass `--keep-warm` (or `DESERTANT_KEEP_WARM=1` / `"keepWarm": true` in `config.json`) to run a 1-token touch after wake or 30 minutes idle when memory pressure allows.
+- **Model switching, editions, context window, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), change the live context window (`Auto`, `32K`, `128K`, `1M`, `Max`) in **Settings** (`POST /v1/context`), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine or from another device signed into your own Tailscale account over `--tailscale-https`. On other users' devices or plain HTTP LAN/tailnet access, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
+- **Background weight warm-up and `--keep-warm`:** Right after `da serve` starts listening or swaps models, the server runs one background warm-up pass capped to leave 6GB of RAM for the OS and context. `/health` and Web Chat respond during warm-up, and the pass pauses if a live turn starts. `/health` reports `warming` progress, `warmed`, and `weight_bytes`, and the first turn shows live GB warm-up progress in Web Chat and `da chat`. If a model leaves less than 10GB of RAM headroom, `da serve` prints a startup warning. Pass `--keep-warm` (or `DESERTANT_KEEP_WARM=1` / `"keepWarm": true` in `config.json`) to run a 1-token touch after wake or 30 minutes idle when memory pressure allows.
 - **Live terminal shortcuts:** While `da serve` is running in a terminal, press `o` to open the browser, `m` to switch models, `e` to toggle Silver / Standard, `f` to change or toggle the working folder, `s` to switch model storage (local drive, external SSD, or custom folder), `h` for status, or `q` to stop.
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
@@ -39,19 +39,19 @@ Both `da chat` and Web Chat keep web access **off by default** so nothing leaves
 
 When enabled, the model gets two opt-in tools, and **every request asks for your permission before leaving the machine**:
 
-- **`web_search` (powered by Tavily):** Searches the web for current facts, documentation, or news. It works **right away with no account or API key** under a fair-use limit. Only your search query is sent to Tavily (no cookies and no chat history).
+- **`web_search` (Tavily):** Searches the web for current facts, documentation, or news. It works **right away with no account or API key** under a fair-use limit. Only your search query is sent to Tavily (no cookies and no chat history).
   - **Higher limits (1,000 free searches/month, no credit card):**
-    - **In Web Chat:** Open **Settings**, find **Web search**, and click **Sign in with Tavily** (opens Tavily in a window and connects automatically with no copy-paste). If you prefer an API key, expand **Or use a Tavily API key** and paste a `tvly-...` key from [app.tavily.com](https://app.tavily.com/home).
+    - **In Web Chat:** Open **Settings**, find **Web search**, and click **Sign in with Tavily** (opens Tavily in a window and connects automatically with no copy-paste). If you prefer an API key, expand **Use an API key instead** and paste a `tvly-...` key from [app.tavily.com](https://app.tavily.com/home).
     - **In the terminal:** Run `da web login` (or `/web login` inside `da chat`). Pass `--no-browser` over SSH.
     - **With an API key or CI:** Run `da web key` (private prompt), pipe with `echo $KEY | da web key --with-key`, or set `TAVILY_API_KEY`.
     - **Check or disconnect:** Run `da web status` (or `/web status`) and `da web logout` (or `/web logout`) to return to free search without an account.
-  - Saved Tavily credentials live locally in `~/.config/desertant/tavily-auth.json` (`0600` permissions; `%APPDATA%\desertant\tavily-auth.json` on Windows) and are never returned to the browser in plaintext.
+  - Saved Tavily credentials stay local in `~/.config/desertant/tavily-auth.json` (`0600` permissions; `%APPDATA%\desertant\tavily-auth.json` on Windows) and are never returned to the browser in plaintext.
 - **`web_fetch`:** Reads a public web page directly from your machine as clean Markdown.
 
 Approval flow:
 
 - **In `da chat`:** Press `y` to allow that request once, `a` to allow `web search (Tavily)` or that website for the rest of the session, or Enter / `n` to decline. With non-interactive piped input, every request is declined.
-- **In Web Chat:** An inline approval card appears under the tool call with **Allow once**, **Allow web search** (or **Allow `<host>`**), and **Decline**. If free search without an account hits its fair-use limit, the card shows a one-click **Sign in with Tavily** button.
+- **In Web Chat:** An inline approval card appears under the tool call with **Allow once**, **Allow Tavily** (or **Allow `<host>`**), and **Decline**. If free search without an account hits its fair-use limit, the card shows a one-click **Sign in with Tavily** button.
 
 ### Web safety rules
 
@@ -120,11 +120,11 @@ Settings resolve in order from lowest to highest priority:
 | --- | --- |
 | `POST /v1/chat/completions` | OpenAI chat completions (streaming SSE, tool calling, cached model auto-swap) |
 | `POST /v1/messages` | Anthropic Messages API (Claude Code compatible) |
-| `POST /v1/audio/transcriptions` | Local speech transcription powered by Voz |
+| `POST /v1/audio/transcriptions` | Local speech transcription with Voz |
 | `POST /v1/specialists/<id>` | Direct specialist model execution |
 | `GET /v1/models`, `GET /api/tags` | Loaded and cached model listing |
 | `POST /api/pull` | Ollama-compatible model download stream (loopback only) |
-| `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (powers the Cron modal and built-in 15s live ticker) |
+| `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (used by the Cron modal and built-in 15s live ticker) |
 | `GET /v1/tools`, `GET /health` | Active tool schemas and server health |
 
 Connect Pi, Claude Code, or OpenAI clients:

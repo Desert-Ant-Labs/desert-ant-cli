@@ -106,7 +106,7 @@ What every command writes to stdout under `--json`. Keys are stable within a maj
 }
 ```
 
-`system.gpuMemoryBytes` is the dedicated video memory of a discrete GPU, and is left out when the GPU shares system memory. `backends` says which compute backends this build and machine can use; `cuda` is true when the CUDA library sits beside the binary and an NVIDIA driver is present, and `ffmpeg` says whether ffmpeg is on PATH. On Linux and Windows, ffmpeg reads audio other than WAV, video, and images. `disk.lowDiskWarning` appears when the cache disk is nearly full. `llmReadiness` counts the curated language models by how they fit this machine's memory, the way `ramFit` does below. `unavailable` counts the models that are neither on disk nor published for download, and those models are left out of the other counts and of `recommended`. `apiKeySource` is `environment` when the key comes from `DAL_API_KEY` and `saved` when `desertant auth login` saved the key. `apiKeySource` is left out when no key is set, and `latest` is left out when GitHub couldn't be reached.
+`system.gpuMemoryBytes` is the dedicated video memory of a discrete GPU, and is left out when the GPU shares system memory. `backends` says which compute backends this build and machine can use; `cuda` is true when the CUDA library is beside the binary and an NVIDIA driver is present, and `ffmpeg` says whether ffmpeg is on PATH. On Linux and Windows, ffmpeg reads audio other than WAV, video, and images. `disk.lowDiskWarning` appears when the cache disk is nearly full. `llmReadiness` counts the curated language models by how they fit this machine's memory, the way `ramFit` does below. `unavailable` counts the models that are neither on disk nor published for download, and those models are left out of the other counts and of `recommended`. `apiKeySource` is `environment` when the key comes from `DAL_API_KEY` and `saved` when `desertant auth login` saved the key. `apiKeySource` is left out when no key is set, and `latest` is left out when GitHub couldn't be reached.
 
 `desertant auth status --json` prints whether an API key is set, where from, and where `auth login` saves the key. `auth login --json` and `auth logout --json` print the same object after they run.
 
@@ -199,7 +199,7 @@ To restore originals in a reply, replace each `placeholder` with its `original`.
 
 A text that is empty or only spaces is an error, exit code 1, like no text at all.
 
-`desertant title "<text>" --json` prints `{"title", "description"}`, on Apple silicon builds.
+`desertant title "<text>" --json` prints `{"title", "description"}`.
 
 `desertant moderator <image> --json` prints the nudity score. On Linux and Windows, reading the image needs ffmpeg.
 

@@ -18,7 +18,7 @@ command it is:
 The JSON result carries the path actually written (`output`, or each clip's `file`),
 so a script reads it rather than predicting the name.
 
-Default names sit beside the input and keep its container: `talk.mp4` becomes
+Default outputs are written beside the input and keep its container: `talk.mp4` becomes
 `talk_clear.mp4` for clear, and `talk_clip-1.mp4`, `talk_clip-2.mp4` for clips
 (`--output-dir` moves them); a `.mov` gives `.mov` clips, a `.wav` gives `.wav` clips.
 Clips are cut without re-encoding, so a video clip starts on a keyframe. The one

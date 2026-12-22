@@ -3658,7 +3658,7 @@ Inside Web Chat (`da serve`), click **Cron** in the top toolbar or type `/cron`:
 - **Read-only by default:** unattended scheduled tasks open the working folder read-only and never block on interactive approval prompts. Pass `--writable` only when you explicitly want a task to write files.
 - **No extra daemon required:** when at least one schedule is enabled, `da cron` registers a 1-minute OS trigger (`launchd` LaunchAgent `com.desertant.cron` on macOS, user `crontab` on Linux, or `schtasks` `DesertAntCron` on Windows) that calls `da cron tick`. When the last enabled schedule is paused or removed, the OS trigger is cleaned up automatically.
 - **Shared model and deduplication:** before loading weights, a scheduled run checks for a running `da serve` instance to share the loaded model, and writes `~/.cache/desert-ant/cron/active/<id>.json` with its PID so `da serve` and the OS scheduler never double-run the same task.
-- **Files and Swarm integration:** schedules live in `~/.config/desertant/schedules.json`, run logs in `~/.cache/desert-ant/cron/runs/<id>.jsonl`, and full JSONL conversation transcripts in `~/.cache/desert-ant/sessions/` named `[Cron] <name>`. `da doctor --json` reports `schedulesFile` and `cronActiveDir`, and `da chat --list-commands --json` includes `/cron`.
+- **Files and Swarm integration:** schedules are stored in `~/.config/desertant/schedules.json`, run logs in `~/.cache/desert-ant/cron/runs/<id>.jsonl`, and full JSONL conversation transcripts in `~/.cache/desert-ant/sessions/` named `[Cron] <name>`. `da doctor --json` reports `schedulesFile` and `cronActiveDir`, and `da chat --list-commands --json` includes `/cron`.
 """###),
         (name: "diffusion", markdown: ###"""
 # DiffusionGemma
@@ -3728,7 +3728,7 @@ Every read, search, edit, and write stays strictly inside the granted folder:
 
 Local language models work faster and stay sharper when they read only what they need instead of stuffing whole files into context. The workspace tools are built around that:
 
-- **`workspace_list_files`:** Lists up to 120 files in the folder (or a subfolder) up to 4 levels deep, skipping build artifacts and hidden folders.
+- **`workspace_list_files`:** Lists up to 250 files by default in the folder (or a subfolder) up to 12 levels deep, skipping build artifacts and hidden folders.
 - **`workspace_read_file`:** Reads a whole file, an `outline: true` view (Markdown headings with line ranges, word counts, and estimated reading time, or code declarations with line numbers), or a line slice (`offset` and `limit`).
 - **`workspace_search_files`:** Searches across the folder or inside a single `path`, with optional surrounding `context` lines.
 - **`workspace_edit_file`:** Applies targeted changes to an existing file in three ways:
@@ -3974,7 +3974,7 @@ command it is:
 The JSON result carries the path actually written (`output`, or each clip's `file`),
 so a script reads it rather than predicting the name.
 
-Default names sit beside the input and keep its container: `talk.mp4` becomes
+Default outputs are written beside the input and keep its container: `talk.mp4` becomes
 `talk_clear.mp4` for clear, and `talk_clip-1.mp4`, `talk_clip-2.mp4` for clips
 (`--output-dir` moves them); a `.mov` gives `.mov` clips, a `.wav` gives `.wav` clips.
 Clips are cut without re-encoding, so a video clip starts on a keyframe. The one
@@ -4299,7 +4299,7 @@ What every command writes to stdout under `--json`. Keys are stable within a maj
 }
 ```
 
-`system.gpuMemoryBytes` is the dedicated video memory of a discrete GPU, and is left out when the GPU shares system memory. `backends` says which compute backends this build and machine can use; `cuda` is true when the CUDA library sits beside the binary and an NVIDIA driver is present, and `ffmpeg` says whether ffmpeg is on PATH. On Linux and Windows, ffmpeg reads audio other than WAV, video, and images. `disk.lowDiskWarning` appears when the cache disk is nearly full. `llmReadiness` counts the curated language models by how they fit this machine's memory, the way `ramFit` does below. `unavailable` counts the models that are neither on disk nor published for download, and those models are left out of the other counts and of `recommended`. `apiKeySource` is `environment` when the key comes from `DAL_API_KEY` and `saved` when `desertant auth login` saved the key. `apiKeySource` is left out when no key is set, and `latest` is left out when GitHub couldn't be reached.
+`system.gpuMemoryBytes` is the dedicated video memory of a discrete GPU, and is left out when the GPU shares system memory. `backends` says which compute backends this build and machine can use; `cuda` is true when the CUDA library is beside the binary and an NVIDIA driver is present, and `ffmpeg` says whether ffmpeg is on PATH. On Linux and Windows, ffmpeg reads audio other than WAV, video, and images. `disk.lowDiskWarning` appears when the cache disk is nearly full. `llmReadiness` counts the curated language models by how they fit this machine's memory, the way `ramFit` does below. `unavailable` counts the models that are neither on disk nor published for download, and those models are left out of the other counts and of `recommended`. `apiKeySource` is `environment` when the key comes from `DAL_API_KEY` and `saved` when `desertant auth login` saved the key. `apiKeySource` is left out when no key is set, and `latest` is left out when GitHub couldn't be reached.
 
 `desertant auth status --json` prints whether an API key is set, where from, and where `auth login` saves the key. `auth login --json` and `auth logout --json` print the same object after they run.
 
@@ -4392,7 +4392,7 @@ To restore originals in a reply, replace each `placeholder` with its `original`.
 
 A text that is empty or only spaces is an error, exit code 1, like no text at all.
 
-`desertant title "<text>" --json` prints `{"title", "description"}`, on Apple silicon builds.
+`desertant title "<text>" --json` prints `{"title", "description"}`.
 
 `desertant moderator <image> --json` prints the nudity score. On Linux and Windows, reading the image needs ffmpeg.
 
@@ -4762,7 +4762,7 @@ da chat qwen3.5-4b:standard
 
 ## Commands
 
-- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--resume <id>` reopens a specific chat on its model and folder with full tool history, `-n/--name <title>` names the chat, `--server <url>` (or automatic discovery of a running `da serve`) shares one loaded model across sessions, `--dir <folder>` connects a single working folder with fast 3-tier search (`rg`, `git grep`, or multi-core raw-byte scanning with `symbols: true`), streaming large-file reads, targeted editing up to 4 MB, durable disk backups, line locks, `workspace_git`, and automatic `AGENTS.md` loading, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it search the web (Tavily) and read public web pages. Supports `/compact` auto-compaction, `/git`, `/diff`, `/web`, and `/cron` (`/schedule`). Chat writes a live JSONL transcript and asks single-key `? ` approvals before each file edit, mutating Git action, and web request; see [transcript.md](transcript.md) for the format and `--capabilities` / `--list-commands`.
+- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--resume <id>` reopens a specific chat on its model and folder with full tool history, `-n/--name <title>` names the chat, `--server <url>` (or automatic discovery of a running `da serve`) shares one loaded model across sessions and waits for the server to come back across restarts, `--dir <folder>` connects a single working folder with fast 3-tier search (`rg`, `git grep`, or multi-core raw-byte scanning with `symbols: true`), streaming large-file reads, targeted editing up to 4MB, durable disk backups, line locks, `workspace_git`, and automatic `AGENTS.md` loading, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it search the web (Tavily) and read public web pages. Supports `/context`, `/compact` auto-compaction, `/git`, `/diff`, `/web`, and `/cron` (`/schedule`). Chat writes a live JSONL transcript and asks single-key `? ` approvals before each file edit, mutating Git action, and web request; see [transcript.md](transcript.md) for the format and `--capabilities` / `--list-commands`.
 - `da web`: inspect or set up optional Tavily sign-in for web search (`da web status`, `da web login`, `da web key`, `da web logout`). Web search works right away without an account; signing in gives 1,000 free searches a month. See [serve.md](serve.md).
 - `da cron`: schedule recurring or one-shot local prompts (`da cron add`, `list`, `run`, `pause`, `resume`, `cancel`, `rm`, `logs`); see [cron.md](cron.md).
 - `da run <model> "<prompt>"`: print one reply. `-f` attaches a file, `--dir <folder>` grants scoped folder tools and loads `AGENTS.md`, and `--json-schema schema.json` makes the reply match a JSON schema.
@@ -4774,7 +4774,7 @@ da chat qwen3.5-4b:standard
 
 To run a local `.antk` file, pass its path instead of an id, or set `DAL_LLM_DIR` to a folder of `.antk` files.
 
-`--temp` sets the temperature (default 0.6, 0 for greedy), `--seed` the seed, `--max-tokens` an optional reply limit (uncapped by default, filling the remaining context window), and `--context` the context window.
+`--temp` sets the temperature (default 0.6, 0 for greedy), `--seed` the seed, `--max-tokens` an optional reply limit (uncapped by default, filling the remaining context window), and `--context` the context window (`auto`, `max`, shorthands like `32k`, `128k`, `1m`, or an exact token count). Inside `da chat`, `/context` inspects or changes the window live.
 
 ## Backends
 
@@ -4914,8 +4914,8 @@ Inside Web Chat:
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
 - **Slash commands with autocomplete:** Type `/` in the composer to open a floating command menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/new`, `/clear`, `/files`, `/agents`, `/folder`, `/web [on|off]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`.
-- **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine or from another device signed into your own Tailscale account over `--tailscale-https`. On other users' devices or plain HTTP LAN/tailnet access, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
-- **Background weight warm-up and `--keep-warm`:** Right after `da serve` starts listening or swaps models, the server runs one background warm-up pass capped to leave 6GB of RAM for the OS and context. `/health` and Web Chat respond during warm-up, and the pass pauses if a live turn starts. `/health` reports `warming` progress and `warmed`. If a model leaves less than 10GB of RAM headroom, `da serve` prints a startup warning. Pass `--keep-warm` (or `DESERTANT_KEEP_WARM=1` / `"keepWarm": true` in `config.json`) to run a 1-token touch after wake or 30 minutes idle when memory pressure allows.
+- **Model switching, editions, context window, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), change the live context window (`Auto`, `32K`, `128K`, `1M`, `Max`) in **Settings** (`POST /v1/context`), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine or from another device signed into your own Tailscale account over `--tailscale-https`. On other users' devices or plain HTTP LAN/tailnet access, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
+- **Background weight warm-up and `--keep-warm`:** Right after `da serve` starts listening or swaps models, the server runs one background warm-up pass capped to leave 6GB of RAM for the OS and context. `/health` and Web Chat respond during warm-up, and the pass pauses if a live turn starts. `/health` reports `warming` progress, `warmed`, and `weight_bytes`, and the first turn shows live GB warm-up progress in Web Chat and `da chat`. If a model leaves less than 10GB of RAM headroom, `da serve` prints a startup warning. Pass `--keep-warm` (or `DESERTANT_KEEP_WARM=1` / `"keepWarm": true` in `config.json`) to run a 1-token touch after wake or 30 minutes idle when memory pressure allows.
 - **Live terminal shortcuts:** While `da serve` is running in a terminal, press `o` to open the browser, `m` to switch models, `e` to toggle Silver / Standard, `f` to change or toggle the working folder, `s` to switch model storage (local drive, external SSD, or custom folder), `h` for status, or `q` to stop.
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
@@ -4929,19 +4929,19 @@ Both `da chat` and Web Chat keep web access **off by default** so nothing leaves
 
 When enabled, the model gets two opt-in tools, and **every request asks for your permission before leaving the machine**:
 
-- **`web_search` (powered by Tavily):** Searches the web for current facts, documentation, or news. It works **right away with no account or API key** under a fair-use limit. Only your search query is sent to Tavily (no cookies and no chat history).
+- **`web_search` (Tavily):** Searches the web for current facts, documentation, or news. It works **right away with no account or API key** under a fair-use limit. Only your search query is sent to Tavily (no cookies and no chat history).
   - **Higher limits (1,000 free searches/month, no credit card):**
-    - **In Web Chat:** Open **Settings**, find **Web search**, and click **Sign in with Tavily** (opens Tavily in a window and connects automatically with no copy-paste). If you prefer an API key, expand **Or use a Tavily API key** and paste a `tvly-...` key from [app.tavily.com](https://app.tavily.com/home).
+    - **In Web Chat:** Open **Settings**, find **Web search**, and click **Sign in with Tavily** (opens Tavily in a window and connects automatically with no copy-paste). If you prefer an API key, expand **Use an API key instead** and paste a `tvly-...` key from [app.tavily.com](https://app.tavily.com/home).
     - **In the terminal:** Run `da web login` (or `/web login` inside `da chat`). Pass `--no-browser` over SSH.
     - **With an API key or CI:** Run `da web key` (private prompt), pipe with `echo $KEY | da web key --with-key`, or set `TAVILY_API_KEY`.
     - **Check or disconnect:** Run `da web status` (or `/web status`) and `da web logout` (or `/web logout`) to return to free search without an account.
-  - Saved Tavily credentials live locally in `~/.config/desertant/tavily-auth.json` (`0600` permissions; `%APPDATA%\desertant\tavily-auth.json` on Windows) and are never returned to the browser in plaintext.
+  - Saved Tavily credentials stay local in `~/.config/desertant/tavily-auth.json` (`0600` permissions; `%APPDATA%\desertant\tavily-auth.json` on Windows) and are never returned to the browser in plaintext.
 - **`web_fetch`:** Reads a public web page directly from your machine as clean Markdown.
 
 Approval flow:
 
 - **In `da chat`:** Press `y` to allow that request once, `a` to allow `web search (Tavily)` or that website for the rest of the session, or Enter / `n` to decline. With non-interactive piped input, every request is declined.
-- **In Web Chat:** An inline approval card appears under the tool call with **Allow once**, **Allow web search** (or **Allow `<host>`**), and **Decline**. If free search without an account hits its fair-use limit, the card shows a one-click **Sign in with Tavily** button.
+- **In Web Chat:** An inline approval card appears under the tool call with **Allow once**, **Allow Tavily** (or **Allow `<host>`**), and **Decline**. If free search without an account hits its fair-use limit, the card shows a one-click **Sign in with Tavily** button.
 
 ### Web safety rules
 
@@ -5010,11 +5010,11 @@ Settings resolve in order from lowest to highest priority:
 | --- | --- |
 | `POST /v1/chat/completions` | OpenAI chat completions (streaming SSE, tool calling, cached model auto-swap) |
 | `POST /v1/messages` | Anthropic Messages API (Claude Code compatible) |
-| `POST /v1/audio/transcriptions` | Local speech transcription powered by Voz |
+| `POST /v1/audio/transcriptions` | Local speech transcription with Voz |
 | `POST /v1/specialists/<id>` | Direct specialist model execution |
 | `GET /v1/models`, `GET /api/tags` | Loaded and cached model listing |
 | `POST /api/pull` | Ollama-compatible model download stream (loopback only) |
-| `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (powers the Cron modal and built-in 15s live ticker) |
+| `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (used by the Cron modal and built-in 15s live ticker) |
 | `GET /v1/tools`, `GET /health` | Active tool schemas and server health |
 
 Connect Pi, Claude Code, or OpenAI clients:
@@ -5110,7 +5110,7 @@ da chat --list-commands --json
 }
 ```
 
-`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ] }`, generated from the same registry that powers `/help` and composer `/` autocomplete.
+`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ] }`, generated from the same registry used by `/help` and composer `/` autocomplete.
 
 ## Starting, naming, and resuming sessions
 
@@ -5202,7 +5202,7 @@ For vision-capable models (such as Gemma 4, Qwen3.5, Qwen4, Ministral 3, and Dif
 
 ### `thinking_delta` and `thinking`
 
-While a step generates reasoning text, `da chat` emits coalesced `thinking_delta` records (flushed at most every 200 ms, or on each newline, whichever comes first), even when thinking is hidden on screen:
+While a step generates reasoning text, `da chat` emits coalesced `thinking_delta` records (flushed at most every 200ms, or on each newline, whichever comes first), even when thinking is hidden on screen:
 
 ```json
 {"id":"r_0012_a1b2c3","itemId":"i_0001_7c8d9e","text":"Checking notes.md\n","timestamp":"2026-12-21T19:05:13.100Z","turnId":"t_0001_ab12cd","type":"thinking_delta"}
@@ -5218,7 +5218,7 @@ Readers that ignore `thinking_delta` still receive the full reasoning in `thinki
 
 ### `assistant_delta` and `assistant`
 
-While a step streams reply Markdown, `da chat` emits coalesced `assistant_delta` records (flushed at most every 200 ms, or on each newline, whichever comes first), strictly after any `thinking_delta` / `thinking` records for that step:
+While a step streams reply Markdown, `da chat` emits coalesced `assistant_delta` records (flushed at most every 200ms, or on each newline, whichever comes first), strictly after any `thinking_delta` / `thinking` records for that step:
 
 ```json
 {"id":"r_0013_b2c3d4","itemId":"i_0002_1a2b3c","text":"Updated `notes.md`.\n","timestamp":"2026-12-21T19:05:13.420Z","turnId":"t_0001_ab12cd","type":"assistant_delta"}
@@ -5306,7 +5306,7 @@ Written on `/undo` or `/retry`.
 
 ## Terminal screen contract
 
-1. **Startup progress (no questions):** With a model and `--dir` given, `da chat` asks nothing before the composer. Missing weights download on one status line (`Downloading Qwen4 35B-A3B  1.2 GB of 19.0 GB`), then load on one line (`Loading Qwen4 35B-A3B`).
+1. **Startup progress (no questions):** With a model and `--dir` given, `da chat` asks nothing before the composer. Missing weights download on one status line (`Downloading Qwen4 35B-A3B  1.2GB of 19.0GB`), then load on one line (`Loading Qwen4 35B-A3B`).
 2. **Working line:** While a turn or tool runs, `da chat` draws a single fixed working line starting with `── ` and containing `Working`. While processing the prompt before the first token arrives it shows `── ⠋ Working · reading · 3s ──`; once tokens stream it shows the turn's live token count (`── ⠋ Working · 12s · 412 tokens ──` or `── ⠋ Working · 12s · 1.4k tokens ──`), plus `1 queued` when a follow-up message is waiting. It clears the line before any approval prompt, before streaming output, and when the turn ends.
 3. **Single-key approvals:** Every tool approval starts with `? ` at column 0 (`? Edit notes.md (+1 -1 lines)` or `? Fetch https://example.com`) and accepts one keypress on a TTY with no Enter required (`y` once, `a` always for this session unless locked, `d` full diff when truncated, `n` / `Esc` / `Enter` / `Ctrl-C` no).
 4. **Narrow status line:** The composer status bar stays on one line even at ~50 columns, dropping right-hand hints first, then `web`, then the working folder name before dropping the model name or context count.
@@ -5335,7 +5335,7 @@ When `DESERTANT_CACHE` is set, `sessions`, `servers`, and `downloads` all move u
 ```
 
 - `state` is `downloading`, `verifying`, `done`, `failed` (with `"error"`), or `cancelled`.
-- Progress writes are throttled to at most once every 500 ms; state transitions write immediately.
+- Progress writes are throttled to at most once every 500ms; state transitions write immediately.
 - Terminal state files stay on disk until the next download of that model and edition replaces them. A `downloading` file whose `pid` has exited means the process crashed.
 - Downloads are serialized per model and edition across processes: a second `da pull` or `/model` waits for the active download and exits with its result instead of downloading twice.
 - Sending `SIGTERM` to `pid` writes `"state": "cancelled"` and stops the download cleanly.
