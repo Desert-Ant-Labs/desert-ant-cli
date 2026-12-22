@@ -437,9 +437,39 @@ struct WorkspaceScope: Sendable, Equatable {
         return trimmed.isEmpty ? "." : trimmed
     }
 
+    /// Canonicalizes an explicitly attached local file path for read-only tool allowlisting.
+    /// Rejects directories and denied secret filenames so attaching one file never exposes siblings or secrets.
+    /// When `requireExtensions` is provided, the symlink-resolved target must also match one of those lowercase
+    /// extensions (closing symlink-to-non-image bypasses such as `fake.png -> /etc/passwd`).
+    static func canonicalAllowedFilePath(
+        _ rawPath: String,
+        requireExtensions: Set<String>? = nil
+    ) -> String? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let expanded = WorkspaceConfig.expandPath(trimmed)
+        let url = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        guard !isDeniedPathComponent(url.lastPathComponent) else { return nil }
+        if let exts = requireExtensions {
+            let ext = url.pathExtension.lowercased()
+            guard !ext.isEmpty, exts.contains(ext) else { return nil }
+        }
+        return normalizedPathKey(url.path)
+    }
+
     /// The file a specialist tool may read for `rawPath`: an absolute path inside the uploads
-    /// folder, or a path inside the working folder, where a relative path starts at its root.
-    static func resolveMediaPath(_ rawPath: String, workspace: WorkspaceScope?, uploadsDir: URL) -> URL? {
+    /// folder, an explicitly attached file in `allowedFiles`, or a path inside the working folder,
+    /// where a relative path starts at its root.
+    static func resolveMediaPath(
+        _ rawPath: String,
+        workspace: WorkspaceScope?,
+        uploadsDir: URL,
+        allowedFiles: Set<String> = []
+    ) -> URL? {
         let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let expanded = WorkspaceConfig.expandPath(trimmed)
@@ -449,12 +479,22 @@ struct WorkspaceScope: Sendable, Equatable {
             if candidate.path.hasPrefix(uploads + "/") {
                 return candidate
             }
+            if !allowedFiles.isEmpty,
+               !isDeniedPathComponent(candidate.lastPathComponent),
+               allowedFiles.contains(normalizedPathKey(candidate.path)) {
+                return candidate
+            }
         }
         return try? workspace?.resolve(trimmed)
     }
 
-    static func isAllowedMediaPath(_ rawPath: String, workspace: WorkspaceScope?, uploadsDir: URL) -> Bool {
-        resolveMediaPath(rawPath, workspace: workspace, uploadsDir: uploadsDir) != nil
+    static func isAllowedMediaPath(
+        _ rawPath: String,
+        workspace: WorkspaceScope?,
+        uploadsDir: URL,
+        allowedFiles: Set<String> = []
+    ) -> Bool {
+        resolveMediaPath(rawPath, workspace: workspace, uploadsDir: uploadsDir, allowedFiles: allowedFiles) != nil
     }
 
     // MARK: - Workspace Tools

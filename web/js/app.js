@@ -2087,10 +2087,54 @@ async function runAssistantResponse() {
   statusRow.setAttribute("role", "status");
   statusRow.setAttribute("aria-live", "polite");
   const statusStart = performance.now();
+  const ANT_STATUS_PHRASES = {
+    readingPrompt: [
+      "Scouting",
+      "Foraging",
+      "Sifting sand",
+      "Tracing trails",
+      "Surveying dunes",
+      "Mapping the nest",
+      "Tunnelling",
+      "Gathering crumbs",
+      "Checking the colony",
+      "Following scents",
+    ],
+    readingResults: [
+      "Sorting the haul",
+      "Hauling results",
+      "Stacking pieces",
+      "Connecting trails",
+      "Weighing findings",
+      "Carrying it back",
+      "Filing into the nest",
+    ],
+    thinking: [
+      "Foraging",
+      "Tunnelling",
+      "Mapping routes",
+      "Sifting",
+      "Plotting the trail",
+      "Comparing paths",
+      "Weaving ideas",
+      "Tracing patterns",
+    ],
+  };
+  const antBucketForPhase = (phase) => {
+    if (phase === "Reading prompt") return "readingPrompt";
+    if (phase === "Synthesizing") return "readingResults";
+    if (phase === "Thinking") return "thinking";
+    return null;
+  };
+  let antBucket = "readingPrompt";
+  let antIndex = Math.floor(Math.random() * ANT_STATUS_PHRASES.readingPrompt.length);
+  let antRotatedAt = statusStart;
+  const initialAntLabel = ANT_STATUS_PHRASES.readingPrompt[antIndex];
+
   statusRow.innerHTML =
     `<div class="turn-status-head">` +
       `<span class="turn-status-spinner">${loaderHTML("chase", "loader--sm")}</span>` +
-      `<span class="turn-status-label">Reading prompt</span>` +
+      `<span class="turn-status-label">${initialAntLabel}</span>` +
     `</div>` +
     `<div class="turn-status-meta">` +
       `<span class="turn-status-clock">0:00</span>` +
@@ -2164,7 +2208,16 @@ async function runAssistantResponse() {
   const syncLiveStatus = () => {
     const now = performance.now();
     const elapsedSecs = (now - statusStart) / 1000;
-    if (statusLabelEl) statusLabelEl.textContent = currentPhase;
+    let displayPhase = currentPhase;
+    if (antBucket) {
+      const list = ANT_STATUS_PHRASES[antBucket];
+      if (now - antRotatedAt >= 4500) {
+        antIndex = (antIndex + 1) % list.length;
+        antRotatedAt = now;
+      }
+      displayPhase = list[antIndex];
+    }
+    if (statusLabelEl) statusLabelEl.textContent = displayPhase;
     if (statusClockEl) statusClockEl.textContent = formatClock(elapsedSecs);
 
     const estTok = estimateTurnTokens();
@@ -2231,6 +2284,15 @@ async function runAssistantResponse() {
 
   const setPhase = (label, { touchActivity = false } = {}) => {
     currentPhase = label;
+    const nextBucket = antBucketForPhase(label);
+    if (nextBucket !== antBucket) {
+      antBucket = nextBucket;
+      if (nextBucket) {
+        const list = ANT_STATUS_PHRASES[nextBucket];
+        antIndex = Math.floor(Math.random() * list.length);
+        antRotatedAt = performance.now();
+      }
+    }
     if (touchActivity) lastActivityAt = performance.now();
     syncLiveStatus();
   };

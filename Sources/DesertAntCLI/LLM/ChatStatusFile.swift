@@ -506,6 +506,17 @@ enum ChatStatusFile {
             }
         }
 
+        /// Rotates the display label in-place while still in `expectedState`, preserving `phaseStartedAt`.
+        func updateLabel(_ label: String, expectedState: State) {
+            let matches = lock.withLock { snapshot.state == expectedState && snapshot.label != label }
+            guard matches else { return }
+            mutate(immediate: true) { s, now in
+                guard s.state == expectedState else { return }
+                s.label = label
+                s.lastProgressAt = now
+            }
+        }
+
         /// Records an actively executing tool call.
         func beginTool(callId: String, name: String, summary: String?) {
             mutate(immediate: true) { s, now in

@@ -220,10 +220,15 @@ enum SpecialistToolRegistry {
     static let readPathKeys: Set<String> = ["similar-to", "find", "transcript", "caption-font"]
     static let writePathKeys: Set<String> = ["output", "output-dir"]
 
-    /// Resolves every path a call names against the uploads folder and the granted working
-    /// folder, and returns the call with those paths made absolute, so the runner opens the
-    /// file that was checked. Throws when a path falls outside them.
-    static func scoped(call: ParsedToolCall, workspace: WorkspaceScope?, uploadsDir: URL) throws -> ParsedToolCall {
+    /// Resolves every path a call names against the uploads folder, explicitly attached read-only
+    /// files, and the granted working folder, and returns the call with those paths made absolute,
+    /// so the runner opens the file that was checked. Throws when a path falls outside them.
+    static func scoped(
+        call: ParsedToolCall,
+        workspace: WorkspaceScope?,
+        uploadsDir: URL,
+        allowedFiles: Set<String> = []
+    ) throws -> ParsedToolCall {
         guard let id = resolveSpecialistID(from: call.name), let runner = Runners.runner(for: id) else {
             return call
         }
@@ -236,7 +241,7 @@ enum SpecialistToolRegistry {
         if runner.inputKind != .text,
            let key = primaryInputKey(in: obj, kind: runner.inputKind),
            case .string(let input) = obj[key] {
-            guard let url = WorkspaceScope.resolveMediaPath(input, workspace: workspace, uploadsDir: uploadsDir) else {
+            guard let url = WorkspaceScope.resolveMediaPath(input, workspace: workspace, uploadsDir: uploadsDir, allowedFiles: allowedFiles) else {
                 throw RunError("Path '\(input)' is outside the uploads folder and the granted working folder.")
             }
             obj.removeValue(forKey: key)
@@ -253,7 +258,7 @@ enum SpecialistToolRegistry {
                     || raw.contains("/") || raw.contains("\\")
                     || [".ttf", ".otf", ".ttc"].contains(where: { raw.lowercased().hasSuffix($0) })
                 guard looksLikePath else { continue }
-                guard let url = WorkspaceScope.resolveMediaPath(raw, workspace: workspace, uploadsDir: uploadsDir) else {
+                guard let url = WorkspaceScope.resolveMediaPath(raw, workspace: workspace, uploadsDir: uploadsDir, allowedFiles: allowedFiles) else {
                     throw RunError("Path '\(raw)' is outside the uploads folder and the granted working folder.")
                 }
                 obj[key] = .string(url.path)
@@ -281,26 +286,32 @@ enum SpecialistToolRegistry {
     }
 
     /// Why `scoped` would refuse a call, or nil when every path stays inside scope.
-    static func scopeViolation(call: ParsedToolCall, workspace: WorkspaceScope?, uploadsDir: URL) -> String? {
+    static func scopeViolation(
+        call: ParsedToolCall,
+        workspace: WorkspaceScope?,
+        uploadsDir: URL,
+        allowedFiles: Set<String> = []
+    ) -> String? {
         do {
-            _ = try scoped(call: call, workspace: workspace, uploadsDir: uploadsDir)
+            _ = try scoped(call: call, workspace: workspace, uploadsDir: uploadsDir, allowedFiles: allowedFiles)
             return nil
         } catch {
             return "\(error)"
         }
     }
 
-    /// Runs a specialist call with its paths confined to the uploads folder and `workspace`.
+    /// Runs a specialist call with its paths confined to the uploads folder, `allowedFiles`, and `workspace`.
     static func executeScoped(
         call: ParsedToolCall,
         workspace: WorkspaceScope?,
         uploadsDir: URL,
+        allowedFiles: Set<String> = [],
         maxPayloadChars: Int = 16_000,
         quiet: Bool = true,
         allowDownload: Bool = true
     ) async -> ToolExecutionResult {
         do {
-            let confined = try scoped(call: call, workspace: workspace, uploadsDir: uploadsDir)
+            let confined = try scoped(call: call, workspace: workspace, uploadsDir: uploadsDir, allowedFiles: allowedFiles)
             return await execute(call: confined, maxPayloadChars: maxPayloadChars, quiet: quiet, allowDownload: allowDownload)
         } catch {
             let msg = "\(error)"

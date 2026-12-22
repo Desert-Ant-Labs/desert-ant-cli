@@ -321,6 +321,9 @@ enum ChatREPL {
         var lockStore = WorkspaceLockStore(storageDirectory: activeWorkspace?.stateDirectory)
         var pendingFiles = initialFiles
         var pendingImages: [ChatImageAttachments.DetectedImage] = []
+        var allowedAttachmentPaths: Set<String> = Set(
+            initialFiles.compactMap { WorkspaceScope.canonicalAllowedFilePath($0.displayPath) }
+        )
         var turns: [ChatTurnRecord] = []
         var compactionSummary: String? = nil
         var compactionReadFiles: [String] = []
@@ -687,6 +690,7 @@ enum ChatREPL {
             compactionModifiedFiles = []
             pendingFiles.removeAll()
             pendingImages.removeAll()
+            allowedAttachmentPaths.removeAll()
             pendingQueuedInputs.removeAll()
             pendingDraftText = ""
             toolPermissions.reset()
@@ -1363,9 +1367,10 @@ enum ChatREPL {
         // MARK: - Turn Execution
 
         func executeUserTurn(_ rawUserText: String) async {
-            // Detect existing local image paths in the message for vision-capable models,
-            // keeping the original path text intact while recording them as image attachments.
-            let inlineImages = activeSupportsVision()
+            // Detect existing local image paths in the message for vision-capable models or
+            // when specialist tools (such as desertant_eye) are enabled, keeping the original
+            // path text intact while recording them as image attachments and read-only tool inputs.
+            let inlineImages = (activeSupportsVision() || toolsEnabled)
                 ? ChatImageAttachments.extract(from: rawUserText, baseDirectory: activeCwd())
                 : []
             var seenImagePaths: Set<String> = []
@@ -1376,6 +1381,19 @@ enum ChatREPL {
                 }
             }
             pendingImages.removeAll()
+            for img in turnImages {
+                if let key = WorkspaceScope.canonicalAllowedFilePath(
+                    img.path,
+                    requireExtensions: ChatImageAttachments.supportedExtensions
+                ) {
+                    allowedAttachmentPaths.insert(key)
+                }
+            }
+            for file in pendingFiles {
+                if let key = WorkspaceScope.canonicalAllowedFilePath(file.displayPath) {
+                    allowedAttachmentPaths.insert(key)
+                }
+            }
 
             let turnAttachments = pendingFiles.map(ChatTranscript.attachment(from:))
                 + turnImages.map(\.transcriptAttachment)
@@ -1455,7 +1473,8 @@ enum ChatREPL {
                 web: webEnabled,
                 permissions: toolPermissions,
                 editHistory: editHistory,
-                lockStore: lockStore
+                lockStore: lockStore,
+                allowedAttachmentPaths: allowedAttachmentPaths
             )
 
             // MARK: Remote Shared-Server Turn
@@ -1493,10 +1512,12 @@ enum ChatREPL {
                             : nil
                         let serverDownAtStart = (step == 0 && initialHealth == nil)
                         let initialIsLoading = step == 0 && (initialHealth?.isLoadingModel == true)
+                        let initialAntPhase: AntStatusCopy.Phase = step == 0 ? .readingPrompt : .readingResults
+                        let initialAntPick = AntStatusCopy.initialPhrase(for: initialAntPhase)
                         let initialLabel: String = {
                             if serverDownAtStart { return "waiting for server" }
-                            if step == 0 { return initialIsLoading ? "loading model" : "reading" }
-                            return "Synthesizing"
+                            if step == 0 && initialIsLoading { return "loading model" }
+                            return initialAntPick.phrase
                         }()
                         if step == 0 {
                             if serverDownAtStart {
@@ -1506,20 +1527,26 @@ enum ChatREPL {
                                     detail: remote.server.displayURL,
                                     startedAtMs: turnStartedAtMs
                                 )
-                            } else {
-                                let warmPct = initialIsLoading ? initialHealth?.warming?.percent : nil
+                            } else if initialIsLoading {
+                                let warmPct = initialHealth?.warming?.percent
                                 let detail = (warmPct != nil && warmPct! > 0 && warmPct! < 100) ? "\(warmPct!)%" : nil
                                 let frac = warmPct.map { Double($0) / 100.0 }
                                 status.beginTurn(
-                                    state: initialIsLoading ? .loadingModel : .readingPrompt,
-                                    label: initialIsLoading ? "Loading model" : "Reading prompt",
+                                    state: .loadingModel,
+                                    label: "Loading model",
                                     detail: detail,
                                     progress: frac,
                                     startedAtMs: turnStartedAtMs
                                 )
+                            } else {
+                                status.beginTurn(
+                                    state: .readingPrompt,
+                                    label: initialAntPick.phrase,
+                                    startedAtMs: turnStartedAtMs
+                                )
                             }
                         } else {
-                            status.setPhase(.readingResults, label: "Reading results")
+                            status.setPhase(.readingResults, label: initialAntPick.phrase)
                         }
                         let stepSpinner = ChatSpinner(
                             label: initialLabel,
@@ -1528,6 +1555,12 @@ enum ChatREPL {
                             startedAt: turnStartedAt,
                             initialTokens: liveTokenCounter.total
                         )
+                        if !serverDownAtStart && !initialIsLoading {
+                            let expectedState: ChatStatusFile.State = step == 0 ? .readingPrompt : .readingResults
+                            stepSpinner.setRotatingPhase(initialAntPhase, initial: initialAntPick) { newLabel in
+                                status.updateLabel(newLabel, expectedState: expectedState)
+                            }
+                        }
                         stepSpinner.setQueuedCount(inputMonitor.queuedCount)
                         turnHooks.spinner = stepSpinner
                         turnHooks.isStreamingStdout = false
@@ -1560,8 +1593,11 @@ enum ChatREPL {
                                 stepSpinner.update(label: "loading model")
                                 status.setPhase(.loadingModel, label: "Loading model", detail: detail, progress: frac)
                             } else {
-                                stepSpinner.update(label: "reading")
-                                status.setPhase(.readingPrompt, label: "Reading prompt")
+                                let pick = AntStatusCopy.initialPhrase(for: .readingPrompt)
+                                stepSpinner.setRotatingPhase(.readingPrompt, initial: pick) { newLabel in
+                                    status.updateLabel(newLabel, expectedState: .readingPrompt)
+                                }
+                                status.setPhase(.readingPrompt, label: pick.phrase)
                             }
                         }
 
@@ -1655,8 +1691,11 @@ enum ChatREPL {
                                         if !kept { break }
                                     } else if !expectingSwap || h.matches(modelID: targetModelID, editionSlug: targetEditionSlug) {
                                         phaseGuard.transitionToPastLoading {
-                                            stepSpinner.update(label: "reading")
-                                            status.setPhase(.readingPrompt, label: "Reading prompt")
+                                            let pick = AntStatusCopy.initialPhrase(for: .readingPrompt)
+                                            stepSpinner.setRotatingPhase(.readingPrompt, initial: pick) { newLabel in
+                                                status.updateLabel(newLabel, expectedState: .readingPrompt)
+                                            }
+                                            status.setPhase(.readingPrompt, label: pick.phrase)
                                         }
                                         break
                                     }
@@ -1700,20 +1739,31 @@ enum ChatREPL {
                                         } else if phase == "reading_prompt" {
                                             healthPollTask?.cancel()
                                             phaseGuard.transitionToPastLoading {
-                                                stepSpinner.update(label: currentStep == 0 ? "reading" : "Synthesizing")
-                                                status.setPhase(
-                                                    currentStep == 0 ? .readingPrompt : .readingResults,
-                                                    label: currentStep == 0 ? "Reading prompt" : "Reading results"
-                                                )
+                                                let antPhase: AntStatusCopy.Phase = currentStep == 0 ? .readingPrompt : .readingResults
+                                                let stState: ChatStatusFile.State = currentStep == 0 ? .readingPrompt : .readingResults
+                                                let pick = AntStatusCopy.initialPhrase(for: antPhase)
+                                                stepSpinner.setRotatingPhase(antPhase, initial: pick) { newLabel in
+                                                    status.updateLabel(newLabel, expectedState: stState)
+                                                }
+                                                status.setPhase(stState, label: pick.phrase)
                                             }
                                         }
                                     },
                                     onReasoningDelta: { delta in
                                         healthPollTask?.cancel()
+                                        let wasThinking = status.currentSnapshot().state == .thinking
                                         phaseGuard.markTokenAndRun {
                                             let tok = liveTokenCounter.addEstimated(forText: delta)
                                             stepSpinner.setTokenCount(tok)
-                                            status.updateStreaming(state: .thinking, label: "Thinking", tokens: tok)
+                                            if !wasThinking {
+                                                let pick = AntStatusCopy.initialPhrase(for: .thinking)
+                                                stepSpinner.setRotatingPhase(.thinking, initial: pick) { newLabel in
+                                                    status.updateLabel(newLabel, expectedState: .thinking)
+                                                }
+                                                status.updateStreaming(state: .thinking, label: pick.phrase, tokens: tok)
+                                            } else {
+                                                status.updateStreaming(state: .thinking, label: nil, tokens: tok)
+                                            }
                                         }
                                         liveEmitter.pushThinking(delta)
                                         stepDisplay.pushReasoning(delta)
@@ -1771,11 +1821,13 @@ enum ChatREPL {
                                     stepSpinner.update(label: "loading model")
                                     status.setPhase(.loadingModel, label: "Loading model", detail: detail, progress: frac)
                                 } else {
-                                    stepSpinner.update(label: step == 0 ? "reading" : "Synthesizing")
-                                    status.setPhase(
-                                        step == 0 ? .readingPrompt : .readingResults,
-                                        label: step == 0 ? "Reading prompt" : "Reading results"
-                                    )
+                                    let antPhase: AntStatusCopy.Phase = step == 0 ? .readingPrompt : .readingResults
+                                    let stState: ChatStatusFile.State = step == 0 ? .readingPrompt : .readingResults
+                                    let pick = AntStatusCopy.initialPhrase(for: antPhase)
+                                    stepSpinner.setRotatingPhase(antPhase, initial: pick) { newLabel in
+                                        status.updateLabel(newLabel, expectedState: stState)
+                                    }
+                                    status.setPhase(stState, label: pick.phrase)
                                 }
                             } catch {
                                 healthPollTask?.cancel()
@@ -2097,18 +2149,24 @@ enum ChatREPL {
                     var step = 0
                     while step <= maxToolRounds {
                         let isSynthesisRound = step == maxToolRounds
+                        let localAntPhase: AntStatusCopy.Phase = step == 0 ? .readingPrompt : .readingResults
+                        let localState: ChatStatusFile.State = step == 0 ? .readingPrompt : .readingResults
+                        let localAntPick = AntStatusCopy.initialPhrase(for: localAntPhase)
                         if step == 0 {
-                            status.beginTurn(state: .readingPrompt, label: "Reading prompt", startedAtMs: turnStartedAtMs)
+                            status.beginTurn(state: .readingPrompt, label: localAntPick.phrase, startedAtMs: turnStartedAtMs)
                         } else {
-                            status.setPhase(.readingResults, label: "Reading results")
+                            status.setPhase(.readingResults, label: localAntPick.phrase)
                         }
                         let stepSpinner = ChatSpinner(
-                            label: step == 0 ? "reading" : "Synthesizing",
+                            label: localAntPick.phrase,
                             palette: p,
                             quiet: out.options.quiet,
                             startedAt: turnStartedAt,
                             initialTokens: liveTokenCounter.total
                         )
+                        stepSpinner.setRotatingPhase(localAntPhase, initial: localAntPick) { newLabel in
+                            status.updateLabel(newLabel, expectedState: localState)
+                        }
                         stepSpinner.setQueuedCount(inputMonitor.queuedCount)
                         turnHooks.spinner = stepSpinner
                         turnHooks.isStreamingStdout = false
@@ -2455,14 +2513,18 @@ enum ChatREPL {
                 var sawThinkTag = false
                 var liveThinkBuf = ""
                 var lastThinkSpinnerUpdate = 0.0
+                let plainAntPick = AntStatusCopy.initialPhrase(for: .readingPrompt)
                 let prefillSpinner = ChatSpinner(
-                    label: "reading",
+                    label: plainAntPick.phrase,
                     palette: p,
                     quiet: out.options.quiet || liveRenderer != nil,
                     startedAt: turnStartedAt,
                     initialTokens: liveTokenCounter.total
                 )
-                status.beginTurn(state: .readingPrompt, label: "Reading prompt", startedAtMs: turnStartedAtMs)
+                status.beginTurn(state: .readingPrompt, label: plainAntPick.phrase, startedAtMs: turnStartedAtMs)
+                prefillSpinner.setRotatingPhase(.readingPrompt, initial: plainAntPick) { newLabel in
+                    status.updateLabel(newLabel, expectedState: .readingPrompt)
+                }
                 prefillSpinner.setQueuedCount(inputMonitor.queuedCount)
                 turnHooks.spinner = prefillSpinner
                 turnHooks.isStreamingStdout = false

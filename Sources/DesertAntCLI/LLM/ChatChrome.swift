@@ -1,6 +1,72 @@
 import Foundation
 import LLM
 
+/// Rotating Desert Ant working copy shown during prompt prefill, tool synthesis, and thinking.
+/// Operational phases (loading model, waiting for server, approvals, active tools) stay literal.
+enum AntStatusCopy {
+    enum Phase: Sendable, Equatable {
+        case readingPrompt
+        case readingResults
+        case thinking
+    }
+
+    static let rotationInterval: TimeInterval = 4.5
+
+    static let readingPrompt: [String] = [
+        "Scouting",
+        "Foraging",
+        "Sifting sand",
+        "Tracing trails",
+        "Surveying dunes",
+        "Mapping the nest",
+        "Tunnelling",
+        "Gathering crumbs",
+        "Checking the colony",
+        "Following scents",
+    ]
+
+    static let readingResults: [String] = [
+        "Sorting the haul",
+        "Hauling results",
+        "Stacking pieces",
+        "Connecting trails",
+        "Weighing findings",
+        "Carrying it back",
+        "Filing into the nest",
+    ]
+
+    static let thinking: [String] = [
+        "Foraging",
+        "Tunnelling",
+        "Mapping routes",
+        "Sifting",
+        "Plotting the trail",
+        "Comparing paths",
+        "Weaving ideas",
+        "Tracing patterns",
+    ]
+
+    static func phrases(for phase: Phase) -> [String] {
+        switch phase {
+        case .readingPrompt: readingPrompt
+        case .readingResults: readingResults
+        case .thinking: thinking
+        }
+    }
+
+    static func initialPhrase(for phase: Phase, seed: Int = Int.random(in: 0..<1024)) -> (phrase: String, index: Int) {
+        let list = phrases(for: phase)
+        let idx = abs(seed) % list.count
+        return (list[idx], idx)
+    }
+
+    static func nextPhrase(for phase: Phase, after index: Int) -> (phrase: String, index: Int) {
+        let list = phrases(for: phase)
+        let idx = (index + 1) % list.count
+        return (list[idx], idx)
+    }
+}
+
 /// Live TTY working line with elapsed seconds. Shows `── ⠋ Working ... ──` while a turn
 /// or tool runs, and clears its line completely before approvals, output, or turn end.
 final class ChatSpinner: @unchecked Sendable {
@@ -10,6 +76,10 @@ final class ChatSpinner: @unchecked Sendable {
     private let palette: Palette
     private let enabled: Bool
     private var label: String
+    private var rotatingPhase: AntStatusCopy.Phase?
+    private var rotatingIndex: Int = 0
+    private var lastRotateAt: TimeInterval = 0
+    private var onLabelRotate: (@Sendable (String) -> Void)?
     private var tokenCount: Int = 0
     private var queuedCount: Int = 0
     private var timer: DispatchSourceTimer?
@@ -51,7 +121,28 @@ final class ChatSpinner: @unchecked Sendable {
     func update(label newLabel: String) {
         lock.lock()
         label = newLabel
+        rotatingPhase = nil
+        onLabelRotate = nil
         lock.unlock()
+    }
+
+    /// Switches the spinner into an ant-themed rotating phase and returns the initial phrase
+    /// immediately so callers can mirror it into `ChatStatusFile`.
+    @discardableResult
+    func setRotatingPhase(
+        _ phase: AntStatusCopy.Phase,
+        initial: (phrase: String, index: Int)? = nil,
+        onRotate: (@Sendable (String) -> Void)? = nil
+    ) -> String {
+        let pick = initial ?? AntStatusCopy.initialPhrase(for: phase)
+        lock.lock()
+        label = pick.phrase
+        rotatingPhase = phase
+        rotatingIndex = pick.index
+        lastRotateAt = Date().timeIntervalSinceReferenceDate
+        onLabelRotate = onRotate
+        lock.unlock()
+        return pick.phrase
     }
 
     func setTokenCount(_ count: Int) {
@@ -97,6 +188,8 @@ final class ChatSpinner: @unchecked Sendable {
             return elapsed
         }
         stopped = true
+        rotatingPhase = nil
+        onLabelRotate = nil
         let t = timer
         timer = nil
         let didPaint = painted
@@ -111,12 +204,25 @@ final class ChatSpinner: @unchecked Sendable {
     }
 
     private func tick() {
+        var rotatedCallback: ((@Sendable (String) -> Void), String)? = nil
         lock.lock()
-        defer { lock.unlock() }
-        guard !stopped else { return }
+        guard !stopped else {
+            lock.unlock()
+            return
+        }
+        let now = Date().timeIntervalSinceReferenceDate
+        if let phase = rotatingPhase, now - lastRotateAt >= AntStatusCopy.rotationInterval {
+            let next = AntStatusCopy.nextPhrase(for: phase, after: rotatingIndex)
+            rotatingIndex = next.index
+            label = next.phrase
+            lastRotateAt = now
+            if let cb = onLabelRotate {
+                rotatedCallback = (cb, next.phrase)
+            }
+        }
         let frame = Self.frames[frameIndex % Self.frames.count]
         frameIndex += 1
-        let elapsed = Date().timeIntervalSinceReferenceDate - clockStartedAt
+        let elapsed = now - clockStartedAt
         let currentLabel = label
         let tokens = tokenCount
         let queued = queuedCount
@@ -132,6 +238,11 @@ final class ChatSpinner: @unchecked Sendable {
             palette: palette
         )
         Terminal.writeError("\r\u{1B}[2K\(rendered)")
+        lock.unlock()
+
+        if let (cb, newLabel) = rotatedCallback {
+            cb(newLabel)
+        }
     }
 }
 

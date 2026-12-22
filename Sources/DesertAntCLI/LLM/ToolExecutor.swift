@@ -12,6 +12,7 @@ struct ToolExecutor {
     let permissions: ToolPermissions
     let editHistory: WorkspaceEditHistory?
     let lockStore: WorkspaceLockStore?
+    let allowedAttachmentPaths: Set<String>
 
     init(
         specialists: Bool,
@@ -19,7 +20,8 @@ struct ToolExecutor {
         web: Bool,
         permissions: ToolPermissions,
         editHistory: WorkspaceEditHistory? = nil,
-        lockStore: WorkspaceLockStore? = nil
+        lockStore: WorkspaceLockStore? = nil,
+        allowedAttachmentPaths: Set<String> = []
     ) {
         self.specialists = specialists
         self.workspace = workspace
@@ -27,6 +29,7 @@ struct ToolExecutor {
         self.permissions = permissions
         self.editHistory = editHistory
         self.lockStore = lockStore
+        self.allowedAttachmentPaths = allowedAttachmentPaths
     }
 
     var isEmpty: Bool { !specialists && workspace == nil && !web }
@@ -137,7 +140,10 @@ struct ToolExecutor {
         }
         if let workspace {
             return await SpecialistToolRegistry.executeScoped(
-                call: call, workspace: workspace, uploadsDir: ServeUI.uploadsDirectory()
+                call: call,
+                workspace: workspace,
+                uploadsDir: ServeUI.uploadsDirectory(),
+                allowedFiles: allowedAttachmentPaths
             )
         }
         return await SpecialistToolRegistry.execute(call: call, quiet: true)

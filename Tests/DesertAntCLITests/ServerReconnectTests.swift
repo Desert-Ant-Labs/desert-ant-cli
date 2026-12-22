@@ -101,4 +101,86 @@ final class ServerReconnectTests: XCTestCase {
         XCTAssertFalse(err.hadPartialOutput)
         XCTAssertTrue(err.description.hasPrefix("Lost connection to Desert Ant server:"))
     }
+
+    func testAntStatusCopyAndInPlaceLabelRotation() throws {
+        for phase in [AntStatusCopy.Phase.readingPrompt, .readingResults, .thinking] {
+            let list = AntStatusCopy.phrases(for: phase)
+            XCTAssertGreaterThanOrEqual(list.count, 6)
+            XCTAssertEqual(Set(list).count, list.count)
+            for phrase in list {
+                XCTAssertFalse(phrase.isEmpty)
+                XCTAssertFalse(phrase.contains("\u{2014}"))
+                XCTAssertFalse(phrase.contains("\u{2013}"))
+            }
+            let first = AntStatusCopy.initialPhrase(for: phase, seed: 0)
+            let second = AntStatusCopy.nextPhrase(for: phase, after: first.index)
+            XCTAssertNotEqual(first.phrase, second.phrase)
+        }
+
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-ant-rot-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let writer = ChatStatusFile.Writer(pid: 42425, directory: dir.path)
+        defer { writer.remove() }
+        writer.beginTurn(state: .readingPrompt, label: "Scouting")
+        let initialPhaseStart = writer.currentSnapshot().phaseStartedAt
+        writer.updateLabel("Foraging", expectedState: .readingPrompt)
+        XCTAssertEqual(writer.currentSnapshot().label, "Foraging")
+        XCTAssertEqual(writer.currentSnapshot().phaseStartedAt, initialPhaseStart)
+
+        // Stale rotation after state moved on must be ignored.
+        writer.setPhase(.responding, label: "Responding")
+        writer.updateLabel("Tunnelling", expectedState: .readingPrompt)
+        XCTAssertEqual(writer.currentSnapshot().label, "Responding")
+    }
+
+    func testAttachedMediaFileAllowedReadOnlyWithoutExposingSiblingsOrSecrets() throws {
+        let fm = FileManager.default
+        let base = fm.temporaryDirectory.appendingPathComponent("da-attach-scope-\(UUID().uuidString)", isDirectory: true)
+        let wsDir = base.appendingPathComponent("workspace", isDirectory: true)
+        let extDir = base.appendingPathComponent("swarm-cache", isDirectory: true)
+        let uploadsDir = base.appendingPathComponent("uploads", isDirectory: true)
+        try fm.createDirectory(at: wsDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: extDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: uploadsDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: base) }
+
+        let attachedImg = extDir.appendingPathComponent("image-1.png")
+        let siblingImg = extDir.appendingPathComponent("image-2.png")
+        let secretFile = extDir.appendingPathComponent(".env")
+        let nonImageTarget = extDir.appendingPathComponent("passwd")
+        let fakeSymlink = extDir.appendingPathComponent("fake.png")
+        try Data("png1".utf8).write(to: attachedImg)
+        try Data("png2".utf8).write(to: siblingImg)
+        try Data("SECRET=1".utf8).write(to: secretFile)
+        try Data("root:x:0:0".utf8).write(to: nonImageTarget)
+        try fm.createSymbolicLink(at: fakeSymlink, withDestinationURL: nonImageTarget)
+
+        let ws = try WorkspaceScope(directory: wsDir.path, writable: true)
+        let allowedKey = try XCTUnwrap(
+            WorkspaceScope.canonicalAllowedFilePath(attachedImg.path, requireExtensions: ChatImageAttachments.supportedExtensions)
+        )
+        XCTAssertNil(WorkspaceScope.canonicalAllowedFilePath(secretFile.path))
+        XCTAssertNil(WorkspaceScope.canonicalAllowedFilePath(extDir.path))
+        XCTAssertNil(
+            WorkspaceScope.canonicalAllowedFilePath(fakeSymlink.path, requireExtensions: ChatImageAttachments.supportedExtensions)
+        )
+
+        let allowed: Set<String> = [allowedKey]
+        let eyeAttached = ParsedToolCall(id: "c1", name: "desertant_eye", arguments: .object(["path": .string(attachedImg.path)]))
+        XCTAssertNil(SpecialistToolRegistry.scopeViolation(call: eyeAttached, workspace: ws, uploadsDir: uploadsDir, allowedFiles: allowed))
+
+        let eyeSibling = ParsedToolCall(id: "c2", name: "desertant_eye", arguments: .object(["path": .string(siblingImg.path)]))
+        XCTAssertNotNil(SpecialistToolRegistry.scopeViolation(call: eyeSibling, workspace: ws, uploadsDir: uploadsDir, allowedFiles: allowed))
+
+        // Writes remain strictly confined to workspace even for attached file paths.
+        let writeOutside = ParsedToolCall(
+            id: "c3",
+            name: "desertant_clear",
+            arguments: .object(["path": .string(attachedImg.path), "output": .string(attachedImg.path)])
+        )
+        XCTAssertNotNil(SpecialistToolRegistry.scopeViolation(call: writeOutside, workspace: ws, uploadsDir: uploadsDir, allowedFiles: allowed))
+    }
 }
