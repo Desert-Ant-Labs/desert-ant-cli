@@ -2939,6 +2939,8 @@ struct Serve: AsyncParsableCommand {
         }
         #endif
 
+        let keepWarmEnabled = cfg.keepWarm
+
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             DispatchQueue.global(qos: .userInitiated).async {
                 while !stopBox.isStopped {
@@ -2959,7 +2961,7 @@ struct Serve: AsyncParsableCommand {
                             trustLoopbackProxy: trustLoopbackProxy,
                             tailscaleOwnerLogin: tailscaleOwnerLogin,
                             restrictToTailscaleOwner: restrictToTailscaleOwner,
-                            keepWarmEnabled: cfg.keepWarm,
+                            keepWarmEnabled: keepWarmEnabled,
                             workspaceBox: workspaceBox,
                             isExposed: isExposed,
                             pulls: pulls,

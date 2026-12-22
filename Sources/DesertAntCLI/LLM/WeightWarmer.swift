@@ -62,7 +62,7 @@ enum WeightWarmer {
         let fileSize = Int64(st.st_size)
         guard fileSize > 0 else { return 1.0 }
 
-        let pageSize = Int(sysconf(_SC_PAGESIZE))
+        let pageSize = Int(sysconf(Int32(_SC_PAGESIZE)))
         guard pageSize > 0 else { return nil }
 
         let alignedWindow = max(pageSize, (windowBytes / pageSize) * pageSize)
