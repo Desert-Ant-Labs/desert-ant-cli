@@ -176,9 +176,6 @@ enum ChatREPL {
                 thinkBuf += delta
                 if !clearedReading {
                     clearedReading = true
-                    if hideThink {
-                        spinner.update(label: "Working")
-                    }
                 }
                 if !hideThink {
                     if !sawVisible {
@@ -2212,14 +2209,22 @@ enum ChatREPL {
                                 stepSpinner.setTokenCount(tok)
                                 if !clearedReadingPhase {
                                     clearedReadingPhase = true
-                                    stepSpinner.update(label: "Working")
                                 }
                                 let gated = gate.push(chunk)
                                 if gated.contains("<think>") { stepSawThink = true }
                                 guard !gated.isEmpty else { return true }
                                 for seg in deltaSplitter.push(gated) {
                                     if let r = seg.reasoning {
-                                        status.updateStreaming(state: .thinking, label: "Thinking", tokens: tok)
+                                        let wasThinking = status.currentSnapshot().state == .thinking
+                                        if !wasThinking {
+                                            let pick = AntStatusCopy.initialPhrase(for: .thinking)
+                                            stepSpinner.setRotatingPhase(.thinking, initial: pick) { newLabel in
+                                                status.updateLabel(newLabel, expectedState: .thinking)
+                                            }
+                                            status.updateStreaming(state: .thinking, label: pick.phrase, tokens: tok)
+                                        } else {
+                                            status.updateStreaming(state: .thinking, label: nil, tokens: tok)
+                                        }
                                         liveEmitter.pushThinking(r)
                                     }
                                     if let c = seg.content {
@@ -2557,13 +2562,21 @@ enum ChatREPL {
                         prefillSpinner.setTokenCount(tok)
                         if !clearedPlainReading {
                             clearedPlainReading = true
-                            prefillSpinner.update(label: "Working")
                         }
                         let normalizedDelta = deltaGate.push(chunk)
                         if !normalizedDelta.isEmpty {
                             for seg in deltaSplitter.push(normalizedDelta) {
                                 if let r = seg.reasoning {
-                                    status.updateStreaming(state: .thinking, label: "Thinking", tokens: tok)
+                                    let wasThinking = status.currentSnapshot().state == .thinking
+                                    if !wasThinking {
+                                        let pick = AntStatusCopy.initialPhrase(for: .thinking)
+                                        prefillSpinner.setRotatingPhase(.thinking, initial: pick) { newLabel in
+                                            status.updateLabel(newLabel, expectedState: .thinking)
+                                        }
+                                        status.updateStreaming(state: .thinking, label: pick.phrase, tokens: tok)
+                                    } else {
+                                        status.updateStreaming(state: .thinking, label: nil, tokens: tok)
+                                    }
                                     liveEmitter.pushThinking(r)
                                 }
                                 if let c = seg.content {
