@@ -3,7 +3,17 @@ import Foundation
 import PackageDescription
 
 // Move this pin and CORE_REF together.
-let core = "desert-ant-core"
+// Set DAL_CORE_PATH=/path/to/local/core to build against a local SDK checkout without editing this file.
+let localCorePath: String? = {
+    guard let p = ProcessInfo.processInfo.environment["DAL_CORE_PATH"], !p.isEmpty else { return nil }
+    return p
+}()
+let core = localCorePath.map {
+    URL(fileURLWithPath: $0, relativeTo: URL(fileURLWithPath: Context.packageDirectory))
+        .standardizedFileURL.lastPathComponent
+} ?? "desert-ant-core"
+let coreDependency: Package.Dependency = localCorePath.map { .package(path: $0) }
+    ?? .package(url: "https://github.com/desert-ant-labs/desert-ant-core.git", exact: "7.0.3")
 
 let package = Package(
     name: "desert-ant-cli",
@@ -16,7 +26,7 @@ let package = Package(
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
         .package(url: "https://github.com/jpsim/Yams.git", from: "5.1.0"),
-        .package(url: "https://github.com/desert-ant-labs/desert-ant-core.git", exact: "7.0.3"),
+        coreDependency,
     ],
     targets: [
         .executableTarget(

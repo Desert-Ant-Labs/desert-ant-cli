@@ -15,6 +15,14 @@ run = "swift test --filter DesertAntCLITests"
 description = "Run the CLI, e.g. mise run run -- models."
 run = "swift run desertant"
 
+[tasks."dev-build"]
+description = "Build release binary against a local desert-ant-core checkout (set DAL_CORE_PATH)."
+run = "swift build -c release"
+
+[tasks.dev]
+description = "Run CLI built against a local desert-ant-core checkout, e.g. DAL_CORE_PATH=../desert-ant-core mise run dev -- chat qwen4-35b-a3b."
+run = "swift run -c release desertant"
+
 [tasks.check]
 description = "The commit gate, which CI runs: embed current, build, tests, manifest in sync, no dashes."
 run = "Tools/check"
