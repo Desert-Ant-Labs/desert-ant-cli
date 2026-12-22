@@ -1689,7 +1689,7 @@ final class ServeEngine: @unchecked Sendable {
     private var activePhase: String?
     private var activeGenerations: Int = 0
     private var warmGeneration: UInt64 = 0
-    private var cachedResidency: (checkedAt: TimeInterval, path: String, ratio: Double?)? = nil
+    private var lastActivityAt = Date()
     private var warmed = false
     private let warmQueue = DispatchQueue(label: "com.desertant.serve.weightwarmer", qos: .utility)
     private var onModelSwap: ((_ modelID: String, _ edition: LLMEdition, _ contextLength: Int) -> Void)?
@@ -1761,18 +1761,44 @@ final class ServeEngine: @unchecked Sendable {
         session.reset()
     }
 
-    /// True once the currently loaded model is warmed and its mapped weight pages are resident in RAM.
+    /// True once initial startup/swap warm-up (or a real turn) has finished and no load/warm is active.
+    struct ClientCancelledError: Error {}
+
+    struct HealthSnapshot: Sendable {
+        let loaded: LoadedLLM
+        let backendName: String
+        let contextLength: Int
+        let warmed: Bool
+        let phase: String?
+        let loading: ModelLoad?
+        let warming: WeightWarmer.Progress?
+    }
+
+    private var isBusyLocked: Bool {
+        activeGenerations > 0 || loading != nil || warming != nil
+    }
+
     var isWarmed: Bool {
-        let state = snapshotLock.withLock { (warmed, loading != nil, warming != nil) }
-        if state.1 || state.2 { return false }
-        if let ratio = currentResidentRatio(forceRefresh: false) {
-            return ratio >= WeightWarmer.warmResidencyThreshold
-        }
-        return state.0
+        snapshotLock.withLock { warmed && loading == nil && warming == nil }
     }
 
     var isBusy: Bool {
-        snapshotLock.withLock { activeGenerations > 0 || loading != nil || warming != nil }
+        snapshotLock.withLock { isBusyLocked }
+    }
+
+    func healthSnapshot() -> HealthSnapshot {
+        snapshotLock.withLock {
+            let activeWarming = activeGenerations == 0 ? warming : nil
+            return HealthSnapshot(
+                loaded: snapshot.loaded,
+                backendName: snapshot.backendName,
+                contextLength: snapshot.contextLength,
+                warmed: warmed && loading == nil && activeWarming == nil,
+                phase: activePhase,
+                loading: loading,
+                warming: activeWarming
+            )
+        }
     }
 
     func currentWarming() -> WeightWarmer.Progress? {
@@ -1787,62 +1813,46 @@ final class ServeEngine: @unchecked Sendable {
         snapshotLock.withLock { activePhase = phase }
     }
 
-    /// Returns the estimated RAM residency fraction (`0.0 ... 1.0`) of the active `.antk` weight
-    /// file using `mincore(2)` (cached for 2 s so rapid `/health` polling is O(1)).
-    func currentResidentRatio(forceRefresh: Bool = false) -> Double? {
-        let now = Date().timeIntervalSinceReferenceDate
-        let (weightPath, cached) = snapshotLock.withLock { (snapshot.loaded.weightPath, cachedResidency) }
-        guard !weightPath.isEmpty else { return nil }
-        if !forceRefresh, let cached, cached.path == weightPath, (now - cached.checkedAt) < 2.0 {
-            return cached.ratio
-        }
-        let ratio = WeightWarmer.measureResidency(path: weightPath)
-        snapshotLock.withLock {
-            if snapshot.loaded.weightPath == weightPath {
-                cachedResidency = (now, weightPath, ratio)
-            }
-        }
-        return ratio
-    }
-
-    /// Starts a full sequential background page-in of the active `.antk` weight file right after
-    /// the server begins listening (or swaps models) so every MoE expert is in RAM before the
-    /// first real prompt arrives. Pauses automatically while a live generation is running.
+    /// Runs a single background sequential page-in of the active `.antk` weight file right after
+    /// startup (or model hot-swap), capped to safe RAM headroom so tight-RAM machines never swap.
+    /// Pauses automatically while a live generation runs and never re-triggers between tool rounds.
     func startBackgroundWarmUp(reason: String = "startup") {
-        let (gen, snap): (UInt64, LoadedLLM) = snapshotLock.withLock {
+        let startedAt = Date()
+        let prep: (gen: UInt64, snap: LoadedLLM, targetBytes: UInt64)? = snapshotLock.withLock {
             warmGeneration &+= 1
-            return (warmGeneration, snapshot.loaded)
+            let gen = warmGeneration
+            let snap = snapshot.loaded
+            guard !snap.weightPath.isEmpty else {
+                warmed = true
+                warming = nil
+                return nil
+            }
+            let fileBytes = snap.fileSizeBytes > 0 ? snap.fileSizeBytes : LLMCatalog.fileSize(snap.weightPath)
+            let targetBytes = WeightWarmer.safeBackgroundWarmBytes(fileSizeBytes: fileBytes)
+            guard targetBytes > 0 else {
+                warmed = true
+                warming = nil
+                return nil
+            }
+            warming = WeightWarmer.Progress(
+                modelID: snap.modelID,
+                displayName: snap.displayName,
+                bytesWarmed: 0,
+                bytesTotal: targetBytes,
+                startedAt: startedAt,
+                reason: reason
+            )
+            return (gen, snap, targetBytes)
         }
-        let weightPath = snap.weightPath
-        guard !weightPath.isEmpty else { return }
+        guard let prep else { return }
 
+        let (gen, snap, targetBytes) = prep
         warmQueue.async { [weak self] in
             guard let self else { return }
-            if let ratio = self.currentResidentRatio(forceRefresh: true), ratio >= 0.92 {
-                self.snapshotLock.withLock {
-                    if self.warmGeneration == gen {
-                        self.warmed = true
-                        self.warming = nil
-                    }
-                }
-                return
-            }
-
-            let startedAt = Date()
-            self.snapshotLock.withLock {
-                guard self.warmGeneration == gen else { return }
-                self.warming = WeightWarmer.Progress(
-                    modelID: snap.modelID,
-                    displayName: snap.displayName,
-                    bytesWarmed: 0,
-                    bytesTotal: snap.fileSizeBytes,
-                    startedAt: startedAt,
-                    reason: reason
-                )
-            }
 
             let finished = WeightWarmer.warmFile(
-                at: weightPath,
+                at: snap.weightPath,
+                maxBytes: targetBytes,
                 shouldCancel: { [weak self] in
                     guard let self else { return true }
                     return self.snapshotLock.withLock { self.warmGeneration != gen }
@@ -1867,16 +1877,12 @@ final class ServeEngine: @unchecked Sendable {
                 }
             )
 
-            let postRatio = finished ? WeightWarmer.measureResidency(path: weightPath) : nil
-            let now = Date().timeIntervalSinceReferenceDate
             self.snapshotLock.withLock {
                 guard self.warmGeneration == gen else { return }
                 self.warming = nil
                 if finished {
                     self.warmed = true
-                    if self.snapshot.loaded.weightPath == weightPath {
-                        self.cachedResidency = (now, weightPath, postRatio ?? 1.0)
-                    }
+                    self.lastActivityAt = Date()
                 }
             }
         }
@@ -1889,80 +1895,36 @@ final class ServeEngine: @unchecked Sendable {
         }
     }
 
-    /// If weight pages are not yet warm or were evicted by the OS while idle, pages them back in
-    /// sequentially at full NVMe bandwidth before prompt prefill begins, reporting `"loading_model"`.
-    private func ensureWeightsResidentIfNeeded(
-        isCancelled: (() -> Bool)?,
-        onPhase: ((String) -> Void)?
-    ) {
-        let snap = currentSnapshot().loaded
-        guard !snap.weightPath.isEmpty else { return }
-        let ratio = currentResidentRatio(forceRefresh: true)
-        let needsPageIn: Bool = {
-            if let ratio { return ratio < WeightWarmer.warmResidencyThreshold }
-            return !snapshotLock.withLock { warmed }
-        }()
-        guard needsPageIn else { return }
-
-        // Cancel any slower background warm-up so this foreground request gets 100% I/O bandwidth.
-        let gen: UInt64 = snapshotLock.withLock {
-            warmGeneration &+= 1
-            activePhase = "loading_model"
-            warming = WeightWarmer.Progress(
-                modelID: snap.modelID,
-                displayName: snap.displayName,
-                bytesWarmed: 0,
-                bytesTotal: snap.fileSizeBytes,
-                startedAt: Date(),
-                reason: "demand"
-            )
-            return warmGeneration
+    /// Lightweight 1-token forward touch used by `--keep-warm` after system wake or long idle.
+    /// Non-blocking (`lock.try()`): skips immediately if a real request is active.
+    @discardableResult
+    func keepWarmTouch(minIdleSeconds: TimeInterval) -> Bool {
+        let idleEnough = snapshotLock.withLock {
+            !isBusyLocked && Date().timeIntervalSince(lastActivityAt) >= minIdleSeconds
         }
-        let startedAt = Date()
-        onPhase?("loading_model")
-
-        let finished = WeightWarmer.warmFile(
-            at: snap.weightPath,
-            shouldCancel: { [weak self] in
-                if isCancelled?() == true { return true }
-                guard let self else { return true }
-                return self.snapshotLock.withLock { self.warmGeneration != gen }
-            },
-            onProgress: { [weak self] bytesWarmed, bytesTotal in
-                guard let self else { return }
-                self.snapshotLock.withLock {
-                    guard self.warmGeneration == gen else { return }
-                    self.warming = WeightWarmer.Progress(
-                        modelID: snap.modelID,
-                        displayName: snap.displayName,
-                        bytesWarmed: bytesWarmed,
-                        bytesTotal: bytesTotal,
-                        startedAt: startedAt,
-                        reason: "demand"
-                    )
-                }
-            }
-        )
-
-        let postRatio = finished ? WeightWarmer.measureResidency(path: snap.weightPath) : nil
-        let now = Date().timeIntervalSinceReferenceDate
+        guard idleEnough, lock.try() else { return false }
+        defer { lock.unlock() }
+        let stillIdle = snapshotLock.withLock {
+            !isBusyLocked && Date().timeIntervalSince(lastActivityAt) >= minIdleSeconds
+        }
+        guard stillIdle, !loaded.llm.info.isDiffusion else { return false }
+        Self.warmUp(loaded.llm, session: session)
+        cachedTokens = []
+        systemSnapshot = nil
+        lastReusedPrefixTokens = 0
         snapshotLock.withLock {
-            if warmGeneration == gen {
-                warming = nil
-            }
-            if finished {
-                warmed = true
-                if snapshot.loaded.weightPath == snap.weightPath {
-                    cachedResidency = (now, snap.weightPath, postRatio ?? 1.0)
-                }
-            }
+            warmed = true
+            lastActivityAt = Date()
         }
+        return true
     }
 
-    private func setWarmed(_ flag: Bool) {
-        snapshotLock.lock()
-        warmed = flag
-        snapshotLock.unlock()
+    private func markGenerationCompleted() {
+        let now = Date()
+        snapshotLock.withLock {
+            warmed = true
+            lastActivityAt = now
+        }
     }
 
     /// The model being loaded right now, if a request asked for one that is not loaded.
@@ -2038,7 +2000,7 @@ final class ServeEngine: @unchecked Sendable {
         snapshotLock.lock()
         snapshot = (self.loaded, newSession.backend.displayName, newSession.contextLength)
         warmed = false
-        cachedResidency = nil
+        lastActivityAt = Date()
         let swapHandler = onModelSwap
         snapshotLock.unlock()
         swapHandler?(self.loaded.modelID, self.loaded.edition, newSession.contextLength)
@@ -2075,14 +2037,16 @@ final class ServeEngine: @unchecked Sendable {
         defer {
             snapshotLock.withLock {
                 activeGenerations = max(0, activeGenerations - 1)
-                activePhase = nil
             }
         }
         lock.lock()
         defer { lock.unlock() }
-        defer { setWarmed(true) }
+        defer { setActivePhase(nil) }
 
-        ensureWeightsResidentIfNeeded(isCancelled: isCancelled, onPhase: onPhase)
+        if isCancelled?() == true {
+            throw ClientCancelledError()
+        }
+
         setActivePhase("reading_prompt")
         onPhase?("reading_prompt")
         var clearedPhase = false
@@ -2122,6 +2086,9 @@ final class ServeEngine: @unchecked Sendable {
             cachedTokens = []
             systemSnapshot = nil
             lastReusedPrefixTokens = 0
+            if isCancelled?() == true {
+                throw ClientCancelledError()
+            }
             var diffText = ""
             let diffRes = try LLMRuntime.streamTurn(
                 session: session,
@@ -2146,7 +2113,10 @@ final class ServeEngine: @unchecked Sendable {
                 diffText += tail
                 _ = trackedOnChunk(tail)
             }
-            guard stopFilter.isEnabled else { return diffRes }
+            guard stopFilter.isEnabled else {
+                markGenerationCompleted()
+                return diffRes
+            }
             let matched = stopFilter.matchedSequence
             let m = diffRes.metrics
             let updatedMetrics = LLMGenerationMetrics(
@@ -2166,6 +2136,7 @@ final class ServeEngine: @unchecked Sendable {
                 denoisingSteps: m.denoisingSteps,
                 canvasesCompleted: m.canvasesCompleted
             )
+            markGenerationCompleted()
             return LLMStreamResult(text: diffText, metrics: updatedMetrics)
         }
 
@@ -2375,6 +2346,10 @@ final class ServeEngine: @unchecked Sendable {
             return true
         }
 
+        if isCancelled?() == true {
+            throw ClientCancelledError()
+        }
+
         let gen = try {
             do {
                 return resetCache
@@ -2444,6 +2419,7 @@ final class ServeEngine: @unchecked Sendable {
             denoisingSteps: diff?.denoisingSteps,
             canvasesCompleted: diff?.canvasesCompleted
         )
+        markGenerationCompleted()
         return LLMStreamResult(text: fullText, metrics: metrics)
     }
 }
@@ -2508,7 +2484,7 @@ struct Serve: AsyncParsableCommand {
     @Flag(name: .customLong("public"), help: "Allow other users on your tailnet to access --tailscale-https (default restricts access to your own Tailscale account).")
     var publicAccess = false
 
-    @Flag(name: .customLong("keep-warm"), help: "Re-warm evicted model pages in the background after idle or system wake.")
+    @Flag(name: .customLong("keep-warm"), help: "Run a 1-token touch after idle or system wake to keep model buffers warm.")
     var keepWarm = false
 
     @Option(name: .long, help: "Working folder path for scoped file tools and specialists (overrides saved folder).")
@@ -3115,7 +3091,7 @@ struct Serve: AsyncParsableCommand {
             let styled = keepWarm ? p.faint(memWarning) : p.warn(memWarning)
             Terminal.writeError("  \(p.dim("Memory".padding(toLength: 14, withPad: " ", startingAt: 0)))\(styled)\n")
         } else if keepWarm {
-            Terminal.writeError("  \(p.dim("Keep warm".padding(toLength: 14, withPad: " ", startingAt: 0)))\(p.faint("Enabled (re-warms evicted pages after idle or wake)."))\n")
+            Terminal.writeError("  \(p.dim("Keep warm".padding(toLength: 14, withPad: " ", startingAt: 0)))\(p.faint("Enabled (1-token touch after idle or wake)."))\n")
         }
         Terminal.writeError("  \(p.dim("OpenAI".padding(toLength: 14, withPad: " ", startingAt: 0)))POST /v1/chat/completions  \(p.faint("tools, streaming, diffusion"))\n")
         Terminal.writeError("  \(p.dim("Anthropic".padding(toLength: 14, withPad: " ", startingAt: 0)))POST /v1/messages          \(p.faint("tools, streaming"))\n")
@@ -5068,34 +5044,28 @@ struct Serve: AsyncParsableCommand {
                 let context_window: Int
                 let warmed: Bool
                 let phase: String?
-                let resident_ratio: Double?
                 let memory_headroom_bytes: UInt64
                 let keep_warm: Bool
                 let loading: Loading?
                 let warming: Warming?
             }
-            let snap = engine.currentSnapshot()
-            let load = engine.currentLoad()
-            let warm = engine.currentWarming()
-            let ratio = engine.currentResidentRatio(forceRefresh: false)
-            let roundedRatio = ratio.map { ($0 * 100.0).rounded() / 100.0 }
+            let health = engine.healthSnapshot()
             let totalRAM = LLMMemory.physicalMemoryBytes
-            let headroom = totalRAM > snap.loaded.fileSizeBytes ? (totalRAM - snap.loaded.fileSizeBytes) : 0
+            let headroom = totalRAM > health.loaded.fileSizeBytes ? (totalRAM - health.loaded.fileSizeBytes) : 0
             let body = OpenAIFormat.encodeJSON(Health(
                 status: "ok",
-                model: snap.loaded.modelID,
-                edition: snap.loaded.edition.rawValue,
-                backend: snap.backendName,
-                context_window: snap.contextLength,
-                warmed: engine.isWarmed,
-                phase: engine.currentPhase(),
-                resident_ratio: roundedRatio,
+                model: health.loaded.modelID,
+                edition: health.loaded.edition.rawValue,
+                backend: health.backendName,
+                context_window: health.contextLength,
+                warmed: health.warmed,
+                phase: health.phase,
                 memory_headroom_bytes: headroom,
                 keep_warm: keepWarmEnabled,
-                loading: load.map {
+                loading: health.loading.map {
                     Loading(model: $0.modelID, display_name: $0.displayName, elapsed_ms: Int(Date().timeIntervalSince($0.startedAt) * 1000))
                 },
-                warming: warm.map {
+                warming: health.warming.map {
                     Warming(
                         model: $0.modelID,
                         display_name: $0.displayName,
@@ -5575,7 +5545,7 @@ struct Serve: AsyncParsableCommand {
                     reasoningEffort: chatReq.reasoningEffort,
                     diffusionOptions: diffusionOpts,
                     onDiffusionStep: onStep,
-                    isCancelled: { !clientStillConnected() },
+                    isCancelled: { ServeSocket.peerHasClosed(fd) },
                     onPhase: { phase in
                         _ = writeAll(fd: fd, data: Data(": da-phase: \(phase)\n\n".utf8))
                     }
@@ -5657,6 +5627,8 @@ struct Serve: AsyncParsableCommand {
                 _ = writeAll(fd: fd, data: Data(finalEvent.utf8))
                 _ = writeAll(fd: fd, data: Data(OpenAIFormat.sseDone.utf8))
                 logRequest(route: "POST /v1/chat/completions", stream: true, status: 200, metrics: m, toolCalls: emittedToolCalls, log: log)
+            } catch is ServeEngine.ClientCancelledError {
+                log.logEvent(route: "POST /v1/chat/completions", status: 499, detail: "client disconnected")
             } catch {
                 let errChunk = "data: \(String(data: OpenAIFormat.encodeError(message: "\(error)", type: "server_error"), encoding: .utf8) ?? "{}")\n\n"
                 _ = writeAll(fd: fd, data: Data(errChunk.utf8))
@@ -5676,7 +5648,8 @@ struct Serve: AsyncParsableCommand {
                 tools: usesNativeTools ? toolDefs : [],
                 toolChoice: chatReq.toolChoice,
                 reasoningEffort: chatReq.reasoningEffort,
-                diffusionOptions: diffusionOpts
+                diffusionOptions: diffusionOpts,
+                isCancelled: { ServeSocket.peerHasClosed(fd) }
             ) { [clientStillConnected = ServeSocket.keepAliveCheck(fd)] _ in clientStillConnected() }
 
             let rawSplit = OpenAIFormat.splitReasoningAndAnswer(result.text)
@@ -5699,6 +5672,8 @@ struct Serve: AsyncParsableCommand {
             )
             sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
             logRequest(route: "POST /v1/chat/completions", stream: false, status: 200, metrics: result.metrics, toolCalls: parsed.toolCalls.count, log: log)
+        } catch is ServeEngine.ClientCancelledError {
+            log.logEvent(route: "POST /v1/chat/completions", status: 499, detail: "client disconnected")
         } catch {
             let body = OpenAIFormat.encodeError(message: "\(error)", type: "server_error")
             sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)
@@ -5776,7 +5751,8 @@ struct Serve: AsyncParsableCommand {
                     seed: 0,
                     extraStops: extraStops,
                     tools: usesNativeTools ? toolDefs : [],
-                    toolChoice: msgReq.toolChoice
+                    toolChoice: msgReq.toolChoice,
+                    isCancelled: { ServeSocket.peerHasClosed(fd) }
                 ) { chunk in
                     let gated = gate.push(chunk)
                     guard !gated.isEmpty else { return clientStillConnected() }
@@ -5857,6 +5833,8 @@ struct Serve: AsyncParsableCommand {
                 ).utf8))
                 _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeMessageStop().utf8))
                 logRequest(route: "POST /v1/messages", stream: true, status: 200, metrics: m, toolCalls: emittedToolCalls, log: log)
+            } catch is ServeEngine.ClientCancelledError {
+                log.logEvent(route: "POST /v1/messages", status: 499, detail: "client disconnected")
             } catch {
                 let errData = AnthropicFormat.encodeError(message: "\(error)", type: "api_error")
                 let ev = "event: error\ndata: \(String(data: errData, encoding: .utf8) ?? "{}")\n\n"
@@ -5874,7 +5852,8 @@ struct Serve: AsyncParsableCommand {
                 seed: 0,
                 extraStops: extraStops,
                 tools: usesNativeTools ? toolDefs : [],
-                toolChoice: msgReq.toolChoice
+                toolChoice: msgReq.toolChoice,
+                isCancelled: { ServeSocket.peerHasClosed(fd) }
             ) { [clientStillConnected = ServeSocket.keepAliveCheck(fd)] _ in clientStillConnected() }
 
             let parsed: (content: String, toolCalls: [ParsedToolCall]) = hasTools
@@ -5896,6 +5875,8 @@ struct Serve: AsyncParsableCommand {
             )
             sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
             logRequest(route: "POST /v1/messages", stream: false, status: 200, metrics: result.metrics, toolCalls: parsed.toolCalls.count, log: log)
+        } catch is ServeEngine.ClientCancelledError {
+            log.logEvent(route: "POST /v1/messages", status: 499, detail: "client disconnected")
         } catch {
             let body = AnthropicFormat.encodeError(message: "\(error)", type: "api_error")
             sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)

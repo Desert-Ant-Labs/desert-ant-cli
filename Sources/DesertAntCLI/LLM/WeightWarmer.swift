@@ -5,27 +5,16 @@ import Darwin
 import Glibc
 #endif
 
-/// Full-file weight warmer and zero-I/O RAM residency checker for memory-mapped `.antk` models.
-///
-/// Why this exists:
-/// 1. A single-token warm-up only faults in a small fraction of a Mixture-of-Experts model.
-///    Sequential chunked reading (`warmFile`) populates the OS page cache at full NVMe speed
-///    in the background right after `da serve` starts listening.
-/// 2. After hours idle on a tight-RAM machine (e.g. 24 GB weights on 32 GB unified memory),
-///    the OS drops clean mapped file pages first. `measureResidency` uses POSIX `mincore(2)`
-///    to inspect RAM residency in < 1 ms without faulting a single page from disk, so `/health`
-///    and `da chat` immediately know when weights need to be paged back in.
+/// Deterministic one-time background weight warmer, memory-headroom warning helper,
+/// and optional `--keep-warm` session toucher for `da serve`.
 enum WeightWarmer {
-    /// Minimum fraction of sampled weight pages that must be resident in RAM to consider
-    /// a loaded model "warm" (below this, incoming requests will pay disk page-in latency).
-    static let warmResidencyThreshold: Double = 0.75
-
-    /// Below this residency fraction, `--keep-warm` re-warms evicted pages while idle/after wake.
-    static let keepWarmRewarmThreshold: Double = 0.85
-
     /// Warn at startup when a served model's weights leave less than this much raw RAM headroom
     /// for the OS, other apps, and KV cache.
     static let lowHeadroomWarningThresholdBytes: UInt64 = 10 * 1_073_741_824 // 10 GiB
+
+    /// Reserve at least this much RAM for the OS and Metal working set during background file warm-up
+    /// so sequential pre-reading never pushes a tight-RAM machine into swap.
+    static let backgroundWarmReserveBytes: UInt64 = 6 * 1_073_741_824 // 6 GiB
 
     struct Progress: Sendable, Equatable {
         let modelID: String
@@ -42,103 +31,36 @@ enum WeightWarmer {
         }
     }
 
-    /// Samples up to `sampleWindows` evenly spaced page-aligned slices of `path` using `mincore(2)`
-    /// to measure what fraction (`0.0 ... 1.0`) of the weight file is currently resident in RAM.
-    /// Never faults pages from disk; completes in under 1 ms even for 30+ GB files.
-    /// Returns `nil` on platforms without `mincore` (Windows) or if the file cannot be inspected.
-    static func measureResidency(
-        path: String,
-        sampleWindows: Int = 64,
-        windowBytes: Int = 256 * 1024
-    ) -> Double? {
-        #if canImport(Darwin) || canImport(Glibc)
-        guard !path.isEmpty else { return nil }
-        let fd = open(path, O_RDONLY)
-        guard fd >= 0 else { return nil }
-        defer { _ = close(fd) }
-
-        var st = stat()
-        guard fstat(fd, &st) == 0 else { return nil }
-        let fileSize = Int64(st.st_size)
-        guard fileSize > 0 else { return 1.0 }
-
-        let pageSize = Int(sysconf(Int32(_SC_PAGESIZE)))
-        guard pageSize > 0 else { return nil }
-
-        let alignedWindow = max(pageSize, (windowBytes / pageSize) * pageSize)
-        let totalPagesApprox = Int((fileSize + Int64(pageSize) - 1) / Int64(pageSize))
-        guard totalPagesApprox > 0 else { return 1.0 }
-
-        // Small files: inspect the entire file in one mapping.
-        let offsets: [(offset: off_t, length: Int)]
-        if fileSize <= Int64(alignedWindow * max(1, sampleWindows)) {
-            let chunkLen = Int(min(fileSize, Int64(alignedWindow * max(1, sampleWindows))))
-            offsets = [(0, chunkLen)]
-        } else {
-            let count = max(1, sampleWindows)
-            let maxStart = fileSize - Int64(alignedWindow)
-            var list: [(off_t, Int)] = []
-            list.reserveCapacity(count)
-            for i in 0..<count {
-                let rawStart = count == 1 ? 0 : (maxStart * Int64(i)) / Int64(count - 1)
-                let aligned = (rawStart / Int64(pageSize)) * Int64(pageSize)
-                let len = Int(min(Int64(alignedWindow), fileSize - aligned))
-                if len > 0 {
-                    list.append((off_t(aligned), len))
-                }
-            }
-            offsets = list
+    /// Computes how many bytes of a weight file are safe to sequentially pre-read in the background
+    /// without pushing the host into swap. Returns the full file size when headroom is ample.
+    static func safeBackgroundWarmBytes(
+        fileSizeBytes: UInt64,
+        physicalMemoryBytes: UInt64 = LLMMemory.physicalMemoryBytes
+    ) -> UInt64 {
+        guard fileSizeBytes > 0 else { return 0 }
+        guard physicalMemoryBytes > 0 else { return fileSizeBytes }
+        guard physicalMemoryBytes > backgroundWarmReserveBytes else {
+            return min(fileSizeBytes, physicalMemoryBytes / 2)
         }
-
-        var totalSampled = 0
-        var residentSampled = 0
-
-        for (offset, length) in offsets {
-            let ptr = mmap(nil, length, PROT_READ, MAP_SHARED, fd, offset)
-            guard ptr != MAP_FAILED, let base = ptr else { continue }
-            defer { _ = munmap(base, length) }
-
-            let pageCount = (length + pageSize - 1) / pageSize
-            guard pageCount > 0 else { continue }
-
-            #if canImport(Darwin)
-            var vec = [CChar](repeating: 0, count: pageCount)
-            let rc = mincore(base, length, &vec)
-            #else
-            var vec = [UInt8](repeating: 0, count: pageCount)
-            let rc = mincore(base, length, &vec)
-            #endif
-            guard rc == 0 else { continue }
-
-            totalSampled += pageCount
-            for entry in vec {
-                if (entry & 1) != 0 {
-                    residentSampled += 1
-                }
-            }
-        }
-
-        guard totalSampled > 0 else { return nil }
-        return Double(residentSampled) / Double(totalSampled)
-        #else
-        return nil
-        #endif
+        return min(fileSizeBytes, physicalMemoryBytes - backgroundWarmReserveBytes)
     }
 
-    /// Sequentially reads the weight file into the OS page cache in 4 MiB chunks so every MoE
-    /// expert and layer is resident in RAM before the first real prompt arrives.
+    /// Sequentially reads up to `maxBytes` (default full file) of the weight file into the OS page
+    /// cache in 4 MiB chunks so MoE experts and layers are resident before the first prompt arrives.
     ///
     /// - Parameters:
     ///   - path: Path to the `.antk` weight file.
+    ///   - maxBytes: Optional cap on bytes to read (prevents swap thrash on tight-RAM hosts).
     ///   - chunkBytes: Read buffer size (default 4 MiB).
     ///   - shouldCancel: Checked between chunks; returns immediately when true.
-    ///   - shouldPause: While true (e.g. a live user generation is running), sleeps briefly so
+    ///   - shouldPause: While true (a live user generation is running), yields immediately so
     ///     background warm-up never steals SSD or memory bandwidth from an active turn.
     ///   - onProgress: Periodically reports `(bytesWarmed, bytesTotal)`.
-    /// - Returns: `true` if the full file finished warming, `false` if cancelled or unreadable.
+    /// - Returns: `true` if warm-up reached its target bytes, `false` if cancelled or unreadable.
     @discardableResult
     static func warmFile(
         at path: String,
+        maxBytes: UInt64? = nil,
         chunkBytes: Int = 4 * 1024 * 1024,
         shouldCancel: () -> Bool = { false },
         shouldPause: () -> Bool = { false },
@@ -153,8 +75,9 @@ enum WeightWarmer {
 
         var st = stat()
         guard fstat(fd, &st) == 0 else { return false }
-        let total = UInt64(max(0, st.st_size))
-        guard total > 0 else {
+        let fileSize = UInt64(max(0, st.st_size))
+        let target = maxBytes.map { min(fileSize, $0) } ?? fileSize
+        guard target > 0 else {
             onProgress?(0, 0)
             return true
         }
@@ -162,8 +85,7 @@ enum WeightWarmer {
         #if canImport(Darwin)
         _ = fcntl(fd, F_RDAHEAD, 1)
         #elseif canImport(Glibc)
-        _ = posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL)
-        _ = posix_fadvise(fd, 0, 0, POSIX_FADV_WILLNEED)
+        _ = posix_fadvise(fd, 0, off_t(clamping: target), POSIX_FADV_SEQUENTIAL)
         #endif
 
         let bufSize = max(64 * 1024, chunkBytes)
@@ -173,15 +95,15 @@ enum WeightWarmer {
         var warmed: UInt64 = 0
         var lastReported: UInt64 = 0
         let reportStride: UInt64 = 64 * 1024 * 1024 // report every 64 MiB
-        onProgress?(0, total)
+        onProgress?(0, target)
 
-        while warmed < total {
+        while warmed < target {
             if shouldCancel() { return false }
             while shouldPause() {
                 if shouldCancel() { return false }
                 Thread.sleep(forTimeInterval: 0.05)
             }
-            let remaining = Int(min(UInt64(bufSize), total - warmed))
+            let remaining = Int(min(UInt64(bufSize), target - warmed))
             let n = read(fd, buf, remaining)
             if n < 0 {
                 if errno == EINTR { continue }
@@ -189,38 +111,41 @@ enum WeightWarmer {
             }
             if n == 0 { break }
             warmed += UInt64(n)
-            if warmed - lastReported >= reportStride || warmed >= total {
+            if warmed - lastReported >= reportStride || warmed >= target {
                 lastReported = warmed
-                onProgress?(min(warmed, total), total)
+                onProgress?(min(warmed, target), target)
             }
         }
         return !shouldCancel()
         #else
-        guard let fh = try? FileHandle(forReadingFrom: URL(fileURLWithPath: path)) else { return false }
+        let resolvedURL = URL(fileURLWithPath: path).resolvingSymlinksInPath()
+        guard let fh = try? FileHandle(forReadingFrom: resolvedURL) else { return false }
         defer { try? fh.close() }
-        let attrs = (try? FileManager.default.attributesOfItem(atPath: path)) ?? [:]
-        let total = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
-        guard total > 0 else {
+        let attrs = (try? FileManager.default.attributesOfItem(atPath: resolvedURL.path)) ?? [:]
+        let fileSize = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        let target = maxBytes.map { min(fileSize, $0) } ?? fileSize
+        guard target > 0 else {
             onProgress?(0, 0)
             return true
         }
         var warmed: UInt64 = 0
         var lastReported: UInt64 = 0
         let reportStride: UInt64 = 64 * 1024 * 1024
-        onProgress?(0, total)
-        while warmed < total {
+        onProgress?(0, target)
+        while warmed < target {
             if shouldCancel() { return false }
             while shouldPause() {
                 if shouldCancel() { return false }
                 Thread.sleep(forTimeInterval: 0.05)
             }
-            guard let chunk = try? fh.read(upToCount: max(64 * 1024, chunkBytes)), !chunk.isEmpty else {
+            let toRead = Int(min(UInt64(max(64 * 1024, chunkBytes)), target - warmed))
+            guard let chunk = try? fh.read(upToCount: toRead), !chunk.isEmpty else {
                 break
             }
             warmed += UInt64(chunk.count)
-            if warmed - lastReported >= reportStride || warmed >= total {
+            if warmed - lastReported >= reportStride || warmed >= target {
                 lastReported = warmed
-                onProgress?(min(warmed, total), total)
+                onProgress?(min(warmed, target), target)
             }
         }
         return !shouldCancel()
@@ -248,24 +173,26 @@ enum WeightWarmer {
         #endif
 
         if keepWarm {
-            return "\(weightStr) weights on \(ramStr) RAM (~\(freeStr) left); --keep-warm will re-warm evicted pages after idle or wake."
+            return "\(weightStr) weights on \(ramStr) RAM (~\(freeStr) left); --keep-warm touches the model after idle or wake."
         }
-        return "\(weightStr) weights on \(ramStr) RAM (~\(freeStr) left for OS and context); \(osName) may drop pages while idle. Pass --keep-warm to re-warm."
+        return "\(weightStr) weights on \(ramStr) RAM (~\(freeStr) left for OS and context); \(osName) may drop pages while idle. Pass --keep-warm to keep it warm."
     }
 
     /// True when the system currently has less than `minReclaimableBytes` of free + inactive/available
-    /// memory, so `--keep-warm` avoids fighting an active compiler build or heavy app into swap thrash.
+    /// memory, so `--keep-warm` avoids fighting an active build or heavy app into swap thrash.
     static func isMemoryPressureHigh(minReclaimableBytes: UInt64 = 1_073_741_824) -> Bool {
         #if canImport(Darwin)
+        let host = mach_host_self()
+        defer { mach_port_deallocate(mach_task_self_, host) }
         var pageSize: vm_size_t = 0
-        guard host_page_size(mach_host_self(), &pageSize) == KERN_SUCCESS, pageSize > 0 else {
+        guard host_page_size(host, &pageSize) == KERN_SUCCESS, pageSize > 0 else {
             return false
         }
         var stats = vm_statistics64()
         var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64>.stride / MemoryLayout<integer_t>.stride)
         let kr = withUnsafeMutablePointer(to: &stats) { ptr in
             ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
-                host_statistics64(mach_host_self(), HOST_VM_INFO64, intPtr, &count)
+                host_statistics64(host, HOST_VM_INFO64, intPtr, &count)
             }
         }
         guard kr == KERN_SUCCESS else { return false }
@@ -289,42 +216,46 @@ enum WeightWarmer {
     }
 }
 
-/// Optional background keep-warm monitor (`da serve --keep-warm`) that detects idle OS page
-/// eviction and system wake events, gently re-warming mapped model weights when memory pressure
-/// allows and no live inference turn is running.
+/// Optional background keep-warm monitor (`da serve --keep-warm`) that runs a lightweight
+/// 1-token forward touch after system wake or 30 minutes idle when memory pressure allows,
+/// keeping active Metal/GPU buffers warm without re-reading tens of gigabytes of file cache.
 final class KeepWarmMonitor: @unchecked Sendable {
     private let engine: ServeEngine
     private let checkIntervalSeconds: TimeInterval
-    private let minRewarmIntervalSeconds: TimeInterval
+    private let idleTouchIntervalSeconds: TimeInterval
     private let lock = NSLock()
     private var timer: DispatchSourceTimer?
     private var stopped = false
     private var lastTickAt = Date()
-    private var lastRewarmAt = Date.distantPast
+    private var lastTouchAt = Date()
 
     init(
         engine: ServeEngine,
         checkIntervalSeconds: TimeInterval = 60.0,
-        minRewarmIntervalSeconds: TimeInterval = 300.0
+        idleTouchIntervalSeconds: TimeInterval = 1800.0
     ) {
         self.engine = engine
         self.checkIntervalSeconds = max(10.0, checkIntervalSeconds)
-        self.minRewarmIntervalSeconds = max(30.0, minRewarmIntervalSeconds)
+        self.idleTouchIntervalSeconds = max(60.0, idleTouchIntervalSeconds)
     }
 
     func start() {
-        let q = DispatchQueue(label: "com.desertant.serve.keepwarm", qos: .utility)
-        let t = DispatchSource.makeTimerSource(queue: q)
-        let interval = checkIntervalSeconds
-        t.schedule(deadline: .now() + interval, repeating: interval)
-        t.setEventHandler { [weak self] in
-            self?.tick()
-        }
-        lock.withLock {
-            lastTickAt = Date()
+        let created: DispatchSourceTimer? = lock.withLock {
+            guard !stopped, timer == nil else { return nil }
+            let q = DispatchQueue(label: "com.desertant.serve.keepwarm", qos: .utility)
+            let t = DispatchSource.makeTimerSource(queue: q)
+            let interval = checkIntervalSeconds
+            t.schedule(deadline: .now() + interval, repeating: interval)
+            t.setEventHandler { [weak self] in
+                self?.tick()
+            }
+            let now = Date()
+            lastTickAt = now
+            lastTouchAt = now
             timer = t
+            return t
         }
-        t.resume()
+        created?.resume()
     }
 
     func stop() {
@@ -339,22 +270,20 @@ final class KeepWarmMonitor: @unchecked Sendable {
 
     private func tick() {
         let now = Date()
-        let (isStopped, wokeFromSleep, cooldownElapsed): (Bool, Bool, Bool) = lock.withLock {
+        let (isStopped, wokeFromSleep, idleElapsed): (Bool, Bool, Bool) = lock.withLock {
             if stopped { return (true, false, false) }
             let delta = now.timeIntervalSince(lastTickAt)
             lastTickAt = now
             let woke = delta > (checkIntervalSeconds * 2.0)
-            let cooled = now.timeIntervalSince(lastRewarmAt) >= minRewarmIntervalSeconds
-            return (false, woke, cooled)
+            let idle = now.timeIntervalSince(lastTouchAt) >= idleTouchIntervalSeconds
+            return (false, woke, idle)
         }
         guard !isStopped, !engine.isBusy else { return }
-        guard wokeFromSleep || cooldownElapsed else { return }
+        guard wokeFromSleep || idleElapsed else { return }
         guard !WeightWarmer.isMemoryPressureHigh() else { return }
 
-        if let ratio = engine.currentResidentRatio(forceRefresh: true),
-           ratio < WeightWarmer.keepWarmRewarmThreshold {
-            lock.withLock { lastRewarmAt = now }
-            engine.startBackgroundWarmUp(reason: wokeFromSleep ? "wake" : "keep-warm")
+        if engine.keepWarmTouch(minIdleSeconds: wokeFromSleep ? 0 : idleTouchIntervalSeconds) {
+            lock.withLock { lastTouchAt = Date() }
         }
     }
 }

@@ -4914,7 +4914,7 @@ Inside Web Chat:
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
 - **Slash commands with autocomplete:** Type `/` in the composer to open a floating command menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/new`, `/clear`, `/files`, `/agents`, `/folder`, `/web [on|off]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`.
 - **Model switching, editions, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine or from another device signed into your own Tailscale account over `--tailscale-https`. On other users' devices or plain HTTP LAN/tailnet access, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
-- **Background weight warm-up and `--keep-warm`:** Right after `da serve` starts listening, it sequentially pages the active `.antk` weight file into RAM in the background (so MoE experts are already resident before the first prompt) while `/health` and Web Chat answer immediately. `/health` reports `warming` progress, `resident_ratio`, and `warmed`. If the model leaves less than 10 GB of RAM headroom, `da serve` warns that the OS may evict mapped pages while idle; pass `--keep-warm` (or `DESERTANT_KEEP_WARM=1` / `"keepWarm": true` in `config.json`) to gently re-warm evicted pages after idle periods or system wake.
+- **Background weight warm-up and `--keep-warm`:** Right after `da serve` starts listening or swaps models, the server runs one background warm-up pass capped to leave 6GB of RAM for the OS and context. `/health` and Web Chat respond during warm-up, and the pass pauses if a live turn starts. `/health` reports `warming` progress and `warmed`. If a model leaves less than 10GB of RAM headroom, `da serve` prints a startup warning. Pass `--keep-warm` (or `DESERTANT_KEEP_WARM=1` / `"keepWarm": true` in `config.json`) to run a 1-token touch after wake or 30 minutes idle when memory pressure allows.
 - **Live terminal shortcuts:** While `da serve` is running in a terminal, press `o` to open the browser, `m` to switch models, `e` to toggle Silver / Standard, `f` to change or toggle the working folder, `s` to switch model storage (local drive, external SSD, or custom folder), `h` for status, or `q` to stop.
 
 For details on targeted editing, locks, backups, and `AGENTS.md`, see [editing.md](editing.md).
@@ -14160,12 +14160,26 @@ async function fetchModels() {
 let modelHealthTimer = null;
 let modelHealthListenerBound = false;
 
+function healthModelSpec(h) {
+  if (!h?.model) return null;
+  const ed = String(h.edition || "").toLowerCase().includes("standard") ? "standard" : "silver";
+  return modelWireSpec(h.model, ed);
+}
+
 function applyHealthModelStatus(h) {
   if (!h) return;
-  if (h.warmed === true && !h.warming && !h.loading && state.loadedModel) {
-    state.warmedModels.add(state.loadedModel);
-  } else if (h.warmed === false && state.loadedModel) {
-    state.warmedModels.delete(state.loadedModel);
+  const hSpec = healthModelSpec(h) || state.loadedModel;
+  if (hSpec && !h.loading) {
+    if (state.loadedModel && state.loadedModel !== hSpec) {
+      state.warmedModels.delete(state.loadedModel);
+    }
+    state.loadedModel = hSpec;
+  }
+  const hasNonLoadingPhase = Boolean(h.phase) && h.phase !== "loading_model";
+  if (h.warmed === true && !h.warming && !h.loading && hSpec) {
+    state.warmedModels.add(hSpec);
+  } else if (h.warmed === false && !hasNonLoadingPhase && hSpec) {
+    state.warmedModels.delete(hSpec);
   }
 
   const pill = el("model-status");
@@ -14173,11 +14187,11 @@ function applyHealthModelStatus(h) {
   let activeText = "";
   if (h.loading) {
     activeText = `Loading ${h.loading.display_name || "model"}...`;
-  } else if (h.warming) {
-    const pct = Number(h.warming.percent) || 0;
-    activeText = pct > 0 && pct < 100 ? `Loading ${pct}%` : "Loading model...";
   } else if (h.phase === "loading_model") {
     activeText = "Loading model...";
+  } else if (!hasNonLoadingPhase && h.warming) {
+    const pct = Number(h.warming.percent) || 0;
+    activeText = pct > 0 && pct < 100 ? `Loading ${pct}%` : "Loading model...";
   }
 
   if (pill && label) {
@@ -14591,7 +14605,11 @@ async function preloadModel(spec, displayName = modelDisplayName(spec.split(":")
     });
     const body = await resp.json().catch(() => null);
     if (resp.ok) {
+      if (state.loadedModel && state.loadedModel !== spec) {
+        state.warmedModels.delete(state.loadedModel);
+      }
       state.loadedModel = spec;
+      void pollModelHealthOnce();
     } else {
       showToast(body?.error?.message || `Could not load ${displayName}`);
     }
@@ -15747,18 +15765,22 @@ async function runAssistantResponse() {
           const health = await (await fetch("/health")).json();
           applyHealthModelStatus(health);
           if (!awaitingReply) return;
+          const hSpec = healthModelSpec(health);
           if (health.loading) {
             state.warmedModels.delete(activeSpec);
             setPhase(`Loading ${health.loading.display_name}...`);
+          } else if (health.phase === "reading_prompt") {
+            state.warmedModels.add(activeSpec);
+            setPhase("Reading prompt");
+          } else if (health.phase === "loading_model") {
+            state.warmedModels.delete(activeSpec);
+            setPhase(`Loading ${activeName}...`);
           } else if (health.warming) {
             state.warmedModels.delete(activeSpec);
             const pct = Number(health.warming.percent) || 0;
             const name = health.warming.display_name || activeName;
             setPhase(pct > 0 && pct < 100 ? `Loading ${name} (${pct}%)...` : `Loading ${name}...`);
-          } else if (health.phase === "loading_model" || health.warmed === false) {
-            state.warmedModels.delete(activeSpec);
-            setPhase(`Loading ${activeName}...`);
-          } else {
+          } else if (!hSpec || hSpec === activeSpec) {
             state.warmedModels.add(activeSpec);
             setPhase("Reading prompt");
           }

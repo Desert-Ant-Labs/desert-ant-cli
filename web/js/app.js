@@ -811,12 +811,26 @@ async function fetchModels() {
 let modelHealthTimer = null;
 let modelHealthListenerBound = false;
 
+function healthModelSpec(h) {
+  if (!h?.model) return null;
+  const ed = String(h.edition || "").toLowerCase().includes("standard") ? "standard" : "silver";
+  return modelWireSpec(h.model, ed);
+}
+
 function applyHealthModelStatus(h) {
   if (!h) return;
-  if (h.warmed === true && !h.warming && !h.loading && state.loadedModel) {
-    state.warmedModels.add(state.loadedModel);
-  } else if (h.warmed === false && state.loadedModel) {
-    state.warmedModels.delete(state.loadedModel);
+  const hSpec = healthModelSpec(h) || state.loadedModel;
+  if (hSpec && !h.loading) {
+    if (state.loadedModel && state.loadedModel !== hSpec) {
+      state.warmedModels.delete(state.loadedModel);
+    }
+    state.loadedModel = hSpec;
+  }
+  const hasNonLoadingPhase = Boolean(h.phase) && h.phase !== "loading_model";
+  if (h.warmed === true && !h.warming && !h.loading && hSpec) {
+    state.warmedModels.add(hSpec);
+  } else if (h.warmed === false && !hasNonLoadingPhase && hSpec) {
+    state.warmedModels.delete(hSpec);
   }
 
   const pill = el("model-status");
@@ -824,11 +838,11 @@ function applyHealthModelStatus(h) {
   let activeText = "";
   if (h.loading) {
     activeText = `Loading ${h.loading.display_name || "model"}...`;
-  } else if (h.warming) {
-    const pct = Number(h.warming.percent) || 0;
-    activeText = pct > 0 && pct < 100 ? `Loading ${pct}%` : "Loading model...";
   } else if (h.phase === "loading_model") {
     activeText = "Loading model...";
+  } else if (!hasNonLoadingPhase && h.warming) {
+    const pct = Number(h.warming.percent) || 0;
+    activeText = pct > 0 && pct < 100 ? `Loading ${pct}%` : "Loading model...";
   }
 
   if (pill && label) {
@@ -1242,7 +1256,11 @@ async function preloadModel(spec, displayName = modelDisplayName(spec.split(":")
     });
     const body = await resp.json().catch(() => null);
     if (resp.ok) {
+      if (state.loadedModel && state.loadedModel !== spec) {
+        state.warmedModels.delete(state.loadedModel);
+      }
       state.loadedModel = spec;
+      void pollModelHealthOnce();
     } else {
       showToast(body?.error?.message || `Could not load ${displayName}`);
     }
@@ -2398,18 +2416,22 @@ async function runAssistantResponse() {
           const health = await (await fetch("/health")).json();
           applyHealthModelStatus(health);
           if (!awaitingReply) return;
+          const hSpec = healthModelSpec(health);
           if (health.loading) {
             state.warmedModels.delete(activeSpec);
             setPhase(`Loading ${health.loading.display_name}...`);
+          } else if (health.phase === "reading_prompt") {
+            state.warmedModels.add(activeSpec);
+            setPhase("Reading prompt");
+          } else if (health.phase === "loading_model") {
+            state.warmedModels.delete(activeSpec);
+            setPhase(`Loading ${activeName}...`);
           } else if (health.warming) {
             state.warmedModels.delete(activeSpec);
             const pct = Number(health.warming.percent) || 0;
             const name = health.warming.display_name || activeName;
             setPhase(pct > 0 && pct < 100 ? `Loading ${name} (${pct}%)...` : `Loading ${name}...`);
-          } else if (health.phase === "loading_model" || health.warmed === false) {
-            state.warmedModels.delete(activeSpec);
-            setPhase(`Loading ${activeName}...`);
-          } else {
+          } else if (!hSpec || hSpec === activeSpec) {
             state.warmedModels.add(activeSpec);
             setPhase("Reading prompt");
           }

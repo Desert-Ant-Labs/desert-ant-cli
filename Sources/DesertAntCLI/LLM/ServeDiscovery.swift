@@ -61,21 +61,31 @@ enum ServeDiscovery {
         let contextWindow: Int
         let warmed: Bool?
         let phase: String?
-        let residentRatio: Double?
         let loading: LoadingInfo?
         let warming: WarmingInfo?
 
+        /// True only when the server is actively loading/swapping weights or running its
+        /// initial background warm-up (never guesses from OS page residency).
         var isLoadingModel: Bool {
-            if loading != nil || warming != nil { return true }
-            if phase == "loading_model" { return true }
-            if warmed == false { return true }
-            return false
+            if let phase, !phase.isEmpty {
+                return phase == "loading_model"
+            }
+            return loading != nil || warming != nil
+        }
+
+        /// Normalized edition slug (`"silver"` or `"standard"`) parsed from `/health`'s `edition` string.
+        var editionSlug: String {
+            edition.lowercased().contains("standard") ? "standard" : "silver"
+        }
+
+        /// True when `/health` reports the requested model ID and edition slug.
+        func matches(modelID: String, editionSlug targetEdition: String) -> Bool {
+            model == modelID && editionSlug == targetEdition.lowercased()
         }
 
         private enum CodingKeys: String, CodingKey {
             case status, model, edition, backend, warmed, phase, loading, warming
             case contextWindow = "context_window"
-            case residentRatio = "resident_ratio"
         }
     }
 

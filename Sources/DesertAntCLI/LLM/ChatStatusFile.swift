@@ -175,6 +175,82 @@ enum ChatStatusFile {
         return lines.isEmpty ? nil : lines
     }
 
+    /// Produces a short, plain-English summary of an active tool call for status files
+    /// (for example `"Editing stats.py"`, `"Reading README.md"`, or `"Running git status"`)
+    /// instead of raw JSON arguments.
+    static func formatToolSummary(name: String, arguments: ToolJSONValue) -> String {
+        let obj: [String: ToolJSONValue] = {
+            if case .object(let dict) = arguments { return dict }
+            return [:]
+        }()
+        func stringArg(_ keys: String...) -> String? {
+            for k in keys {
+                if case .string(let s) = obj[k] {
+                    let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !trimmed.isEmpty { return trimmed }
+                }
+            }
+            return nil
+        }
+        func boolArg(_ key: String) -> Bool {
+            if case .bool(let b) = obj[key] { return b }
+            return false
+        }
+        func displayPath(_ raw: String) -> String {
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed == "." || trimmed.isEmpty { return "workspace" }
+            let last = (trimmed as NSString).lastPathComponent
+            return last.isEmpty ? trimmed : last
+        }
+        func truncate(_ text: String, maxChars: Int = 36) -> String {
+            guard text.count > maxChars else { return text }
+            return String(text.prefix(maxChars - 1)) + "…"
+        }
+
+        switch name {
+        case "workspace_edit_file":
+            if let p = stringArg("path", "file") { return "Editing \(displayPath(p))" }
+            return "Editing file"
+        case "workspace_write_file":
+            let verb = boolArg("append") ? "Appending to" : "Writing"
+            if let p = stringArg("path", "file") { return "\(verb) \(displayPath(p))" }
+            return boolArg("append") ? "Appending to file" : "Writing file"
+        case "workspace_read_file":
+            if let p = stringArg("path", "file") { return "Reading \(displayPath(p))" }
+            return "Reading file"
+        case "workspace_list_files":
+            if let p = stringArg("path", "dir"), p != "." { return "Listing \(displayPath(p))" }
+            return "Listing files"
+        case "workspace_search_files":
+            let symbols = boolArg("symbols")
+            if let q = stringArg("query", "pattern") {
+                return symbols ? "Finding symbols for \(truncate(q))" : "Searching for \(truncate(q))"
+            }
+            return symbols ? "Finding symbols" : "Searching files"
+        case "workspace_git":
+            if let action = stringArg("action", "operation") {
+                let cleanAction = action.replacingOccurrences(of: "_", with: " ")
+                if let p = stringArg("path") {
+                    return "Running git \(cleanAction) on \(displayPath(p))"
+                }
+                return "Running git \(cleanAction)"
+            }
+            return "Running git"
+        case "web_fetch":
+            if let raw = stringArg("url"), let host = URL(string: raw)?.host, !host.isEmpty {
+                return "Fetching \(host)"
+            }
+            return "Fetching web page"
+        default:
+            if let specialistID = SpecialistToolRegistry.resolveSpecialistID(from: name) {
+                let title = specialistID.prefix(1).uppercased() + specialistID.dropFirst()
+                return "Running \(title)"
+            }
+            let readable = name.replacingOccurrences(of: "_", with: " ")
+            return "Running \(readable)"
+        }
+    }
+
     /// Parses human-readable choice strings from `ToolPermissions` (e.g. `"y yes"`, `"a yes to foo.md for this session"`)
     /// into structured `{ key, label }` prompt options.
     static func makePromptOptions(from choices: [String]) -> [PromptOption] {

@@ -9,7 +9,7 @@ import Glibc
 
 final class WeightWarmerTests: XCTestCase {
 
-    func testWarmFileReportsProgressMeasuresResidencyAndHonorsCancellation() throws {
+    func testWarmFileReportsProgressHonorsCapAndCancellation() throws {
         let tmp = FileManager.default.temporaryDirectory
             .appendingPathComponent("da-warmer-test-\(UUID().uuidString).bin")
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -31,10 +31,17 @@ final class WeightWarmerTests: XCTestCase {
         XCTAssertEqual(progressReports.last?.0, UInt64(data.count))
         XCTAssertEqual(progressReports.last?.1, UInt64(data.count))
 
-        #if !os(Windows)
-        let residency = try XCTUnwrap(WeightWarmer.measureResidency(path: tmp.path))
-        XCTAssertGreaterThanOrEqual(residency, 0.9)
-        #endif
+        // Respects maxBytes cap cleanly.
+        var cappedLast: (UInt64, UInt64)?
+        let cappedOK = WeightWarmer.warmFile(
+            at: tmp.path,
+            maxBytes: 256 * 1024,
+            chunkBytes: 128 * 1024,
+            onProgress: { warmed, total in cappedLast = (warmed, total) }
+        )
+        XCTAssertTrue(cappedOK)
+        XCTAssertEqual(cappedLast?.0, 256 * 1024)
+        XCTAssertEqual(cappedLast?.1, 256 * 1024)
 
         // Cancellation exits cleanly with false.
         let cancelled = WeightWarmer.warmFile(
@@ -45,9 +52,31 @@ final class WeightWarmerTests: XCTestCase {
         XCTAssertFalse(cancelled)
     }
 
+    func testSafeBackgroundWarmBytesReservesRAMHeadroom() {
+        let gib: UInt64 = 1_073_741_824
+        // 22 GB weights on 32 GB RAM -> 32 - 6 = 26 GB cap -> full 22 GB warms cleanly.
+        XCTAssertEqual(
+            WeightWarmer.safeBackgroundWarmBytes(fileSizeBytes: 22 * gib, physicalMemoryBytes: 32 * gib),
+            22 * gib
+        )
+        // 29 GB weights on 32 GB RAM -> capped to 26 GB so macOS keeps 6 GB headroom.
+        XCTAssertEqual(
+            WeightWarmer.safeBackgroundWarmBytes(fileSizeBytes: 29 * gib, physicalMemoryBytes: 32 * gib),
+            26 * gib
+        )
+        // Edge cases: zero file size returns 0; unknown RAM (0) returns full file size.
+        XCTAssertEqual(
+            WeightWarmer.safeBackgroundWarmBytes(fileSizeBytes: 0, physicalMemoryBytes: 32 * gib),
+            0
+        )
+        XCTAssertEqual(
+            WeightWarmer.safeBackgroundWarmBytes(fileSizeBytes: 8 * gib, physicalMemoryBytes: 0),
+            8 * gib
+        )
+    }
+
     func testMemoryHeadroomWarningTriggersWhenLittleRAMRemains() {
         let gib: UInt64 = 1_073_741_824
-        // 24 GB weights on 32 GB RAM -> 8 GB headroom (< 10 GB) -> warns
         let warn = WeightWarmer.memoryHeadroomWarning(
             fileSizeBytes: 24 * gib,
             physicalMemoryBytes: 32 * gib,
@@ -56,14 +85,13 @@ final class WeightWarmerTests: XCTestCase {
         XCTAssertNotNil(warn)
         XCTAssertTrue(warn?.contains("--keep-warm") == true)
 
-        // Same setup with --keep-warm enabled -> mentions re-warm
         let keepWarmNote = WeightWarmer.memoryHeadroomWarning(
             fileSizeBytes: 24 * gib,
             physicalMemoryBytes: 32 * gib,
             keepWarm: true
         )
         XCTAssertNotNil(keepWarmNote)
-        XCTAssertTrue(keepWarmNote?.contains("re-warm") == true)
+        XCTAssertTrue(keepWarmNote?.contains("--keep-warm") == true)
 
         // 4 GB weights on 32 GB RAM -> 28 GB headroom -> no warning
         XCTAssertNil(WeightWarmer.memoryHeadroomWarning(
@@ -73,7 +101,7 @@ final class WeightWarmerTests: XCTestCase {
         ))
     }
 
-    func testHealthResponseDecodesWarmingPhaseAndIsLoadingModel() throws {
+    func testHealthResponseIsLoadingModelIsStrictlyDeterministic() throws {
         let warmingJSON = Data("""
         {
           "status": "ok",
@@ -82,8 +110,6 @@ final class WeightWarmerTests: XCTestCase {
           "backend": "Metal",
           "context_window": 32768,
           "warmed": false,
-          "phase": "loading_model",
-          "resident_ratio": 0.42,
           "warming": {
             "model": "qwen4-35b-a3b",
             "display_name": "Qwen4 35B-A3B",
@@ -97,7 +123,6 @@ final class WeightWarmerTests: XCTestCase {
         let warming = try JSONDecoder().decode(ServeDiscovery.HealthResponse.self, from: warmingJSON)
         XCTAssertTrue(warming.isLoadingModel)
         XCTAssertEqual(warming.warming?.percent, 50)
-        XCTAssertEqual(warming.residentRatio, 0.42)
 
         let readyJSON = Data("""
         {
@@ -106,15 +131,14 @@ final class WeightWarmerTests: XCTestCase {
           "edition": "Desert Ant Silver",
           "backend": "Metal",
           "context_window": 32768,
-          "warmed": true,
-          "resident_ratio": 0.99
+          "warmed": true
         }
         """.utf8)
         let ready = try JSONDecoder().decode(ServeDiscovery.HealthResponse.self, from: readyJSON)
         XCTAssertFalse(ready.isLoadingModel)
 
-        // Evicted after hours idle (warmed: false, no active warming yet) still reports isLoadingModel
-        let evictedJSON = Data("""
+        // When phase is reading_prompt, never falsely report loading even if warming was still populated.
+        let readingJSON = Data("""
         {
           "status": "ok",
           "model": "qwen4-35b-a3b",
@@ -122,14 +146,39 @@ final class WeightWarmerTests: XCTestCase {
           "backend": "Metal",
           "context_window": 32768,
           "warmed": false,
-          "resident_ratio": 0.12
+          "phase": "reading_prompt",
+          "warming": {
+            "model": "qwen4-35b-a3b",
+            "display_name": "Qwen4 35B-A3B",
+            "bytes_warmed": 500,
+            "bytes_total": 2000,
+            "percent": 25,
+            "elapsed_ms": 600
+          }
         }
         """.utf8)
-        let evicted = try JSONDecoder().decode(ServeDiscovery.HealthResponse.self, from: evictedJSON)
-        XCTAssertTrue(evicted.isLoadingModel)
+        let reading = try JSONDecoder().decode(ServeDiscovery.HealthResponse.self, from: readingJSON)
+        XCTAssertFalse(reading.isLoadingModel)
+        XCTAssertTrue(reading.matches(modelID: "qwen4-35b-a3b", editionSlug: "silver"))
+        XCTAssertFalse(reading.matches(modelID: "qwen4-35b-a3b", editionSlug: "standard"))
+        XCTAssertFalse(reading.matches(modelID: "gemma-4-e4b", editionSlug: "silver"))
+
+        // Idle server with no active loading/warming never falsely triggers loading_model.
+        let idleJSON = Data("""
+        {
+          "status": "ok",
+          "model": "qwen4-35b-a3b",
+          "edition": "Desert Ant Silver",
+          "backend": "Metal",
+          "context_window": 32768,
+          "warmed": false
+        }
+        """.utf8)
+        let idle = try JSONDecoder().decode(ServeDiscovery.HealthResponse.self, from: idleJSON)
+        XCTAssertFalse(idle.isLoadingModel)
     }
 
-    func testWorkingLineFormatsLoadingTheModelPhaseForSwarm() {
+    func testWorkingLineFormatsLoadingModelPhaseForSwarm() {
         let line = ChatChrome.formatWorkingLine(
             frame: "⠋",
             detail: "loading model",
@@ -157,6 +206,58 @@ final class WeightWarmerTests: XCTestCase {
             processEnvironment: ["DESERTANT_KEEP_WARM": "1"]
         )
         XCTAssertTrue(fromEnv.keepWarm)
+    }
+
+    func testChatStatusFileFormatsHumanReadableToolSummaries() {
+        XCTAssertEqual(
+            ChatStatusFile.formatToolSummary(
+                name: "workspace_edit_file",
+                arguments: .object(["path": .string("src/test_stats.py"), "edits": .array([])])
+            ),
+            "Editing test_stats.py"
+        )
+        XCTAssertEqual(
+            ChatStatusFile.formatToolSummary(
+                name: "workspace_write_file",
+                arguments: .object(["path": .string("notes.md"), "append": .bool(true)])
+            ),
+            "Appending to notes.md"
+        )
+        XCTAssertEqual(
+            ChatStatusFile.formatToolSummary(
+                name: "workspace_read_file",
+                arguments: .object(["path": .string("README.md")])
+            ),
+            "Reading README.md"
+        )
+        XCTAssertEqual(
+            ChatStatusFile.formatToolSummary(
+                name: "workspace_search_files",
+                arguments: .object(["query": .string("median"), "symbols": .bool(true)])
+            ),
+            "Finding symbols for median"
+        )
+        XCTAssertEqual(
+            ChatStatusFile.formatToolSummary(
+                name: "workspace_git",
+                arguments: .object(["action": .string("diff"), "path": .string("stats.py")])
+            ),
+            "Running git diff on stats.py"
+        )
+        XCTAssertEqual(
+            ChatStatusFile.formatToolSummary(
+                name: "web_fetch",
+                arguments: .object(["url": .string("https://docs.python.org/3/library/statistics.html")])
+            ),
+            "Fetching docs.python.org"
+        )
+        XCTAssertEqual(
+            ChatStatusFile.formatToolSummary(
+                name: "redact",
+                arguments: .object(["text": .string("John Doe")])
+            ),
+            "Running Redact"
+        )
     }
 
     #if !os(Windows)
@@ -200,7 +301,11 @@ private final class PhaseMockServer: @unchecked Sendable {
     private var stopped = false
 
     init() throws {
+        #if canImport(Glibc)
+        let fd = socket(AF_INET, Int32(SOCK_STREAM.rawValue), 0)
+        #else
         let fd = socket(AF_INET, SOCK_STREAM, 0)
+        #endif
         guard fd >= 0 else { throw NSError(domain: "phasemock", code: 1) }
         var yes: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
@@ -228,7 +333,7 @@ private final class PhaseMockServer: @unchecked Sendable {
 
     func stop() {
         lock.withLock { stopped = true }
-        shutdown(serverFD, SHUT_RDWR)
+        shutdown(serverFD, Int32(SHUT_RDWR))
         close(serverFD)
     }
 
@@ -254,6 +359,7 @@ private final class PhaseMockServer: @unchecked Sendable {
             ].joined(separator: "\n\n")
             let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nX-Desert-Ant-Server: 1\r\nConnection: close\r\n\r\n\(body)"
             _ = resp.withCString { write(cfd, $0, strlen($0)) }
+            shutdown(cfd, Int32(SHUT_WR))
             close(cfd)
         }
     }

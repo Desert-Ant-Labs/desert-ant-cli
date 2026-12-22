@@ -1252,7 +1252,7 @@ enum ChatREPL {
                         let initialIsLoading = step == 0 && (initialHealth?.isLoadingModel == true)
                         let initialLabel: String = step == 0 ? (initialIsLoading ? "loading model" : "reading") : "Synthesizing"
                         if step == 0 {
-                            let warmPct = initialHealth?.warming?.percent
+                            let warmPct = initialIsLoading ? initialHealth?.warming?.percent : nil
                             let detail = (warmPct != nil && warmPct! > 0 && warmPct! < 100) ? "\(warmPct!)%" : nil
                             let frac = warmPct.map { Double($0) / 100.0 }
                             status.beginTurn(
@@ -1291,30 +1291,79 @@ enum ChatREPL {
                         final class PhaseGuard: @unchecked Sendable {
                             private let lock = NSLock()
                             private var seenToken = false
-                            func markTokenSeen() { lock.withLock { seenToken = true } }
-                            var hasSeenToken: Bool { lock.withLock { seenToken } }
+                            private var pastLoading = false
+
+                            var isPastLoading: Bool { lock.withLock { pastLoading } }
+
+                            func runIfBeforePastLoading(_ body: () -> Void) -> Bool {
+                                lock.withLock {
+                                    guard !pastLoading else { return false }
+                                    body()
+                                    return true
+                                }
+                            }
+
+                            func transitionToPastLoading(_ body: () -> Void) {
+                                lock.withLock {
+                                    guard !seenToken else { return }
+                                    pastLoading = true
+                                    body()
+                                }
+                            }
+
+                            func runIfBeforeToken(_ body: () -> Void) {
+                                lock.withLock {
+                                    guard !seenToken else { return }
+                                    body()
+                                }
+                            }
+
+                            func markTokenAndRun(_ body: () -> Void) {
+                                lock.withLock {
+                                    seenToken = true
+                                    pastLoading = true
+                                    body()
+                                }
+                            }
                         }
                         let phaseGuard = PhaseGuard()
                         let pollServerURL = remote.server.url
-                        let healthPollTask: Task<Void, Never>? = step == 0 ? Task { [pollServerURL, phaseGuard, inputMonitor, stepSpinner, status] in
-                            while !Task.isCancelled && !phaseGuard.hasSeenToken && !inputMonitor.isCancelled {
+                        let targetModelID = remote.modelID
+                        let targetEditionSlug = editionSlug(remote.edition)
+                        let expectingSwap: Bool = {
+                            if let h = initialHealth {
+                                return !h.matches(modelID: targetModelID, editionSlug: targetEditionSlug)
+                            }
+                            return remote.modelID != remote.server.modelID
+                        }()
+                        // Only poll `/health` while waiting for a model/edition swap or initial startup warm-up;
+                        // once SSE `: da-phase: reading_prompt` arrives (or if already warm), SSE owns the phase.
+                        let shouldPollHealth = step == 0 && (initialIsLoading || expectingSwap)
+                        let healthPollTask: Task<Void, Never>? = shouldPollHealth ? Task { [pollServerURL, targetModelID, targetEditionSlug, expectingSwap, phaseGuard, inputMonitor, stepSpinner, status] in
+                            while !Task.isCancelled && !phaseGuard.isPastLoading && !inputMonitor.isCancelled {
                                 try? await Task.sleep(nanoseconds: 500_000_000)
-                                if Task.isCancelled || phaseGuard.hasSeenToken || inputMonitor.isCancelled { break }
+                                if Task.isCancelled || phaseGuard.isPastLoading || inputMonitor.isCancelled { break }
                                 if let h = await ServeDiscovery.probeHealth(
                                     baseURL: pollServerURL,
                                     timeout: 0.4,
                                     requireDesertAntHeader: false
                                 ) {
-                                    if Task.isCancelled || phaseGuard.hasSeenToken { break }
+                                    if Task.isCancelled || inputMonitor.isCancelled { break }
                                     if h.isLoadingModel {
-                                        stepSpinner.update(label: "loading model")
-                                        let pct = h.warming?.percent
-                                        let detail = (pct != nil && pct! > 0 && pct! < 100) ? "\(pct!)%" : nil
-                                        let frac = pct.map { Double($0) / 100.0 }
-                                        status.setPhase(.loadingModel, label: "Loading model", detail: detail, progress: frac)
-                                    } else {
-                                        stepSpinner.update(label: "reading")
-                                        status.setPhase(.readingPrompt, label: "Reading prompt")
+                                        let kept = phaseGuard.runIfBeforePastLoading {
+                                            stepSpinner.update(label: "loading model")
+                                            let pct = h.warming?.percent
+                                            let detail = (pct != nil && pct! > 0 && pct! < 100) ? "\(pct!)%" : nil
+                                            let frac = pct.map { Double($0) / 100.0 }
+                                            status.setPhase(.loadingModel, label: "Loading model", detail: detail, progress: frac)
+                                        }
+                                        if !kept { break }
+                                    } else if !expectingSwap || h.matches(modelID: targetModelID, editionSlug: targetEditionSlug) {
+                                        phaseGuard.transitionToPastLoading {
+                                            stepSpinner.update(label: "reading")
+                                            status.setPhase(.readingPrompt, label: "Reading prompt")
+                                        }
+                                        break
                                     }
                                 }
                             }
@@ -1345,33 +1394,39 @@ enum ChatREPL {
                                 backendName: remote.server.backend,
                                 isCancelled: { inputMonitor.isCancelled },
                                 onPhase: { phase in
-                                    guard !phaseGuard.hasSeenToken else { return }
                                     if phase == "loading_model" {
-                                        stepSpinner.update(label: "loading model")
-                                        status.setPhase(.loadingModel, label: "Loading model")
+                                        phaseGuard.runIfBeforeToken {
+                                            stepSpinner.update(label: "loading model")
+                                            status.setPhase(.loadingModel, label: "Loading model")
+                                        }
                                     } else if phase == "reading_prompt" {
-                                        stepSpinner.update(label: step == 0 ? "reading" : "Synthesizing")
-                                        status.setPhase(
-                                            step == 0 ? .readingPrompt : .readingResults,
-                                            label: step == 0 ? "Reading prompt" : "Reading results"
-                                        )
+                                        healthPollTask?.cancel()
+                                        phaseGuard.transitionToPastLoading {
+                                            stepSpinner.update(label: step == 0 ? "reading" : "Synthesizing")
+                                            status.setPhase(
+                                                step == 0 ? .readingPrompt : .readingResults,
+                                                label: step == 0 ? "Reading prompt" : "Reading results"
+                                            )
+                                        }
                                     }
                                 },
                                 onReasoningDelta: { delta in
-                                    phaseGuard.markTokenSeen()
                                     healthPollTask?.cancel()
-                                    let tok = liveTokenCounter.addEstimated(forText: delta)
-                                    stepSpinner.setTokenCount(tok)
-                                    status.updateStreaming(state: .thinking, label: "Thinking", tokens: tok)
+                                    phaseGuard.markTokenAndRun {
+                                        let tok = liveTokenCounter.addEstimated(forText: delta)
+                                        stepSpinner.setTokenCount(tok)
+                                        status.updateStreaming(state: .thinking, label: "Thinking", tokens: tok)
+                                    }
                                     liveEmitter.pushThinking(delta)
                                     stepDisplay.pushReasoning(delta)
                                 },
                                 onContentDelta: { delta in
-                                    phaseGuard.markTokenSeen()
                                     healthPollTask?.cancel()
-                                    let tok = liveTokenCounter.addEstimated(forText: delta)
-                                    stepSpinner.setTokenCount(tok)
-                                    status.updateStreaming(state: .responding, label: "Responding", tokens: tok)
+                                    phaseGuard.markTokenAndRun {
+                                        let tok = liveTokenCounter.addEstimated(forText: delta)
+                                        stepSpinner.setTokenCount(tok)
+                                        status.updateStreaming(state: .responding, label: "Responding", tokens: tok)
+                                    }
                                     liveEmitter.pushAssistant(delta)
                                     stepDisplay.pushContent(delta)
                                 }
@@ -1435,7 +1490,8 @@ enum ChatREPL {
                             )
                             toolSpinner.setQueuedCount(inputMonitor.queuedCount)
                             turnHooks.spinner = toolSpinner
-                            status.beginTool(callId: call.id, name: call.name, summary: toolLabel)
+                            let statusSummary = ChatStatusFile.formatToolSummary(name: call.name, arguments: call.arguments)
+                            status.beginTool(callId: call.id, name: call.name, summary: statusSummary)
                             let exec = await executor.execute(
                                 call,
                                 willRun: { toolSpinner.start() },
@@ -1795,7 +1851,8 @@ enum ChatREPL {
                             )
                             toolSpinner.setQueuedCount(inputMonitor.queuedCount)
                             turnHooks.spinner = toolSpinner
-                            status.beginTool(callId: call.id, name: call.name, summary: toolLabel)
+                            let statusSummary = ChatStatusFile.formatToolSummary(name: call.name, arguments: call.arguments)
+                            status.beginTool(callId: call.id, name: call.name, summary: statusSummary)
                             let exec = await executor.execute(
                                 call,
                                 willRun: { toolSpinner.start() },
