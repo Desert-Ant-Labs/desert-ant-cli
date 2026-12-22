@@ -6805,6 +6805,8 @@ html, body {
   height: 100%;
   margin: 0;
   padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--chat-canvas);
   color: var(--chat-ink);
   -webkit-font-smoothing: antialiased;
@@ -6817,11 +6819,15 @@ html, body {
 }
 
 body.app.chat-shell {
-  position: relative;
+  position: fixed;
+  top: var(--vvt, 0px);
+  left: 0;
+  right: 0;
   display: flex;
   flex-direction: column;
-  height: 100dvh;
+  height: var(--vvh, 100dvh);
   overflow: hidden;
+  overscroll-behavior: none;
   font-family: var(--chat-font-ui);
   background-color: var(--chat-canvas);
   background-image: var(--chat-canvas-glow);
@@ -6862,6 +6868,52 @@ body.app.chat-shell {
 :where(body.chat-shell) .app-modal-close {
   border-radius: 999px;
   corner-shape: round;
+  color: var(--chat-ink-muted);
+  border-color: var(--chat-border-strong);
+  background: var(--chat-fill);
+}
+
+:where(body.chat-shell) .app-modal-close:hover {
+  color: var(--chat-ink);
+  background: var(--chat-fill-hover);
+}
+
+:where(body.chat-shell) .app-input,
+:where(body.chat-shell) .app-textarea {
+  background: var(--chat-input-bg);
+  color: var(--chat-ink);
+  border-color: var(--chat-border-strong);
+  border-radius: 10px;
+}
+
+:where(body.chat-shell) .app-input::placeholder,
+:where(body.chat-shell) .app-textarea::placeholder {
+  color: var(--chat-ink-faint);
+}
+
+:where(body.chat-shell) .app-input:hover,
+:where(body.chat-shell) .app-textarea:hover {
+  border-color: color-mix(in srgb, var(--chat-ink) 24%, transparent);
+}
+
+:where(body.chat-shell) .app-input:focus-visible,
+:where(body.chat-shell) .app-textarea:focus-visible {
+  border-color: color-mix(in srgb, var(--chat-ink) 36%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-ink) 10%, transparent);
+}
+
+:where(body.chat-shell) .app-select .app-icon {
+  stroke: var(--chat-ink-muted);
+}
+
+:where(body.chat-shell) .app-help {
+  color: var(--chat-ink-muted);
+}
+
+:where(body.chat-shell) .app-check input,
+:where(body.chat-shell) .app-switch input {
+  background: var(--chat-fill);
+  border-color: var(--chat-border-strong);
 }
 
 /* Fade the thread out under the toolbar as it scrolls */
@@ -6875,7 +6927,7 @@ body.chat-shell.has-diff-bar {
 
 body.app.chat-shell::before {
   content: "";
-  position: fixed;
+  position: absolute;
   top: 0;
   left: 0;
   right: 0;
@@ -6894,7 +6946,7 @@ body.app.chat-shell::before {
 /* --- Toolbar ------------------------------------------------------------- */
 
 .chat-header {
-  position: fixed;
+  position: absolute;
   top: 0;
   left: 0;
   right: 0;
@@ -7359,7 +7411,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 /* --- Record and diffusion pills ------------------------------------------ */
 
 .chat-record-banner {
-  position: fixed;
+  position: absolute;
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
@@ -7408,7 +7460,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 }
 
 .chat-diff-bar {
-  position: fixed;
+  position: absolute;
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
@@ -7478,8 +7530,8 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 }
 
 .chat-scroll {
-  flex: 1;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   overflow-y: auto;
   overflow-x: hidden;
   scroll-behavior: auto;
@@ -8868,7 +8920,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 /* --- Jump to latest ------------------------------------------------------ */
 
 .chat-jump {
-  position: fixed;
+  position: absolute;
   left: 50%;
   bottom: 9.25rem;
   transform: translateX(-50%) translateY(8px);
@@ -8907,7 +8959,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 /* --- Composer ------------------------------------------------------------ */
 
 .chat-composer-wrap {
-  position: fixed;
+  position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
@@ -10679,7 +10731,7 @@ dialog.studio-modal {
 /* --- Toast --------------------------------------------------------------- */
 
 .chat-toast-wrap {
-  position: fixed;
+  position: absolute;
   bottom: 8.75rem;
   left: 50%;
   max-width: calc(100vw - 32px);
@@ -10850,7 +10902,6 @@ body.chat-shell.has-workspace-pane .chat-composer-wrap {
   transition: right 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-body.chat-shell.has-workspace-pane .chat-jump,
 body.chat-shell.has-workspace-pane .chat-toast-wrap,
 body.chat-shell.has-workspace-pane .chat-record-banner,
 body.chat-shell.has-workspace-pane .chat-diff-bar {
@@ -10882,7 +10933,7 @@ body.chat-shell.is-resizing-ws-pane .workspace-pane {
 }
 
 .workspace-pane {
-  position: fixed;
+  position: absolute;
   top: 64px;
   right: 16px;
   bottom: 16px;
@@ -11705,16 +11756,19 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--chat-border);
-  border-radius: 14px;
-  background: var(--chat-sunken);
 }
 
 .cron-presets {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.cron-presets .composer-pill[aria-pressed="true"] {
+  background: var(--chat-fill-hover);
+  box-shadow: 0 0 0 1px var(--chat-border-strong);
+  color: var(--chat-ink);
+  font-weight: 500;
 }
 
 .cron-form-grid {
@@ -11745,15 +11799,15 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--chat-border);
 }
 
 .cron-empty {
-  padding: 20px 14px;
+  padding: 12px 8px;
   text-align: center;
   font-size: 0.82rem;
   color: var(--chat-ink-muted);
-  border: 1px dashed var(--chat-border);
-  border-radius: 12px;
 }
 
 .cron-item {
@@ -13042,7 +13096,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
     z-index: 20;
     background: var(--chat-popover-bg);
   }
-  body.chat-shell.has-workspace-pane .chat-jump,
   body.chat-shell.has-workspace-pane .chat-toast-wrap,
   body.chat-shell.has-workspace-pane .chat-record-banner,
   body.chat-shell.has-workspace-pane .chat-diff-bar {
@@ -13103,6 +13156,9 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#fbfaf4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101216" media="(prefers-color-scheme: dark)">
   <title>Desert Ant Labs · __TITLE__</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 38'%3E%3Crect width='40' height='38' rx='9' fill='%230e1113'/%3E%3Cpath fill='%23fbfaf4' d='M17.9 7.5H22.1V30.5H17.9Z M22.1 16.72H26.3V21.15H22.1Z M13.7 16.72H17.9V21.15H13.7Z M26.3 12.43H30.5V16.85H26.3Z M9.5 12.43H13.7V16.85H9.5Z M26.3 21.15H30.5V25.57H26.3Z M9.5 21.15H13.7V25.57H9.5Z'/%3E%3C/svg%3E">
   <link rel="icon" type="image/x-icon" href="/favicon.ico" sizes="16x16 32x32">
@@ -13113,12 +13169,21 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
         var mode = localStorage.getItem("da.webchat.theme") || "system";
         var dark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.documentElement.classList.add("da-booting");
+        setTimeout(function () { document.documentElement.classList.remove("da-booting"); }, 400);
         if (localStorage.getItem("da.webchat.toolbarMinimized") === "1") {
           document.documentElement.dataset.toolbarMinimized = "1";
         }
       } catch (e) {}
     })();
   </script>
+  <style>
+    html[data-theme="dark"], html[data-theme="dark"] body { color-scheme: dark; background: #101216; color: #f5f4ee; }
+    html[data-theme="light"], html[data-theme="light"] body { color-scheme: light; background: #fbfaf4; color: #0e1113; }
+    html[data-theme="dark"] :where(button, input, textarea, select, dialog) { color-scheme: dark; background-color: transparent; color: #f5f4ee; }
+    html[data-theme="light"] :where(button, input, textarea, select, dialog) { color-scheme: light; }
+    html.da-booting body { opacity: 0; }
+  </style>
   <link rel="stylesheet" href="/assets/brand/tokens.css">
   <link rel="stylesheet" href="/assets/brand/app.css">
   <link rel="stylesheet" href="/assets/theme.css">
@@ -13601,14 +13666,14 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
           <button class="composer-pill" type="button" data-cron-preset="in 10m" aria-pressed="false">In 10m</button>
         </div>
         <div class="cron-form-grid">
-          <input class="app-input" id="cron-schedule-input" type="text" value="daily at 09:00" placeholder="Schedule (e.g. every 30m, daily at 09:00, 0 9 * * 1-5)" aria-label="Schedule expression" required>
-          <input class="app-input" id="cron-name-input" type="text" placeholder="Optional title (e.g. Morning git digest)" aria-label="Task title">
+          <input class="app-input" id="cron-schedule-input" type="text" value="daily at 09:00" placeholder="Schedule (e.g. daily at 09:00)" aria-label="Schedule expression" required>
+          <input class="app-input" id="cron-name-input" type="text" placeholder="Optional title" aria-label="Task title">
         </div>
         <div class="cron-prompt-row">
-          <textarea class="app-textarea cron-prompt-input" id="cron-prompt-input" rows="2" placeholder="Prompt to run locally on schedule (uses active model and working folder, read-only by default)..." required></textarea>
+          <textarea class="app-textarea cron-prompt-input" id="cron-prompt-input" rows="2" placeholder="Prompt to run on schedule..." required></textarea>
         </div>
         <div class="cron-create-foot">
-          <span class="cron-meta-hint" id="cron-context-hint">Runs locally on this machine (read-only). Continues via OS scheduler when closed.</span>
+          <span class="cron-meta-hint" id="cron-context-hint">Runs locally, even when closed.</span>
           <button class="app-btn" id="cron-submit-btn" type="submit">Schedule Task</button>
         </div>
         <p class="ws-note" id="cron-form-err" hidden></p>
@@ -14019,6 +14084,7 @@ function init() {
 
   const initEd = el("edition-badge");
   if (initEd) initEd.textContent = shortEditionLabel(initEd.textContent || BOOT.edition);
+  initVisualViewportSync();
   syncDiffusionBar();
   fetchModels();
   fetchWorkspace();
@@ -14028,8 +14094,48 @@ function init() {
   if (viewParam === "benchmark") {
     benchmark.open();
   } else {
-    el("input").focus();
+    focusComposerInput();
   }
+  document.documentElement.classList.remove("da-booting");
+}
+
+function focusComposerInput() {
+  const input = el("input");
+  if (!input) return;
+  try {
+    input.focus({ preventScroll: true });
+  } catch {
+    input.focus();
+  }
+}
+
+function initVisualViewportSync() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  let raf = 0;
+  const sync = () => {
+    raf = 0;
+    const root = document.documentElement;
+    const h = Math.max(200, Math.round(vv.height));
+    const top = Math.max(0, Math.round(vv.offsetTop));
+    root.style.setProperty("--vvh", `${h}px`);
+    root.style.setProperty("--vvt", `${top}px`);
+    if (window.scrollY !== 0 || window.scrollX !== 0) {
+      window.scrollTo(0, 0);
+    }
+    if (state.pinnedToBottom) {
+      scrollToBottom();
+    }
+  };
+  const schedule = () => {
+    if (!raf) raf = requestAnimationFrame(sync);
+  };
+  sync();
+  vv.addEventListener("resize", schedule);
+  vv.addEventListener("scroll", schedule);
+  window.addEventListener("orientationchange", schedule);
+  el("composer-form")?.addEventListener("focusin", schedule);
+  el("composer-form")?.addEventListener("focusout", schedule);
 }
 
 function bindEvents() {
@@ -15675,7 +15781,7 @@ function clearChat() {
     thread.appendChild(empty);
   }
   el("jump-btn").classList.remove("is-visible");
-  el("input").focus();
+  focusComposerInput();
 }
 
 function scrollToBottom(force = false) {
@@ -16795,7 +16901,7 @@ async function runAssistantResponse() {
       setRecordArmed(false);
       openStudioModal(turnSnapshot, "video");
     } else {
-      el("input").focus();
+      focusComposerInput();
     }
   }
 }
@@ -19432,7 +19538,7 @@ function openCronModal() {
   if (hint) {
     const model = modelDisplayName(state.activeModel);
     const folder = state.workspace?.active ? ` in ${state.workspace.displayName} (read-only)` : "";
-    hint.textContent = `Uses ${model}${folder}. Runs locally via OS scheduler even when Web Chat closes.`;
+    hint.textContent = `Uses ${model}${folder}. Runs locally, even when closed.`;
   }
   if (!modal.open) modal.showModal();
   void refreshCronList();
@@ -19473,7 +19579,7 @@ async function refreshCronList() {
     const listEl = el("cron-list");
     if (!listEl) return;
     if (!items.length) {
-      const emptyHTML = `<div class="cron-empty">No scheduled tasks yet. Create one above, or run <code>da cron add</code> from your terminal.</div>`;
+      const emptyHTML = `<div class="cron-empty">No scheduled tasks yet. Tip: use <code>da cron</code> to schedule from your terminal.</div>`;
       if (listEl.dataset.lastHtml !== emptyHTML) {
         listEl.innerHTML = emptyHTML;
         listEl.dataset.lastHtml = emptyHTML;
@@ -25318,6 +25424,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   /* Surfaces */
   --chat-surface: rgba(255, 255, 255, 0.76);
   --chat-popover-bg: #ffffff;
+  --chat-input-bg: #ffffff;
   --chat-sunken: rgba(242, 241, 235, 0.72);
   --chat-fill: rgba(14, 17, 19, 0.042);
   --chat-fill-hover: rgba(14, 17, 19, 0.075);
@@ -25392,6 +25499,7 @@ html[data-theme="dark"] {
 
   --chat-surface: rgba(27, 30, 35, 0.78);
   --chat-popover-bg: #1b1e23;
+  --chat-input-bg: rgba(16, 18, 22, 0.72);
   --chat-sunken: rgba(20, 22, 27, 0.80);
   --chat-fill: rgba(255, 255, 255, 0.06);
   --chat-fill-hover: rgba(255, 255, 255, 0.105);

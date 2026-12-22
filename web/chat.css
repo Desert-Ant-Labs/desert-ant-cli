@@ -6,6 +6,8 @@ html, body {
   height: 100%;
   margin: 0;
   padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
   background: var(--chat-canvas);
   color: var(--chat-ink);
   -webkit-font-smoothing: antialiased;
@@ -18,11 +20,15 @@ html, body {
 }
 
 body.app.chat-shell {
-  position: relative;
+  position: fixed;
+  top: var(--vvt, 0px);
+  left: 0;
+  right: 0;
   display: flex;
   flex-direction: column;
-  height: 100dvh;
+  height: var(--vvh, 100dvh);
   overflow: hidden;
+  overscroll-behavior: none;
   font-family: var(--chat-font-ui);
   background-color: var(--chat-canvas);
   background-image: var(--chat-canvas-glow);
@@ -63,6 +69,52 @@ body.app.chat-shell {
 :where(body.chat-shell) .app-modal-close {
   border-radius: 999px;
   corner-shape: round;
+  color: var(--chat-ink-muted);
+  border-color: var(--chat-border-strong);
+  background: var(--chat-fill);
+}
+
+:where(body.chat-shell) .app-modal-close:hover {
+  color: var(--chat-ink);
+  background: var(--chat-fill-hover);
+}
+
+:where(body.chat-shell) .app-input,
+:where(body.chat-shell) .app-textarea {
+  background: var(--chat-input-bg);
+  color: var(--chat-ink);
+  border-color: var(--chat-border-strong);
+  border-radius: 10px;
+}
+
+:where(body.chat-shell) .app-input::placeholder,
+:where(body.chat-shell) .app-textarea::placeholder {
+  color: var(--chat-ink-faint);
+}
+
+:where(body.chat-shell) .app-input:hover,
+:where(body.chat-shell) .app-textarea:hover {
+  border-color: color-mix(in srgb, var(--chat-ink) 24%, transparent);
+}
+
+:where(body.chat-shell) .app-input:focus-visible,
+:where(body.chat-shell) .app-textarea:focus-visible {
+  border-color: color-mix(in srgb, var(--chat-ink) 36%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-ink) 10%, transparent);
+}
+
+:where(body.chat-shell) .app-select .app-icon {
+  stroke: var(--chat-ink-muted);
+}
+
+:where(body.chat-shell) .app-help {
+  color: var(--chat-ink-muted);
+}
+
+:where(body.chat-shell) .app-check input,
+:where(body.chat-shell) .app-switch input {
+  background: var(--chat-fill);
+  border-color: var(--chat-border-strong);
 }
 
 /* Fade the thread out under the toolbar as it scrolls */
@@ -76,7 +128,7 @@ body.chat-shell.has-diff-bar {
 
 body.app.chat-shell::before {
   content: "";
-  position: fixed;
+  position: absolute;
   top: 0;
   left: 0;
   right: 0;
@@ -95,7 +147,7 @@ body.app.chat-shell::before {
 /* --- Toolbar ------------------------------------------------------------- */
 
 .chat-header {
-  position: fixed;
+  position: absolute;
   top: 0;
   left: 0;
   right: 0;
@@ -560,7 +612,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 /* --- Record and diffusion pills ------------------------------------------ */
 
 .chat-record-banner {
-  position: fixed;
+  position: absolute;
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
@@ -609,7 +661,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 }
 
 .chat-diff-bar {
-  position: fixed;
+  position: absolute;
   top: 60px;
   left: 50%;
   transform: translateX(-50%);
@@ -679,8 +731,8 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 }
 
 .chat-scroll {
-  flex: 1;
-  min-height: 0;
+  position: absolute;
+  inset: 0;
   overflow-y: auto;
   overflow-x: hidden;
   scroll-behavior: auto;
@@ -2069,7 +2121,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 /* --- Jump to latest ------------------------------------------------------ */
 
 .chat-jump {
-  position: fixed;
+  position: absolute;
   left: 50%;
   bottom: 9.25rem;
   transform: translateX(-50%) translateY(8px);
@@ -2108,7 +2160,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 /* --- Composer ------------------------------------------------------------ */
 
 .chat-composer-wrap {
-  position: fixed;
+  position: absolute;
   left: 0;
   right: 0;
   bottom: 0;
@@ -3880,7 +3932,7 @@ dialog.studio-modal {
 /* --- Toast --------------------------------------------------------------- */
 
 .chat-toast-wrap {
-  position: fixed;
+  position: absolute;
   bottom: 8.75rem;
   left: 50%;
   max-width: calc(100vw - 32px);
@@ -4051,7 +4103,6 @@ body.chat-shell.has-workspace-pane .chat-composer-wrap {
   transition: right 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-body.chat-shell.has-workspace-pane .chat-jump,
 body.chat-shell.has-workspace-pane .chat-toast-wrap,
 body.chat-shell.has-workspace-pane .chat-record-banner,
 body.chat-shell.has-workspace-pane .chat-diff-bar {
@@ -4083,7 +4134,7 @@ body.chat-shell.is-resizing-ws-pane .workspace-pane {
 }
 
 .workspace-pane {
-  position: fixed;
+  position: absolute;
   top: 64px;
   right: 16px;
   bottom: 16px;
@@ -4906,16 +4957,19 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 14px;
-  border: 1px solid var(--chat-border);
-  border-radius: 14px;
-  background: var(--chat-sunken);
 }
 
 .cron-presets {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
+}
+
+.cron-presets .composer-pill[aria-pressed="true"] {
+  background: var(--chat-fill-hover);
+  box-shadow: 0 0 0 1px var(--chat-border-strong);
+  color: var(--chat-ink);
+  font-weight: 500;
 }
 
 .cron-form-grid {
@@ -4946,15 +5000,15 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--chat-border);
 }
 
 .cron-empty {
-  padding: 20px 14px;
+  padding: 12px 8px;
   text-align: center;
   font-size: 0.82rem;
   color: var(--chat-ink-muted);
-  border: 1px dashed var(--chat-border);
-  border-radius: 12px;
 }
 
 .cron-item {
@@ -6243,7 +6297,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
     z-index: 20;
     background: var(--chat-popover-bg);
   }
-  body.chat-shell.has-workspace-pane .chat-jump,
   body.chat-shell.has-workspace-pane .chat-toast-wrap,
   body.chat-shell.has-workspace-pane .chat-record-banner,
   body.chat-shell.has-workspace-pane .chat-diff-bar {

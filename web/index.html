@@ -3,6 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#fbfaf4" media="(prefers-color-scheme: light)">
+  <meta name="theme-color" content="#101216" media="(prefers-color-scheme: dark)">
   <title>Desert Ant Labs · __TITLE__</title>
   <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 40 38'%3E%3Crect width='40' height='38' rx='9' fill='%230e1113'/%3E%3Cpath fill='%23fbfaf4' d='M17.9 7.5H22.1V30.5H17.9Z M22.1 16.72H26.3V21.15H22.1Z M13.7 16.72H17.9V21.15H13.7Z M26.3 12.43H30.5V16.85H26.3Z M9.5 12.43H13.7V16.85H9.5Z M26.3 21.15H30.5V25.57H26.3Z M9.5 21.15H13.7V25.57H9.5Z'/%3E%3C/svg%3E">
   <link rel="icon" type="image/x-icon" href="/favicon.ico" sizes="16x16 32x32">
@@ -13,12 +16,21 @@
         var mode = localStorage.getItem("da.webchat.theme") || "system";
         var dark = mode === "dark" || (mode === "system" && window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches);
         document.documentElement.dataset.theme = dark ? "dark" : "light";
+        document.documentElement.classList.add("da-booting");
+        setTimeout(function () { document.documentElement.classList.remove("da-booting"); }, 400);
         if (localStorage.getItem("da.webchat.toolbarMinimized") === "1") {
           document.documentElement.dataset.toolbarMinimized = "1";
         }
       } catch (e) {}
     })();
   </script>
+  <style>
+    html[data-theme="dark"], html[data-theme="dark"] body { color-scheme: dark; background: #101216; color: #f5f4ee; }
+    html[data-theme="light"], html[data-theme="light"] body { color-scheme: light; background: #fbfaf4; color: #0e1113; }
+    html[data-theme="dark"] :where(button, input, textarea, select, dialog) { color-scheme: dark; background-color: transparent; color: #f5f4ee; }
+    html[data-theme="light"] :where(button, input, textarea, select, dialog) { color-scheme: light; }
+    html.da-booting body { opacity: 0; }
+  </style>
   <link rel="stylesheet" href="/assets/brand/tokens.css">
   <link rel="stylesheet" href="/assets/brand/app.css">
   <link rel="stylesheet" href="/assets/theme.css">
@@ -501,14 +513,14 @@
           <button class="composer-pill" type="button" data-cron-preset="in 10m" aria-pressed="false">In 10m</button>
         </div>
         <div class="cron-form-grid">
-          <input class="app-input" id="cron-schedule-input" type="text" value="daily at 09:00" placeholder="Schedule (e.g. every 30m, daily at 09:00, 0 9 * * 1-5)" aria-label="Schedule expression" required>
-          <input class="app-input" id="cron-name-input" type="text" placeholder="Optional title (e.g. Morning git digest)" aria-label="Task title">
+          <input class="app-input" id="cron-schedule-input" type="text" value="daily at 09:00" placeholder="Schedule (e.g. daily at 09:00)" aria-label="Schedule expression" required>
+          <input class="app-input" id="cron-name-input" type="text" placeholder="Optional title" aria-label="Task title">
         </div>
         <div class="cron-prompt-row">
-          <textarea class="app-textarea cron-prompt-input" id="cron-prompt-input" rows="2" placeholder="Prompt to run locally on schedule (uses active model and working folder, read-only by default)..." required></textarea>
+          <textarea class="app-textarea cron-prompt-input" id="cron-prompt-input" rows="2" placeholder="Prompt to run on schedule..." required></textarea>
         </div>
         <div class="cron-create-foot">
-          <span class="cron-meta-hint" id="cron-context-hint">Runs locally on this machine (read-only). Continues via OS scheduler when closed.</span>
+          <span class="cron-meta-hint" id="cron-context-hint">Runs locally, even when closed.</span>
           <button class="app-btn" id="cron-submit-btn" type="submit">Schedule Task</button>
         </div>
         <p class="ws-note" id="cron-form-err" hidden></p>

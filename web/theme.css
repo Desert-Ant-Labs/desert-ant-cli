@@ -30,6 +30,7 @@
   /* Surfaces */
   --chat-surface: rgba(255, 255, 255, 0.76);
   --chat-popover-bg: #ffffff;
+  --chat-input-bg: #ffffff;
   --chat-sunken: rgba(242, 241, 235, 0.72);
   --chat-fill: rgba(14, 17, 19, 0.042);
   --chat-fill-hover: rgba(14, 17, 19, 0.075);
@@ -104,6 +105,7 @@ html[data-theme="dark"] {
 
   --chat-surface: rgba(27, 30, 35, 0.78);
   --chat-popover-bg: #1b1e23;
+  --chat-input-bg: rgba(16, 18, 22, 0.72);
   --chat-sunken: rgba(20, 22, 27, 0.80);
   --chat-fill: rgba(255, 255, 255, 0.06);
   --chat-fill-hover: rgba(255, 255, 255, 0.105);

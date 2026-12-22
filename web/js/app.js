@@ -387,6 +387,7 @@ function init() {
 
   const initEd = el("edition-badge");
   if (initEd) initEd.textContent = shortEditionLabel(initEd.textContent || BOOT.edition);
+  initVisualViewportSync();
   syncDiffusionBar();
   fetchModels();
   fetchWorkspace();
@@ -396,8 +397,48 @@ function init() {
   if (viewParam === "benchmark") {
     benchmark.open();
   } else {
-    el("input").focus();
+    focusComposerInput();
   }
+  document.documentElement.classList.remove("da-booting");
+}
+
+function focusComposerInput() {
+  const input = el("input");
+  if (!input) return;
+  try {
+    input.focus({ preventScroll: true });
+  } catch {
+    input.focus();
+  }
+}
+
+function initVisualViewportSync() {
+  const vv = window.visualViewport;
+  if (!vv) return;
+  let raf = 0;
+  const sync = () => {
+    raf = 0;
+    const root = document.documentElement;
+    const h = Math.max(200, Math.round(vv.height));
+    const top = Math.max(0, Math.round(vv.offsetTop));
+    root.style.setProperty("--vvh", `${h}px`);
+    root.style.setProperty("--vvt", `${top}px`);
+    if (window.scrollY !== 0 || window.scrollX !== 0) {
+      window.scrollTo(0, 0);
+    }
+    if (state.pinnedToBottom) {
+      scrollToBottom();
+    }
+  };
+  const schedule = () => {
+    if (!raf) raf = requestAnimationFrame(sync);
+  };
+  sync();
+  vv.addEventListener("resize", schedule);
+  vv.addEventListener("scroll", schedule);
+  window.addEventListener("orientationchange", schedule);
+  el("composer-form")?.addEventListener("focusin", schedule);
+  el("composer-form")?.addEventListener("focusout", schedule);
 }
 
 function bindEvents() {
@@ -2043,7 +2084,7 @@ function clearChat() {
     thread.appendChild(empty);
   }
   el("jump-btn").classList.remove("is-visible");
-  el("input").focus();
+  focusComposerInput();
 }
 
 function scrollToBottom(force = false) {
@@ -3163,7 +3204,7 @@ async function runAssistantResponse() {
       setRecordArmed(false);
       openStudioModal(turnSnapshot, "video");
     } else {
-      el("input").focus();
+      focusComposerInput();
     }
   }
 }
@@ -5800,7 +5841,7 @@ function openCronModal() {
   if (hint) {
     const model = modelDisplayName(state.activeModel);
     const folder = state.workspace?.active ? ` in ${state.workspace.displayName} (read-only)` : "";
-    hint.textContent = `Uses ${model}${folder}. Runs locally via OS scheduler even when Web Chat closes.`;
+    hint.textContent = `Uses ${model}${folder}. Runs locally, even when closed.`;
   }
   if (!modal.open) modal.showModal();
   void refreshCronList();
@@ -5841,7 +5882,7 @@ async function refreshCronList() {
     const listEl = el("cron-list");
     if (!listEl) return;
     if (!items.length) {
-      const emptyHTML = `<div class="cron-empty">No scheduled tasks yet. Create one above, or run <code>da cron add</code> from your terminal.</div>`;
+      const emptyHTML = `<div class="cron-empty">No scheduled tasks yet. Tip: use <code>da cron</code> to schedule from your terminal.</div>`;
       if (listEl.dataset.lastHtml !== emptyHTML) {
         listEl.innerHTML = emptyHTML;
         listEl.dataset.lastHtml = emptyHTML;
