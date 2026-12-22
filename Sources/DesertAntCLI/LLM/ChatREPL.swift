@@ -301,6 +301,12 @@ enum ChatREPL {
         var systemPrompt = req.systemPrompt
         var temperature = req.temperature
         var maxTokensOverride = req.maxTokens
+        var activeContextOption: LLMContextOption? = req.context ?? {
+            if case .remote(let r) = initialBackend, let mode = r.server.contextMode {
+                return LLMContextOption.parse(mode)
+            }
+            return nil
+        }()
         var canvasLength = req.canvasLength
         var entropyBound = req.entropyBound
         var maxSteps = req.maxSteps
@@ -766,7 +772,7 @@ enum ChatREPL {
                         modelPath: nil,
                         modelDir: req.modelDir,
                         editionPreference: editionPref,
-                        context: req.context,
+                        contextOption: activeContextOption,
                         backend: req.backend,
                         checkHardware: req.checkHardware,
                         progress: progress,
@@ -776,7 +782,7 @@ enum ChatREPL {
                     let nextSession = try LLMRuntime.openSession(
                         next.llm,
                         instructions: systemPrompt,
-                        context: req.context,
+                        context: next.requestedContext,
                         backend: req.backend
                     )
                     progress.finish()
@@ -795,6 +801,112 @@ enum ChatREPL {
                     syncStatusMetadata()
                     status.setIdle(contextUsed: nextSession.position, contextWindow: nextSession.contextLength)
                     printHeader()
+                } catch {
+                    progress.finish()
+                    let msg = LLMRuntime.formatError(error).description
+                    status.setError(msg)
+                    Terminal.writeError(p.err("Error: \(msg)") + "\n\n")
+                }
+            }
+        }
+
+        func changeContext(_ option: LLMContextOption) async {
+            switch backend {
+            case .remote(var r):
+                let progress = Progress(palette: p, quiet: out.options.quiet) { frac, label in
+                    status.updateStartupProgress(fraction: frac, rawLabel: label)
+                }
+                progress.update(nil, label: "Setting context to \(option.displayLabel)")
+                do {
+                    let updated = try await ServeDiscovery.setContext(baseURL: r.server.url, option: option)
+                    progress.finish()
+                    r.contextLength = updated.contextWindow
+                    r.maxContextWindow = updated.maxContextWindow
+                    r.contextNote = updated.contextNote
+                    backend = .remote(r)
+                    activeContextOption = option
+                    transcript.writeModelChange(
+                        model: r.modelID,
+                        displayName: r.displayName,
+                        edition: editionSlug(r.edition),
+                        contextWindow: r.contextLength
+                    )
+                    syncStatusMetadata()
+                    status.setIdle(contextUsed: r.estimatedPosition, contextWindow: r.contextLength)
+                    let activeStr = LLMContextOption.formatTokens(r.contextLength)
+                    let maxSuffix = (r.maxContextWindow ?? 0) > r.contextLength
+                        ? " of \(LLMContextOption.formatTokens(r.maxContextWindow!))"
+                        : ""
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Context window set to \(activeStr)\(maxSuffix) (\(option.displayLabel))."))\n")
+                    if let note = activeContextNote() {
+                        Terminal.writeError("  \(p.dim(note))\n")
+                    }
+                    Terminal.writeError("\n")
+                } catch {
+                    progress.finish()
+                    let msg = error.localizedDescription
+                    status.setError(msg)
+                    Terminal.writeError("  \(p.err("Could not change context: \(msg)"))\n\n")
+                }
+
+            case .local(let loaded, _):
+                let maxPos = loaded.llm.info.maxPositions
+                let targetCtx = option.resolve(maxPositions: maxPos > 0 ? maxPos : nil)
+                let progress = Progress(palette: p, quiet: out.options.quiet) { frac, label in
+                    status.updateStartupProgress(fraction: frac, rawLabel: label)
+                }
+                progress.update(nil, label: "Loading \(loaded.displayName) (\(option.displayLabel) ctx)")
+                do {
+                    let nextLLM = try LLM.load(
+                        path: loaded.weightPath,
+                        tokenizerPath: loaded.tokenizerPath,
+                        chatFormat: loaded.llm.chatFormat,
+                        context: targetCtx,
+                        backend: req.backend,
+                        checkHardware: req.checkHardware
+                    )
+                    let nextSession = try LLMRuntime.openSession(
+                        nextLLM,
+                        instructions: systemPrompt,
+                        context: targetCtx,
+                        backend: req.backend
+                    )
+                    progress.finish()
+                    LLMRuntime.warnIfBackendFallback(nextSession, palette: p, quiet: out.options.quiet)
+                    let nextLoaded = LoadedLLM(
+                        modelID: loaded.modelID,
+                        displayName: loaded.displayName,
+                        edition: loaded.edition,
+                        weightPath: loaded.weightPath,
+                        tokenizerPath: loaded.tokenizerPath,
+                        fileSizeBytes: loaded.fileSizeBytes,
+                        requestedContext: targetCtx,
+                        llm: nextLLM
+                    )
+                    backend = .local(nextLoaded, nextSession)
+                    activeContextOption = option
+                    chatPrefixCache.reset()
+                    transcript.writeModelChange(
+                        model: nextLoaded.modelID,
+                        displayName: nextLoaded.displayName,
+                        edition: editionSlug(nextLoaded.edition),
+                        contextWindow: nextSession.contextLength
+                    )
+                    if !turns.isEmpty {
+                        replayHistoryIntoSession()
+                    }
+                    syncStatusMetadata()
+                    status.setIdle(contextUsed: nextSession.position, contextWindow: nextSession.contextLength)
+                    let activeStr = LLMContextOption.formatTokens(nextSession.contextLength)
+                    let newMax = nextLLM.info.maxPositions
+                    let maxSuffix = newMax > nextSession.contextLength
+                        ? " of \(LLMContextOption.formatTokens(newMax))"
+                        : ""
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Context window set to \(activeStr)\(maxSuffix) (\(option.displayLabel))."))\n")
+                    if let note = activeContextNote() {
+                        Terminal.writeError("  \(p.dim(note))\n")
+                    }
+                    Terminal.writeError("\n")
                 } catch {
                     progress.finish()
                     let msg = LLMRuntime.formatError(error).description
@@ -3584,6 +3696,29 @@ enum ChatREPL {
                         continue
                     }
                     await switchModel(query: activeModelID(), editionPref: pref)
+                    continue
+
+                case "/context", "/ctx":
+                    let trimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+                    if trimmed.isEmpty {
+                        let activeWin = activeContextLength()
+                        let maxWin = activeMaxContextWindow()
+                        let used = activePosition()
+                        let winLabel = LLMContextOption.formatTokens(activeWin)
+                        let maxPart = (maxWin ?? 0) > activeWin ? " of \(LLMContextOption.formatTokens(maxWin!))" : ""
+                        let modeLabel = (activeContextOption ?? .auto).displayLabel
+                        Terminal.writeError("  \(p.dim("Context: \(winLabel)\(maxPart) tokens (\(modeLabel))  ·  used \(used)/\(activeWin)"))\n")
+                        if let note = activeContextNote() {
+                            Terminal.writeError("  \(p.dim(note))\n")
+                        }
+                        Terminal.writeError("  \(p.dim("Change with: /context auto | 32k | 64k | 128k | 256k | 1m | max"))\n\n")
+                        continue
+                    }
+                    guard let parsed = LLMContextOption.parse(trimmed) else {
+                        Terminal.writeError("  \(p.dim("Usage: /context [auto|32k|64k|128k|256k|1m|max]"))\n\n")
+                        continue
+                    }
+                    await changeContext(parsed)
                     continue
 
                 case "/stats":

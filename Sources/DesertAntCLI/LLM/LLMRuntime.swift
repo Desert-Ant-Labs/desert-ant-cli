@@ -10,8 +10,30 @@ struct LoadedLLM: @unchecked Sendable {
     let displayName: String
     let edition: LLMEdition
     let weightPath: String
+    let tokenizerPath: String?
     let fileSizeBytes: UInt64
+    let requestedContext: Int?
     let llm: LLM
+
+    init(
+        modelID: String,
+        displayName: String,
+        edition: LLMEdition,
+        weightPath: String,
+        tokenizerPath: String? = nil,
+        fileSizeBytes: UInt64,
+        requestedContext: Int? = nil,
+        llm: LLM
+    ) {
+        self.modelID = modelID
+        self.displayName = displayName
+        self.edition = edition
+        self.weightPath = weightPath
+        self.tokenizerPath = tokenizerPath
+        self.fileSizeBytes = fileSizeBytes
+        self.requestedContext = requestedContext
+        self.llm = llm
+    }
 }
 
 struct LLMGenerationMetrics: Sendable, Encodable {
@@ -723,12 +745,27 @@ enum LLMRuntime {
         return (expanded as NSString).appendingPathComponent(preferred)
     }
 
+    static func resolveContext(
+        _ option: LLMContextOption?,
+        entry: CuratedLLM?,
+        edition: LLMEdition? = nil
+    ) -> Int? {
+        guard let option else { return nil }
+        let maxPos: Int? = {
+            guard let entry else { return nil }
+            let desc = (edition == .desertAnt ? entry.descriptor : entry.silverDescriptor) ?? entry.descriptor
+            return desc.flatMap { $0.maxPositions > 0 ? $0.maxPositions : nil }
+        }()
+        return option.resolve(maxPositions: maxPos)
+    }
+
     static func load(
         modelQuery: String?,
         modelPath: String?,
         modelDir: String?,
         editionPreference: LLMEditionPreference? = nil,
         context: Int? = nil,
+        contextOption: LLMContextOption? = nil,
         backend: LLMBackendPreference = .auto,
         checkHardware: Bool = true,
         progress: Progress? = nil,
@@ -803,6 +840,7 @@ enum LLMRuntime {
 
         progress?.update(nil, label: "Loading \(entry?.displayName ?? URL(fileURLWithPath: resolvedPath).deletingPathExtension().lastPathComponent)")
 
+        let effectiveContext = context ?? resolveContext(contextOption, entry: entry, edition: edition)
         let llm: LLM
         do {
             // Pass discovered sibling tokenizer directly so we never load multi-GB weights twice.
@@ -810,7 +848,7 @@ enum LLMRuntime {
                 path: resolvedPath,
                 tokenizerPath: tokenizerPath,
                 chatFormat: entry?.chatFormat,
-                context: context,
+                context: effectiveContext,
                 backend: backend,
                 checkHardware: checkHardware
             )
@@ -829,7 +867,9 @@ enum LLMRuntime {
             displayName: entry?.displayName ?? fallbackName,
             edition: edition,
             weightPath: resolvedPath,
+            tokenizerPath: tokenizerPath,
             fileSizeBytes: fileSizeBytes,
+            requestedContext: effectiveContext,
             llm: llm
         )
     }

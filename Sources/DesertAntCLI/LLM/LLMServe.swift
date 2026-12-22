@@ -1703,13 +1703,13 @@ final class ServeEngine: @unchecked Sendable {
     private(set) var session: LLMSession
     let noSpec: Bool
     let startedAt: Int
-    let context: Int?
+    private var _contextOption: LLMContextOption?
     let backend: LLMBackendPreference
     let modelDir: String?
     private var _editionPreference: LLMEditionPreference?
     let checkHardware: Bool
     private let lock = NSLock()
-    /// Guards `snapshot`, `loading`, `warming`, `activePhase`, and `_editionPreference` so
+    /// Guards `snapshot`, `loading`, `warming`, `activePhase`, `_contextOption`, and `_editionPreference` so
     /// health checks and page loads never wait on a running generation or a model load.
     private let snapshotLock = NSLock()
     private var snapshot: (loaded: LoadedLLM, backendName: String, contextLength: Int)
@@ -1735,6 +1735,18 @@ final class ServeEngine: @unchecked Sendable {
         return _editionPreference
     }
 
+    var contextOption: LLMContextOption? {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        return _contextOption
+    }
+
+    var contextMode: String {
+        snapshotLock.lock()
+        defer { snapshotLock.unlock() }
+        return _contextOption?.wireString ?? "auto"
+    }
+
     func setEditionPreference(_ pref: LLMEditionPreference?) {
         snapshotLock.lock()
         _editionPreference = pref
@@ -1752,7 +1764,7 @@ final class ServeEngine: @unchecked Sendable {
 
     init(
         loaded: LoadedLLM,
-        context: Int?,
+        context: LLMContextOption?,
         noSpec: Bool,
         backend: LLMBackendPreference = .auto,
         modelDir: String? = nil,
@@ -1760,13 +1772,14 @@ final class ServeEngine: @unchecked Sendable {
         checkHardware: Bool = true
     ) throws {
         self.loaded = loaded
-        let session = try LLMRuntime.openSession(loaded.llm, context: context, backend: backend)
+        let resolvedCtx = loaded.requestedContext ?? context?.resolve(maxPositions: loaded.llm.info.maxPositions)
+        let session = try LLMRuntime.openSession(loaded.llm, context: resolvedCtx, backend: backend)
         Self.warmUp(loaded.llm, session: session)
         self.session = session
         self.snapshot = (loaded, session.backend.displayName, session.contextLength)
         self.noSpec = noSpec
         self.startedAt = Int(Date().timeIntervalSince1970)
-        self.context = context
+        self._contextOption = context
         self.backend = backend
         self.modelDir = modelDir
         self._editionPreference = editionPreference
@@ -2007,22 +2020,25 @@ final class ServeEngine: @unchecked Sendable {
                 Terminal.writeError("  \(palette.accent("⇄")) Loading \(palette.model(target.displayName)) (\(local.edition.rawValue))\n")
             }
         }
+        let targetContext = LLMRuntime.resolveContext(contextOption, entry: target, edition: local.edition)
         let llm = try LLM.load(
             path: local.weightPath,
             tokenizerPath: local.tokenizerPath,
             chatFormat: target.chatFormat,
-            context: context,
+            context: targetContext,
             backend: backend,
             checkHardware: checkHardware
         )
-        let newSession = try LLMRuntime.openSession(llm, context: context, backend: backend)
+        let newSession = try LLMRuntime.openSession(llm, context: targetContext, backend: backend)
         Self.warmUp(llm, session: newSession)
         self.loaded = LoadedLLM(
             modelID: target.id,
             displayName: target.displayName,
             edition: local.edition,
             weightPath: local.weightPath,
+            tokenizerPath: local.tokenizerPath,
             fileSizeBytes: local.fileSizeBytes,
+            requestedContext: targetContext,
             llm: llm
         )
         self.session = newSession
@@ -2045,6 +2061,99 @@ final class ServeEngine: @unchecked Sendable {
                 Terminal.writeError("  \(palette.accent("⇄")) Switched to \(palette.model(target.displayName)) in \(String(format: "%.1fs", seconds))\n")
             }
         }
+    }
+
+    struct ContextUpdateResult: Encodable, Sendable {
+        let context_window: Int
+        let max_context_window: Int?
+        let context_note: String?
+        let context_mode: String
+    }
+
+    /// Reloads the active model with a new context window preference (`auto`, `max`, or explicit token count).
+    /// Leaves the existing loaded model and session untouched if loading fails.
+    func setContext(
+        _ option: LLMContextOption,
+        quiet: Bool,
+        palette: Palette,
+        log: Serve.ServeLog? = nil
+    ) throws -> ContextUpdateResult {
+        lock.lock()
+        defer { lock.unlock() }
+
+        let currentMax = loaded.llm.info.maxPositions
+        let normalizedOption: LLMContextOption = (option == .auto) ? .auto : option
+        let previousOption = snapshotLock.withLock { _contextOption ?? .auto }
+        let targetCtx = normalizedOption.resolve(maxPositions: currentMax > 0 ? currentMax : nil)
+
+        if normalizedOption == previousOption,
+           (targetCtx == nil || session.contextLength == targetCtx || (currentMax > 0 && session.contextLength == min(targetCtx!, currentMax))) {
+            return ContextUpdateResult(
+                context_window: session.contextLength,
+                max_context_window: currentMax > 0 ? currentMax : nil,
+                context_note: ChatChrome.formatContextNote(loaded.llm.defaultContextNote),
+                context_mode: normalizedOption.wireString
+            )
+        }
+
+        let started = Date()
+        stopBackgroundWarmUp()
+        setLoading(ModelLoad(modelID: loaded.modelID, displayName: loaded.displayName, startedAt: started))
+        defer { setLoading(nil) }
+
+        let llm = try LLM.load(
+            path: loaded.weightPath,
+            tokenizerPath: loaded.tokenizerPath,
+            chatFormat: loaded.llm.chatFormat,
+            context: targetCtx,
+            backend: backend,
+            checkHardware: checkHardware
+        )
+        let newSession = try LLMRuntime.openSession(llm, context: targetCtx, backend: backend)
+        Self.warmUp(llm, session: newSession)
+
+        self.loaded = LoadedLLM(
+            modelID: loaded.modelID,
+            displayName: loaded.displayName,
+            edition: loaded.edition,
+            weightPath: loaded.weightPath,
+            tokenizerPath: loaded.tokenizerPath,
+            fileSizeBytes: loaded.fileSizeBytes,
+            requestedContext: targetCtx,
+            llm: llm
+        )
+        self.session = newSession
+        snapshotLock.lock()
+        self._contextOption = normalizedOption
+        self.snapshot = (self.loaded, newSession.backend.displayName, newSession.contextLength)
+        self.warmed = false
+        self.lastActivityAt = Date()
+        let swapHandler = onModelSwap
+        snapshotLock.unlock()
+
+        swapHandler?(self.loaded.modelID, self.loaded.edition, newSession.contextLength)
+        startBackgroundWarmUp(reason: "context")
+        self.cachedTokens = []
+        self.systemSnapshot = nil
+        self.lastReusedPrefixTokens = 0
+
+        if !quiet {
+            let seconds = Date().timeIntervalSince(started)
+            let label = LLMContextOption.formatTokens(newSession.contextLength)
+            if let log {
+                log.logEvent(route: "POST /v1/context", status: 200, detail: "\(label) ctx (\(normalizedOption.wireString))", elapsedMs: seconds * 1000)
+            } else {
+                Terminal.writeError("  \(palette.accent("⇄")) Context set to \(label) in \(String(format: "%.1fs", seconds))\n")
+            }
+        }
+
+        let newMax = llm.info.maxPositions
+        return ContextUpdateResult(
+            context_window: newSession.contextLength,
+            max_context_window: newMax > 0 ? newMax : nil,
+            context_note: ChatChrome.formatContextNote(llm.defaultContextNote),
+            context_mode: normalizedOption.wireString
+        )
     }
 
     func generate(
@@ -2468,8 +2577,8 @@ struct Serve: AsyncParsableCommand {
     @Option(name: .long, help: "Port number. Defaults to 8080 (or DESERTANT_PORT / config.json).")
     var port: UInt16?
 
-    @Option(name: .long, help: "Context window in tokens. Defaults to the model and memory recommendation.")
-    var context: Int?
+    @Option(name: .long, help: ArgumentHelp(LLMContextOption.helpText))
+    var context: LLMContextOption?
 
     @Option(name: .long, help: "Edition to serve: silver (default) or standard.")
     var edition: LLMEditionPreference?
@@ -2575,7 +2684,7 @@ struct Serve: AsyncParsableCommand {
         standard: Bool,
         noSpec: Bool,
         backend: LLMBackendPreference,
-        context: Int?,
+        context: LLMContextOption?,
         noHardwareCheck: Bool,
         global: GlobalOptions
     ) async throws {
@@ -2596,8 +2705,8 @@ struct Serve: AsyncParsableCommand {
     }
 
     private func run(initialView: String?) async throws {
-        if let ctx = context, ctx < 64 {
-            throw RunError("--context must be at least 64.")
+        if case .exact(let ctx) = context, ctx < LLMContextOption.minTokens {
+            throw RunError("--context must be at least \(LLMContextOption.minTokens).")
         }
         if open && noUI {
             throw RunError("Cannot combine --open with --no-ui.")
@@ -2631,8 +2740,8 @@ struct Serve: AsyncParsableCommand {
         )
         var cfg = try ServeConfig.resolve(cli: cliLayer, envFilePath: envFile)
 
-        if let ctx = cfg.context, ctx < 64 {
-            throw RunError("--context must be at least 64.")
+        if case .exact(let ctx) = cfg.context, ctx < LLMContextOption.minTokens {
+            throw RunError("--context must be at least \(LLMContextOption.minTokens).")
         }
         if cfg.open && cfg.noUI {
             throw RunError("Cannot combine --open with --no-ui.")
@@ -2716,7 +2825,7 @@ struct Serve: AsyncParsableCommand {
                 modelPath: cfg.modelPath,
                 modelDir: cfg.modelDir,
                 editionPreference: effectiveEdition,
-                context: cfg.context,
+                contextOption: cfg.context,
                 backend: cfg.backend,
                 checkHardware: !cfg.noHardwareCheck,
                 progress: progress,
@@ -5086,6 +5195,7 @@ struct Serve: AsyncParsableCommand {
                 let context_window: Int
                 let max_context_window: Int?
                 let context_note: String?
+                let context_mode: String
                 let warmed: Bool
                 let phase: String?
                 let memory_headroom_bytes: UInt64
@@ -5105,6 +5215,7 @@ struct Serve: AsyncParsableCommand {
                 context_window: health.contextLength,
                 max_context_window: maxPos > 0 ? maxPos : nil,
                 context_note: ChatChrome.formatContextNote(health.loaded.llm.defaultContextNote),
+                context_mode: engine.contextMode,
                 warmed: health.warmed,
                 phase: health.phase,
                 memory_headroom_bytes: headroom,
@@ -5124,6 +5235,31 @@ struct Serve: AsyncParsableCommand {
                 }
             ))
             sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/context" {
+            if requestIsRemote {
+                let body = OpenAIFormat.encodeError(message: "Context changes are only allowed from this machine or your own Tailscale account.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/context", status: 403, detail: "remote client refused")
+                return
+            }
+            guard let option = Self.parseContextUpdateRequest(req.body) else {
+                let body = OpenAIFormat.encodeError(message: "Invalid context value. Pass \"auto\", \"max\", a shorthand like \"128k\" or \"1m\", or an integer >= 64.", type: "invalid_request_error")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/context", status: 400, detail: "invalid context")
+                return
+            }
+            do {
+                let result = try engine.setContext(option, quiet: quiet, palette: palette, log: log)
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(result))
+            } catch {
+                let message = LLMRuntime.formatError(error).description
+                let body = OpenAIFormat.encodeError(message: message, type: "invalid_request_error")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/context", status: 400, detail: message)
+            }
             return
         }
 
@@ -5201,6 +5337,58 @@ struct Serve: AsyncParsableCommand {
         let body = OpenAIFormat.encodeError(message: "Route not found: \(req.method) \(path)", type: "not_found_error")
         sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
         log.logEvent(route: "\(req.method) \(path)", status: 404, detail: "not found")
+    }
+
+    /// Parses a `POST /v1/context` JSON body (`{"context": "128k" | "auto" | "max" | 131072 | null}`).
+    static func parseContextUpdateRequest(_ body: Data) -> LLMContextOption? {
+        struct Payload: Decodable {
+            enum Value: Decodable {
+                case auto
+                case string(String)
+                case int(Int)
+
+                init(from decoder: Decoder) throws {
+                    let c = try decoder.singleValueContainer()
+                    if c.decodeNil() {
+                        self = .auto
+                        return
+                    }
+                    if (try? c.decode(Bool.self)) != nil {
+                        throw DecodingError.typeMismatch(
+                            Int.self,
+                            .init(codingPath: decoder.codingPath, debugDescription: "Boolean is not a valid context.")
+                        )
+                    }
+                    if let s = try? c.decode(String.self) {
+                        self = .string(s)
+                        return
+                    }
+                    if let i = try? c.decode(Int.self) {
+                        self = .int(i)
+                        return
+                    }
+                    throw DecodingError.typeMismatch(
+                        String.self,
+                        .init(codingPath: decoder.codingPath, debugDescription: "Expected string, integer, or null.")
+                    )
+                }
+            }
+
+            let context: Value
+        }
+
+        guard let payload = try? JSONDecoder().decode(Payload.self, from: body) else {
+            return nil
+        }
+        switch payload.context {
+        case .auto:
+            return .auto
+        case .string(let s):
+            return LLMContextOption.parse(s)
+        case .int(let n):
+            guard n >= LLMContextOption.minTokens, n <= LLMContextOption.maxTokens else { return nil }
+            return .exact(n)
+        }
     }
 
     private static func handlePull(

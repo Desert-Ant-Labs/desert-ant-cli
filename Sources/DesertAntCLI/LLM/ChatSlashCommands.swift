@@ -63,6 +63,7 @@ enum ChatSlashCommands {
     static let all: [Command] = [
         Command(name: "/model", arguments: "[model[:silver|standard]]", description: "Switch language model or pick interactively", aliases: nil, category: "model"),
         Command(name: "/edition", arguments: "[silver|standard]", description: "Switch between Silver (faster) and Standard (4-bit)", aliases: nil, category: "model"),
+        Command(name: "/context", arguments: "[auto|32k|128k|1m|max]", description: "Inspect or change the active context window", aliases: ["/ctx"], category: "model"),
         Command(name: "/new", arguments: "[title]", description: "Start a fresh chat in a new transcript file", aliases: nil, category: "session"),
         Command(name: "/rename", arguments: "<title>", description: "Set or update the title for this chat session", aliases: ["/name"], category: "session"),
         Command(name: "/sessions", arguments: "[id|n]", description: "List saved chats or reopen one by number or id", aliases: nil, category: "session"),

@@ -57,7 +57,7 @@ final class ServeConfigTests: XCTestCase {
         )
         XCTAssertEqual(resolved.model, "qwen4-35b-a3b")
         XCTAssertEqual(resolved.port, 9090)
-        XCTAssertEqual(resolved.context, 32768)
+        XCTAssertEqual(resolved.context, .exact(32768))
         XCTAssertEqual(resolved.edition, .standard)
         XCTAssertEqual(resolved.backend, .metal)
         XCTAssertTrue(resolved.tailscaleHTTPS)
@@ -111,7 +111,7 @@ final class ServeConfigTests: XCTestCase {
 
         XCTAssertEqual(resolved.model, "from-cli")
         XCTAssertEqual(resolved.port, 8083)
-        XCTAssertEqual(resolved.context, 16384)
+        XCTAssertEqual(resolved.context, .exact(16384))
         XCTAssertFalse(resolved.tailscaleHTTPS)
         XCTAssertTrue(resolved.open)
         XCTAssertFalse(resolved.noOpen, "CLI --open should override lower-layer noOpen")
@@ -146,5 +146,45 @@ final class ServeConfigTests: XCTestCase {
         XCTAssertEqual(parsed["DESERTANT_NO_OPEN"], "true")
 
         XCTAssertThrowsError(try ServeConfig.parseEnvFile("NOT_A_VALID_LINE"))
+    }
+
+    func testContextShorthandsInConfigAndEnvironment() throws {
+        let dir = try makeTempDir()
+        let configURL = dir.appendingPathComponent("config.json")
+        try Data(#"{ "serve": { "context": "128k" } }"#.utf8).write(to: configURL)
+
+        let fromFile = try ServeConfig.resolve(
+            cli: .empty,
+            configURL: configURL,
+            envFilePath: nil,
+            processEnvironment: [:]
+        )
+        XCTAssertEqual(fromFile.context, .exact(131_072))
+
+        let fromEnv = try ServeConfig.resolve(
+            cli: .empty,
+            configURL: configURL,
+            envFilePath: nil,
+            processEnvironment: ["DESERTANT_CONTEXT": "1m"]
+        )
+        XCTAssertEqual(fromEnv.context, .exact(1_048_576))
+
+        let fromEnvMax = try ServeConfig.resolve(
+            cli: .empty,
+            configURL: configURL,
+            envFilePath: nil,
+            processEnvironment: ["DESERTANT_CONTEXT": "max"]
+        )
+        XCTAssertEqual(fromEnvMax.context, .max)
+
+        var cliAuto = ServeConfig.Layer.empty
+        cliAuto.context = .auto
+        let overrideAuto = try ServeConfig.resolve(
+            cli: cliAuto,
+            configURL: configURL,
+            envFilePath: nil,
+            processEnvironment: ["DESERTANT_CONTEXT": "1m"]
+        )
+        XCTAssertEqual(overrideAuto.context, .auto)
     }
 }

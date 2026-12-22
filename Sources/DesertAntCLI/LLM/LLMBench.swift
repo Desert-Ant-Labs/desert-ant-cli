@@ -21,8 +21,8 @@ struct Bench: AsyncParsableCommand {
     @Option(name: .long, help: "Number of timed runs to average. Defaults to 1.")
     var runs: Int = 1
 
-    @Option(name: .long, help: "Context window in tokens.")
-    var context: Int?
+    @Option(name: .long, help: ArgumentHelp(LLMContextOption.helpText))
+    var context: LLMContextOption?
 
     @Option(name: .long, help: "Edition to benchmark: silver (default) or standard.")
     var edition: LLMEditionPreference?
@@ -334,8 +334,10 @@ struct Bench: AsyncParsableCommand {
         explicitPath: String?,
         out: Output
     ) async throws -> (Report, LoadedLLM) {
-        let ctx = max(context ?? 2048, promptTokens + genTokens + 128)
         let effectiveEdition: LLMEditionPreference? = edition ?? (standard ? .standard : nil)
+        let resolvedEntry = resolvedModel.flatMap { LLMCatalog.resolve(LLMCatalog.parseModelSpec($0).query) }
+        let requestedCtx = LLMRuntime.resolveContext(context, entry: resolvedEntry, edition: effectiveEdition?.edition)
+        let ctx = max(requestedCtx ?? 2048, promptTokens + genTokens + 128)
 
         let quietLoader = out.options.quiet || out.isJSON || !Terminal.isTTY(STDERR_FILENO)
         let progress = Progress(palette: out.palette, quiet: quietLoader)

@@ -1342,17 +1342,17 @@ final class LLMTests: XCTestCase {
         let runDefault = try XCTUnwrap(try DesertAnt.parseAsRoot(["run", "qwen3.5-4b", "Hi"]) as? Run)
         XCTAssertNil(runDefault.context)
         let runExplicit = try XCTUnwrap(try DesertAnt.parseAsRoot(["run", "qwen3.5-4b", "--context", "32768", "Hi"]) as? Run)
-        XCTAssertEqual(runExplicit.context, 32768)
+        XCTAssertEqual(runExplicit.context, .exact(32768))
 
         let chatDefault = try XCTUnwrap(try DesertAnt.parseAsRoot(["chat", "gemma4-e2b"]) as? Chat)
         XCTAssertNil(chatDefault.context)
         let chatExplicit = try XCTUnwrap(try DesertAnt.parseAsRoot(["chat", "gemma4-e2b", "--context", "65536"]) as? Chat)
-        XCTAssertEqual(chatExplicit.context, 65536)
+        XCTAssertEqual(chatExplicit.context, .exact(65536))
 
         let serveDefault = try XCTUnwrap(try DesertAnt.parseAsRoot(["serve", "ministral"]) as? Serve)
         XCTAssertNil(serveDefault.context)
         let serveExplicit = try XCTUnwrap(try DesertAnt.parseAsRoot(["serve", "ministral", "--context", "16384"]) as? Serve)
-        XCTAssertEqual(serveExplicit.context, 16384)
+        XCTAssertEqual(serveExplicit.context, .exact(16384))
 
         XCTAssertEqual(LLMCatalog.resolve("qwen4")?.chatFormat, .qwen4)
         XCTAssertEqual(LLMCatalog.resolve("inkling")?.chatFormat, .inkling)
@@ -1505,7 +1505,7 @@ final class LLMTests: XCTestCase {
             modelID: "tiny-dense", displayName: "Tiny Dense", edition: .desertAnt,
             weightPath: densePath, fileSizeBytes: 1024, llm: denseLLM
         )
-        let denseEngine = try ServeEngine(loaded: denseLoaded, context: 64, noSpec: true, backend: .cpu)
+        let denseEngine = try ServeEngine(loaded: denseLoaded, context: .exact(64), noSpec: true, backend: .cpu)
         XCTAssertTrue(denseEngine.session.supportsRewind)
 
         let turn1 = try denseEngine.generate(
@@ -1531,14 +1531,14 @@ final class LLMTests: XCTestCase {
         XCTAssertGreaterThan(denseEngine.lastReusedPrefixTokens, 0)
 
         // Compare branched output against a fresh engine (bit-exact parity).
-        let freshDense = try ServeEngine(loaded: denseLoaded, context: 64, noSpec: true, backend: .cpu)
+        let freshDense = try ServeEngine(loaded: denseLoaded, context: .exact(64), noSpec: true, backend: .cpu)
         let refBranch = try freshDense.generate(
             messages: branchMsgs,
             maxTokens: 2, temperature: 0, seed: 42, extraStops: [], onChunk: { _ in true }
         )
         XCTAssertEqual(branch.text, refBranch.text)
 
-        let freshDense2 = try ServeEngine(loaded: denseLoaded, context: 64, noSpec: true, backend: .cpu)
+        let freshDense2 = try ServeEngine(loaded: denseLoaded, context: .exact(64), noSpec: true, backend: .cpu)
         let refTurn2 = try freshDense2.generate(
             messages: turn2Msgs,
             maxTokens: 2, temperature: 0, seed: 42, extraStops: [], onChunk: { _ in true }
@@ -1554,7 +1554,7 @@ final class LLMTests: XCTestCase {
             modelID: "tiny-qwen35", displayName: "Tiny Qwen3.5", edition: .desertAnt,
             weightPath: qwenPath, fileSizeBytes: 1024, llm: qwenLLM
         )
-        let qwenEngine = try ServeEngine(loaded: qwenLoaded, context: 64, noSpec: true, backend: .cpu)
+        let qwenEngine = try ServeEngine(loaded: qwenLoaded, context: .exact(64), noSpec: true, backend: .cpu)
         XCTAssertFalse(qwenEngine.session.supportsRewind)
 
         _ = try qwenEngine.generate(
@@ -1568,11 +1568,27 @@ final class LLMTests: XCTestCase {
         )
         XCTAssertGreaterThan(qwenEngine.lastReusedPrefixTokens, 0)
 
-        let freshQwen = try ServeEngine(loaded: qwenLoaded, context: 64, noSpec: true, backend: .cpu)
+        let freshQwen = try ServeEngine(loaded: qwenLoaded, context: .exact(64), noSpec: true, backend: .cpu)
         let refQBranch = try freshQwen.generate(
             messages: qBranchMsgs,
             maxTokens: 2, temperature: 0, seed: 42, extraStops: [], onChunk: { _ in true }
         )
         XCTAssertEqual(qBranch.text, refQBranch.text)
+
+        // 3. Live context switching via ServeEngine.setContext
+        // Exceeding the model's maxPositions (64) throws without corrupting the active session.
+        XCTAssertThrowsError(try denseEngine.setContext(.exact(128), quiet: true, palette: Palette(enabled: false)))
+        XCTAssertEqual(denseEngine.contextMode, "64")
+        XCTAssertEqual(denseEngine.currentSnapshot().contextLength, 64)
+
+        let updatedAuto = try denseEngine.setContext(.auto, quiet: true, palette: Palette(enabled: false))
+        XCTAssertEqual(updatedAuto.context_mode, "auto")
+        XCTAssertEqual(denseEngine.contextMode, "auto")
+        XCTAssertEqual(updatedAuto.context_window, 64)
+
+        let updatedMax = try denseEngine.setContext(.max, quiet: true, palette: Palette(enabled: false))
+        XCTAssertEqual(updatedMax.context_mode, "max")
+        XCTAssertEqual(denseEngine.contextMode, "max")
+        XCTAssertEqual(updatedMax.context_window, 64)
     }
 }

@@ -61,6 +61,7 @@ enum ServeDiscovery {
         let contextWindow: Int
         let maxContextWindow: Int?
         let contextNote: String?
+        let contextMode: String?
         let warmed: Bool?
         let phase: String?
         let loading: LoadingInfo?
@@ -90,6 +91,7 @@ enum ServeDiscovery {
             case contextWindow = "context_window"
             case maxContextWindow = "max_context_window"
             case contextNote = "context_note"
+            case contextMode = "context_mode"
         }
     }
 
@@ -105,6 +107,7 @@ enum ServeDiscovery {
         let contextWindow: Int
         var maxContextWindow: Int? = nil
         var contextNote: String? = nil
+        var contextMode: String? = nil
         let pid: Int?
     }
 
@@ -307,6 +310,86 @@ enum ServeDiscovery {
         }
     }
 
+    struct ContextUpdateResponse: Decodable, Equatable, Sendable {
+        let contextWindow: Int
+        let maxContextWindow: Int?
+        let contextNote: String?
+        let contextMode: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case contextWindow = "context_window"
+            case maxContextWindow = "max_context_window"
+            case contextNote = "context_note"
+            case contextMode = "context_mode"
+        }
+    }
+
+    enum ContextUpdateError: Error, LocalizedError {
+        case unsupported
+        case serverError(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .unsupported:
+                return "This server does not support live context changes. Restart `da serve` with --context."
+            case .serverError(let msg):
+                return msg
+            }
+        }
+    }
+
+    /// Requests a live context window change on a running `da serve` instance via `POST /v1/context`.
+    static func setContext(
+        baseURL: String,
+        option: LLMContextOption,
+        timeout: TimeInterval = 180.0
+    ) async throws -> ContextUpdateResponse {
+        guard let url = URL(string: "\(baseURL)/v1/context") else {
+            throw ContextUpdateError.serverError("Invalid server URL: \(baseURL)")
+        }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let payload: [String: String] = ["context": option.wireString]
+        request.httpBody = try JSONSerialization.data(withJSONObject: payload)
+
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        let (data, response): (Data, URLResponse) = try await withCheckedThrowingContinuation { continuation in
+            let task = session.dataTask(with: request) { data, response, error in
+                if let error {
+                    continuation.resume(throwing: error)
+                } else if let data, let response {
+                    continuation.resume(returning: (data, response))
+                } else {
+                    continuation.resume(throwing: URLError(.badServerResponse))
+                }
+            }
+            task.resume()
+        }
+
+        guard let http = response as? HTTPURLResponse else {
+            throw ContextUpdateError.serverError("Unexpected server response.")
+        }
+        if http.statusCode == 404 {
+            throw ContextUpdateError.unsupported
+        }
+        guard (200..<300).contains(http.statusCode) else {
+            if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+               let err = obj["error"] as? [String: Any],
+               let msg = err["message"] as? String, !msg.isEmpty {
+                throw ContextUpdateError.serverError(msg)
+            }
+            throw ContextUpdateError.serverError("Server returned HTTP \(http.statusCode).")
+        }
+        return try JSONDecoder().decode(ContextUpdateResponse.self, from: data)
+    }
+
     /// Computes the direct local HTTP URL for a `da serve` bind host/port.
     static func directLocalURL(bindHost: String, port: UInt16) -> String {
         let lower = bindHost.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
@@ -336,6 +419,7 @@ enum ServeDiscovery {
             contextWindow: health.contextWindow,
             maxContextWindow: health.maxContextWindow,
             contextNote: health.contextNote,
+            contextMode: health.contextMode,
             pid: pid
         )
     }

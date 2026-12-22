@@ -451,7 +451,10 @@ enum ChatChrome {
 
         var metaParts: [String] = []
         if let serverURL, !serverURL.isEmpty {
-            metaParts.append("shared server \(serverURL)")
+            let shortURL = serverURL
+                .replacingOccurrences(of: "https://", with: "")
+                .replacingOccurrences(of: "http://", with: "")
+            metaParts.append("server \(shortURL)")
         } else {
             metaParts.append(machine)
         }
@@ -518,7 +521,13 @@ enum ChatChrome {
         Terminal.writeError(botBorder)
 
         if let note = contextNote, !note.isEmpty {
-            Terminal.writeError("  \(p.faint(note))\n")
+            let wrapWidth = max(32, width - 4)
+            for line in wrapPlainText(note, width: wrapWidth) {
+                Terminal.writeError("  \(p.faint(line))\n")
+            }
+            if (sessionName != nil && !sessionName!.isEmpty) || resumedTurnCount > 0 {
+                Terminal.writeError("\n")
+            }
         }
         if let name = sessionName, !name.isEmpty {
             Terminal.writeError("  \(p.faint("Session:")) \(p.dim(name))\n")
@@ -743,7 +752,34 @@ enum ChatChrome {
         Terminal.writeError("\n  \(parts.joined(separator: p.faint(" · ")))\n\n")
     }
 
+    static func wrapPlainText(_ text: String, width: Int) -> [String] {
+        let limit = max(16, width)
+        var lines: [String] = []
+        for paragraph in text.split(separator: "\n", omittingEmptySubsequences: false) {
+            let words = paragraph.split(whereSeparator: \.isWhitespace).map(String.init)
+            guard !words.isEmpty else {
+                lines.append("")
+                continue
+            }
+            var current = words[0]
+            for word in words.dropFirst() {
+                if current.count + 1 + word.count <= limit {
+                    current += " " + word
+                } else {
+                    lines.append(current)
+                    current = word
+                }
+            }
+            lines.append(current)
+        }
+        return lines
+    }
+
     static func formatCompactCount(_ n: Int) -> String {
+        if n >= 1_048_576 {
+            let m = Double(n) / 1_048_576.0
+            return m == floor(m) ? String(format: "%.0fM", m) : String(format: "%.1fM", m)
+        }
         if n >= 1024 {
             let k = Double(n) / 1024.0
             return k >= 10 ? String(format: "%.0fK", k) : String(format: "%.1fK", k)

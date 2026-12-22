@@ -292,7 +292,7 @@ enum LLMRun {
         let maxTokens: Int?
         let temperature: Float
         let seed: UInt64
-        let context: Int?
+        let context: LLMContextOption?
         let noSpec: Bool
         let backend: LLMBackendPreference
         let checkHardware: Bool
@@ -330,7 +330,7 @@ enum LLMRun {
             maxTokens: Int? = nil,
             temperature: Float,
             seed: UInt64,
-            context: Int? = nil,
+            context: LLMContextOption? = nil,
             noSpec: Bool,
             backend: LLMBackendPreference = .auto,
             checkHardware: Bool = true,
@@ -435,8 +435,8 @@ enum LLMRun {
         if let maxTok = req.maxTokens, maxTok < 1 {
             throw RunError("--max-tokens must be at least 1.")
         }
-        if let ctx = req.context, ctx < 64 {
-            throw RunError("--context must be at least 64.")
+        if case .exact(let ctx) = req.context, ctx < LLMContextOption.minTokens {
+            throw RunError("--context must be at least \(LLMContextOption.minTokens).")
         }
         // A bad schema fails before the model loads, not after.
         _ = try resolveJSONSchemaInstruction(req.jsonSchema)
@@ -522,7 +522,7 @@ enum LLMRun {
                 modelPath: req.modelPath,
                 modelDir: req.modelDir,
                 editionPreference: req.editionPreference,
-                context: req.context,
+                contextOption: req.context,
                 backend: req.backend,
                 checkHardware: req.checkHardware,
                 progress: progress,
@@ -532,7 +532,7 @@ enum LLMRun {
             session = try LLMRuntime.openSession(
                 loaded.llm,
                 instructions: req.systemPrompt,
-                context: req.context,
+                context: loaded.requestedContext,
                 backend: req.backend
             )
             progress.finish()

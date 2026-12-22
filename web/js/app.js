@@ -151,6 +151,7 @@ const state = {
   contextWindow: 32768,
   maxContextWindow: null,
   contextNote: null,
+  contextMode: "auto",
   compaction: { summary: null, readFiles: [], modifiedFiles: [] },
   catalog: [],              // Current picker edition catalog
   catalogByEdition: { silver: [], standard: [] },
@@ -826,6 +827,9 @@ function applyHealthModelStatus(h) {
   }
   state.maxContextWindow = Number(h.max_context_window) > 0 ? Number(h.max_context_window) : null;
   state.contextNote = typeof h.context_note === "string" && h.context_note.trim() ? h.context_note.trim() : null;
+  if (typeof h.context_mode === "string" && h.context_mode.trim()) {
+    state.contextMode = h.context_mode.trim().toLowerCase();
+  }
   renderSettingsContextInfo();
   const hSpec = healthModelSpec(h) || state.loadedModel;
   if (hSpec && !h.loading) {
@@ -3750,18 +3754,58 @@ function formatContextTokens(n) {
   return String(n);
 }
 
+const CONTEXT_PRESETS = [16384, 32768, 65536, 131072, 262144, 524288, 1048576];
+
+function renderSettingsContextSelect() {
+  const selectEl = el("set-context");
+  if (!selectEl) return;
+  const maxPos = Number(state.maxContextWindow) || 0;
+  const active = Number(state.contextWindow) || 0;
+  const currentMode = (state.contextMode || "auto").toLowerCase();
+  const prevValue = selectEl.dataset.dirty === "true" ? selectEl.value : currentMode;
+
+  const opts = [{ value: "auto", label: "Auto (recommended)" }];
+  const cap = maxPos > 0 ? maxPos : Math.max(active, 131072);
+  let includedMax = false;
+  for (const tokens of CONTEXT_PRESETS) {
+    if (tokens > cap) continue;
+    const isModelMax = maxPos > 0 && tokens === maxPos;
+    if (isModelMax) includedMax = true;
+    const tag = isModelMax ? `${formatContextTokens(tokens)} (model max)` : formatContextTokens(tokens);
+    opts.push({ value: String(tokens), label: tag });
+  }
+  if (maxPos > 0 && !includedMax) {
+    opts.push({ value: "max", label: `${formatContextTokens(maxPos)} (model max)` });
+  } else if (maxPos === 0) {
+    opts.push({ value: "max", label: "Max (model limit)" });
+  }
+
+  const desired = prevValue || currentMode || "auto";
+  if (desired !== "auto" && desired !== "max" && !opts.some((o) => o.value === desired)) {
+    const n = Number(desired);
+    const label = Number.isFinite(n) && n > 0 ? `${formatContextTokens(n)} (custom)` : desired;
+    opts.push({ value: desired, label });
+  }
+
+  selectEl.innerHTML = opts
+    .map((o) => `<option value="${escapeHTML(o.value)}">${escapeHTML(o.label)}</option>`)
+    .join("");
+  selectEl.value = opts.some((o) => o.value === desired) ? desired : "auto";
+}
+
 function renderSettingsContextInfo() {
   const summaryEl = el("set-context-summary");
   const noteEl = el("set-context-note");
+  renderSettingsContextSelect();
   if (!summaryEl || !noteEl) return;
   const active = Number(state.contextWindow) || 0;
   const maxPos = Number(state.maxContextWindow) || 0;
   if (maxPos > active && active > 0) {
-    summaryEl.textContent = `${formatContextTokens(active)} of ${formatContextTokens(maxPos)} tokens`;
+    summaryEl.textContent = `Active: ${formatContextTokens(active)} of ${formatContextTokens(maxPos)} tokens`;
   } else if (active > 0) {
-    summaryEl.textContent = `${formatContextTokens(active)} tokens`;
+    summaryEl.textContent = `Active: ${formatContextTokens(active)} tokens`;
   } else {
-    summaryEl.textContent = "Auto";
+    summaryEl.textContent = "Active: Auto";
   }
   if (state.contextNote) {
     noteEl.textContent = state.contextNote;
@@ -3772,11 +3816,46 @@ function renderSettingsContextInfo() {
   }
 }
 
+async function applyServerContext(nextMode) {
+  const resp = await fetch("/v1/context", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json" },
+    body: JSON.stringify({ context: nextMode }),
+  });
+  let data = null;
+  try {
+    data = await resp.json();
+  } catch {}
+  if (!resp.ok) {
+    const msg = data?.error?.message || `Could not change context window (HTTP ${resp.status})`;
+    throw new Error(msg);
+  }
+  if (Number(data?.context_window) > 0) {
+    state.contextWindow = Number(data.context_window);
+  }
+  state.maxContextWindow = Number(data?.max_context_window) > 0 ? Number(data.max_context_window) : state.maxContextWindow;
+  state.contextNote = typeof data?.context_note === "string" && data.context_note.trim() ? data.context_note.trim() : null;
+  if (typeof data?.context_mode === "string" && data.context_mode.trim()) {
+    state.contextMode = data.context_mode.trim().toLowerCase();
+  } else {
+    state.contextMode = String(nextMode || "auto").toLowerCase();
+  }
+  const selectEl = el("set-context");
+  if (selectEl) selectEl.dataset.dirty = "false";
+  renderSettingsContextInfo();
+  return data;
+}
+
 function openSettingsModal() {
   closeToolsPopover();
   el("set-system").value = state.settings.systemPrompt;
   el("set-temp").value = String(state.settings.temperature);
   el("set-max-tokens").value = state.settings.maxTokens ? String(state.settings.maxTokens) : "";
+  const ctxSelect = el("set-context");
+  if (ctxSelect) {
+    ctxSelect.dataset.dirty = "false";
+    ctxSelect.onchange = () => { ctxSelect.dataset.dirty = "true"; };
+  }
   renderSettingsContextInfo();
   void pollModelHealthOnce();
 
@@ -3799,7 +3878,12 @@ function openSettingsModal() {
   el("settings-modal").showModal();
 }
 
-function saveSettingsModal() {
+async function saveSettingsModal() {
+  const saveBtn = el("settings-save");
+  const ctxSelect = el("set-context");
+  const nextContextMode = ctxSelect ? ctxSelect.value : state.contextMode;
+  const contextChanged = Boolean(ctxSelect) && nextContextMode !== (state.contextMode || "auto");
+
   state.settings.systemPrompt = el("set-system").value;
   state.settings.temperature = Math.max(0, Math.min(2, Number(el("set-temp").value) || 0));
   const rawMax = el("set-max-tokens").value.trim();
@@ -3825,6 +3909,27 @@ function saveSettingsModal() {
   }
   saveSettings();
   syncToolsPill();
+
+  if (contextChanged) {
+    if (saveBtn) {
+      saveBtn.disabled = true;
+      saveBtn.textContent = "Applying...";
+    }
+    try {
+      await applyServerContext(nextContextMode);
+      el("settings-modal").close();
+      showToast(`Context set to ${formatContextTokens(state.contextWindow)}`);
+    } catch (err) {
+      showToast(err?.message || "Could not update context window");
+    } finally {
+      if (saveBtn) {
+        saveBtn.disabled = false;
+        saveBtn.textContent = "Save";
+      }
+    }
+    return;
+  }
+
   el("settings-modal").close();
   showToast("Settings saved");
 }
@@ -4382,6 +4487,7 @@ async function compactWebConversation({ reason = "threshold", customInstructions
 const SLASH_COMMANDS = [
   { name: "/model", args: "[id]", desc: "Switch model or open picker" },
   { name: "/edition", args: "[silver|standard]", desc: "Silver or Standard" },
+  { name: "/context", args: "[auto|32k|64k|128k|256k|1m|max]", desc: "Inspect or change context window" },
   { name: "/compact", args: "[focus]", desc: "Summarize older turns to free context" },
   { name: "/new", args: "", desc: "Start a fresh conversation" },
   { name: "/clear", args: "", desc: "Clear conversation" },
@@ -4404,6 +4510,7 @@ const SLASH_ALIASES = {
   "/reset": "/new",
   "/temperature": "/temp",
   "/max": "/max-tokens",
+  "/ctx": "/context",
   "/benchmark": "/bench",
   "/workspace": "/folder",
   "/dir": "/folder",
@@ -4459,6 +4566,33 @@ function slashArgumentCompletions(cmd, argQuery) {
           fill: "/edition standard",
         },
       ]);
+    case "/context": {
+      const maxPos = Number(state.maxContextWindow) || 0;
+      const items = [
+        { cmd: "/context", runArg: "auto", name: "auto", args: "", desc: state.contextMode === "auto" ? "Recommended · active" : "Recommended", fill: "/context auto" },
+      ];
+      for (const tokens of CONTEXT_PRESETS) {
+        if (maxPos > 0 && tokens > maxPos) continue;
+        const label = formatContextTokens(tokens).toLowerCase();
+        items.push({
+          cmd: "/context",
+          runArg: label,
+          name: label,
+          args: "",
+          desc: state.contextMode === String(tokens) ? `${formatContextTokens(tokens)} tokens · active` : `${formatContextTokens(tokens)} tokens`,
+          fill: `/context ${label}`,
+        });
+      }
+      items.push({
+        cmd: "/context",
+        runArg: "max",
+        name: "max",
+        args: "",
+        desc: maxPos > 0 ? `Model max (${formatContextTokens(maxPos)})` : "Model max",
+        fill: "/context max",
+      });
+      return filter(items);
+    }
     case "/git":
       return filter([
         { cmd: "/git", runArg: "status", name: "status", args: "", desc: "Branch and changed files", fill: "/git status" },
@@ -4718,6 +4852,30 @@ function runSlashCommand(cmd, arg) {
         openModelPickerMenu();
         showToast(`${editionDisplayLabel(next)} is not downloaded yet`);
       }
+      return;
+    }
+
+    case "/context": {
+      if (!arg) {
+        const active = formatContextTokens(state.contextWindow) || "Auto";
+        const maxPart = state.maxContextWindow > state.contextWindow
+          ? ` of ${formatContextTokens(state.maxContextWindow)}`
+          : "";
+        showToast(`Context: ${active}${maxPart} (${state.contextMode || "auto"})`);
+        return;
+      }
+      if (state.busy) {
+        showToast("Wait for the current reply to finish before changing context");
+        return;
+      }
+      showToast(`Setting context to ${arg}...`);
+      void applyServerContext(arg)
+        .then(() => {
+          showToast(`Context set to ${formatContextTokens(state.contextWindow)}`);
+        })
+        .catch((err) => {
+          showToast(err?.message || "Could not change context window");
+        });
       return;
     }
 

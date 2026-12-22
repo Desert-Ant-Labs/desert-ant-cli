@@ -175,7 +175,9 @@ enum ModelPicker {
             }
 
             let role = LLMCatalog.roleLabel(for: item.id)
-            let sub = "\(role) · \(sizeText)"
+            let maxPos = (entry.silverDescriptor ?? entry.descriptor)?.maxPositions ?? 0
+            let ctxPart = maxPos > 0 ? " · \(LLMContextOption.formatTokens(maxPos)) ctx" : ""
+            let sub = "\(role)\(ctxPart) · \(sizeText)"
             return PromptChoice(
                 value: entry,
                 title: entry.id,

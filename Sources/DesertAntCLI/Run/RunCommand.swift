@@ -43,8 +43,8 @@ struct Run: AsyncParsableCommand {
     @Option(name: .long, help: "Random seed for sampling. Defaults to 0.")
     var seed: UInt64 = 0
 
-    @Option(name: .long, help: "Context window in tokens for a language model. Defaults to the model and memory recommendation.")
-    var context: Int?
+    @Option(name: .long, help: ArgumentHelp(LLMContextOption.helpText))
+    var context: LLMContextOption?
 
     @Flag(name: .customLong("no-spec"), help: "Disable speculative decoding for a language model.")
     var noSpec = false

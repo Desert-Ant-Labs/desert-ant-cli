@@ -15,7 +15,7 @@ enum ServeConfig {
         var model: String?
         var host: String?
         var port: UInt16?
-        var context: Int?
+        var context: LLMContextOption?
         var edition: LLMEditionPreference?
         var standard: Bool?
         var noSpec: Bool?
@@ -41,7 +41,7 @@ enum ServeConfig {
         var model: String?
         var host: String
         var port: UInt16
-        var context: Int?
+        var context: LLMContextOption?
         var edition: LLMEditionPreference?
         var noSpec: Bool
         var backend: LLMBackendPreference
@@ -69,7 +69,8 @@ enum ServeConfig {
         let model: String?
         let host: String?
         let port: Int?
-        let context: Int?
+        let contextRaw: String?
+        let contextInt: Int?
         let edition: String?
         let standard: Bool?
         let noSpec: Bool?
@@ -108,7 +109,13 @@ enum ServeConfig {
             model = try c.decodeIfPresent(String.self, forKey: .model)
             host = try c.decodeIfPresent(String.self, forKey: .host)
             port = try c.decodeIfPresent(Int.self, forKey: .port)
-            context = try c.decodeIfPresent(Int.self, forKey: .context)
+            if let intVal = try? c.decodeIfPresent(Int.self, forKey: .context) {
+                contextInt = intVal
+                contextRaw = nil
+            } else {
+                contextInt = nil
+                contextRaw = try c.decodeIfPresent(String.self, forKey: .context)
+            }
             edition = try c.decodeIfPresent(String.self, forKey: .edition)
             standard = try c.decodeIfPresent(Bool.self, forKey: .standard)
             noSpec = try c.decodeIfPresent(Bool.self, forKey: .noSpec)
@@ -224,8 +231,8 @@ enum ServeConfig {
             layer.port = p
         }
         if let raw = nonEmpty(env["DESERTANT_CONTEXT"]) {
-            guard let c = Int(raw), c >= 64 else {
-                throw RunError("Invalid DESERTANT_CONTEXT in \(sourceLabel): '\(raw)'. Use an integer >= 64.")
+            guard let c = LLMContextOption.parse(raw) else {
+                throw RunError("Invalid DESERTANT_CONTEXT in \(sourceLabel): '\(raw)'. Use a size like 32k, 128k, 1m, max, auto, or an integer >= 64.")
             }
             layer.context = c
         }
@@ -311,11 +318,16 @@ enum ServeConfig {
             }
             layer.port = UInt16(p)
         }
-        if let c = section.context {
-            guard c >= 64 else {
+        if let c = section.contextInt {
+            guard c >= LLMContextOption.minTokens && c <= LLMContextOption.maxTokens else {
                 throw RunError("Invalid \"context\" in \(sourceLabel): \(c). Must be at least 64.")
             }
-            layer.context = c
+            layer.context = .exact(c)
+        } else if let raw = nonEmpty(section.contextRaw) {
+            guard let parsed = LLMContextOption.parse(raw) else {
+                throw RunError("Invalid \"context\" in \(sourceLabel): '\(raw)'. Use a size like 32k, 128k, 1m, max, auto, or an integer >= 64.")
+            }
+            layer.context = parsed
         }
         if let rawEd = nonEmpty(section.edition) {
             guard let ed = LLMEditionPreference(argument: rawEd.lowercased()) else {
