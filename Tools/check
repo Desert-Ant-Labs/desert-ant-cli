@@ -69,8 +69,6 @@ print(find(json.load(sys.stdin)) or "")
     dal_vendor_antkernels windows-x64
   fi) >&2
 fi
-# Title (MLX) is part of the macOS build; see Package.swift.
-[[ "$(uname -s)" == "Darwin" ]] && export DESERTANT_MLX=1
 
 echo "Building."
 swift build ${scratch[@]+"${scratch[@]}"} 2>&1 | grep -E "error:|Build complete" || true

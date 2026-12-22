@@ -2,8 +2,6 @@
 import Foundation
 import Title
 
-// Runs on MLX, so Apple silicon only, in a build made with DESERTANT_MLX=1 (the Tools scripts set it on macOS).
-
 struct TitleRunner: ModelRunner {
     let id = "title"
     let inputKind = RunInputKind.text

@@ -70,8 +70,7 @@ final class WorkspaceLockStore: @unchecked Sendable {
     }
 
     /// Locks `startLine...endLine` (1-based inclusive) in `relativePath`, merging with any
-    /// overlapping or immediately adjacent user lock on the same file when `mergeAdjacent` is false
-    /// only for strict overlap.
+    /// overlapping user lock on the same file.
     @discardableResult
     func addLock(
         relativePath: String,

@@ -3,7 +3,7 @@ import Foundation
 /// Safe, structured local Git support for `WorkspaceScope` (`workspace_git` tool + fast repo queries).
 ///
 /// Read-only actions (`status`, `diff`, `log`, `show`, `blame`, `branch`) run immediately with
-/// bounded output (50 KB / 2000 lines) so large diffs never blow context.
+/// bounded output (50KB / 2000 lines) so large diffs never blow context.
 /// Mutating local actions (`stage`, `unstage`, `commit`, `checkout`, `discard`) require explicit
 /// user approval via `ToolPermissions` in `da chat` or inline confirmation in Web Chat, and
 /// strictly reject destructive/remote operations (`push`, `reset --hard`, `clean`, `rebase`).
@@ -1147,7 +1147,7 @@ enum WorkspaceGit {
             bytes += add
         }
         let body = kept.joined(separator: "\n")
-        let note = "\n\n[Showing first \(kept.count) of \(totalLines) lines (50 KB limit). Narrow with path or stat: true.]"
+        let note = "\n\n[Showing first \(kept.count) of \(totalLines) lines (50KB limit). Narrow with path or stat: true.]"
         return (body + note, totalLines, true)
     }
 

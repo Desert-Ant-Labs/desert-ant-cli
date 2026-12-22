@@ -901,7 +901,7 @@ final class LLMTests: XCTestCase {
         XCTAssertFalse(md.contains("—"))
         XCTAssertFalse(md.contains("–"))
 
-        let svg = LLMBenchShare.renderSVG(report: sample, edition: .desertAntSilver, reproduceCmd: cmd)
+        let svg = LLMBenchShare.renderSVG(report: sample, edition: .desertAntSilver)
         XCTAssertTrue(svg.contains("viewBox=\"0 0 1200 630\""))
         XCTAssertTrue(svg.contains("#fbfaf4"))
         XCTAssertTrue(svg.contains("#0e1113"))
@@ -944,8 +944,7 @@ final class LLMTests: XCTestCase {
         )
         let singleSVG = LLMBenchShare.renderSVG(
             report: singleRun,
-            edition: .desertAntSilver,
-            reproduceCmd: "da bench gemma-4-e2b --share"
+            edition: .desertAntSilver
         )
         XCTAssertTrue(singleSVG.contains("SYSTEM"))
         XCTAssertTrue(singleSVG.contains("OS / ARCH"))
@@ -968,10 +967,10 @@ final class LLMTests: XCTestCase {
         XCTAssertThrowsError(try LLMBenchShare.resolveSaveTarget(rawPath: "/tmp/out.bmp", modelID: "gemma-4-e2b"))
 
         #if os(macOS)
-        let pngData = try LLMBenchShare.renderPNG(report: sample, edition: .desertAntSilver, reproduceCmd: cmd)
+        let pngData = try LLMBenchShare.renderPNG(report: sample, edition: .desertAntSilver)
         XCTAssertTrue(pngData.count > 10_000)
         XCTAssertEqual(Array(pngData.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
-        let singlePNGData = try LLMBenchShare.renderPNG(report: singleRun, edition: .desertAntSilver, reproduceCmd: "da bench gemma-4-e2b --share")
+        let singlePNGData = try LLMBenchShare.renderPNG(report: singleRun, edition: .desertAntSilver)
         XCTAssertTrue(singlePNGData.count > 10_000)
         XCTAssertEqual(Array(singlePNGData.prefix(4)), [0x89, 0x50, 0x4E, 0x47])
         #endif

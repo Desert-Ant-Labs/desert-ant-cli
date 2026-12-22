@@ -3858,8 +3858,8 @@ struct Serve: AsyncParsableCommand {
                 workspace: workspace?.displayName,
                 workspaceWritable: workspace?.writable ?? false,
                 workspacePath: workspace?.shortPath,
-                // Keep browser tab titles instant and zero-cost: cold-loading the MLX `title`
-                // specialist on top of a large loaded Metal LLM causes brief GPU/audio hiccups.
+                // Keep browser tab titles instant and zero-cost: cold-loading the `title`
+                // specialist on top of a large loaded LLM adds startup overhead.
                 titleSpecialistReady: false
             )
             sendResponse(fd: fd, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(html.utf8))
@@ -4804,7 +4804,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/workspace/save", uiEnabled {
-            guard let ws = workspace else {
+            guard workspace != nil else {
                 let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
                 sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
                 return
@@ -4828,7 +4828,7 @@ struct Serve: AsyncParsableCommand {
                     let rel = activeWS.relativePath(for: url)
                     let newBytes = Data(saveReq.content.utf8)
                     guard newBytes.count <= WorkspaceScope.maxWriteBytes else {
-                        throw RunError("File exceeds the 512 KB save limit.")
+                        throw RunError("File exceeds the 2MB save limit.")
                     }
                     let fm = FileManager.default
                     var isDir: ObjCBool = false
@@ -4837,7 +4837,7 @@ struct Serve: AsyncParsableCommand {
                         throw RunError("'\(rel)' is a directory and cannot be overwritten.")
                     }
                     let beforeBytes: Data? = existed
-                        ? try WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB save")
+                        ? try WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "2MB save")
                         : nil
                     let beforeText = beforeBytes.flatMap { String(data: $0, encoding: .utf8) } ?? ""
                     try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -4940,7 +4940,7 @@ struct Serve: AsyncParsableCommand {
                 defer { try? handle.close() }
                 let data = (try handle.read(upToCount: WorkspaceScope.maxWriteBytes + 1)) ?? Data()
                 guard data.count <= WorkspaceScope.maxWriteBytes else {
-                    let body = OpenAIFormat.encodeError(message: "File exceeds the 512 KB preview limit.")
+                    let body = OpenAIFormat.encodeError(message: "File exceeds the 2MB preview limit.")
                     sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: body)
                     return
                 }
@@ -5000,7 +5000,7 @@ struct Serve: AsyncParsableCommand {
                 let resolved = try? ws.resolve(filePath)
                 let rel = resolved.map { ws.relativePath(for: $0) } ?? filePath
                 let text = resolved
-                    .flatMap { try? WorkspaceScope.readBounded(from: $0, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB") }
+                    .flatMap { try? WorkspaceScope.readBounded(from: $0, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "2MB") }
                     .flatMap { String(data: $0, encoding: .utf8) }
                 list = workspaceBox.planStore.locks.locks(for: rel, content: text)
             } else {
@@ -5031,7 +5031,7 @@ struct Serve: AsyncParsableCommand {
             do {
                 let url = try ws.resolve(addReq.path)
                 let rel = ws.relativePath(for: url)
-                let raw = try WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB lock")
+                let raw = try WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "2MB lock")
                 guard let content = String(data: raw, encoding: .utf8) else {
                     throw RunError("'\(rel)' is binary and cannot be locked by line.")
                 }
@@ -5088,7 +5088,7 @@ struct Serve: AsyncParsableCommand {
                 } else {
                     removed = workspaceBox.planStore.locks.unlock(relativePath: rel)
                 }
-                let text = (try? WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB"))
+                let text = (try? WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "2MB"))
                     .flatMap { String(data: $0, encoding: .utf8) }
                 let remaining = workspaceBox.planStore.locks.locks(for: rel, content: text)
                 struct UnlockResp: Encodable {
@@ -6598,7 +6598,7 @@ struct Serve: AsyncParsableCommand {
                 return nil
             }
             if expected > maxRequestBodyBytes {
-                let msg = OpenAIFormat.encodeError(message: "Request body exceeds the 64 MB limit.")
+                let msg = OpenAIFormat.encodeError(message: "Request body exceeds the 64MB limit.")
                 sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: msg)
                 return nil
             }

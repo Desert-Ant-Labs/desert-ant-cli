@@ -111,8 +111,7 @@ body.app.chat-shell {
   color: var(--chat-ink-muted);
 }
 
-:where(body.chat-shell) .app-check input,
-:where(body.chat-shell) .app-switch input {
+:where(body.chat-shell) .app-check input {
   background: var(--chat-fill);
   border-color: var(--chat-border-strong);
 }
@@ -825,7 +824,6 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   margin-top: 2px;
 }
 
-.chat-empty-meta .app-badge,
 .chat-empty-meta .empty-bench-pill {
   display: inline-flex;
   align-items: center;
@@ -844,16 +842,6 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   font-weight: 500;
   line-height: 1;
   vertical-align: middle;
-}
-
-.chat-empty-meta .app-badge {
-  background: var(--chat-fill);
-  color: var(--chat-ink-secondary);
-}
-
-.chat-empty-meta .app-badge--success {
-  background: color-mix(in srgb, var(--chat-ok) 14%, transparent);
-  color: var(--chat-ok);
 }
 
 .chat-starters {
@@ -1111,10 +1099,6 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 .turn-status-meta > span:not([hidden]) ~ span:not([hidden])::before {
   content: "· ";
   color: var(--chat-ink-faint);
-}
-
-.turn-status-quiet {
-  color: var(--chat-ink-muted);
 }
 
 .turn-status-thought {
@@ -1505,17 +1489,6 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   font-size: 0.72rem;
   line-height: 1;
   color: var(--chat-ink-faint);
-}
-
-.tool-chevron {
-  width: 12px;
-  height: 12px;
-  color: var(--chat-ink-muted);
-  transition: transform 160ms ease;
-}
-
-.tool-card[data-open="true"] .tool-chevron {
-  transform: rotate(90deg);
 }
 
 .tool-detail {
@@ -2027,33 +2000,6 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   50% { opacity: 0.15; }
 }
 
-/* --- Live speed row ------------------------------------------------------ */
-
-.turn-live {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  font-family: var(--chat-font-mono);
-  font-size: 0.72rem;
-  color: var(--chat-ink-muted);
-  font-variant-numeric: tabular-nums;
-  padding-top: 2px;
-}
-
-.turn-live-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  corner-shape: round;
-  background: var(--chat-ok);
-  animation: live-pulse 1.1s ease-in-out infinite;
-}
-
-.turn-live-speed {
-  color: var(--chat-ink);
-  font-weight: 600;
-}
-
 @keyframes live-pulse {
   0%, 100% { opacity: 1; transform: scale(1); }
   50% { opacity: 0.4; transform: scale(0.85); }
@@ -2291,20 +2237,6 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 .composer-file-remove svg {
   width: 9px;
   height: 9px;
-}
-
-.composer-ws-badge {
-  display: inline-flex;
-  align-items: center;
-  height: 28px;
-  padding: 0 10px;
-  border-radius: 999px;
-  corner-shape: round;
-  background: color-mix(in srgb, var(--chat-info) 10%, transparent);
-  color: var(--chat-info);
-  font-family: var(--chat-font-mono);
-  font-size: 0.7rem;
-  font-weight: 500;
 }
 
 .ws-modal-body {
@@ -4433,10 +4365,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   background: var(--chat-warn);
 }
 
-.ws-tab-dot.is-applied {
-  background: var(--chat-ok);
-}
-
 .ws-pane-subbar {
   display: flex;
   align-items: center;
@@ -4665,14 +4593,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   color: var(--chat-err);
 }
 
-.ws-approval-banner.is-applied {
-  background: var(--chat-pane-head-bg);
-}
-
-.ws-approval-banner.is-reverted {
-  background: var(--chat-pane-head-bg);
-}
-
 .ws-approval-banner.is-locked-warning {
   background: var(--chat-pane-head-bg);
   box-shadow: inset 3px 0 0 var(--chat-warn);
@@ -4871,7 +4791,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   border: 1px solid var(--chat-border);
   background: var(--chat-surface);
   color: var(--chat-ink-muted);
-  font-family: var(--chat-font-sans);
+  font-family: var(--chat-font-ui);
   font-size: 0.71rem;
   font-weight: 500;
   cursor: pointer;
@@ -4886,7 +4806,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-git-filter-btn.is-active {
   background: var(--chat-ink);
   border-color: var(--chat-ink);
-  color: var(--chat-bg);
+  color: var(--chat-canvas);
 }
 
 .ws-git-badge {
@@ -5058,7 +4978,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .cron-status-dot.is-error {
-  background: var(--chat-danger);
+  background: var(--chat-err);
 }
 
 .cron-item-name {
@@ -5383,17 +5303,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   color: var(--chat-ink);
 }
 
-.ws-agents-btn.is-active {
-  border-color: transparent;
-  background: transparent;
-  color: var(--chat-ink-secondary);
-}
-
-.ws-agents-btn.is-active:hover {
-  background: var(--chat-fill);
-  color: var(--chat-ink);
-}
-
 .ws-agents-dot {
   width: 6px;
   height: 6px;
@@ -5483,12 +5392,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-doc-action:hover {
   background: var(--chat-fill-hover);
   color: var(--chat-ink);
-}
-
-.ws-doc-action.is-primary {
-  background: var(--chat-send-bg);
-  color: var(--chat-send-fg);
-  border-color: transparent;
 }
 
 .ws-agents-active-banner {
@@ -6218,16 +6121,16 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .web-search-feedback {
   margin: 0;
   font-size: 0.76rem;
-  color: var(--chat-muted);
+  color: var(--chat-ink-muted);
   line-height: 1.4;
 }
 
 .web-search-feedback.is-error {
-  color: var(--chat-danger, #c43d2d);
+  color: var(--chat-err);
 }
 
 .web-search-feedback.is-ok {
-  color: var(--chat-ok, #2e7d32);
+  color: var(--chat-ok);
 }
 
 .web-search-feedback a {
@@ -6245,7 +6148,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 
 .tool-web-auth-copy {
   font-size: 0.76rem;
-  color: var(--chat-muted);
+  color: var(--chat-ink-muted);
   line-height: 1.4;
 }
 
@@ -6329,7 +6232,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   font-size: 0.72rem;
   font-weight: 500;
   color: var(--chat-ink-muted);
-  background: color-mix(in srgb, var(--chat-accent) 12%, transparent);
+  background: color-mix(in srgb, var(--chat-info) 12%, transparent);
   white-space: nowrap;
   flex-shrink: 0;
 }
@@ -6342,7 +6245,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   width: 6px;
   height: 6px;
   border-radius: 999px;
-  background: var(--chat-accent);
+  background: var(--chat-info);
   animation: chat-model-pulse 1.4s ease-in-out infinite;
 }
 

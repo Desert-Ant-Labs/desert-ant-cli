@@ -205,12 +205,10 @@
           <button class="app-btn bench-run-btn" id="bench-run-btn" type="button">Run Benchmark</button>
         </div>
 
-        <div id="bench-pane-scorecard">
-          <div class="bench-subrow">
-            <span class="bench-label">Local models</span>
-            <div class="bench-models" id="bench-models"></div>
-            <button class="turn-action" id="bench-select-all" type="button">All local</button>
-          </div>
+        <div class="bench-subrow">
+          <span class="bench-label">Local models</span>
+          <div class="bench-models" id="bench-models"></div>
+          <button class="turn-action" id="bench-select-all" type="button">All local</button>
         </div>
 
         <div class="bench-status-bar" id="bench-live-status">Ready · pp512 / tg128 (~512 in / 128 out) · temp 0 · seed 42</div>
@@ -364,7 +362,7 @@
           <input class="app-input" id="set-max-tokens" type="number" min="64" step="256" placeholder="Auto (context)">
         </div>
       </div>
-      <div class="app-field" id="set-context-field">
+      <div class="app-field">
         <label class="app-label" for="set-context">Context window</label>
         <span class="app-select">
           <select class="app-input" id="set-context"></select>
@@ -373,7 +371,7 @@
         <div class="app-help" id="set-context-summary"></div>
         <p class="app-help" id="set-context-note" hidden></p>
       </div>
-      <div class="app-field" id="set-web-search-field">
+      <div class="app-field">
         <span class="app-label">Web search</span>
         <div class="web-search-box">
           <div class="web-search-status-row">
@@ -388,7 +386,7 @@
           </div>
           <details class="web-search-key-details" id="set-web-key-details">
             <summary class="web-search-key-summary">Use an API key instead</summary>
-            <div class="web-search-key-row" id="set-web-key-row">
+            <div class="web-search-key-row">
               <input class="app-input" id="set-web-key" type="password" autocomplete="off" spellcheck="false" placeholder="tvly-..." aria-label="Tavily API key">
               <button class="app-btn app-btn--outline" id="set-web-key-save" type="button">Save key</button>
             </div>

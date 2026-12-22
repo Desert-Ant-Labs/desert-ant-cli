@@ -106,11 +106,8 @@ const PALETTES = {
     faint: "#7d868f",
     accent: "#1c525d",
     accentTint: "rgba(28, 82, 93, 0.12)",
-    ok: "#2d8a5b",
-    okTint: "rgba(45, 138, 91, 0.12)",
     markPlate: "rgba(14, 17, 19, 0.08)",
     markInk: "#0e1113",
-    track: "#eae8df",
   },
   dark: {
     canvas: "#101216",
@@ -123,11 +120,8 @@ const PALETTES = {
     faint: "#6e747c",
     accent: "#adb49c",
     accentTint: "rgba(173, 180, 156, 0.16)",
-    ok: "#7ec89b",
-    okTint: "rgba(126, 200, 155, 0.14)",
     markPlate: "rgba(255, 255, 255, 0.10)",
     markInk: "#f5f4ee",
-    track: "#252932",
   },
 };
 
@@ -312,7 +306,7 @@ function formatSampleLines(ctx, text, maxW, bodySize, pal) {
 }
 
 /** Streams one prompt against a Desert Ant model on this server (assumes already warmed). */
-async function streamSinglePrompt({ target, presetID, prompt, maxTokens, signal, onUpdate }) {
+async function streamSinglePrompt({ target, prompt, maxTokens, signal, onUpdate }) {
   const started = performance.now();
   const payload = {
     model: target.modelID,
@@ -347,7 +341,6 @@ async function streamSinglePrompt({ target, presetID, prompt, maxTokens, signal,
   let reasoningText = "";
   let text = "";
   let firstTokenAt = null;
-  let chunks = [];
   let chunkCount = 0;
   let serverTimings = null;
   let serverUsage = null;
@@ -376,16 +369,9 @@ async function streamSinglePrompt({ target, presetID, prompt, maxTokens, signal,
         if (contentDelta.length > 0) rawContent += contentDelta;
         const parsed = splitReasoning(rawContent);
         text = parsed.answer;
-        const hasThinking = reasoningText.length > 0 || parsed.thinking.length > 0;
         const totalChars = reasoningText.length + rawContent.length;
         chunkCount += 1;
         const estTok = Math.max(chunkCount, Math.round(totalChars / 4));
-        chunks.push({
-          t: Math.max(0, now - started),
-          text,
-          estTok,
-          thinking: hasThinking && !text,
-        });
         const decodeSec = Math.max(0.001, (now - firstTokenAt) / 1000);
         onUpdate?.({
           text,
@@ -413,11 +399,7 @@ async function streamSinglePrompt({ target, presetID, prompt, maxTokens, signal,
 
   return {
     target,
-    presetID,
-    prompt,
     text,
-    chunks,
-    totalEstTok,
     tokPerSec,
     ppTokPerSec,
     ttftMs,
@@ -450,7 +432,6 @@ async function streamBenchmarkLane({ target, preset, signal, onUpdate }) {
   if (!Array.isArray(preset.prompts) || !preset.prompts.length) {
     return streamSinglePrompt({
       target,
-      presetID: preset.id,
       prompt: preset.prompt,
       maxTokens: preset.maxTokens,
       signal,
@@ -463,7 +444,6 @@ async function streamBenchmarkLane({ target, preset, signal, onUpdate }) {
     const item = preset.prompts[i];
     const r = await streamSinglePrompt({
       target,
-      presetID: preset.id,
       prompt: item.prompt,
       maxTokens: preset.maxTokens,
       signal,
@@ -482,11 +462,7 @@ async function streamBenchmarkLane({ target, preset, signal, onUpdate }) {
   const memVals = runs.map((r) => r.dirtyMemoryBytes).filter((v) => v && Number.isFinite(v));
   return {
     target,
-    presetID: preset.id,
-    prompt: preset.prompts[0].prompt,
     text: runs[0].text,
-    chunks: runs[0].chunks,
-    totalEstTok: runs.reduce((a, r) => a + r.totalEstTok, 0),
     tokPerSec: mean(runs.map((r) => r.tokPerSec)),
     ppTokPerSec: ppVals.length ? mean(ppVals) : null,
     ttftMs: mean(runs.map((r) => r.ttftMs)),
@@ -1100,11 +1076,9 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
       for (let i = 0; i < chosen.length; i++) {
         const m = chosen[i];
         const target = {
-          kind: "desert-ant",
           modelID: m.id,
           displayName: m.displayName || m.id,
           edition: m.edition || "",
-          baseURL: "",
         };
         if (status) status.textContent = `Running ${i + 1}/${chosen.length}: ${target.displayName}...`;
         const res = await streamBenchmarkLane({
@@ -1306,5 +1280,5 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
 
   bindEvents();
 
-  return { open, close, toggle, isOpen: () => state.open, loadTargets };
+  return { open, close, toggle };
 }

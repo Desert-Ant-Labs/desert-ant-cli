@@ -22,10 +22,6 @@ const LOCK_ICON_CLOSED = `<svg width="12" height="12" viewBox="0 0 24 24" fill="
 const LOCK_ICON_OPEN = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.4-2"/></svg>`;
 const EDIT_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
 const FOLDER_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`;
-const DIFF_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 4v16"/><path d="M5 9h4"/><path d="M7 7v4"/><path d="M15 15h4"/></svg>`;
-const PREVIEW_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M8 13h8"/><path d="M8 17h5"/></svg>`;
-const SOURCE_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>`;
-const HISTORY_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>`;
 const AGENTS_ADD_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 12v6"/></svg>`;
 const OUTLINE_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>`;
 const EYE_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
@@ -554,10 +550,6 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     return internal.fileGrants.has(path);
   }
 
-  function grantFileForSession(path) {
-    internal.fileGrants.add(path);
-  }
-
   async function openFile(path, { preferredMode = null, focusLine = null } = {}) {
     if (!path) return;
     if (internal.editorDirty && !window.confirm("Discard unsaved edits?")) return;
@@ -1011,9 +1003,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
       const name = doc.path.split("/").pop() || doc.path;
       const badge = doc.status === "pending"
         ? `<span class="ws-tab-dot is-pending" title="Pending approval"></span>`
-        : doc.status === "applied"
-          ? `<span class="ws-tab-dot is-applied" title="Edited"></span>`
-          : "";
+        : "";
       const lockBadge = (doc.locks?.length || 0) > 0
         ? `<span class="ws-tab-lock" title="${doc.locks.length} locked">${LOCK_ICON_CLOSED}</span>`
         : "";
@@ -1035,17 +1025,16 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     }
     const hasDiff = (doc.status === "pending" || doc.status === "applied") && doc.beforeContent !== null;
     const modes = [];
-    if (hasDiff) modes.push({ id: "diff", label: "Diff", icon: DIFF_ICON });
-    if (doc.isMarkdown) modes.push({ id: "preview", label: "Preview", icon: PREVIEW_ICON });
-    modes.push({ id: "file", label: doc.isMarkdown ? "Source" : "File", icon: SOURCE_ICON });
+    if (hasDiff) modes.push({ id: "diff", label: "Diff" });
+    if (doc.isMarkdown) modes.push({ id: "preview", label: "Preview" });
+    modes.push({ id: "file", label: doc.isMarkdown ? "Source" : "File" });
     if (internal.workspaceMeta.writable && doc.status !== "pending") {
-      modes.push({ id: "edit", label: internal.editorDirty ? "Edit *" : "Edit", icon: EDIT_ICON });
+      modes.push({ id: "edit", label: internal.editorDirty ? "Edit *" : "Edit" });
     }
     const histCount = doc.history?.length || 0;
     modes.push({
       id: "history",
       label: "History",
-      icon: HISTORY_ICON,
       count: histCount,
       title: histCount > 0 ? `History (${histCount} saved snapshots)` : "History",
     });
@@ -2120,16 +2109,6 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     openAgents: () => {
       openAgentsAction();
     },
-    open: () => {
-      setOpen(true);
-      if (!internal.activePath && internal.files.length) {
-        const firstMd = internal.files.find((f) => /\.(md|markdown)$/i.test(f.path));
-        const firstText = firstMd || internal.files.find((f) => f.kind === "text");
-        if (firstText) openFile(firstText.path);
-      } else {
-        render();
-      }
-    },
     close: () => setOpen(false),
     toggle: () => {
       if (internal.open) setOpen(false);
@@ -2151,7 +2130,6 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     setWorkspaceMeta,
     resetSession,
     hasFileGrant,
-    grantFileForSession,
     openFile,
     focusPath,
     reviewPlan,

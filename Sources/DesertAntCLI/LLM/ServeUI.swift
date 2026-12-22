@@ -31,7 +31,6 @@ enum ServeUI {
         let workspacePath: String?
         let defaultWorkspacePath: String
         let titleSpecialistReady: Bool
-        let swiftSDK: String
         let versions: String
     }
 
@@ -53,11 +52,6 @@ enum ServeUI {
         let safeEdition = escapeHTML(edition)
         let safeHW = escapeHTML(hardware)
 
-        let swiftEntry = LLMCatalog.resolve(activeModelID)
-        let swiftSnippet = swiftEntry.map {
-            SDKCodeGenerator.generateForLLM(entry: $0, language: .swift).code
-        } ?? "import LLM\nlet llm = try await LLM.load(path: \"model.antk\")"
-
         let boot = BootConfig(
             model: activeModelID,
             displayName: displayName,
@@ -69,7 +63,6 @@ enum ServeUI {
             workspacePath: workspacePath,
             defaultWorkspacePath: WorkspaceConfig.defaultDisplayPath,
             titleSpecialistReady: titleSpecialistReady,
-            swiftSDK: swiftSnippet,
             versions: "Desert Ant CLI \(Version.cli) · SDK \(Version.core)"
         )
         let bootJSON = escapeScriptJSON(encodeJSON(boot))
@@ -123,14 +116,14 @@ enum ServeUI {
         }
         guard data.count <= maxUploadBytes else {
             throw NSError(domain: "ServeUI", code: 413, userInfo: [
-                NSLocalizedDescriptionKey: "Upload exceeds the 50 MB limit."
+                NSLocalizedDescriptionKey: "Upload exceeds the 50MB limit."
             ])
         }
         let ext = safeExtension(contentType: contentType, originalName: originalName)
         let kind = WorkspaceScope.classifyKind(ext: ext)
         if kind == "text" && data.count > maxTextUploadBytes {
             throw NSError(domain: "ServeUI", code: 413, userInfo: [
-                NSLocalizedDescriptionKey: "Text and code uploads are limited to 512 KB."
+                NSLocalizedDescriptionKey: "Text and code uploads are limited to 512KB."
             ])
         }
 

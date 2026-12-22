@@ -207,13 +207,13 @@ enum LLMBenchShare {
         switch target.format {
         case .png:
             #if os(macOS)
-            let data = try renderPNG(report: report, edition: edition, reproduceCmd: reproduceCmd)
+            let data = try renderPNG(report: report, edition: edition)
             #else
-            let data = try rasterizeSVG(renderSVG(report: report, edition: edition, reproduceCmd: reproduceCmd))
+            let data = try rasterizeSVG(renderSVG(report: report, edition: edition))
             #endif
             try data.write(to: URL(fileURLWithPath: target.path), options: .atomic)
         case .svg:
-            let svg = renderSVG(report: report, edition: edition, reproduceCmd: reproduceCmd)
+            let svg = renderSVG(report: report, edition: edition)
             try Data(svg.utf8).write(to: URL(fileURLWithPath: target.path), options: .atomic)
         case .md:
             let md = renderMarkdown(report: report, edition: edition, reproduceCmd: reproduceCmd)
@@ -493,8 +493,7 @@ enum LLMBenchShare {
 
     static func renderSVG(
         report: Bench.Report,
-        edition: LLMEdition,
-        reproduceCmd: String
+        edition: LLMEdition
     ) -> String {
         let sansFont = "'Inclusive Sans', 'Helvetica Neue', Helvetica, Arial, system-ui, sans-serif"
         let monoFont = "'JetBrains Mono', SFMono-Regular, ui-monospace, Menlo, monospace"
@@ -642,8 +641,7 @@ enum LLMBenchShare {
     #if os(macOS)
     static func renderPNG(
         report: Bench.Report,
-        edition: LLMEdition,
-        reproduceCmd: String
+        edition: LLMEdition
     ) throws -> Data {
         let scale: CGFloat = 2.0
         let width = logicalWidth

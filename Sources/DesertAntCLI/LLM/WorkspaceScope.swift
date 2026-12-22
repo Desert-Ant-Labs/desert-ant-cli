@@ -529,7 +529,7 @@ struct WorkspaceScope: Sendable, Equatable {
             ),
             ServeToolDefinition(
                 name: "workspace_read_file",
-                description: "Read a UTF-8 text, Markdown, or code file from the user's working folder with 1-based line numbers by default (streams multi-megabyte files in chunks without loading them into memory; up to 2000 lines or 50 KB per call). Pass outline: true on large files first to get a compact heading/symbol map with line numbers, then pass offset and limit to read any slice cleanly. \(scopeNote)",
+                description: "Read a UTF-8 text, Markdown, or code file from the user's working folder with 1-based line numbers by default (streams multi-megabyte files in chunks without loading them into memory; up to 2000 lines or 50KB per call). Pass outline: true on large files first to get a compact heading/symbol map with line numbers, then pass offset and limit to read any slice cleanly. \(scopeNote)",
                 parameters: .object([
                     "type": .string("object"),
                     "properties": .object([
@@ -669,7 +669,7 @@ struct WorkspaceScope: Sendable, Equatable {
             defs.append(
                 ServeToolDefinition(
                     name: "workspace_write_file",
-                    description: "Create a new file, append to a file, or replace an entire file in the user's working folder (up to 2 MB). Prefer workspace_edit_file for changes to existing files. The user approves each write before it runs. \(scopeNote)",
+                    description: "Create a new file, append to a file, or replace an entire file in the user's working folder (up to 2MB). Prefer workspace_edit_file for changes to existing files. The user approves each write before it runs. \(scopeNote)",
                     parameters: .object([
                         "type": .string("object"),
                         "properties": .object([
@@ -1269,7 +1269,7 @@ struct WorkspaceScope: Sendable, Equatable {
         guard !isDir.boolValue else {
             throw RunError("'\(rawPath)' is a directory. Use workspace_list_files instead.")
         }
-        let data = try Self.readBounded(from: url, maxBytes: Self.maxOutlineBytes, limitLabel: "4 MB outline")
+        let data = try Self.readBounded(from: url, maxBytes: Self.maxOutlineBytes, limitLabel: "4MB outline")
         guard let text = String(data: data, encoding: .utf8) else {
             throw RunError("'\(rawPath)' is binary and cannot be outlined as UTF-8 text.")
         }
@@ -1328,9 +1328,9 @@ struct WorkspaceScope: Sendable, Equatable {
         return actual < expected ? data.prefix(end - 1) : data
     }
 
-    /// Streams `rawPath` in 64 KB chunks so multi-megabyte files can be sliced at any `offset`/`limit`
+    /// Streams `rawPath` in 64KB chunks so multi-megabyte files can be sliced at any `offset`/`limit`
     /// without loading the whole file into memory. Caps output at `maxReadLines` (2000) or `maxBytes`
-    /// (default `maxReadBytes` = 50 KB, or a smaller per-call context budget), never splitting a line mid-character.
+    /// (default `maxReadBytes` = 50KB, or a smaller per-call context budget), never splitting a line mid-character.
     func readFile(path rawPath: String, offset: Int? = nil, limit: Int? = nil, maxBytes: Int = WorkspaceScope.maxReadBytes) throws -> ReadResult {
         let effectiveMaxBytes = max(256, min(maxBytes, Self.maxReadBytes))
         let url = try resolve(rawPath)
@@ -1371,7 +1371,7 @@ struct WorkspaceScope: Sendable, Equatable {
         var pendingLineBytes = Data()
         var hitStreamCeiling = false
         var stoppedEarlyForHugeFile = false
-        let exactCountCeiling = 2 * 1024 * 1024 // Exact line count up to 2 MB; estimate cleanly above 2 MB once slice is collected.
+        let exactCountCeiling = 2 * 1024 * 1024 // Exact line count up to 2MB; estimate cleanly above 2MB once slice is collected.
 
         func flushLine(_ rawBytes: Data) throws {
             var clean = rawBytes
@@ -1434,7 +1434,7 @@ struct WorkspaceScope: Sendable, Equatable {
                     }
                     cursor = chunk.index(after: nl)
                 } else {
-                    // Only accumulate bytes we may actually need to decode (or cap runaway 1 GB single lines).
+                    // Only accumulate bytes we may actually need to decode (or cap runaway 1GB single lines).
                     let needLine = currentLineNumber >= requestedStart && currentLineNumber < requestedEndExclusive && !hitCap
                     if needLine && pendingLineBytes.count <= effectiveMaxBytes + 64 {
                         pendingLineBytes.append(chunk[cursor...])
@@ -1446,7 +1446,7 @@ struct WorkspaceScope: Sendable, Equatable {
                 }
             }
 
-            // On huge files (> 2 MB), stop immediately once we have collected the requested slice
+            // On huge files (> 2MB), stop immediately once we have collected the requested slice
             // instead of scanning tens of megabytes just to count remaining lines.
             if totalBytes > exactCountCeiling && (hitCap || currentLineNumber >= requestedEndExclusive) {
                 stoppedEarlyForHugeFile = true
@@ -1526,7 +1526,7 @@ struct WorkspaceScope: Sendable, Equatable {
         let url = try resolveForWrite(rawPath)
         let incoming = Data(content.utf8)
         guard incoming.count <= Self.maxWriteBytes else {
-            throw RunError("File write exceeds the 2 MB limit.")
+            throw RunError("File write exceeds the 2MB limit.")
         }
         let fm = FileManager.default
         var isDir: ObjCBool = false
@@ -1542,11 +1542,11 @@ struct WorkspaceScope: Sendable, Equatable {
         var touchedLocks: [WorkspaceLock] = []
         let activeLocks = locks ?? WorkspaceLockStore(storageDirectory: stateDirectory)
         if existed {
-            let existing = try Self.readBounded(from: url, maxBytes: Self.maxWriteBytes, limitLabel: "2 MB write")
+            let existing = try Self.readBounded(from: url, maxBytes: Self.maxWriteBytes, limitLabel: "2MB write")
             originalBytes = existing
             if append {
                 guard existing.count + incoming.count <= Self.maxWriteBytes else {
-                    throw RunError("Appended file would exceed the 2 MB limit.")
+                    throw RunError("Appended file would exceed the 2MB limit.")
                 }
                 var combined = existing
                 combined.append(incoming)
@@ -1613,7 +1613,7 @@ struct WorkspaceScope: Sendable, Equatable {
         }
         if plan.existed {
             guard nowExists,
-                  let current = try? Self.readBounded(from: rechecked, maxBytes: Self.maxWriteBytes, limitLabel: "2 MB write"),
+                  let current = try? Self.readBounded(from: rechecked, maxBytes: Self.maxWriteBytes, limitLabel: "2MB write"),
                   current == plan.originalBytes else {
                 throw RunError("'\(plan.relativePath)' changed on disk while waiting for approval. Read the file again before writing.")
             }
@@ -1688,7 +1688,7 @@ struct WorkspaceScope: Sendable, Equatable {
             throw RunError("'\(rawPath)' is a directory and cannot be edited.")
         }
 
-        let originalBytes = try Self.readBounded(from: url, maxBytes: Self.maxEditBytes, limitLabel: "4 MB edit")
+        let originalBytes = try Self.readBounded(from: url, maxBytes: Self.maxEditBytes, limitLabel: "4MB edit")
         guard let originalText = String(data: originalBytes, encoding: .utf8) else {
             throw RunError("'\(rel)' is binary and cannot be edited as UTF-8 text.")
         }
@@ -1853,7 +1853,7 @@ struct WorkspaceScope: Sendable, Equatable {
         let finalText = usesCRLF ? working.replacingOccurrences(of: "\n", with: "\r\n") : working
         let finalBytes = Data(finalText.utf8)
         guard finalBytes.count <= Self.maxEditBytes else {
-            throw RunError("Edited file '\(rel)' would exceed the 4 MB limit.")
+            throw RunError("Edited file '\(rel)' would exceed the 4MB limit.")
         }
 
         let preview = WorkspaceDiff.previewEdit(before: normalizedOriginal, after: working)
@@ -1898,7 +1898,7 @@ struct WorkspaceScope: Sendable, Equatable {
         guard Self.normalizedPathKey(rechecked.path) == Self.normalizedPathKey(plan.url.path) else {
             throw RunError("Target path for '\(plan.relativePath)' changed while waiting for approval.")
         }
-        guard let currentBytes = try? Self.readBounded(from: rechecked, maxBytes: Self.maxEditBytes, limitLabel: "4 MB edit"),
+        guard let currentBytes = try? Self.readBounded(from: rechecked, maxBytes: Self.maxEditBytes, limitLabel: "4MB edit"),
               currentBytes == plan.originalBytes else {
             throw RunError("'\(plan.relativePath)' changed on disk while waiting for approval. Read the file again before editing.")
         }
@@ -2068,16 +2068,6 @@ struct WorkspaceScope: Sendable, Equatable {
             i = text.index(after: i)
         }
         return line
-    }
-
-    private func trimTrailingSpacesPerLine(_ text: String) -> String {
-        text.split(separator: "\n", omittingEmptySubsequences: false)
-            .map { line in
-                var s = Substring(line)
-                while s.last == " " || s.last == "\t" { s = s.dropLast() }
-                return String(s)
-            }
-            .joined(separator: "\n")
     }
 
     func searchFilesDetailed(options: WorkspaceSearch.Options) throws -> WorkspaceSearch.Response {

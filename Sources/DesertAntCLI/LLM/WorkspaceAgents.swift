@@ -77,7 +77,7 @@ enum WorkspaceAgents {
         let truncated: Bool
     }
 
-    /// Cap injected instructions at 12 KB so small-context local models keep plenty of room
+    /// Cap injected instructions at 12KB so small-context local models keep plenty of room
     /// for document slices and conversation turns.
     static let maxPromptBytes = 12 * 1024
 
@@ -117,7 +117,7 @@ enum WorkspaceAgents {
     /// Formats the workspace's `AGENTS.md` into a concise system prompt section.
     static func promptBlock(for workspace: WorkspaceScope) -> String? {
         guard let loaded = load(in: workspace) else { return nil }
-        let truncNote = loaded.truncated ? "\n(truncated to the first 12 KB)" : ""
+        let truncNote = loaded.truncated ? "\n(truncated to the first 12KB)" : ""
         return """
         Workspace instructions from \(loaded.relativePath):
         \(loaded.content.trimmingCharacters(in: .whitespacesAndNewlines))\(truncNote)

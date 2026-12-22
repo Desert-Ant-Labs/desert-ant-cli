@@ -70,7 +70,6 @@ struct DesertAnt: AsyncParsableCommand {
             Update.self,
             Uninstall.self,
             ]
-            // Title runs on MLX and is compiled in only when the build asks for it.
             #if TITLE
             commands.append(TitleVerb.self)
             #endif

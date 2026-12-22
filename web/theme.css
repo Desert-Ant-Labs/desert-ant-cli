@@ -6,7 +6,6 @@
   color-scheme: light;
   /* Layout */
   --chat-max-width: 47.5rem;          /* 760px readable column */
-  --chat-header-height: 4rem;         /* floating toolbar clearance */
   --chat-gutter: 1.25rem;             /* 20px side margin */
   --chat-turn-gap: 1.5rem;
 
@@ -43,7 +42,6 @@
   --chat-composer-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.84) 0%, rgba(251, 250, 244, 0.74) 100%);
   --chat-composer-shadow: 0 4px 16px -2px rgba(14, 17, 19, 0.075), 0 1px 3px rgba(14, 17, 19, 0.045), 0 0 0 1px rgba(14, 17, 19, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.65);
   --chat-composer-focus-shadow: 0 6px 20px -2px rgba(14, 17, 19, 0.10), 0 2px 5px rgba(14, 17, 19, 0.05), 0 0 0 1px rgba(14, 17, 19, 0.14), inset 0 1px 0 rgba(255, 255, 255, 1), inset 0 0 0 0.5px rgba(255, 255, 255, 0.82);
-  --chat-chip-bg: rgba(255, 255, 255, 0.72);
   --chat-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.82);
 
   /* Ink, accent, and borders */
@@ -118,7 +116,6 @@ html[data-theme="dark"] {
   --chat-composer-bg: linear-gradient(180deg, rgba(36, 41, 50, 0.78) 0%, rgba(24, 27, 33, 0.70) 100%);
   --chat-composer-shadow: 0 6px 18px -2px rgba(0, 0, 0, 0.36), 0 1px 4px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
   --chat-composer-focus-shadow: 0 8px 22px -2px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(173, 180, 156, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
-  --chat-chip-bg: rgba(27, 30, 35, 0.74);
   --chat-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.08);
 
   --chat-ink: #f5f4ee;

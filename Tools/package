@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a release binary on this machine and archive it as a release asset,
 # dist/desertant-<target>.tar.gz, or .zip on Windows: `desertant`, the resource bundles,
-# the caption fonts, the notices, mlx.metallib on macOS, cuda-library.txt on Linux, and
+# the caption fonts, the notices, cuda-library.txt on Linux, and
 # the runtime DLLs on Windows. The release workflow runs this on each platform, on
 # Windows in Git Bash.
 #
@@ -103,9 +103,6 @@ if artifact:
     print(artifact["url"], artifact["sha256"])
 PY
   [[ -s "$stage/cuda-library.txt" ]] || rm -f "$stage/cuda-library.txt"
-fi
-if [[ "$(uname -s)" == "Darwin" && -f "$(dirname "$binary")/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" ]]; then
-  install -m 644 "$(dirname "$binary")/mlx-swift_Cmlx.bundle/Contents/Resources/default.metallib" "$stage/mlx.metallib"
 fi
 if [[ $windows == 1 ]]; then
   # Every DLL the binary loads that Windows does not ship: the Swift runtime and

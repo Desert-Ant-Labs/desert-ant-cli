@@ -11,10 +11,8 @@ dest="${2:?usage: Tools/resources <products-dir> <destination>}"
 
 shopt -s nullglob
 found=0
-# .bundle on macOS and Windows, .resources on Linux. MLX's bundle only carries the metallib,
-# which goes beside the binary as mlx.metallib instead.
+# .bundle on macOS and Windows, .resources on Linux.
 for bundle in "$products"/*.bundle "$products"/*.resources; do
-  [[ "$(basename "$bundle")" == mlx-swift_Cmlx.bundle ]] && continue
   rm -rf "$dest/$(basename "$bundle")"
   cp -R "$bundle" "$dest/"
   found=1
