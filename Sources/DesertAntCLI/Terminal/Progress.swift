@@ -9,10 +9,16 @@ final class Progress: @unchecked Sendable {
     private var ticker: Task<Void, Never>?
     private var finished = false
     private let started = Date()
+    private let onUpdate: (@Sendable (Double?, String) -> Void)?
 
-    init(palette: Palette, quiet: Bool) {
+    init(
+        palette: Palette,
+        quiet: Bool,
+        onUpdate: (@Sendable (Double?, String) -> Void)? = nil
+    ) {
         self.palette = palette
-        live = !quiet && Terminal.isTTY(STDERR_FILENO)
+        self.live = !quiet && Terminal.isTTY(STDERR_FILENO)
+        self.onUpdate = onUpdate
     }
 
     func update(_ fraction: Double?, label: String) {
@@ -30,6 +36,7 @@ final class Progress: @unchecked Sendable {
             }
         }
         lock.unlock()
+        onUpdate?(fraction, label)
     }
 
     func finish() {

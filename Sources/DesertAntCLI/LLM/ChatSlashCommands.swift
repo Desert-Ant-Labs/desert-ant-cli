@@ -42,6 +42,7 @@ enum ChatSlashCommands {
         let noStartQuestions: Bool
         let autoCompaction: Bool
         let cron: Bool
+        let statusFile: Bool
     }
 
     struct CapabilitiesPayload: Encodable, Equatable, Sendable {
@@ -50,6 +51,8 @@ enum ChatSlashCommands {
         let transcriptDirectory: String
         let transcriptPathPattern: String
         let serverRegistryDirectory: String
+        let statusDirectory: String
+        let statusSchemaVersion: Int
         let recordTypes: [String]
         let flags: [String]
         let approval: ApprovalCapabilities
@@ -100,7 +103,8 @@ enum ChatSlashCommands {
 
     static func capabilities(
         sessionsDirectory: String = ChatTranscript.defaultSessionsDirectory(),
-        serverRegistryDirectory: String = ServeDiscovery.defaultRegistryDirectory()
+        serverRegistryDirectory: String = ServeDiscovery.defaultRegistryDirectory(),
+        statusDirectory: String = ChatStatusFile.defaultDirectory()
     ) -> CapabilitiesPayload {
         CapabilitiesPayload(
             cliVersion: Embedded.version,
@@ -108,6 +112,8 @@ enum ChatSlashCommands {
             transcriptDirectory: sessionsDirectory,
             transcriptPathPattern: "<transcriptDirectory>/--<folder>--/<timestamp>_<sessionId>.jsonl",
             serverRegistryDirectory: serverRegistryDirectory,
+            statusDirectory: statusDirectory,
+            statusSchemaVersion: ChatStatusFile.schemaVersion,
             recordTypes: [
                 "session",
                 "session_info",
@@ -162,7 +168,8 @@ enum ChatSlashCommands {
                 serverAutoDiscovery: true,
                 noStartQuestions: true,
                 autoCompaction: true,
-                cron: true
+                cron: true,
+                statusFile: true
             )
         )
     }

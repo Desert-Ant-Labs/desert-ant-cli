@@ -132,14 +132,14 @@ final class WeightWarmerTests: XCTestCase {
     func testWorkingLineFormatsLoadingTheModelPhaseForSwarm() {
         let line = ChatChrome.formatWorkingLine(
             frame: "⠋",
-            detail: "loading the model",
+            detail: "loading model",
             elapsedSeconds: 34,
             tokenCount: 0,
             queuedCount: 0,
             maxWidth: 80,
             palette: Palette(enabled: false)
         )
-        XCTAssertEqual(line, "── ⠋ Working · loading the model · 34s ──")
+        XCTAssertEqual(line, "── ⠋ Working · loading model · 34s ──")
     }
 
     func testServeConfigParsesKeepWarmEnvAndFile() throws {

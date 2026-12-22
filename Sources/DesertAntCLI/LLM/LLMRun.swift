@@ -466,19 +466,43 @@ enum LLMRun {
             throw RunError("No prompt provided. Pass a prompt argument, attach files with -f, or pipe text on stdin.")
         }
 
+        let statusWriter: ChatStatusFile.Writer? = req.conversational ? ChatStatusFile.Writer() : nil
+        defer { statusWriter?.remove() }
+        if let statusWriter {
+            let initialModelID: String? = req.modelQuery.map { LLMCatalog.parseModelSpec($0).query }.flatMap { LLMCatalog.resolve($0)?.id ?? $0 }
+            let initialDisplay: String? = initialModelID.map { LLMCatalog.resolve($0)?.displayName ?? $0 }
+            statusWriter.updateMetadata(
+                dir: .some(req.workspace?.rootURL.path),
+                name: .some(req.sessionName),
+                server: req.connectedServer?.displayURL ?? "local",
+                model: initialModelID,
+                displayName: initialDisplay
+            )
+        }
+
         // Shared server mode: skip local weight loading and delegate inference to the running `da serve`.
         if combined == nil, req.conversational, let server = req.connectedServer {
             try await runREPL(
                 req: req,
                 initialFiles: loadedFiles,
                 initialBackend: .remote(makeRemoteState(server: server, req: req)),
+                statusWriter: statusWriter,
                 out: out
             )
             return
         }
 
         let quietLoader = out.options.quiet || out.isJSON || !Terminal.isTTY(STDERR_FILENO)
-        let progress = Progress(palette: out.palette, quiet: quietLoader)
+        let progressCallback: (@Sendable (Double?, String) -> Void)? = statusWriter.map { sw in
+            { @Sendable (fraction: Double?, label: String) in
+                sw.updateStartupProgress(fraction: fraction, rawLabel: label)
+            }
+        }
+        let progress = Progress(
+            palette: out.palette,
+            quiet: quietLoader,
+            onUpdate: progressCallback
+        )
         let initialDisplayName: String = {
             if let q = req.modelQuery {
                 let (parsed, _) = LLMCatalog.parseModelSpec(q)
@@ -528,6 +552,7 @@ enum LLMRun {
                 req: req,
                 initialFiles: loadedFiles,
                 initialBackend: .local(loaded, session),
+                statusWriter: statusWriter,
                 out: out
             )
         }
@@ -916,12 +941,14 @@ enum LLMRun {
         req: Request,
         initialFiles: [LLMFileAttachments.LoadedFile] = [],
         initialBackend: ChatREPL.Backend,
+        statusWriter: ChatStatusFile.Writer? = nil,
         out: Output
     ) async throws {
         try await ChatREPL.run(
             req: req,
             initialFiles: initialFiles,
             initialBackend: initialBackend,
+            statusWriter: statusWriter,
             out: out
         )
     }

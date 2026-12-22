@@ -282,8 +282,12 @@ enum ChatREPL {
         req: LLMRun.Request,
         initialFiles: [LLMFileAttachments.LoadedFile] = [],
         initialBackend: Backend,
+        statusWriter: ChatStatusFile.Writer? = nil,
         out: Output
     ) async throws {
+        let ownedStatusWriter = statusWriter == nil ? ChatStatusFile.Writer() : nil
+        let status = statusWriter ?? ownedStatusWriter!
+        defer { ownedStatusWriter?.remove() }
         let p = out.palette
         let editor = LineEditor()
         var backend = initialBackend
@@ -519,6 +523,23 @@ enum ChatREPL {
             writeFreshSessionHeader()
         }
 
+        func syncStatusMetadata() {
+            status.updateMetadata(
+                sessionId: sessionID,
+                transcript: transcript.filePath,
+                dir: .some(activeWorkspace?.rootURL.path),
+                name: .some(sessionName),
+                server: activeServerURL() ?? "local",
+                model: activeModelID(),
+                displayName: activeDisplayName(),
+                edition: activeEdition().shortLabel,
+                contextUsed: activePosition(),
+                contextWindow: activeContextLength()
+            )
+        }
+        syncStatusMetadata()
+        status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
+
         // MARK: - Approval Observer Wiring
 
         let turnHooks = ActiveTurnHooks()
@@ -532,15 +553,24 @@ enum ChatREPL {
                     turnHooks.resumeAfterApproval()
                 },
                 onRequest: { approvalId, callId, action, promptText, choices in
+                    let previewSource = action.fullPreviewLines.isEmpty ? action.previewLines : action.fullPreviewLines
                     let diffText: String? = {
-                        if !action.fullPreviewLines.isEmpty {
-                            return ChatTranscript.formatUnifiedDiff(action.fullPreviewLines)
-                        }
-                        if !action.previewLines.isEmpty {
-                            return ChatTranscript.formatUnifiedDiff(action.previewLines)
+                        if !previewSource.isEmpty {
+                            return ChatTranscript.formatUnifiedDiff(previewSource)
                         }
                         return action.preview
                     }()
+                    let diffLines = ChatStatusFile.makeDiffLines(from: previewSource)
+                    let contextLines = ChatStatusFile.makeContextLines(from: previewSource, fallbackPreview: action.preview)
+                    status.setPrompt(ChatStatusFile.ActivePrompt(
+                        kind: "approval",
+                        callId: callId,
+                        question: promptText,
+                        options: choices.map { ChatStatusFile.PromptOption(key: $0.key, label: $0.label) },
+                        file: action.scope,
+                        context: diffLines.isEmpty ? contextLines : nil,
+                        diff: diffLines.isEmpty ? nil : diffLines
+                    ))
                     transcript.writeApprovalRequest(
                         approvalId: approvalId,
                         callId: callId,
@@ -554,6 +584,7 @@ enum ChatREPL {
                     )
                 },
                 onResponse: { approvalId, callId, action, decision, key in
+                    status.clearPrompt(nextState: .runningTool)
                     transcript.writeApprovalResponse(
                         approvalId: approvalId,
                         callId: callId,
@@ -631,6 +662,7 @@ enum ChatREPL {
             lastMetrics = nil
             transcript.rotate(newSessionId: sessionID, cwd: activeCwd())
             writeFreshSessionHeader()
+            syncStatusMetadata()
         }
 
         func switchModel(query: String, editionPref: LLMEditionPreference?) async {
@@ -645,7 +677,9 @@ enum ChatREPL {
                 if let entry = resolvedEntry,
                    LLMCatalog.findLocalEditions(for: entry, extraDir: req.modelDir).resolved(for: targetPref) == nil,
                    entry.downloadableDescriptor(for: targetPref) != nil {
-                    let progress = Progress(palette: p, quiet: out.options.quiet)
+                    let progress = Progress(palette: p, quiet: out.options.quiet) { frac, label in
+                        status.updateStartupProgress(fraction: frac, rawLabel: label)
+                    }
                     do {
                         _ = try await LLMRuntime.ensureDownloaded(
                             entry: entry,
@@ -660,6 +694,7 @@ enum ChatREPL {
                         progress.finish()
                     } catch {
                         progress.finish()
+                        status.setError("Could not switch to \(nextDisplay): \(error)")
                         Terminal.writeError("  \(p.err("Could not switch to \(nextDisplay): \(error)"))\n\n")
                         return
                     }
@@ -683,10 +718,14 @@ enum ChatREPL {
                     edition: editionSlug(nextEdition),
                     contextWindow: r.contextLength
                 )
+                syncStatusMetadata()
+                status.setIdle(contextUsed: 0, contextWindow: r.contextLength)
                 Terminal.writeError("  \(p.ok("✓")) \(p.dim("Switched shared server model to \(nextDisplay) (\(nextEdition.shortLabel))."))\n\n")
 
             case .local:
-                let progress = Progress(palette: p, quiet: out.options.quiet)
+                let progress = Progress(palette: p, quiet: out.options.quiet) { frac, label in
+                    status.updateStartupProgress(fraction: frac, rawLabel: label)
+                }
                 do {
                     let displayLabel = LLMCatalog.resolve(LLMCatalog.parseModelSpec(query).query)?.displayName ?? query
                     progress.update(nil, label: "Loading \(displayLabel)")
@@ -721,10 +760,14 @@ enum ChatREPL {
                     if !turns.isEmpty {
                         replayHistoryIntoSession()
                     }
+                    syncStatusMetadata()
+                    status.setIdle(contextUsed: nextSession.position, contextWindow: nextSession.contextLength)
                     printHeader()
                 } catch {
                     progress.finish()
-                    Terminal.writeError(p.err("Error: \(LLMRuntime.formatError(error))") + "\n\n")
+                    let msg = LLMRuntime.formatError(error).description
+                    status.setError(msg)
+                    Terminal.writeError(p.err("Error: \(msg)") + "\n\n")
                 }
             }
         }
@@ -918,6 +961,7 @@ enum ChatREPL {
                 quiet: out.options.quiet
             )
             compactSpinner.start()
+            status.setPhase(.compacting, label: "Compacting context")
             let rawOutput: String
             do {
                 let sumMessages = ChatCompaction.buildSummarizationMessages(
@@ -930,6 +974,7 @@ enum ChatREPL {
                 compactSpinner.stop()
             } catch {
                 compactSpinner.stop()
+                status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
                 if reason == .manual {
                     Terminal.writeError("  \(p.warn("Compaction failed: \(LLMRuntime.formatError(error))"))\n\n")
                 }
@@ -1006,6 +1051,7 @@ enum ChatREPL {
             )
             turnHooks.spinner = compactSpinner
             compactSpinner.start()
+            status.setPhase(.compacting, label: "Compacting context")
             defer {
                 compactSpinner.stop()
                 if turnHooks.spinner === compactSpinner {
@@ -1123,13 +1169,19 @@ enum ChatREPL {
             let preTurnPosition = activePosition()
             let stdoutIsTTY = Terminal.isTTY(STDOUT_FILENO)
             let turnStartedAt = Date().timeIntervalSinceReferenceDate
+            let turnStartedAtMs = ChatStatusFile.nowEpochMs()
             let liveTokenCounter = TurnTokenCounter()
+            var turnEndedWithError = false
+            status.setQueued(pendingQueuedInputs)
 
+            let existingPendingQueue = pendingQueuedInputs
             let inputMonitor = TurnInputMonitor(
                 onQueued: { queuedText, count in
                     let preview = queuedText.replacingOccurrences(of: "\n", with: " ")
                     let clipped = preview.count > 64 ? String(preview.prefix(61)) + "..." : preview
                     turnHooks.notifyQueued(preview: clipped, count: count, palette: p)
+                    let cur = turnHooks.monitor?.snapshotQueued() ?? [queuedText]
+                    status.setQueued(existingPendingQueue + cur)
                 }
             )
             turnHooks.monitor = inputMonitor
@@ -1152,6 +1204,10 @@ enum ChatREPL {
                     if !leftoverDraft.isEmpty {
                         pendingDraftText += leftoverDraft
                     }
+                }
+                status.setQueued(pendingQueuedInputs)
+                if !turnEndedWithError {
+                    status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
                 }
             }
 
@@ -1186,17 +1242,29 @@ enum ChatREPL {
 
                     for step in 0...maxToolRounds {
                         let isSynthesisRound = (maxToolRounds > 0 && step == maxToolRounds)
-                        let initialLabel: String = await {
-                            guard step == 0 else { return "Synthesizing" }
-                            if let health = await ServeDiscovery.probeHealth(
+                        let initialHealth: ServeDiscovery.HealthResponse? = step == 0
+                            ? await ServeDiscovery.probeHealth(
                                 baseURL: remote.server.url,
                                 timeout: 0.25,
                                 requireDesertAntHeader: false
-                            ), health.isLoadingModel {
-                                return "loading the model"
-                            }
-                            return "reading"
-                        }()
+                            )
+                            : nil
+                        let initialIsLoading = step == 0 && (initialHealth?.isLoadingModel == true)
+                        let initialLabel: String = step == 0 ? (initialIsLoading ? "loading model" : "reading") : "Synthesizing"
+                        if step == 0 {
+                            let warmPct = initialHealth?.warming?.percent
+                            let detail = (warmPct != nil && warmPct! > 0 && warmPct! < 100) ? "\(warmPct!)%" : nil
+                            let frac = warmPct.map { Double($0) / 100.0 }
+                            status.beginTurn(
+                                state: initialIsLoading ? .loadingModel : .readingPrompt,
+                                label: initialIsLoading ? "Loading model" : "Reading prompt",
+                                detail: detail,
+                                progress: frac,
+                                startedAtMs: turnStartedAtMs
+                            )
+                        } else {
+                            status.setPhase(.readingResults, label: "Reading results")
+                        }
                         let stepSpinner = ChatSpinner(
                             label: initialLabel,
                             palette: p,
@@ -1228,7 +1296,7 @@ enum ChatREPL {
                         }
                         let phaseGuard = PhaseGuard()
                         let pollServerURL = remote.server.url
-                        let healthPollTask: Task<Void, Never>? = step == 0 ? Task { [pollServerURL, phaseGuard, inputMonitor, stepSpinner] in
+                        let healthPollTask: Task<Void, Never>? = step == 0 ? Task { [pollServerURL, phaseGuard, inputMonitor, stepSpinner, status] in
                             while !Task.isCancelled && !phaseGuard.hasSeenToken && !inputMonitor.isCancelled {
                                 try? await Task.sleep(nanoseconds: 500_000_000)
                                 if Task.isCancelled || phaseGuard.hasSeenToken || inputMonitor.isCancelled { break }
@@ -1238,7 +1306,16 @@ enum ChatREPL {
                                     requireDesertAntHeader: false
                                 ) {
                                     if Task.isCancelled || phaseGuard.hasSeenToken { break }
-                                    stepSpinner.update(label: h.isLoadingModel ? "loading the model" : "reading")
+                                    if h.isLoadingModel {
+                                        stepSpinner.update(label: "loading model")
+                                        let pct = h.warming?.percent
+                                        let detail = (pct != nil && pct! > 0 && pct! < 100) ? "\(pct!)%" : nil
+                                        let frac = pct.map { Double($0) / 100.0 }
+                                        status.setPhase(.loadingModel, label: "Loading model", detail: detail, progress: frac)
+                                    } else {
+                                        stepSpinner.update(label: "reading")
+                                        status.setPhase(.readingPrompt, label: "Reading prompt")
+                                    }
                                 }
                             }
                         } : nil
@@ -1270,9 +1347,14 @@ enum ChatREPL {
                                 onPhase: { phase in
                                     guard !phaseGuard.hasSeenToken else { return }
                                     if phase == "loading_model" {
-                                        stepSpinner.update(label: "loading the model")
+                                        stepSpinner.update(label: "loading model")
+                                        status.setPhase(.loadingModel, label: "Loading model")
                                     } else if phase == "reading_prompt" {
                                         stepSpinner.update(label: step == 0 ? "reading" : "Synthesizing")
+                                        status.setPhase(
+                                            step == 0 ? .readingPrompt : .readingResults,
+                                            label: step == 0 ? "Reading prompt" : "Reading results"
+                                        )
                                     }
                                 },
                                 onReasoningDelta: { delta in
@@ -1280,6 +1362,7 @@ enum ChatREPL {
                                     healthPollTask?.cancel()
                                     let tok = liveTokenCounter.addEstimated(forText: delta)
                                     stepSpinner.setTokenCount(tok)
+                                    status.updateStreaming(state: .thinking, label: "Thinking", tokens: tok)
                                     liveEmitter.pushThinking(delta)
                                     stepDisplay.pushReasoning(delta)
                                 },
@@ -1288,6 +1371,7 @@ enum ChatREPL {
                                     healthPollTask?.cancel()
                                     let tok = liveTokenCounter.addEstimated(forText: delta)
                                     stepSpinner.setTokenCount(tok)
+                                    status.updateStreaming(state: .responding, label: "Responding", tokens: tok)
                                     liveEmitter.pushAssistant(delta)
                                     stepDisplay.pushContent(delta)
                                 }
@@ -1351,11 +1435,13 @@ enum ChatREPL {
                             )
                             toolSpinner.setQueuedCount(inputMonitor.queuedCount)
                             turnHooks.spinner = toolSpinner
+                            status.beginTool(callId: call.id, name: call.name, summary: toolLabel)
                             let exec = await executor.execute(
                                 call,
                                 willRun: { toolSpinner.start() },
                                 didRun: { toolSpinner.stop() }
                             )
+                            status.endTool(callId: call.id)
                             toolSpinner.stop()
                             turnHooks.spinner = nil
                             ChatChrome.printToolCall(call: call, result: exec, palette: p)
@@ -1433,6 +1519,8 @@ enum ChatREPL {
                     return
                 } catch {
                     let msg = LLMRuntime.formatError(error).description
+                    turnEndedWithError = true
+                    status.setError(msg)
                     transcript.writeTurnEnd(
                         stopReason: "error",
                         error: msg,
@@ -1505,6 +1593,11 @@ enum ChatREPL {
 
                     for step in 0...maxToolRounds {
                         let isSynthesisRound = step == maxToolRounds
+                        if step == 0 {
+                            status.beginTurn(state: .readingPrompt, label: "Reading prompt", startedAtMs: turnStartedAtMs)
+                        } else {
+                            status.setPhase(.readingResults, label: "Reading results")
+                        }
                         let stepSpinner = ChatSpinner(
                             label: step == 0 ? "reading" : "Synthesizing",
                             palette: p,
@@ -1563,8 +1656,14 @@ enum ChatREPL {
                                 if gated.contains("<think>") { stepSawThink = true }
                                 guard !gated.isEmpty else { return true }
                                 for seg in deltaSplitter.push(gated) {
-                                    if let r = seg.reasoning { liveEmitter.pushThinking(r) }
-                                    if let c = seg.content { liveEmitter.pushAssistant(c) }
+                                    if let r = seg.reasoning {
+                                        status.updateStreaming(state: .thinking, label: "Thinking", tokens: tok)
+                                        liveEmitter.pushThinking(r)
+                                    }
+                                    if let c = seg.content {
+                                        status.updateStreaming(state: .responding, label: "Responding", tokens: tok)
+                                        liveEmitter.pushAssistant(c)
+                                    }
                                 }
                                 let filtered = filter.push(gated)
                                 if stepSawThink && !stepSawVisible && filtered.isEmpty {
@@ -1696,11 +1795,13 @@ enum ChatREPL {
                             )
                             toolSpinner.setQueuedCount(inputMonitor.queuedCount)
                             turnHooks.spinner = toolSpinner
+                            status.beginTool(callId: call.id, name: call.name, summary: toolLabel)
                             let exec = await executor.execute(
                                 call,
                                 willRun: { toolSpinner.start() },
                                 didRun: { toolSpinner.stop() }
                             )
+                            status.endTool(callId: call.id)
                             toolSpinner.stop()
                             turnHooks.spinner = nil
                             ChatChrome.printToolCall(call: call, result: exec, palette: p)
@@ -1791,6 +1892,7 @@ enum ChatREPL {
                     startedAt: turnStartedAt,
                     initialTokens: liveTokenCounter.total
                 )
+                status.beginTurn(state: .readingPrompt, label: "Reading prompt", startedAtMs: turnStartedAtMs)
                 prefillSpinner.setQueuedCount(inputMonitor.queuedCount)
                 turnHooks.spinner = prefillSpinner
                 turnHooks.isStreamingStdout = false
@@ -1828,8 +1930,14 @@ enum ChatREPL {
                         let normalizedDelta = deltaGate.push(chunk)
                         if !normalizedDelta.isEmpty {
                             for seg in deltaSplitter.push(normalizedDelta) {
-                                if let r = seg.reasoning { liveEmitter.pushThinking(r) }
-                                if let c = seg.content { liveEmitter.pushAssistant(c) }
+                                if let r = seg.reasoning {
+                                    status.updateStreaming(state: .thinking, label: "Thinking", tokens: tok)
+                                    liveEmitter.pushThinking(r)
+                                }
+                                if let c = seg.content {
+                                    status.updateStreaming(state: .responding, label: "Responding", tokens: tok)
+                                    liveEmitter.pushAssistant(c)
+                                }
                             }
                         }
                         if chunk.contains("<think>") || chunk.contains("<|thought|>") || chunk.contains("<|content_thinking|>") || chunk.contains("<|channel>thought") {
@@ -1944,6 +2052,8 @@ enum ChatREPL {
             } catch {
                 liveRenderer?.clear()
                 let msg = LLMRuntime.formatError(error).description
+                turnEndedWithError = true
+                status.setError(msg)
                 transcript.writeTurnEnd(
                     stopReason: "error",
                     error: msg,
@@ -2080,6 +2190,7 @@ enum ChatREPL {
                     }
                     sessionName = arg
                     transcript.writeSessionInfo(name: arg)
+                    syncStatusMetadata()
                     Terminal.writeError("  \(p.ok("✓")) \(p.dim("Session renamed to \"\(arg)\"."))\n\n")
                     continue
 
@@ -2094,6 +2205,7 @@ enum ChatREPL {
                         reason: .manual,
                         customInstructions: arg.isEmpty ? nil : arg
                     )
+                    status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
                     if !didCompact {
                         Terminal.writeError("  \(p.dim("Nothing to compact yet."))\n\n")
                     }
@@ -2217,6 +2329,7 @@ enum ChatREPL {
                             writeFreshSessionHeader()
                         }
                         replayHistoryIntoSession()
+                        syncStatusMetadata()
                         Terminal.writeError("\n  \(p.ok("↺")) \(p.dim("Loaded \(turns.count) turns from \"\(picked.displayTitle)\"."))\n\n")
                     }
                     if !arg.isEmpty {
@@ -2323,6 +2436,7 @@ enum ChatREPL {
                         editHistory = WorkspaceEditHistory()
                         lockStore = WorkspaceLockStore()
                         transcript.writeSessionInfo(cwd: activeCwd(), workspace: nil, workspaceMode: nil)
+                        syncStatusMetadata()
                         if !toolsEnabled && !webEnabled { replayHistoryIntoSession() }
                         Terminal.writeError("  \(p.dim("Working folder detached for this session."))\n\n")
                     } else {
@@ -2343,6 +2457,7 @@ enum ChatREPL {
                                 workspace: scope.rootURL.path,
                                 workspaceMode: scope.modeLabel
                             )
+                            syncStatusMetadata()
                             Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working folder set to")) \(p.ink(scope.shortPath)) \(p.faint("(read & write, saved)"))\n\n")
                         } catch {
                             Terminal.writeError("  \(p.warn("\(error)"))\n\n")

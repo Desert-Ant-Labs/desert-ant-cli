@@ -1,0 +1,672 @@
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// Atomic per-process live status file for `da chat` (`~/.cache/desert-ant/status/<pid>.json`).
+///
+/// Gives Swarm and local tools structured, zero-screen-scraping visibility into a running
+/// `da chat` session: active phase, turn/phase/progress millisecond timestamps, streaming token
+/// count, queued follow-up messages, active tool call id, structured approval/choice prompts
+/// with untruncated line-numbered diffs, and notices/errors.
+enum ChatStatusFile {
+    static let schemaVersion = 1
+
+    enum State: String, Codable, Equatable, Sendable {
+        case idle
+        case downloading
+        case loadingModel = "loading_model"
+        case readingPrompt = "reading_prompt"
+        case readingResults = "reading_results"
+        case thinking
+        case responding
+        case runningTool = "running_tool"
+        case compacting
+        case awaitingApproval = "awaiting_approval"
+        case error
+
+        var isWorking: Bool {
+            switch self {
+            case .idle, .error, .awaitingApproval:
+                return false
+            case .downloading, .loadingModel, .readingPrompt, .readingResults,
+                 .thinking, .responding, .runningTool, .compacting:
+                return true
+            }
+        }
+
+        /// States where the backend is legitimately busy (loading weights, prefilling prompt,
+        /// or compacting) without emitting tokens yet, so heartbeats advance `lastProgressAt`.
+        var advancesProgressOnHeartbeat: Bool {
+            switch self {
+            case .downloading, .loadingModel, .readingPrompt, .readingResults, .compacting:
+                return true
+            default:
+                return false
+            }
+        }
+    }
+
+    struct ActiveTool: Codable, Equatable, Sendable {
+        let callId: String
+        let name: String
+        let summary: String?
+        let startedAt: Int64
+    }
+
+    struct PromptOption: Codable, Equatable, Sendable {
+        let key: String
+        let label: String
+    }
+
+    struct DiffLine: Codable, Equatable, Sendable {
+        /// `"+"`, `"-"`, `" "`, or `"gap"` (for `...` separators between hunks).
+        let op: String
+        let line: Int?
+        let text: String?
+    }
+
+    struct ActivePrompt: Codable, Equatable, Sendable {
+        /// `"approval"` or `"choice"`.
+        let kind: String
+        let callId: String?
+        let question: String
+        let options: [PromptOption]
+        let file: String?
+        let context: [String]?
+        let diff: [DiffLine]?
+    }
+
+    struct Snapshot: Codable, Equatable, Sendable {
+        let schema: Int
+        let pid: Int32
+        var sessionId: String?
+        var transcript: String?
+        var dir: String?
+        var name: String?
+        var server: String
+        var state: State
+        var working: Bool
+        var label: String?
+        var detail: String?
+        var progress: Double?
+        var tokens: Int
+        var turnStartedAt: Int64?
+        var phaseStartedAt: Int64?
+        var lastProgressAt: Int64?
+        var updatedAt: Int64
+        var model: String?
+        var displayName: String?
+        var edition: String?
+        var contextUsed: Int?
+        var contextWindow: Int?
+        var queued: [String]
+        var tool: ActiveTool?
+        var prompt: ActivePrompt?
+        var notice: String?
+    }
+
+    static func defaultDirectory(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
+        (DownloadState.cliCacheBaseDirectory(env: env) as NSString)
+            .appendingPathComponent("status")
+    }
+
+    static func filePath(
+        pid: Int32 = ProcessInfo.processInfo.processIdentifier,
+        directory: String = defaultDirectory()
+    ) -> String {
+        (directory as NSString).appendingPathComponent("\(pid).json")
+    }
+
+    static func nowEpochMs(_ date: Date = Date()) -> Int64 {
+        Int64((date.timeIntervalSince1970 * 1000.0).rounded())
+    }
+
+    /// Removes any leftover `<pid>.json` files whose process is no longer alive.
+    static func reapStaleFiles(in directory: String = defaultDirectory()) {
+        let fm = FileManager.default
+        guard let entries = try? fm.contentsOfDirectory(atPath: directory) else { return }
+        for name in entries where name.hasSuffix(".json") {
+            let stem = String(name.dropLast(5))
+            guard let pid = Int(stem), pid > 0 else { continue }
+            if !DownloadState.isProcessAlive(pid) {
+                try? fm.removeItem(atPath: (directory as NSString).appendingPathComponent(name))
+            }
+        }
+    }
+
+    /// Converts `ToolPreviewLine` arrays into structured `DiffLine` entries without wrapping long lines.
+    static func makeDiffLines(from previewLines: [ToolPreviewLine]) -> [DiffLine] {
+        var out: [DiffLine] = []
+        out.reserveCapacity(previewLines.count)
+        for line in previewLines {
+            switch line.kind {
+            case .added:
+                out.append(DiffLine(op: "+", line: line.lineNumber, text: line.text))
+            case .removed:
+                out.append(DiffLine(op: "-", line: line.lineNumber, text: line.text))
+            case .context:
+                out.append(DiffLine(op: " ", line: line.lineNumber, text: line.text))
+            case .meta:
+                if line.text.trimmingCharacters(in: .whitespaces) == "..." {
+                    out.append(DiffLine(op: "gap", line: nil, text: nil))
+                }
+            case .plain:
+                break
+            }
+        }
+        return out
+    }
+
+    /// Extracts plain/meta non-diff lines for approval context (such as URLs or git command summaries).
+    static func makeContextLines(from previewLines: [ToolPreviewLine], fallbackPreview: String?) -> [String]? {
+        var lines: [String] = []
+        for line in previewLines {
+            if line.kind == .plain || (line.kind == .meta && line.text.trimmingCharacters(in: .whitespaces) != "...") {
+                let clean = line.text.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !clean.isEmpty { lines.append(clean) }
+            }
+        }
+        if lines.isEmpty, let fallback = fallbackPreview?.trimmingCharacters(in: .whitespacesAndNewlines), !fallback.isEmpty {
+            lines = fallback.split(separator: "\n", omittingEmptySubsequences: true).map { String($0).trimmingCharacters(in: .whitespaces) }
+        }
+        return lines.isEmpty ? nil : lines
+    }
+
+    /// Parses human-readable choice strings from `ToolPermissions` (e.g. `"y yes"`, `"a yes to foo.md for this session"`)
+    /// into structured `{ key, label }` prompt options.
+    static func makePromptOptions(from choices: [String]) -> [PromptOption] {
+        choices.compactMap { raw -> PromptOption? in
+            let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            if let space = trimmed.firstIndex(of: " ") {
+                let key = String(trimmed[..<space])
+                let rest = String(trimmed[trimmed.index(after: space)...]).trimmingCharacters(in: .whitespaces)
+                let label = rest.isEmpty ? key : (rest.prefix(1).uppercased() + rest.dropFirst())
+                return PromptOption(key: key, label: label)
+            }
+            return PromptOption(key: trimmed, label: trimmed)
+        }
+    }
+
+    /// Thread-safe, atomic writer for one `da chat` process's `status/<pid>.json`.
+    /// Throttles high-frequency token/progress flushes to ~4 Hz (250 ms) while writing
+    /// immediately on state transitions, tool changes, prompts, queues, and notices,
+    /// and maintains a 4-second heartbeat while `working == true`.
+    final class Writer: @unchecked Sendable {
+        let path: String
+        private let directory: String
+        private let lock = NSLock()
+        private let fileLock = NSLock()
+        private let ioQueue = DispatchQueue(label: "com.desertant.chat.status", qos: .utility)
+        private let minStreamingIntervalMs: Int64
+        private var snapshot: Snapshot
+        private var lastWriteMs: Int64 = 0
+        private var pendingFlush = false
+        private var heartbeatTimer: DispatchSourceTimer?
+        #if !os(Windows)
+        private var hupSource: DispatchSourceSignal?
+        private var termSource: DispatchSourceSignal?
+        #endif
+        private var closed = false
+
+        init(
+            pid: Int32 = ProcessInfo.processInfo.processIdentifier,
+            directory: String = ChatStatusFile.defaultDirectory(),
+            minStreamingIntervalMs: Int64 = 250,
+            heartbeatSeconds: TimeInterval = 4.0,
+            installSignalCleanup: Bool = true
+        ) {
+            self.directory = directory
+            self.path = ChatStatusFile.filePath(pid: pid, directory: directory)
+            self.minStreamingIntervalMs = max(0, minStreamingIntervalMs)
+            ChatStatusFile.reapStaleFiles(in: directory)
+            let now = ChatStatusFile.nowEpochMs()
+            self.snapshot = Snapshot(
+                schema: ChatStatusFile.schemaVersion,
+                pid: pid,
+                sessionId: nil,
+                transcript: nil,
+                dir: nil,
+                name: nil,
+                server: "local",
+                state: .idle,
+                working: false,
+                label: nil,
+                detail: nil,
+                progress: nil,
+                tokens: 0,
+                turnStartedAt: nil,
+                phaseStartedAt: nil,
+                lastProgressAt: nil,
+                updatedAt: now,
+                model: nil,
+                displayName: nil,
+                edition: nil,
+                contextUsed: nil,
+                contextWindow: nil,
+                queued: [],
+                tool: nil,
+                prompt: nil,
+                notice: nil
+            )
+            if heartbeatSeconds > 0 {
+                let t = DispatchSource.makeTimerSource(queue: ioQueue)
+                t.schedule(deadline: .now() + heartbeatSeconds, repeating: heartbeatSeconds)
+                t.setEventHandler { [weak self] in
+                    self?.heartbeat()
+                }
+                heartbeatTimer = t
+                t.resume()
+            }
+            #if !os(Windows)
+            if installSignalCleanup {
+                func makeSource(_ sig: Int32) -> DispatchSourceSignal {
+                    signal(sig, SIG_IGN)
+                    let src = DispatchSource.makeSignalSource(signal: sig, queue: ioQueue)
+                    src.setEventHandler { [weak self] in
+                        self?.remove()
+                        signal(sig, SIG_DFL)
+                        raise(sig)
+                    }
+                    src.resume()
+                    return src
+                }
+                hupSource = makeSource(SIGHUP)
+                termSource = makeSource(SIGTERM)
+            }
+            #endif
+        }
+
+        deinit {
+            heartbeatTimer?.cancel()
+            #if !os(Windows)
+            hupSource?.cancel()
+            termSource?.cancel()
+            #endif
+        }
+
+        func currentSnapshot() -> Snapshot {
+            lock.withLock { snapshot }
+        }
+
+        /// Updates session metadata (`sessionId`, `transcript`, `dir`, `name`, `server`, `model`,
+        /// `displayName`, `edition`, `contextUsed`, `contextWindow`) and writes immediately.
+        func updateMetadata(
+            sessionId: String? = nil,
+            transcript: String? = nil,
+            dir: String?? = nil,
+            name: String?? = nil,
+            server: String? = nil,
+            model: String? = nil,
+            displayName: String? = nil,
+            edition: String? = nil,
+            contextUsed: Int? = nil,
+            contextWindow: Int? = nil
+        ) {
+            mutate(immediate: true) { s, _ in
+                if let sessionId { s.sessionId = sessionId }
+                if let transcript { s.transcript = transcript }
+                if let dir { s.dir = dir }
+                if let name { s.name = name }
+                if let server { s.server = server.isEmpty ? "local" : server }
+                if let model { s.model = model }
+                if let displayName { s.displayName = displayName }
+                if let edition { s.edition = edition }
+                if let contextUsed { s.contextUsed = contextUsed }
+                if let contextWindow { s.contextWindow = contextWindow }
+            }
+        }
+
+        /// Updates cold-start download or weight loading progress from `Progress.update`.
+        func updateStartupProgress(fraction: Double?, rawLabel: String) {
+            let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return }
+            let isDownload = trimmed.lowercased().hasPrefix("downloading")
+            let parts = trimmed.components(separatedBy: "  ")
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+                .filter { !$0.isEmpty }
+            let head = parts.first ?? trimmed
+            var detail: String? = parts.count > 1 ? parts.dropFirst().joined(separator: " ") : nil
+            let clampedFrac = fraction.map { max(0.0, min(1.0, $0)) }
+            if detail == nil, let f = clampedFrac {
+                detail = "\(Int((f * 100.0).rounded()))%"
+            }
+            let targetState: State = isDownload ? .downloading : .loadingModel
+            let isTransition = lock.withLock { snapshot.state != targetState }
+            mutate(immediate: isTransition) { s, now in
+                let changedState = s.state != targetState
+                s.state = targetState
+                s.working = true
+                s.label = head
+                s.detail = detail
+                s.progress = clampedFrac
+                s.notice = nil
+                if s.turnStartedAt == nil { s.turnStartedAt = now }
+                if changedState || s.phaseStartedAt == nil { s.phaseStartedAt = now }
+                s.lastProgressAt = now
+            }
+        }
+
+        /// Marks the start of a new user turn.
+        func beginTurn(
+            state: State,
+            label: String,
+            detail: String? = nil,
+            progress: Double? = nil,
+            startedAtMs: Int64? = nil
+        ) {
+            mutate(immediate: true) { s, now in
+                let ts = startedAtMs ?? now
+                s.state = state
+                s.working = state.isWorking
+                s.label = label
+                s.detail = detail
+                s.progress = progress
+                s.tokens = 0
+                s.turnStartedAt = ts
+                s.phaseStartedAt = now
+                s.lastProgressAt = now
+                s.tool = nil
+                s.prompt = nil
+                s.notice = nil
+            }
+        }
+
+        /// Transitions to a new phase within the active turn (immediate write when state changes,
+        /// throttled when only detail/progress changes within the same state).
+        func setPhase(
+            _ state: State,
+            label: String? = nil,
+            detail: String? = nil,
+            progress: Double? = nil,
+            clearTool: Bool = true
+        ) {
+            let isTransition = lock.withLock { snapshot.state != state || snapshot.prompt != nil || (clearTool && snapshot.tool != nil) }
+            mutate(immediate: isTransition) { s, now in
+                let changedState = s.state != state
+                s.state = state
+                s.working = state.isWorking
+                if let label { s.label = label }
+                s.detail = detail
+                s.progress = progress
+                if clearTool { s.tool = nil }
+                s.prompt = nil
+                if state != .error { s.notice = nil }
+                if s.turnStartedAt == nil && state.isWorking { s.turnStartedAt = now }
+                if changedState || s.phaseStartedAt == nil { s.phaseStartedAt = now }
+                s.lastProgressAt = now
+            }
+        }
+
+        /// Updates streaming token count and optionally transitions between `thinking` / `responding`.
+        func updateStreaming(state: State, label: String? = nil, tokens: Int) {
+            let isTransition = lock.withLock { snapshot.state != state }
+            mutate(immediate: isTransition) { s, now in
+                let changedState = s.state != state
+                s.state = state
+                s.working = true
+                if let label { s.label = label }
+                s.detail = nil
+                s.progress = nil
+                s.tokens = max(s.tokens, tokens)
+                s.tool = nil
+                s.prompt = nil
+                if s.turnStartedAt == nil { s.turnStartedAt = now }
+                if changedState || s.phaseStartedAt == nil { s.phaseStartedAt = now }
+                s.lastProgressAt = now
+            }
+        }
+
+        /// Records an actively executing tool call.
+        func beginTool(callId: String, name: String, summary: String?) {
+            mutate(immediate: true) { s, now in
+                s.state = .runningTool
+                s.working = true
+                s.label = summary.map { "\($0)" } ?? name
+                s.detail = nil
+                s.progress = nil
+                s.prompt = nil
+                s.tool = ActiveTool(callId: callId, name: name, summary: summary, startedAt: now)
+                if s.turnStartedAt == nil { s.turnStartedAt = now }
+                s.phaseStartedAt = now
+                s.lastProgressAt = now
+            }
+        }
+
+        /// Clears the active tool once it returns.
+        func endTool(callId: String) {
+            mutate(immediate: true) { s, now in
+                if s.tool?.callId == callId {
+                    s.tool = nil
+                }
+                s.lastProgressAt = now
+            }
+        }
+
+        /// Normalizes a prompt question for structured display by stripping any terminal `"? "` prefix.
+        static func cleanPromptQuestion(_ raw: String) -> String {
+            var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.hasPrefix("? ") {
+                s = String(s.dropFirst(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+            } else if s.hasPrefix("?") {
+                s = String(s.dropFirst(1)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return s
+        }
+
+        /// Capitalizes the first character of a prompt option label (`"yes"` -> `"Yes"`).
+        static func capitalizeLabel(_ raw: String) -> String {
+            let s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !s.isEmpty else { return s }
+            return s.prefix(1).uppercased() + s.dropFirst()
+        }
+
+        /// Publishes a pending approval or interactive choice prompt so Swarm can render it directly.
+        func setPrompt(_ prompt: ActivePrompt) {
+            let cleanQuestion = Self.cleanPromptQuestion(prompt.question)
+            let normalizedPrompt = ActivePrompt(
+                kind: prompt.kind,
+                callId: prompt.callId,
+                question: cleanQuestion,
+                options: prompt.options.map { PromptOption(key: $0.key, label: Self.capitalizeLabel($0.label)) },
+                file: prompt.file,
+                context: prompt.context,
+                diff: prompt.diff
+            )
+            mutate(immediate: true) { s, now in
+                s.state = .awaitingApproval
+                s.working = false
+                s.label = cleanQuestion
+                s.detail = nil
+                s.progress = nil
+                s.prompt = normalizedPrompt
+                if s.turnStartedAt == nil { s.turnStartedAt = now }
+                s.phaseStartedAt = now
+                s.lastProgressAt = now
+            }
+        }
+
+        /// Clears a resolved approval/choice prompt and returns to `nextState`.
+        func clearPrompt(nextState: State = .runningTool, label: String? = nil) {
+            mutate(immediate: true) { s, now in
+                s.prompt = nil
+                s.state = nextState
+                s.working = nextState.isWorking
+                if let label { s.label = label }
+                s.phaseStartedAt = now
+                s.lastProgressAt = now
+            }
+        }
+
+        /// Updates the ordered list of follow-up messages queued while the turn runs.
+        func setQueued(_ items: [String]) {
+            let changed = lock.withLock { snapshot.queued != items }
+            guard changed else { return }
+            mutate(immediate: true) { s, _ in
+                s.queued = items
+            }
+        }
+
+        /// Marks the session idle between turns (clears active turn/phase/tool/prompt).
+        func setIdle(contextUsed: Int? = nil, contextWindow: Int? = nil, notice: String? = nil) {
+            mutate(immediate: true) { s, now in
+                s.state = .idle
+                s.working = false
+                s.label = nil
+                s.detail = nil
+                s.progress = nil
+                s.tokens = 0
+                s.turnStartedAt = nil
+                s.phaseStartedAt = nil
+                s.tool = nil
+                s.prompt = nil
+                s.notice = notice
+                if let contextUsed { s.contextUsed = contextUsed }
+                if let contextWindow { s.contextWindow = contextWindow }
+                s.lastProgressAt = now
+            }
+        }
+
+        /// Records an error state and human-readable notice (e.g. unreachable server or failed download).
+        func setError(_ message: String) {
+            mutate(immediate: true) { s, now in
+                s.state = .error
+                s.working = false
+                s.label = "Error"
+                s.detail = nil
+                s.progress = nil
+                s.tool = nil
+                s.prompt = nil
+                s.notice = message
+                s.phaseStartedAt = now
+                s.lastProgressAt = now
+            }
+        }
+
+        /// Removes the status file cleanly on process exit.
+        func remove() {
+            #if !os(Windows)
+            let (timer, hup, term): (DispatchSourceTimer?, DispatchSourceSignal?, DispatchSourceSignal?) = lock.withLock {
+                closed = true
+                let t = heartbeatTimer
+                let h = hupSource
+                let tr = termSource
+                heartbeatTimer = nil
+                hupSource = nil
+                termSource = nil
+                return (t, h, tr)
+            }
+            timer?.cancel()
+            hup?.cancel()
+            term?.cancel()
+            if hup != nil { signal(SIGHUP, SIG_DFL) }
+            if term != nil { signal(SIGTERM, SIG_DFL) }
+            #else
+            let timer: DispatchSourceTimer? = lock.withLock {
+                closed = true
+                let t = heartbeatTimer
+                heartbeatTimer = nil
+                return t
+            }
+            timer?.cancel()
+            #endif
+            fileLock.withLock {
+                try? FileManager.default.removeItem(atPath: path)
+            }
+        }
+
+        // MARK: - Throttling, Heartbeat & Atomic Write
+
+        private func mutate(immediate: Bool, _ body: (inout Snapshot, Int64) -> Void) {
+            let now = ChatStatusFile.nowEpochMs()
+            var toWrite: Snapshot? = nil
+            var scheduleDelayed = false
+
+            lock.withLock {
+                guard !closed else { return }
+                body(&snapshot, now)
+                snapshot.updatedAt = now
+                let elapsed = now - lastWriteMs
+                if immediate || elapsed >= minStreamingIntervalMs {
+                    lastWriteMs = now
+                    pendingFlush = false
+                    toWrite = snapshot
+                } else if !pendingFlush {
+                    pendingFlush = true
+                    scheduleDelayed = true
+                }
+            }
+
+            if let snap = toWrite {
+                writeAtomically(snap)
+            } else if scheduleDelayed {
+                let delayMs = max(25, Int(minStreamingIntervalMs))
+                ioQueue.asyncAfter(deadline: .now() + .milliseconds(delayMs)) { [weak self] in
+                    self?.flushPending()
+                }
+            }
+        }
+
+        private func flushPending() {
+            let snap: Snapshot? = lock.withLock {
+                guard !closed, pendingFlush else { return nil }
+                pendingFlush = false
+                let now = ChatStatusFile.nowEpochMs()
+                snapshot.updatedAt = now
+                lastWriteMs = now
+                return snapshot
+            }
+            if let snap {
+                writeAtomically(snap)
+            }
+        }
+
+        private func heartbeat() {
+            let snap: Snapshot? = lock.withLock {
+                guard !closed, snapshot.working else { return nil }
+                let now = ChatStatusFile.nowEpochMs()
+                snapshot.updatedAt = now
+                if snapshot.state.advancesProgressOnHeartbeat {
+                    snapshot.lastProgressAt = now
+                }
+                lastWriteMs = now
+                pendingFlush = false
+                return snapshot
+            }
+            if let snap {
+                writeAtomically(snap)
+            }
+        }
+
+        private func writeAtomically(_ snap: Snapshot) {
+            fileLock.withLock {
+                if lock.withLock({ closed }) { return }
+                let fm = FileManager.default
+                try? fm.createDirectory(atPath: directory, withIntermediateDirectories: true)
+                let enc = JSONEncoder()
+                enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
+                guard let data = try? enc.encode(snap) else { return }
+                let tmpPath = "\(path).tmp.\(UUID().uuidString.prefix(8))"
+                let tmpURL = URL(fileURLWithPath: tmpPath)
+                do {
+                    try data.write(to: tmpURL)
+                    #if !os(Windows)
+                    _ = chmod(tmpPath, 0o600)
+                    if rename(tmpPath, path) != 0 {
+                        try? fm.removeItem(atPath: path)
+                        try fm.moveItem(atPath: tmpPath, toPath: path)
+                    }
+                    #else
+                    try? fm.removeItem(atPath: path)
+                    try fm.moveItem(atPath: tmpPath, toPath: path)
+                    #endif
+                } catch {
+                    try? fm.removeItem(atPath: tmpPath)
+                }
+            }
+        }
+    }
+}
