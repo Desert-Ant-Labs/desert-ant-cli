@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://desertant.com/schemas/cli/v1/history-index.schema.json",
+  "title": "Desert Ant workspace edit history index",
+  "description": "Per-workspace edit backup index at <stateDir>/history/index.json paired with raw snapshot blobs in <stateDir>/history/blobs/<id>.before and <id>.after. Readers must also accept legacy bare-array files ([StoredEntry]) written by CLI 1.2.0 and earlier.",
+  "x-writers": ["cli", "client-restore"],
+  "x-lockFile": "history/index.json.lock",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schemaVersion", "entries"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Schema version of this edit history index."
+    },
+    "entries": {
+      "type": "array",
+      "description": "Chronological list of recorded workspace mutations (oldest first, capped to 200 entries by default).",
+      "items": { "$ref": "#/$defs/historyEntry" }
+    }
+  },
+  "$defs": {
+    "historyEntry": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "id",
+        "relativePath",
+        "toolName",
+        "summary",
+        "existedBefore",
+        "addedLines",
+        "removedLines",
+        "beforeBytesCount",
+        "afterBytesCount",
+        "timestamp"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-]{1,64}$",
+          "description": "Snapshot identifier used to locate blobs/<id>.before (when existedBefore is true) and blobs/<id>.after."
+        },
+        "relativePath": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace-relative POSIX path of the mutated file."
+        },
+        "toolName": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Tool or action that created this snapshot (for example workspace_edit_file, workspace_write_file, restore, client_restore)."
+        },
+        "summary": {
+          "type": "string",
+          "description": "Short human-readable summary of the mutation."
+        },
+        "existedBefore": {
+          "type": "boolean",
+          "description": "When true, blobs/<id>.before holds the exact pre-edit bytes. When false, the file was newly created and restoring the pre-edit state removes it."
+        },
+        "addedLines": { "type": "integer", "minimum": 0 },
+        "removedLines": { "type": "integer", "minimum": 0 },
+        "beforeBytesCount": { "type": "integer", "minimum": 0 },
+        "afterBytesCount": { "type": "integer", "minimum": 0 },
+        "timestamp": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO-8601 UTC timestamp when the edit was applied."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schemaVersion": 1,
+      "entries": [
+        {
+          "id": "edit_9a3c1f20",
+          "relativePath": "chapters/ch2.md",
+          "toolName": "workspace_edit_file",
+          "summary": "Tightened paragraph 2",
+          "existedBefore": true,
+          "addedLines": 3,
+          "removedLines": 5,
+          "beforeBytesCount": 1420,
+          "afterBytesCount": 1298,
+          "timestamp": "2026-12-23T09:02:14Z"
+        }
+      ]
+    }
+  ]
+}

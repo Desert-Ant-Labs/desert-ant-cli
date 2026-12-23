@@ -1,0 +1,11 @@
+{
+  "schemaVersion": 1,
+  "name": "release-bullets",
+  "description": "Turn raw notes into concise release bullets",
+  "argumentsHint": "[@file or notes]",
+  "category": "writing",
+  "preferredMode": "plan",
+  "source": "project",
+  "filePath": "/Users/you/Notes/.desertant/commands/release-bullets.md",
+  "promptTemplate": "Turn these notes into concise, active-voice release bullets.\nAvoid em dashes and filler.\n\n$ARGUMENTS"
+}

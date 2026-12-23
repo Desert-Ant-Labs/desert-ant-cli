@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "cliVersion": "1.3.0",
+  "platform": "macos",
+  "cacheDir": "/Users/you/.cache/desert-ant",
+  "configDir": "/Users/you/.config/desertant",
+  "stateRootDir": "/Users/you/Library/Application Support/desertant/workspaces",
+  "statusDir": "/Users/you/.cache/desert-ant/status",
+  "sessionsDir": "/Users/you/.cache/desert-ant/sessions",
+  "serversDir": "/Users/you/.cache/desert-ant/servers",
+  "globalPermissionsFile": "/Users/you/.config/desertant/permissions.json",
+  "globalCommandsDir": "/Users/you/.config/desertant/commands",
+  "workspace": {
+    "root": "/Users/you/Notes",
+    "canonicalRoot": "/Users/you/Notes",
+    "stateKey": "Notes-4e8a1b2c3d4f5061",
+    "stateDir": "/Users/you/Library/Application Support/desertant/workspaces/Notes-4e8a1b2c3d4f5061",
+    "locksFile": "/Users/you/Library/Application Support/desertant/workspaces/Notes-4e8a1b2c3d4f5061/locks.json",
+    "permissionsFile": "/Users/you/Library/Application Support/desertant/workspaces/Notes-4e8a1b2c3d4f5061/permissions.json",
+    "historyDir": "/Users/you/Library/Application Support/desertant/workspaces/Notes-4e8a1b2c3d4f5061/history",
+    "historyIndexFile": "/Users/you/Library/Application Support/desertant/workspaces/Notes-4e8a1b2c3d4f5061/history/index.json",
+    "historyBlobsDir": "/Users/you/Library/Application Support/desertant/workspaces/Notes-4e8a1b2c3d4f5061/history/blobs",
+    "sessionFolderKey": "--Users-you-Notes--",
+    "sessionFolderDir": "/Users/you/.cache/desert-ant/sessions/--Users-you-Notes--",
+    "commandsDir": "/Users/you/Notes/.desertant/commands"
+  }
+}

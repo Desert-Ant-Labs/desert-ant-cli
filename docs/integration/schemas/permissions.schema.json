@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://desertant.com/schemas/cli/v1/permissions.schema.json",
+  "title": "Desert Ant workspace permissions file",
+  "description": "Per-workspace permissions stored at <stateDir>/permissions.json, outside the working folder so untrusted repositories cannot grant themselves permissions.",
+  "x-writers": ["cli", "client"],
+  "x-lockFile": "permissions.json.lock",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schemaVersion", "version", "autoEdit", "allowWeb", "rules", "protectedPaths"],
+  "not": { "required": ["alwaysAllowWeb"] },
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Canonical integration schema version."
+    },
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Legacy version field retained for CLI 1.2.0 compatibility."
+    },
+    "autoEdit": {
+      "type": "boolean",
+      "description": "When true, unlocked and unprotected workspace files may be edited without prompting. Content locks, protected paths, and destructive Git actions still prompt."
+    },
+    "allowWeb": {
+      "type": "boolean",
+      "description": "When true, public web searches and fetches run without prompting for this workspace. Local and private network addresses remain blocked."
+    },
+    "rules": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/rule" },
+      "description": "Allowlist rules for file edits, public web hosts, and sandboxed command prefixes."
+    },
+    "protectedPaths": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "description": "Workspace-relative file paths or glob patterns that always require explicit confirmation before editing, even when autoEdit or an allowlist rule matches."
+    }
+  },
+  "$defs": {
+    "rule": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["kind", "pattern"],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": ["write", "network", "command"],
+          "description": "Action kind: write (file globs and non-destructive git:stage or git:unstage), network (public host or wildcard), or command (run:<prefix>)."
+        },
+        "pattern": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Normalized rule pattern. Forbidden always-prompt rules (git:commit, git:checkout, git:discard, git:stash, run:*, dangerous shell patterns, or paths with '..') are rejected on load."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schemaVersion": 1,
+      "version": 1,
+      "autoEdit": false,
+      "allowWeb": false,
+      "rules": [
+        { "kind": "write", "pattern": "drafts/*.md" },
+        { "kind": "command", "pattern": "run:swift test" },
+        { "kind": "network", "pattern": "docs.swift.org" }
+      ],
+      "protectedPaths": [
+        "chapters/final/**",
+        "pricing.md"
+      ]
+    }
+  ]
+}

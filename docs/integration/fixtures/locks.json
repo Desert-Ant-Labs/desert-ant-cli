@@ -1,0 +1,16 @@
+{
+  "schemaVersion": 1,
+  "locks": [
+    {
+      "id": "lock_7f12ab34",
+      "relativePath": "chapters/ch2.md",
+      "startLine": 12,
+      "endLine": 14,
+      "label": "Opening quote",
+      "anchorText": "The desert remembers every footstep.",
+      "lockedText": "The desert remembers every footstep.\nNothing moves fast in midday heat.\nWait for dusk.",
+      "source": "user",
+      "createdAt": "2026-12-23T09:00:00Z"
+    }
+  ]
+}

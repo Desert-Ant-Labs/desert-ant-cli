@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "cliVersion": "1.3.0",
+  "capabilities": [
+    "content-anchored-locks",
+    "context-noop-skip",
+    "direct-locks-write",
+    "direct-permissions-write",
+    "live-file-watch",
+    "paths-discovery",
+    "status-locks",
+    "transcript-mentions"
+  ],
+  "commands": [
+    {
+      "name": "/compact",
+      "arguments": null,
+      "description": "Summarize older turns to free context space",
+      "aliases": null,
+      "category": "session"
+    },
+    {
+      "name": "/context",
+      "arguments": "[auto|32k|64k|128k|256k|1m|max]",
+      "description": "Inspect or change the active context window",
+      "aliases": [
+        "/ctx"
+      ],
+      "category": "model"
+    }
+  ],
+  "skills": [
+    {
+      "name": "proofread",
+      "description": "Fix grammar, typos, and awkward phrasing while preserving your voice",
+      "argumentsHint": "[@file or text]",
+      "category": "writing",
+      "preferredMode": null,
+      "source": "built-in"
+    }
+  ]
+}

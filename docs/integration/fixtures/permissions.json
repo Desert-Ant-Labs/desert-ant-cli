@@ -1,0 +1,24 @@
+{
+  "schemaVersion": 1,
+  "version": 1,
+  "autoEdit": false,
+  "allowWeb": false,
+  "rules": [
+    {
+      "kind": "write",
+      "pattern": "drafts/*.md"
+    },
+    {
+      "kind": "command",
+      "pattern": "run:swift test"
+    },
+    {
+      "kind": "network",
+      "pattern": "docs.swift.org"
+    }
+  ],
+  "protectedPaths": [
+    "chapters/final/**",
+    "pricing.md"
+  ]
+}

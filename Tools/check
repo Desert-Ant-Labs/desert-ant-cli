@@ -106,4 +106,11 @@ else
   echo "No dashes in the copy."
 fi
 
+if [[ -f docs/integration/validate.py ]]; then
+  py_check=python3; command -v python3 >/dev/null 2>&1 || py_check=python
+  if ! "$py_check" docs/integration/validate.py; then
+    fail=1
+  fi
+fi
+
 exit $fail

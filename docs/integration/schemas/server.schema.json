@@ -1,0 +1,89 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://desertant.com/schemas/cli/v1/server.schema.json",
+  "title": "Desert Ant server registry entry",
+  "description": "Per-process registry entry written by `da serve` at servers/<pid>.json while running and removed on clean shutdown. Read-only for external clients; clients should verify both PID liveness and the X-Desert-Ant-Server: 1 header on GET /health.",
+  "x-writers": ["cli"],
+  "x-readers": ["cli", "client"],
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schemaVersion",
+    "pid",
+    "url",
+    "directURL",
+    "bindHost",
+    "port",
+    "model",
+    "edition",
+    "contextWindow",
+    "startedAt"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Schema version of this server registry record. Legacy files from CLI 1.2.0 and earlier omit this field and are treated as version 1."
+    },
+    "pid": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "OS process identifier matching the <pid>.json filename."
+    },
+    "url": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Primary user-facing base URL (for example Tailscale HTTPS URL or local HTTP URL)."
+    },
+    "directURL": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Direct loopback or local base URL used by local clients (default port 11437)."
+    },
+    "bindHost": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Host interface bound by the server (for example 127.0.0.1)."
+    },
+    "port": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 65535,
+      "description": "Active TCP port bound by the server."
+    },
+    "model": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Active language model identifier."
+    },
+    "edition": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Active edition label (for example Desert Ant Silver or Desert Ant)."
+    },
+    "contextWindow": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "Active context window size in tokens."
+    },
+    "startedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO-8601 UTC timestamp when the server registered."
+    }
+  },
+  "examples": [
+    {
+      "schemaVersion": 1,
+      "pid": 48102,
+      "url": "http://127.0.0.1:11437",
+      "directURL": "http://127.0.0.1:11437",
+      "bindHost": "127.0.0.1",
+      "port": 11437,
+      "model": "qwen3.5-9b",
+      "edition": "Desert Ant Silver",
+      "contextWindow": 65536,
+      "startedAt": "2026-12-23T08:55:00Z"
+    }
+  ]
+}

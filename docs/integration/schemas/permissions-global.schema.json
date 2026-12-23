@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://desertant.com/schemas/cli/v1/permissions-global.schema.json",
+  "title": "Desert Ant global permissions file",
+  "description": "Global user permissions stored at ~/.config/desertant/permissions.json.",
+  "x-writers": ["cli", "client"],
+  "x-lockFile": "permissions.json.lock",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schemaVersion", "version", "alwaysAllowWeb"],
+  "not": { "required": ["autoEdit"] },
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Canonical integration schema version."
+    },
+    "version": {
+      "type": "integer",
+      "const": 1,
+      "description": "Legacy version field retained for CLI 1.2.0 compatibility."
+    },
+    "alwaysAllowWeb": {
+      "type": "boolean",
+      "description": "Global opt-in allowing public web search and fetch without per-request confirmation. Local and private network addresses remain blocked."
+    }
+  },
+  "examples": [
+    {
+      "schemaVersion": 1,
+      "version": 1,
+      "alwaysAllowWeb": false
+    }
+  ]
+}

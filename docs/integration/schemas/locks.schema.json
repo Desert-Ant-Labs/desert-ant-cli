@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://desertant.com/schemas/cli/v1/locks.schema.json",
+  "title": "Desert Ant workspace content locks",
+  "description": "Per-workspace persisted content locks at <stateDir>/locks.json. Locks are content-anchored: models may add, edit, or reorganize text around a locked block and shift its line numbers as long as lockedText stays verbatim in the file. Readers must also accept legacy bare-array files ([WorkspaceLock]) written by CLI 1.2.0 and earlier.",
+  "x-writers": ["cli", "client"],
+  "x-lockFile": "locks.json.lock",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schemaVersion", "locks"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Schema version of this locks file."
+    },
+    "locks": {
+      "type": "array",
+      "description": "Ordered list of persisted user content locks in this workspace.",
+      "items": { "$ref": "#/$defs/lockEntry" }
+    }
+  },
+  "$defs": {
+    "lockEntry": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "id",
+        "relativePath",
+        "startLine",
+        "endLine",
+        "anchorText",
+        "source",
+        "createdAt"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Stable lock identifier (for example lock_<8-hex-chars>)."
+        },
+        "relativePath": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace-relative POSIX path with forward slashes and no leading slash or '..'."
+        },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Last known 1-based inclusive starting line number. Automatically tracked when text shifts above the locked block."
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Last known 1-based inclusive ending line number (>= startLine)."
+        },
+        "label": {
+          "type": ["string", "null"],
+          "description": "Optional short human label shown in confirmation prompts and editors."
+        },
+        "anchorText": {
+          "type": "string",
+          "description": "Short single-line preview (up to 72 characters) from the locked block for display."
+        },
+        "lockedText": {
+          "type": ["string", "null"],
+          "description": "Exact verbatim text of startLine..endLine joined with '\\n' (no trailing newline). Used for content-anchored matching and relocation tracking. Writers creating new locks should always populate this field; legacy entries with null fall back to line-range overlap."
+        },
+        "source": {
+          "type": "string",
+          "enum": ["user"],
+          "description": "Persisted file locks always use \"user\". Inline comment markers (<!-- da:lock -->) are parsed from source files and are not stored in locks.json."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "ISO-8601 UTC timestamp when the lock was created."
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schemaVersion": 1,
+      "locks": [
+        {
+          "id": "lock_7f12ab34",
+          "relativePath": "chapters/ch2.md",
+          "startLine": 12,
+          "endLine": 14,
+          "label": "Opening quote",
+          "anchorText": "The desert remembers every footstep.",
+          "lockedText": "The desert remembers every footstep.\nNothing moves fast in midday heat.\nWait for dusk.",
+          "source": "user",
+          "createdAt": "2026-12-23T09:00:00Z"
+        }
+      ]
+    }
+  ]
+}

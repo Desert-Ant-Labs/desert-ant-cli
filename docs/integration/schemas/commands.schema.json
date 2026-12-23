@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://desertant.com/schemas/cli/v1/commands.schema.json",
+  "title": "Desert Ant chat commands and skills list",
+  "description": "Output of `da chat --list-commands --json`. Includes cliVersion and capabilities alongside slash commands and skills so clients can check integration support without starting a chat session.",
+  "x-writers": ["cli"],
+  "x-access": "command-stdout",
+  "type": "object",
+  "additionalProperties": true,
+  "required": ["schemaVersion", "cliVersion", "capabilities", "commands", "skills"],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Schema version of this payload."
+    },
+    "cliVersion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Semantic version of the `da` binary."
+    },
+    "capabilities": {
+      "type": "array",
+      "items": { "type": "string", "minLength": 1 },
+      "uniqueItems": true,
+      "description": "Sorted capability flags advertised by this CLI build."
+    },
+    "commands": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["name", "description", "category"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^/" },
+          "arguments": { "type": ["string", "null"] },
+          "description": { "type": "string", "minLength": 1 },
+          "aliases": {
+            "type": ["array", "null"],
+            "items": { "type": "string", "pattern": "^/" }
+          },
+          "category": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    "skills": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["name", "description", "category", "source"],
+        "properties": {
+          "name": { "type": "string", "pattern": "^[a-z][a-z0-9_-]{0,31}$" },
+          "description": { "type": "string", "minLength": 1 },
+          "argumentsHint": { "type": ["string", "null"] },
+          "category": { "type": "string", "enum": ["writing", "coding", "general"] },
+          "preferredMode": { "type": ["string", "null"], "enum": ["plan", null] },
+          "source": { "type": "string", "enum": ["built-in", "user", "project"] }
+        }
+      }
+    }
+  },
+  "examples": [
+    {
+      "schemaVersion": 1,
+      "cliVersion": "1.3.0",
+      "capabilities": [
+        "content-anchored-locks",
+        "context-noop-skip",
+        "direct-locks-write",
+        "direct-permissions-write",
+        "live-file-watch",
+        "paths-discovery",
+        "status-locks",
+        "transcript-mentions"
+      ],
+      "commands": [
+        {
+          "name": "/compact",
+          "arguments": null,
+          "description": "Summarize older turns to free context space",
+          "aliases": null,
+          "category": "session"
+        },
+        {
+          "name": "/context",
+          "arguments": "[auto|32k|64k|128k|256k|1m|max]",
+          "description": "Inspect or change the active context window",
+          "aliases": ["/ctx"],
+          "category": "model"
+        }
+      ],
+      "skills": [
+        {
+          "name": "proofread",
+          "description": "Fix grammar, typos, and awkward phrasing while preserving your voice",
+          "argumentsHint": "[@file or text]",
+          "category": "writing",
+          "preferredMode": null,
+          "source": "built-in"
+        }
+      ]
+    }
+  ]
+}

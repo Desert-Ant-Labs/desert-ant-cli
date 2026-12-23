@@ -1,0 +1,12 @@
+{
+  "schemaVersion": 1,
+  "pid": 48102,
+  "url": "http://127.0.0.1:11437",
+  "directURL": "http://127.0.0.1:11437",
+  "bindHost": "127.0.0.1",
+  "port": 11437,
+  "model": "qwen3.5-9b",
+  "edition": "Desert Ant Silver",
+  "contextWindow": 65536,
+  "startedAt": "2026-12-23T08:55:00Z"
+}

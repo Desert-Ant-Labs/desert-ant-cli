@@ -1,0 +1,424 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://desertant.com/schemas/cli/v1/transcript.schema.json",
+  "title": "Desert Ant JSONL session transcript record",
+  "description": "Schema for a single line in sessions/--<folder>--/<timestamp>_<sessionId>.jsonl. Every line is a standalone JSON object with type, id, and timestamp. Clients normally read and tail this file; if a client appends records, it must append complete UTF-8 JSON lines terminated by '\\n' while holding the per-file lock and never rewrite existing lines in place.",
+  "x-writers": ["cli", "client-append-only"],
+  "x-lockFile": "<transcript>.lock",
+  "oneOf": [
+    { "$ref": "#/$defs/sessionRecord" },
+    { "$ref": "#/$defs/sessionInfoRecord" },
+    { "$ref": "#/$defs/modelChangeRecord" },
+    { "$ref": "#/$defs/thinkingLevelChangeRecord" },
+    { "$ref": "#/$defs/userRecord" },
+    { "$ref": "#/$defs/thinkingDeltaRecord" },
+    { "$ref": "#/$defs/thinkingRecord" },
+    { "$ref": "#/$defs/assistantDeltaRecord" },
+    { "$ref": "#/$defs/assistantRecord" },
+    { "$ref": "#/$defs/toolCallRecord" },
+    { "$ref": "#/$defs/approvalRequestRecord" },
+    { "$ref": "#/$defs/approvalResponseRecord" },
+    { "$ref": "#/$defs/toolResultRecord" },
+    { "$ref": "#/$defs/turnEndRecord" },
+    { "$ref": "#/$defs/contextCompactionRecord" },
+    { "$ref": "#/$defs/historyRewindRecord" }
+  ],
+  "$defs": {
+    "attachment": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["path", "displayPath", "kind", "byteCount", "truncated"],
+      "properties": {
+        "path": { "type": "string", "minLength": 1 },
+        "displayPath": { "type": "string", "minLength": 1 },
+        "kind": { "type": "string", "enum": ["file", "image"] },
+        "mimeType": { "type": ["string", "null"] },
+        "byteCount": { "type": "integer", "minimum": 0 },
+        "truncated": { "type": "boolean" }
+      }
+    },
+    "mention": {
+      "type": "object",
+      "additionalProperties": true,
+      "description": "Resolved @file or @file#Heading mention attached to a user turn.",
+      "required": ["token", "path", "lineRange", "bytes", "truncated"],
+      "properties": {
+        "token": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Raw @mention token as typed by the user (for example @notes.md or @\"docs/guide.md#Setup\")."
+        },
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Workspace-relative POSIX path of the resolved file."
+        },
+        "heading": {
+          "type": ["string", "null"],
+          "description": "Matched Markdown heading title when a #Heading selector was used, or null for whole-file mentions."
+        },
+        "lineRange": {
+          "type": "string",
+          "minLength": 1,
+          "description": "Resolved 1-based line range summary (for example L1-L40 or L18-L42)."
+        },
+        "bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Number of UTF-8 bytes attached from this mention."
+        },
+        "truncated": {
+          "type": "boolean",
+          "description": "True when the mention was clipped to stay within the per-turn byte budget."
+        }
+      }
+    },
+    "sessionRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": [
+        "type",
+        "id",
+        "timestamp",
+        "schemaVersion",
+        "version",
+        "sessionId",
+        "cwd",
+        "model",
+        "displayName",
+        "edition",
+        "thinkingLevel",
+        "thinkingVisible",
+        "contextWindow",
+        "toolsEnabled",
+        "webEnabled",
+        "cliVersion",
+        "pid"
+      ],
+      "properties": {
+        "type": { "const": "session" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "schemaVersion": { "type": "integer", "const": 1 },
+        "version": { "type": "integer", "const": 1 },
+        "sessionId": { "type": "string", "pattern": "^[A-Za-z0-9_-]{1,64}$" },
+        "name": { "type": ["string", "null"] },
+        "cwd": { "type": "string", "minLength": 1 },
+        "workspace": { "type": ["string", "null"] },
+        "workspaceMode": { "type": ["string", "null"] },
+        "model": { "type": "string" },
+        "displayName": { "type": "string" },
+        "edition": { "type": "string" },
+        "thinkingLevel": { "type": "string" },
+        "thinkingVisible": { "type": "boolean" },
+        "contextWindow": { "type": "integer", "minimum": 1 },
+        "toolsEnabled": { "type": "boolean" },
+        "webEnabled": { "type": "boolean" },
+        "cliVersion": { "type": "string" },
+        "pid": { "type": "integer", "minimum": 0 },
+        "systemPrompt": { "type": ["string", "null"] },
+        "serverURL": { "type": ["string", "null"] }
+      }
+    },
+    "sessionInfoRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp"],
+      "properties": {
+        "type": { "const": "session_info" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "name": { "type": ["string", "null"] },
+        "cwd": { "type": ["string", "null"] },
+        "workspace": { "type": ["string", "null"] },
+        "workspaceMode": { "type": ["string", "null"] },
+        "toolsEnabled": { "type": ["boolean", "null"] },
+        "webEnabled": { "type": ["boolean", "null"] },
+        "pid": { "type": ["integer", "null"] }
+      }
+    },
+    "modelChangeRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "model", "displayName", "edition", "contextWindow"],
+      "properties": {
+        "type": { "const": "model_change" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "model": { "type": "string" },
+        "displayName": { "type": "string" },
+        "edition": { "type": "string" },
+        "contextWindow": { "type": "integer", "minimum": 1 }
+      }
+    },
+    "thinkingLevelChangeRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "thinkingLevel", "thinkingVisible"],
+      "properties": {
+        "type": { "const": "thinking_level_change" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "thinkingLevel": { "type": "string" },
+        "thinkingVisible": { "type": "boolean" }
+      }
+    },
+    "userRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "text"],
+      "properties": {
+        "type": { "const": "user" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "text": { "type": "string" },
+        "attachments": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/attachment" }
+        },
+        "mentions": {
+          "type": ["array", "null"],
+          "items": { "$ref": "#/$defs/mention" },
+          "description": "Resolved @file and @file#Heading mentions attached to this prompt."
+        }
+      }
+    },
+    "thinkingDeltaRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "itemId", "timestamp", "text"],
+      "properties": {
+        "type": { "const": "thinking_delta" },
+        "id": { "type": "string", "minLength": 1 },
+        "itemId": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "text": { "type": "string" }
+      }
+    },
+    "thinkingRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "text"],
+      "properties": {
+        "type": { "const": "thinking" },
+        "id": { "type": "string", "minLength": 1 },
+        "itemId": { "type": ["string", "null"] },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "text": { "type": "string" },
+        "elapsedMs": { "type": ["number", "null"], "minimum": 0 }
+      }
+    },
+    "assistantDeltaRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "itemId", "timestamp", "text"],
+      "properties": {
+        "type": { "const": "assistant_delta" },
+        "id": { "type": "string", "minLength": 1 },
+        "itemId": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "text": { "type": "string" }
+      }
+    },
+    "assistantRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "text"],
+      "properties": {
+        "type": { "const": "assistant" },
+        "id": { "type": "string", "minLength": 1 },
+        "itemId": { "type": ["string", "null"] },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "text": { "type": "string" }
+      }
+    },
+    "toolCallRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "callId", "tool", "arguments"],
+      "properties": {
+        "type": { "const": "tool_call" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "callId": { "type": "string", "minLength": 1 },
+        "tool": { "type": "string", "minLength": 1 },
+        "arguments": {}
+      }
+    },
+    "approvalRequestRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "approvalId", "tool", "kind", "prompt", "scope", "forcePrompt", "choices"],
+      "properties": {
+        "type": { "const": "approval_request" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "approvalId": { "type": "string", "minLength": 1 },
+        "callId": { "type": ["string", "null"] },
+        "tool": { "type": "string" },
+        "kind": { "type": "string" },
+        "prompt": { "type": "string" },
+        "scope": { "type": "string" },
+        "forcePrompt": { "type": "boolean" },
+        "choices": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": ["key", "label", "action"],
+            "properties": {
+              "key": { "type": "string" },
+              "label": { "type": "string" },
+              "action": { "type": "string" }
+            }
+          }
+        },
+        "diff": { "type": ["string", "null"] }
+      }
+    },
+    "approvalResponseRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "approvalId", "tool", "decision"],
+      "properties": {
+        "type": { "const": "approval_response" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "approvalId": { "type": "string", "minLength": 1 },
+        "callId": { "type": ["string", "null"] },
+        "tool": { "type": "string" },
+        "decision": { "type": "string", "enum": ["once", "always", "project", "always_web", "no", "unanswered"] },
+        "key": { "type": ["string", "null"] }
+      }
+    },
+    "toolResultRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "callId", "tool", "text", "isError", "declined", "elapsedMs"],
+      "properties": {
+        "type": { "const": "tool_result" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "callId": { "type": "string", "minLength": 1 },
+        "tool": { "type": "string" },
+        "text": { "type": "string" },
+        "payload": { "type": ["string", "null"] },
+        "isError": { "type": "boolean" },
+        "declined": { "type": "boolean" },
+        "elapsedMs": { "type": "number", "minimum": 0 },
+        "edit": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "required": ["path", "addedLines", "removedLines", "diff"],
+          "properties": {
+            "path": { "type": "string" },
+            "startLine": { "type": ["integer", "null"], "minimum": 1 },
+            "endLine": { "type": ["integer", "null"], "minimum": 1 },
+            "addedLines": { "type": "integer", "minimum": 0 },
+            "removedLines": { "type": "integer", "minimum": 0 },
+            "diff": { "type": "string" },
+            "snapshotId": { "type": ["string", "null"] }
+          }
+        }
+      }
+    },
+    "turnEndRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "stopReason", "usage"],
+      "properties": {
+        "type": { "const": "turn_end" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "stopReason": { "type": "string", "enum": ["done", "stopped", "error", "length"] },
+        "error": { "type": ["string", "null"] },
+        "usage": {
+          "type": "object",
+          "additionalProperties": true,
+          "required": ["promptTokens", "completionTokens", "totalTokens", "contextUsed", "contextWindow"],
+          "properties": {
+            "promptTokens": { "type": "integer", "minimum": 0 },
+            "completionTokens": { "type": "integer", "minimum": 0 },
+            "totalTokens": { "type": "integer", "minimum": 0 },
+            "contextUsed": { "type": "integer", "minimum": 0 },
+            "contextWindow": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "metrics": {
+          "type": ["object", "null"],
+          "additionalProperties": true,
+          "required": ["decodeTokPerSec", "promptTokPerSec", "ttftMs", "dirtyMemoryBytes"],
+          "properties": {
+            "decodeTokPerSec": { "type": "number", "minimum": 0 },
+            "promptTokPerSec": { "type": "number", "minimum": 0 },
+            "ttftMs": { "type": "number", "minimum": 0 },
+            "dirtyMemoryBytes": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "contextCompactionRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "tokensBefore", "tokensAfter", "droppedMessages", "contextWindow"],
+      "properties": {
+        "type": { "const": "context_compaction" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "tokensBefore": { "type": "integer", "minimum": 0 },
+        "tokensAfter": { "type": "integer", "minimum": 0 },
+        "droppedMessages": { "type": "integer", "minimum": 0 },
+        "contextWindow": { "type": "integer", "minimum": 1 },
+        "reason": { "type": ["string", "null"] },
+        "summary": { "type": ["string", "null"] },
+        "readFiles": { "type": ["array", "null"], "items": { "type": "string" } },
+        "modifiedFiles": { "type": ["array", "null"], "items": { "type": "string" } },
+        "keptTurns": { "type": ["integer", "null"], "minimum": 0 }
+      }
+    },
+    "historyRewindRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "reason", "removedTurns", "remainingTurns"],
+      "properties": {
+        "type": { "const": "history_rewind" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "reason": { "type": "string", "enum": ["undo", "retry"] },
+        "removedTurns": { "type": "integer", "minimum": 0 },
+        "remainingTurns": { "type": "integer", "minimum": 0 }
+      }
+    }
+  },
+  "examples": [
+    {
+      "type": "user",
+      "id": "rec_0002",
+      "timestamp": "2026-12-23T09:00:01.120Z",
+      "turnId": "turn_0001",
+      "text": "Tighten the opening of @notes.md#Intro.",
+      "attachments": null,
+      "mentions": [
+        {
+          "token": "@notes.md#Intro",
+          "path": "notes.md",
+          "heading": "Intro",
+          "lineRange": "L1-L14",
+          "bytes": 418,
+          "truncated": false
+        }
+      ]
+    }
+  ]
+}

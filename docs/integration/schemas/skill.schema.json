@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://desertant.com/schemas/cli/v1/skill.schema.json",
+  "title": "Desert Ant custom skill metadata",
+  "description": "Parsed metadata and body for a Markdown skill file in <root>/.desertant/commands/<name>.md (project scope) or ~/.config/desertant/commands/<name>.md (user scope). On disk, each file is plain UTF-8 Markdown (max 32KB, regular file, no symlinks or FIFOs) with an optional YAML-style frontmatter block delimited by '---'.",
+  "x-writers": ["cli", "client", "user"],
+  "x-fileFormat": "markdown-with-frontmatter",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "schemaVersion",
+    "name",
+    "description",
+    "category",
+    "source",
+    "promptTemplate"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "Schema version of this parsed skill representation."
+    },
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_-]{0,31}$",
+      "description": "Lowercase slash command name derived from the filename without .md (starts with a letter, maximum 32 characters). Must not collide with reserved slash commands."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Short plain-English summary from the frontmatter 'description' field (or the first non-empty body line when omitted)."
+    },
+    "argumentsHint": {
+      "type": ["string", "null"],
+      "description": "Optional usage hint from the frontmatter 'arguments' field (for example \"[@file or section]\")."
+    },
+    "category": {
+      "type": "string",
+      "enum": ["writing", "coding", "general"],
+      "description": "Menu grouping from the frontmatter 'category' field (defaults to \"general\")."
+    },
+    "preferredMode": {
+      "type": ["string", "null"],
+      "enum": ["plan", null],
+      "description": "Optional read-only execution mode from frontmatter 'mode'. Custom skills may only request \"plan\" and can never escalate to \"auto-edit\"."
+    },
+    "source": {
+      "type": "string",
+      "enum": ["built-in", "user", "project"],
+      "description": "Origin scope of the skill."
+    },
+    "filePath": {
+      "type": ["string", "null"],
+      "description": "Absolute path to the .md file on disk, or null for built-in skills."
+    },
+    "promptTemplate": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Markdown body after frontmatter. '$ARGUMENTS' is substituted with text following '/<name>'; if omitted, user arguments are appended under 'Request:'."
+    }
+  },
+  "examples": [
+    {
+      "schemaVersion": 1,
+      "name": "release-bullets",
+      "description": "Turn raw notes into concise release bullets",
+      "argumentsHint": "[@file or notes]",
+      "category": "writing",
+      "preferredMode": "plan",
+      "source": "project",
+      "filePath": "/Users/you/Notes/.desertant/commands/release-bullets.md",
+      "promptTemplate": "Turn these notes into concise, active-voice release bullets.\nAvoid em dashes and filler.\n\n$ARGUMENTS"
+    }
+  ]
+}
