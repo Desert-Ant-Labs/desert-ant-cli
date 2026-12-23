@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Publish the Pi package in integrations/pi to npm. The release workflow runs this
+# with npm trusted publishing. On your machine it uses your `npm login`. A version
+# that is already on npm is skipped, so a release can run again.
+#
+#   Tools/publish-npm            # publish the version in VERSION
+#   Tools/publish-npm --dry-run  # check and pack, publish nothing
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+
+"$here/Tools/check-npm"
+cd "$here/integrations/pi"
+package="$(node -p "const p = require('./package.json'); p.name + '@' + p.version")"
+
+if npm view "$package" version >/dev/null 2>&1; then
+  echo "npm already has $package."
+  exit 0
+fi
+
+# Trusted publishing needs npm 11.5.1 or later, and Node 22 comes with npm 10.
+npx --yes npm@11.15.0 publish --access public "$@"

@@ -15,6 +15,13 @@ Tools/publish-formula
 Tools/publish-scoop
 ```
 
+The workflow also publishes the Pi package in `integrations/pi` to npm as `@desert-ant-labs/pi-desertant`, at the same version as the CLI. npm accepts the publish because the package trusts this repo, `release.yml`, and the `npm` environment, so there's no npm token to store. If that job fails, run it again, or publish from the release tag with your own `npm login`:
+
+```
+Tools/publish-npm --dry-run
+Tools/publish-npm
+```
+
 `release-notes/<version>.md` is the GitHub release body, and `Tools/release` refuses to tag without it. The first line names the desert-ant-core version the release follows, since the CLI keeps its own version numbers. Then list what changed for someone running the CLI, one line each, and end with how to update. Follow `brand/VOICE.md`.
 
 `Tools/release` syncs the manifest from the sibling `desert-ant-core` checkout, writes the version to `VERSION` and the formula, re-embeds, runs `Tools/check` (build, tests, manifest in sync, voice), commits, and tags `v0.2.0`. The push triggers `.github/workflows/release.yml`, which builds `desertant` for macOS arm64, Linux x86_64 and arm64, and Windows x64, installs each archive into clean systems and runs `Tools/smoke` against it (`verify.yml`), and only then attaches the archives and a `checksums.txt` to the GitHub release, with `Formula/desertant.rb` and the Scoop manifest `desertant.json` rendered with the real checksums.

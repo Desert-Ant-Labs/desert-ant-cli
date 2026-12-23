@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Check the npm package in integrations/pi: its version matches VERSION, its
+# repository names this repo, and its tests pass. Needs Node 22 or later.
+#
+#   Tools/check-npm
+set -euo pipefail
+cd "$(dirname "$0")/../integrations/pi"
+
+field() { node -p "require('./package.json').$1 ?? ''"; }
+expect() { # <field> <value>
+  [[ "$(field "$1")" == "$2" ]] || { echo "integrations/pi/package.json: $1 is '$(field "$1")', expected '$2'." >&2; exit 1; }
+}
+
+expect version "$(tr -d '[:space:]' < ../../VERSION)"
+# npm rejects a trusted publish whose repository names another repo.
+expect repository.url "git+https://github.com/Desert-Ant-Labs/desert-ant-cli.git"
+expect repository.directory integrations/pi
+npm test

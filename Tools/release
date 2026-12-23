@@ -29,8 +29,10 @@ fi
 Tools/sync-manifest
 echo "$version" > VERSION
 sed -i.bak -e "s/^  version \".*\"/  version \"$version\"/" Formula/desertant.rb && rm Formula/desertant.rb.bak
+sed -i.bak -e "s/^  \"version\": \".*\"/  \"version\": \"$version\"/" integrations/pi/package.json && rm integrations/pi/package.json.bak
 Tools/embed
 Tools/check
+Tools/check-npm
 
 git add -A
 # The version may already be in place; the tag is the release either way.

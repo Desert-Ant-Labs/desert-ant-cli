@@ -27,6 +27,14 @@ run = "swift run -c release desertant"
 description = "The commit gate, which CI runs: embed current, build, tests, manifest in sync, no dashes."
 run = "Tools/check"
 
+[tasks."check-npm"]
+description = "Check the npm package for Pi: version, repository, and tests."
+run = "Tools/check-npm"
+
+[tasks."publish-npm"]
+description = "Publish the npm package for Pi. The release workflow runs this."
+run = "Tools/publish-npm"
+
 [tasks."sync-manifest"]
 description = "Refresh the vendored manifest from desert-ant-core."
 run = "Tools/sync-manifest"

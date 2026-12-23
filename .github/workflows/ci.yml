@@ -116,6 +116,15 @@ jobs:
           name: windows-x86_64
           path: desert-ant-cli/dist/*.zip
 
+  npm:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: Tools/check-npm
+
   verify:
     needs: [darwin, linux, windows]
     uses: ./.github/workflows/verify.yml
