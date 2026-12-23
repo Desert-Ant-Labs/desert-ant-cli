@@ -279,15 +279,7 @@ enum ServeToolCodec {
 
         var block = """
         # Tools
-
-        You have access to the following tools. When you need to call a tool, respond with one or more tool calls wrapped in `<tool_call>` tags containing valid JSON:
-        <tool_call>
-        {"name": "<tool_name>", "arguments": {<json_arguments>}}
-        </tool_call>
-
-        For multi-step tasks (such as listing or reading files, running a specialist tool, and saving an output file), call the needed tools step by step, inspect each `<tool_response>`, and finish all requested file writes before your final reply. Only call a tool when the user's request genuinely needs external data, exact calculation, current time, workspace file operations, or running a specialist model on specific input; answer writing, editing, critique, coding, and general Q&A prompts directly without calling tools. Never retry a tool that returned `"retryable": false`.
-
-        Available tools:
+        Call tools with `<tool_call>{"name":"<tool>","arguments":{...}}</tool_call>`. Inspect each `<tool_response>` before replying. Only call tools when needed; answer general writing, coding, and Q&A directly. Never retry a tool that returned `"retryable": false`.
         """
         for tool in tools {
             var entry: [String: ToolJSONValue] = ["name": .string(tool.name)]

@@ -596,109 +596,51 @@ struct WorkspaceScope: Sendable, Equatable {
     // MARK: - Workspace Tools
 
     static func toolDefinitions(for workspace: WorkspaceScope) -> [ServeToolDefinition] {
-        let scopeNote = "Scoped strictly inside '\(workspace.displayName)'."
         var defs: [ServeToolDefinition] = [
             ServeToolDefinition(
                 name: "workspace_list_files",
-                description: "List and fuzzy-find files in the user's working folder, respecting .gitignore and hiding secrets (uses git ls-files + git status in Git repos). Supports fuzzy path filter, glob, and returns a top-level directory map on large repos with modified files surfaced first. \(scopeNote)",
+                description: "List or fuzzy-find files in '\(workspace.displayName)' (respects .gitignore, modified files first).",
                 parameters: .object([
                     "type": .string("object"),
                     "properties": .object([
-                        "subdir": .object([
-                            "type": .string("string"),
-                            "description": .string("Optional relative subfolder to list. Defaults to root."),
-                        ]),
-                        "filter": .object([
-                            "type": .string("string"),
-                            "description": .string("Optional fuzzy filename/path query ranked by relevance (e.g. 'compaction' or 'wssearch')."),
-                        ]),
-                        "glob": .object([
-                            "type": .string("string"),
-                            "description": .string("Optional glob pattern (such as *.swift, docs/**/*.md, or *.{ts,tsx})."),
-                        ]),
-                        "limit": .object([
-                            "type": .string("integer"),
-                            "description": .string("Optional maximum number of files to return (1 to 1000, default 250)."),
-                        ]),
+                        "subdir": .object(["type": .string("string"), "description": .string("Relative subfolder.")]),
+                        "filter": .object(["type": .string("string"), "description": .string("Fuzzy path query.")]),
+                        "glob": .object(["type": .string("string"), "description": .string("Glob pattern (e.g. *.swift).")]),
+                        "limit": .object(["type": .string("integer"), "description": .string("Max entries (default 250).")]),
                     ]),
                 ])
             ),
             ServeToolDefinition(
                 name: "workspace_read_file",
-                description: "Read a UTF-8 text, Markdown, or code file from the user's working folder with 1-based line numbers by default (streams multi-megabyte files in chunks without loading them into memory; up to 2000 lines or 50KB per call). Pass outline: true on large files first to get a compact heading/symbol map with line numbers, then pass offset and limit to read any slice cleanly. \(scopeNote)",
+                description: "Read a UTF-8 file in '\(workspace.displayName)' with 1-based line numbers (use outline: true or offset/limit on large files).",
                 parameters: .object([
                     "type": .string("object"),
                     "properties": .object([
-                        "path": .object([
-                            "type": .string("string"),
-                            "description": .string("Relative file path inside the working folder."),
-                        ]),
-                        "outline": .object([
-                            "type": .string("boolean"),
-                            "description": .string("Optional. When true, returns a compact structural outline (Markdown headings or code declarations with line numbers) instead of the full file."),
-                        ]),
-                        "offset": .object([
-                            "type": .string("integer"),
-                            "description": .string("Optional 1-based starting line number."),
-                        ]),
-                        "limit": .object([
-                            "type": .string("integer"),
-                            "description": .string("Optional maximum number of lines to return."),
-                        ]),
-                        "line_numbers": .object([
-                            "type": .string("boolean"),
-                            "description": .string("Optional. Prefix each line with its 1-based line number (default true for precise start_line/end_line edits)."),
-                        ]),
+                        "path": .object(["type": .string("string"), "description": .string("Relative file path.")]),
+                        "outline": .object(["type": .string("boolean"), "description": .string("Return headings/symbols with line numbers.")]),
+                        "offset": .object(["type": .string("integer"), "description": .string("1-based start line.")]),
+                        "limit": .object(["type": .string("integer"), "description": .string("Max lines.")]),
+                        "line_numbers": .object(["type": .string("boolean"), "description": .string("Prefix line numbers (default true).")]),
                     ]),
                     "required": .array([.string("path")]),
                 ])
             ),
             ServeToolDefinition(
                 name: "workspace_search_files",
-                description: "Fast local search across text and code files (uses ripgrep when installed, git grep in Git repos, or a multi-core raw-byte scanner). Ranks symbol definitions ahead of call sites, respects .gitignore, and supports symbols: true (definitions only), glob, regex, case_sensitive, files_only, single-file path, and surrounding context lines. \(scopeNote)",
+                description: "Search text, regex, or symbol definitions across '\(workspace.displayName)'.",
                 parameters: .object([
                     "type": .string("object"),
                     "properties": .object([
-                        "query": .object([
-                            "type": .string("string"),
-                            "description": .string("Text, symbol name, or regular expression to search for."),
-                        ]),
-                        "subdir": .object([
-                            "type": .string("string"),
-                            "description": .string("Optional relative subfolder to search within."),
-                        ]),
-                        "path": .object([
-                            "type": .string("string"),
-                            "description": .string("Optional relative path to a single file to search inside."),
-                        ]),
-                        "glob": .object([
-                            "type": .string("string"),
-                            "description": .string("Optional filename or path glob filter (for example *.swift, *.md, or Sources/**/*.swift)."),
-                        ]),
-                        "symbols": .object([
-                            "type": .string("boolean"),
-                            "description": .string("Optional. When true, returns only symbol/type/function/heading declarations matching query."),
-                        ]),
-                        "regex": .object([
-                            "type": .string("boolean"),
-                            "description": .string("Optional. When true, treats query as a regular expression instead of literal text."),
-                        ]),
-                        "case_sensitive": .object([
-                            "type": .string("boolean"),
-                            "description": .string("Optional. When true, matches exact case (default is case-insensitive)."),
-                        ]),
-                        "files_only": .object([
-                            "type": .string("boolean"),
-                            "description": .string("Optional. When true, returns only matching file paths without line text."),
-                        ]),
-                        "context": .object([
-                            "type": .string("integer"),
-                            "description": .string("Optional lines of surrounding context (0 to 3) around each match."),
-                        ]),
-                        "max_results": .object([
-                            "type": .string("integer"),
-                            "description": .string("Optional maximum matches to return (1 to 100, default 40)."),
-                        ]),
+                        "query": .object(["type": .string("string"), "description": .string("Text, symbol, or regex.")]),
+                        "subdir": .object(["type": .string("string"), "description": .string("Relative subfolder.")]),
+                        "path": .object(["type": .string("string"), "description": .string("Single file path.")]),
+                        "glob": .object(["type": .string("string"), "description": .string("Filename/path glob.")]),
+                        "symbols": .object(["type": .string("boolean"), "description": .string("Definitions only.")]),
+                        "regex": .object(["type": .string("boolean"), "description": .string("Treat query as regex.")]),
+                        "case_sensitive": .object(["type": .string("boolean"), "description": .string("Exact case match.")]),
+                        "files_only": .object(["type": .string("boolean"), "description": .string("Return file paths only.")]),
+                        "context": .object(["type": .string("integer"), "description": .string("Context lines (0-3).")]),
+                        "max_results": .object(["type": .string("integer"), "description": .string("Max matches (default 40).")]),
                     ]),
                     "required": .array([.string("query")]),
                 ])
@@ -709,45 +651,21 @@ struct WorkspaceScope: Sendable, Equatable {
             defs.append(
                 ServeToolDefinition(
                     name: "workspace_edit_file",
-                    description: "Make or propose targeted edits to an existing UTF-8 file (code, Markdown, or text) inside the user's working folder. Call this directly whenever suggesting or applying a file change instead of pasting a diff block in chat and asking whether to apply it: calling this opens a reviewable diff preview where the user approves or rejects before disk is touched. Prefer this over workspace_write_file for existing files. Supports exact text replacement (old_text + new_text, optionally replace_all: true), compact line-range replacement (start_line + end_line + new_text, avoiding repeating old_text on large blocks), or atomic multi-hunk edits ([{old_text/start_line, new_text}]). \(scopeNote)",
+                    description: "Propose or apply targeted edits to an existing file in '\(workspace.displayName)' via old_text, start_line/end_line, heading, or edits[]. Shows diff for user approval.",
                     parameters: .object([
                         "type": .string("object"),
                         "properties": .object([
-                            "path": .object([
-                                "type": .string("string"),
-                                "description": .string("Relative file path inside the working folder, such as Sources/App.swift or docs/guide.md."),
-                            ]),
-                            "old_text": .object([
-                                "type": .string("string"),
-                                "description": .string("Exact text to find and replace. Include enough surrounding lines so it matches uniquely."),
-                            ]),
-                            "new_text": .object([
-                                "type": .string("string"),
-                                "description": .string("Replacement text. Use an empty string to delete the matched text or line range."),
-                            ]),
-                            "start_line": .object([
-                                "type": .string("integer"),
-                                "description": .string("Optional 1-based start line for line-range replacement (alternative to old_text)."),
-                            ]),
-                            "end_line": .object([
-                                "type": .string("integer"),
-                                "description": .string("Optional 1-based inclusive end line for line-range replacement (set end_line = start_line - 1 to insert before start_line)."),
-                            ]),
-                            "anchor": .object([
-                                "type": .string("string"),
-                                "description": .string("Optional 4-char line anchor hash or expected start line snippet to guard line-range edits against stale line numbers."),
-                            ]),
-                            "heading": .object([
-                                "type": .string("string"),
-                                "description": .string("Optional Markdown heading name to replace that entire section cleanly (keeps the heading line if new_text starts with body text). Ideal for editing one section of a note or doc without copying old_text."),
-                            ]),
-                            "replace_all": .object([
-                                "type": .string("boolean"),
-                                "description": .string("Optional. When true, replaces every occurrence of old_text instead of requiring a unique match."),
-                            ]),
+                            "path": .object(["type": .string("string"), "description": .string("Relative file path.")]),
+                            "old_text": .object(["type": .string("string"), "description": .string("Exact unique text to replace.")]),
+                            "new_text": .object(["type": .string("string"), "description": .string("Replacement text (empty to delete).")]),
+                            "start_line": .object(["type": .string("integer"), "description": .string("1-based start line.")]),
+                            "end_line": .object(["type": .string("integer"), "description": .string("1-based inclusive end line (start_line-1 to insert).")]),
+                            "anchor": .object(["type": .string("string"), "description": .string("Optional 4-char anchor or start-line snippet.")]),
+                            "heading": .object(["type": .string("string"), "description": .string("Markdown heading section to replace.")]),
+                            "replace_all": .object(["type": .string("boolean"), "description": .string("Replace every match of old_text.")]),
                             "edits": .object([
                                 "type": .string("array"),
-                                "description": .string("Optional list of sequential edits ({old_text, new_text, replace_all?} or {start_line, end_line, new_text, anchor?}) applied atomically."),
+                                "description": .string("Atomic sequential edits."),
                                 "items": .object([
                                     "type": .string("object"),
                                     "properties": .object([
@@ -770,18 +688,12 @@ struct WorkspaceScope: Sendable, Equatable {
             defs.append(
                 ServeToolDefinition(
                     name: "workspace_write_file",
-                    description: "Create a new file, append to a file, or replace an entire file in the user's working folder (up to 2MB). Prefer workspace_edit_file for changes to existing files. The user approves each write before it runs. \(scopeNote)",
+                    description: "Create, append, or overwrite a UTF-8 file in '\(workspace.displayName)' (prefer workspace_edit_file for existing files).",
                     parameters: .object([
                         "type": .string("object"),
                         "properties": .object([
-                            "path": .object([
-                                "type": .string("string"),
-                                "description": .string("Relative file path inside the working folder, such as notes/summary.md."),
-                            ]),
-                            "content": .object([
-                                "type": .string("string"),
-                                "description": .string("UTF-8 text content to write."),
-                            ]),
+                            "path": .object(["type": .string("string"), "description": .string("Relative file path.")]),
+                            "content": .object(["type": .string("string"), "description": .string("UTF-8 content.")]),
                             "append": .object([
                                 "type": .string("boolean"),
                                 "description": .string("Optional. When true, appends to an existing file instead of replacing it."),
@@ -1374,12 +1286,31 @@ struct WorkspaceScope: Sendable, Equatable {
         }
     }
 
+    /// Builds a 1-step recovery error when a requested path does not exist, suggesting up to 3
+    /// closest fuzzy-matched files in the workspace.
+    private func missingFileError(_ rawPath: String, extraHint: String? = nil) -> RunError {
+        let query = URL(fileURLWithPath: rawPath).lastPathComponent
+        let suggestions: [String] = {
+            guard !query.isEmpty else { return [] }
+            let listed = WorkspaceSearch.listFilesFast(in: self, startURL: rootURL, filter: query, glob: nil, limit: 3)
+            return listed.entries.prefix(3).map(\.path)
+        }()
+        var parts = ["File not found: '\(rawPath)'."]
+        if !suggestions.isEmpty {
+            parts.append("Did you mean: \(suggestions.joined(separator: ", "))?")
+        }
+        if let extraHint, !extraHint.isEmpty {
+            parts.append(extraHint)
+        }
+        return RunError(parts.joined(separator: " "))
+    }
+
     func outlineFile(path rawPath: String) throws -> OutlineResult {
         let url = try resolve(rawPath)
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
-            throw RunError("File not found: \(rawPath)")
+            throw missingFileError(rawPath)
         }
         guard !isDir.boolValue else {
             throw RunError("'\(rawPath)' is a directory. Use workspace_list_files instead.")
@@ -1452,7 +1383,7 @@ struct WorkspaceScope: Sendable, Equatable {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
-            throw RunError("File not found: \(rawPath)")
+            throw missingFileError(rawPath)
         }
         guard !isDir.boolValue else {
             throw RunError("'\(rawPath)' is a directory. Use workspace_list_files instead.")
@@ -1816,7 +1747,7 @@ struct WorkspaceScope: Sendable, Equatable {
         let fm = FileManager.default
         var isDir: ObjCBool = false
         guard fm.fileExists(atPath: url.path, isDirectory: &isDir) else {
-            throw RunError("File not found: '\(rawPath)'. Use workspace_write_file to create a new file.")
+            throw missingFileError(rawPath, extraHint: "Use workspace_write_file to create a new file.")
         }
         guard !isDir.boolValue else {
             throw RunError("'\(rawPath)' is a directory and cannot be edited.")

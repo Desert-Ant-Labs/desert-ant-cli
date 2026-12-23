@@ -148,7 +148,9 @@ struct ToolExecutor {
         }
 
         guard allowedToolNames().contains(call.name) else {
-            return refusal(call, "The tool \(call.name) is not available in this session.")
+            let offered = definitions().map(\.name).joined(separator: ", ")
+            let hint = offered.isEmpty ? "" : " Available tools: \(offered)."
+            return refusal(call, "Unknown tool '\(call.name)'.\(hint)")
         }
 
         // Plan mutating workspace calls once so validation happens before prompting,

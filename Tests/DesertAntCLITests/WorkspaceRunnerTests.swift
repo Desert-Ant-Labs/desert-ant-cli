@@ -283,4 +283,37 @@ final class WorkspaceRunnerTests: XCTestCase {
         XCTAssertEqual(ToolLoopGuard.inferTier(modelID: "qwen3.5-2.5b", contextWindow: 65_536), .small)
         XCTAssertEqual(ToolLoopGuard.inferTier(modelID: "mistral-small-24b", contextWindow: 65_536), .medium)
     }
+
+    func testMissingFileErrorSuggestsClosestWorkspacePathsAndTimeoutReturnsRecoveryHint() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("da-harness-opt-\(UUID().uuidString)", isDirectory: true)
+        let appDir = root.appendingPathComponent("Sources/App", isDirectory: true)
+        try fm.createDirectory(at: appDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        try Data("let retry = 3\n".utf8).write(to: appDir.appendingPathComponent("Config.swift"))
+
+        let scope = try WorkspaceScope(directory: root.path, writable: true)
+        XCTAssertThrowsError(try scope.readFile(path: "Config.swift")) { err in
+            let msg = "\(err)"
+            XCTAssertTrue(msg.contains("Did you mean:"), "Expected fuzzy suggestion, got: \(msg)")
+            XCTAssertTrue(msg.contains("Sources/App/Config.swift"), "Expected exact match path, got: \(msg)")
+        }
+
+        #if !os(Windows)
+        let call = ParsedToolCall(
+            id: "t-timeout",
+            name: WorkspaceRunner.toolName,
+            arguments: .object([
+                "command": .string("sh -c 'echo partial-before-timeout; sleep 5'"),
+                "timeout_seconds": .number(1),
+            ])
+        )
+        let plan = try WorkspaceRunner.plan(call: call, in: scope)
+        let res = WorkspaceRunner.execute(plan: plan, in: scope)
+        XCTAssertTrue(res.isError)
+        XCTAssertTrue(res.jsonPayload.contains("\"timedOut\":true"))
+        XCTAssertTrue(res.jsonPayload.contains("partial-before-timeout"))
+        XCTAssertTrue(res.jsonPayload.contains("\"hint\":"))
+        #endif
+    }
 }

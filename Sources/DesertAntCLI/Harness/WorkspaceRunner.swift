@@ -23,7 +23,7 @@ import Glibc
 ///   sets `forcePrompt = true` and can NEVER be added to an allowlist or auto-approved.
 enum WorkspaceRunner {
     static let toolName = "workspace_run"
-    static let defaultTimeoutSeconds = 30
+    static let defaultTimeoutSeconds = 45
     static let maxTimeoutSeconds = 120
     static let maxCapturedBytes = 256 * 1024
     static let maxCondensedChars = 8_000
@@ -71,22 +71,13 @@ enum WorkspaceRunner {
     static func definition(for workspace: WorkspaceScope) -> ServeToolDefinition {
         ServeToolDefinition(
             name: toolName,
-            description: "Run a build, test, lint, or inspection command inside the working folder (\(workspace.shortPath)). Every command asks the user for approval before running unless they explicitly added its prefix (for example run:swift test or run:pytest) to the project allowlist. Prefer simple single commands without shell chaining so the user can approve and allowlist them cleanly.",
+            description: "Run a build, test, or lint command in '\(workspace.displayName)' (approval-gated; prefer single commands without shell chaining).",
             parameters: .object([
                 "type": .string("object"),
                 "properties": .object([
-                    "command": .object([
-                        "type": .string("string"),
-                        "description": .string("Command to run in the working folder root, such as 'swift test', 'pytest', 'npm test', or 'cargo check'."),
-                    ]),
-                    "purpose": .object([
-                        "type": .string("string"),
-                        "description": .string("Optional short plain-English description of why this command runs (shown on the approval prompt, for example 'Swift unit tests')."),
-                    ]),
-                    "timeout_seconds": .object([
-                        "type": .string("integer"),
-                        "description": .string("Optional timeout in seconds (1 to 120, default 30)."),
-                    ]),
+                    "command": .object(["type": .string("string"), "description": .string("Command to run (e.g. 'swift test', 'pytest').")]),
+                    "purpose": .object(["type": .string("string"), "description": .string("Short reason shown on approval prompt.")]),
+                    "timeout_seconds": .object(["type": .string("integer"), "description": .string("Timeout 1-120s (default 45).")]),
                 ]),
                 "required": .array([.string("command")]),
             ])
@@ -487,7 +478,21 @@ enum WorkspaceRunner {
             let elapsedMs: Int
             let truncated: Bool
             let output: String
+            let hint: String?
         }
+        let recoveryHint: String? = {
+            if run.timedOut {
+                let outputNote = condensed.isEmpty ? " No output was flushed before timeout." : " Partial output captured above."
+                return "Command timed out after \(plan.timeoutSeconds)s and was terminated.\(outputNote) Retry with a narrower test filter, higher timeout_seconds (up to 120), or avoid long-running watch/server commands."
+            }
+            if run.exitCode == 127 {
+                return "Command not found on PATH. Verify the executable name or installed toolchain before retrying."
+            }
+            if run.exitCode != 0 && truncated {
+                return "Output condensed to key error lines and tail. Read the cited file/line with workspace_read_file."
+            }
+            return nil
+        }()
         let payloadObj = RunPayload(
             command: plan.command,
             exitCode: run.exitCode,
@@ -495,7 +500,8 @@ enum WorkspaceRunner {
             cancelled: run.cancelled,
             elapsedMs: Int(elapsedMs.rounded()),
             truncated: truncated,
-            output: condensed
+            output: condensed,
+            hint: recoveryHint
         )
         let enc = JSONEncoder()
         enc.outputFormatting = [.sortedKeys]
