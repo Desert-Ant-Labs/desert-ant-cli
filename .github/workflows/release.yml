@@ -2,7 +2,8 @@
 # one archive per platform, checksums.txt, desertant.rb, and the Scoop manifest
 # desertant.json, both rendered with the real checksums, attached to the GitHub
 # release. Nothing publishes until verify.yml has installed every archive and run
-# Tools/smoke against it. Once the GitHub release is live, publish-package-managers
+# Tools/smoke against it. Once the GitHub release is live, Tools/publish-npm publishes
+# the Pi package in integrations/pi to npm, and publish-package-managers
 # updates Desert-Ant-Labs/homebrew-tap and Desert-Ant-Labs/scoop-bucket when
 # PACKAGE_MANAGERS_TOKEN is configured (Tools/publish-formula and Tools/publish-scoop
 # remain available as manual fallbacks).
@@ -144,6 +145,22 @@ jobs:
           name: desertant ${{ steps.notes.outputs.version }}
           files: dist/*
           body_path: ${{ steps.notes.outputs.path }}
+
+  # npm trusts this repo, release.yml, and the npm environment, so renaming any of them
+  # breaks publishing.
+  npm:
+    needs: [publish]
+    runs-on: ubuntu-latest
+    environment: npm
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: Tools/publish-npm
 
   publish-package-managers:
     needs: [publish]
