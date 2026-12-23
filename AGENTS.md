@@ -60,9 +60,16 @@ Core's `Tools/dal.sh` moves to core's root when sourced. Only ever source it ins
 
 Discovery, `info`, `pull`, and `schema` pick the model up with no further work. Tests assert every runner has a live-Swift manifest entry and unique option names.
 
-## Voice
+## Voice, release notes, commits, and PRs
 
-Follow Desert Ant Labs voice rules for every user-facing string, doc, comment, and commit message: first line describes, zero em dashes or en dashes (`Tools/check` fails on dashes in copy), US spelling, units against the number, sentence case, no label-colon openers. Emoji are model output, never prose. Prose uses contractions; an error or status message uses the full form ("could not reach GitHub", "did not decode").
+Follow the Desert Ant Labs voice guide, [VOICE.md](https://github.com/Desert-Ant-Labs/brand/blob/main/VOICE.md), for every user-facing string, doc, release note, comment, commit message, and PR body:
+
+- No em dashes or en dashes anywhere (`Tools/check` fails on dashes in copy). Use hyphens, commas, parentheses, or separate sentences.
+- Use straight quotes and apostrophes (`'` and `"`), not curly ones.
+- US spelling, units against the number (`541MB`, `2ms`), sentence case, no label-colon openers, no exclamation marks in prose. Emoji are model output, never prose.
+- Prose uses contractions; an error or status message uses the full form ("could not reach GitHub", "did not decode").
+- **Release notes (`release-notes/<version>.md`):** Keep bullets short, plain, and focused on what the user can do or what stopped breaking. Avoid internal type names, implementation jargon, or compound multi-clause bullets. One physical line per bullet. Open with the `desert-ant-core` (and Ant Kernels, if bumped) version it follows, and end with the standard install/update line.
+- **Commits and PRs:** Use Conventional Commits (`type(scope): subject`, header under 100 chars). Keep PR bodies short and describe what changed and what you ran. Because `desert-ant-cli` is public, never include internal hostnames, private repos, private PR numbers, customer names, or unreleased models in commits, PRs, docs, or release notes.
 
 ## Commands and testing
 
