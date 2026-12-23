@@ -38,11 +38,13 @@ da chat qwen3.5-4b:standard
 
 `chat`, `run`, `serve`, `bench`, `pull`, `info`, and `code` take the same flags.
 
-`da cache` prints the cache folder. `da cache location` switches between the local drive, a mounted external SSD, or a custom folder. `da rm <model>` deletes one model's files, every edition unless you pass `--standard` or `--silver`. `da cache --clean` deletes every downloaded model.
+`da cache` prints the cache folder and reclaimable space. `da cache prune` previews stale partial downloads and superseded model revisions (`--yes` removes them without touching saved chats). `da cache location` switches between the local drive, a mounted external SSD, or a custom folder. `da rm <model>` deletes one model's files, every edition unless you pass `--standard` or `--silver`. `da cache --clean` deletes every downloaded model.
 
 ## Commands
 
-- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--resume <id>` reopens a specific chat on its model and folder with full tool history, `-n/--name <title>` names the chat, `--server <url>` (or automatic discovery of a running `da serve`) shares one loaded model across sessions and waits for the server to come back across restarts, `--dir <folder>` connects a single working folder with fast 3-tier search (`rg`, `git grep`, or multi-core raw-byte scanning with `symbols: true`), streaming large-file reads, targeted editing up to 4MB, durable disk backups, line locks, `workspace_git`, and automatic `AGENTS.md` loading, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it search the web (Tavily) and read public web pages. Supports `/context`, `/compact` auto-compaction, `/git`, `/diff`, `/web`, and `/cron` (`/schedule`). Chat writes a live JSONL transcript and asks single-key `? ` approvals before each file edit, mutating Git action, and web request; see [transcript.md](transcript.md) for the format and `--capabilities` / `--list-commands`.
+- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--resume <id>` reopens a specific chat on its model and folder with full tool history (and `--fork` copies an already-open chat into a new session instead of colliding with another process), `-n/--name <title>` names the chat, `--server <url>` (or automatic discovery of a running `da serve`) shares one loaded model across sessions and waits for the server to come back across restarts, `--dir <folder>` connects a single working folder with fast 3-tier search (`rg`, `git grep`, or multi-core raw-byte scanning with `symbols: true`), streaming large-file reads, targeted editing up to 4MB, durable disk backups, line locks, `workspace_git`, and automatic `AGENTS.md` loading, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it search the web (Tavily) and read public web pages. Supports `/context` (live token breakdown and no-op resize skip), `/compact [--fast]` (instant deterministic ledger rollup plus archived tool outputs expandable via `context_expand`), `/git`, `/diff`, `/web`, and `/cron` (`/schedule`). Chat writes a live JSONL transcript and asks single-key `? ` approvals before each file edit, mutating Git action, and web request; see [transcript.md](transcript.md) for the format and `--capabilities` / `--list-commands`.
+- `da sessions list [--json] [--dir <folder>]`: list saved chats with title, folder, model, turn count, transcript path, and any live `openPid`. Saved chats are never automatically deleted.
+- `da paths --json [--dir <folder>]`: print canonical cache, config, status, session, server, and workspace state paths for external tools.
 - `da web`: inspect or set up optional Tavily sign-in for web search (`da web status`, `da web login`, `da web key`, `da web logout`). Web search works right away without an account; signing in gives 1,000 free searches a month. See [serve.md](serve.md).
 - `da cron`: schedule recurring or one-shot local prompts (`da cron add`, `list`, `run`, `pause`, `resume`, `cancel`, `rm`, `logs`); see [cron.md](cron.md).
 - `da run <model> "<prompt>"`: print one reply. `-f` attaches a file, `--dir <folder>` grants scoped folder tools and loads `AGENTS.md`, and `--json-schema schema.json` makes the reply match a JSON schema.
@@ -80,6 +82,21 @@ curl -N -X POST localhost:11437/api/pull -d '{"model":"gemma-4-e2b"}'
 Each line of the reply is one JSON object. While the file downloads, a line reads `{"status":"pulling 3f1c...","digest":"sha256:...","total":N,"completed":M}`, and the last line is `{"status":"success"}`. A failure ends the stream with `{"error":"..."}`. Send `"stream":false` to get one reply when the download ends. A pull runs the same download as `da pull`: Desert Ant Silver unless the server runs Standard or the name ends in `:standard`, with the same memory and disk check.
 
 Downloads work while the server listens on this machine (127.0.0.1 by default) and from your other devices signed into your own Tailscale account over `--tailscale-https`. With `--tailscale` (plain HTTP), `--tailscale-https --public`, or a `--host` other than loopback, the picker hides Download and `/api/pull` answers 403. A page from another website can't start a download in your browser. A second pull of a model that is still downloading gets a 409. If the client disconnects, the download still finishes in the server.
+
+## Context and compaction
+
+Every model has two numbers that matter during a long chat:
+
+- **Context window** (for example `64K` or `128K`): the total token capacity allocated in memory for the session. Change it with `--context` or `/context <size>`.
+- **Compact at** (the tick mark on the context bar): the active token limit where older turns are compacted automatically so the model stays sharp and fast.
+
+Smaller local models lose accuracy and slow down long before filling a 64K or 128K window, so the CLI sets this limit by model size:
+
+- Small models (up to 4B): up to `12K` tokens
+- Medium models (8B to 35B): up to `32K` tokens
+- Large models: up to `64K` tokens
+
+When a conversation crosses that mark, older turns and large tool outputs fold into a compact summary in a few milliseconds while your recent turns stay verbatim and full tool outputs remain saved on disk. Run `/context` in `da chat` to inspect usage, `/context artifacts` and `/context expand <id>` to pull any saved output back into view, or `/compact` (or **Compact now** in web chat) to compact on demand.
 
 ## SDK
 

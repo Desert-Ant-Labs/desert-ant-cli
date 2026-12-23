@@ -18,7 +18,7 @@ da chat --list-commands --json
 ```json
 {
   "approval": {
-    "keys": ["y", "a", "p", "w", "n", "d"],
+    "keys": ["y", "a", "e", "p", "w", "n", "d"],
     "promptPrefix": "? ",
     "singleKey": true
   },
@@ -80,6 +80,7 @@ da chat --list-commands --json
     "tool_result",
     "turn_end",
     "context_compaction",
+    "context_compaction_rollback",
     "history_rewind"
   ],
   "screen": {
@@ -96,7 +97,7 @@ da chat --list-commands --json
 }
 ```
 
-`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ], "skills": [ { "name", "description", "argumentsHint", "category", "preferredMode", "source" } ] }`, generated from the same registries used by `/help`, `/skills`, and composer `/` autocomplete.
+`--list-commands --json` returns `{ "schemaVersion": 1, "cliVersion": "...", "capabilities": [...], "commands": [...], "skills": [...] }`, generated from the same registries used by `/help`, `/skills`, and composer `/` autocomplete. Run `da paths --json [--dir <folder>]` to resolve every state and session path without reimplementing slug or FNV-64 rules.
 
 ## Starting, naming, and resuming sessions
 
@@ -131,7 +132,7 @@ Every chat writes one line-delimited JSON file at:
 - `<folder>` is the canonical working folder path (or current directory with `--no-dir`), with leading and trailing slashes stripped and each `/`, `\`, or `:` replaced by `-`. For example, `/Users/you/Notes` becomes `--Users-you-Notes--`.
 - `<timestamp>` is UTC ISO-8601 with `:` and `.` replaced by `-`, for example `2026-12-21T19-05-12-345Z`.
 - Each record is a single JSON object terminated by `\n` and appended directly with an unbuffered OS write so tailing readers see every line immediately.
-- Up to 100 `.jsonl` transcripts are retained across folders.
+- Saved chats stay on disk until you remove them.
 - Resuming an existing `.jsonl` session appends to that same file and writes a `session_info` record carrying the new `pid`.
 
 ## Record format (version 1)
