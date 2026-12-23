@@ -108,8 +108,8 @@ final class WorkspaceRunnerTests: XCTestCase {
         XCTAssertEqual(plan.scopePrefix, "run:cat")
 
         let res = WorkspaceRunner.execute(plan: plan, in: ws)
-        XCTAssertFalse(res.isError)
-        XCTAssertTrue(res.jsonPayload.contains("hello world"))
+        XCTAssertFalse(res.isError, res.jsonPayload)
+        XCTAssertTrue(res.jsonPayload.contains("hello world"), res.jsonPayload)
 
         // Error-first condensation prioritizes compiler/test failure lines in long logs.
         let noise = (1...200).map { "Compiling file \($0).swift..." }.joined(separator: "\n")
