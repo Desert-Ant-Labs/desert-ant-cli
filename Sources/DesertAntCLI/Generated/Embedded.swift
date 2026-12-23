@@ -4811,11 +4811,13 @@ da chat qwen3.5-4b:standard
 
 `chat`, `run`, `serve`, `bench`, `pull`, `info`, and `code` take the same flags.
 
-`da cache` prints the cache folder. `da cache location` switches between the local drive, a mounted external SSD, or a custom folder. `da rm <model>` deletes one model's files, every edition unless you pass `--standard` or `--silver`. `da cache --clean` deletes every downloaded model.
+`da cache` prints the cache folder and reclaimable space. `da cache prune` previews stale partial downloads and superseded model revisions (`--yes` removes them without touching saved chats). `da cache location` switches between the local drive, a mounted external SSD, or a custom folder. `da rm <model>` deletes one model's files, every edition unless you pass `--standard` or `--silver`. `da cache --clean` deletes every downloaded model.
 
 ## Commands
 
-- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--resume <id>` reopens a specific chat on its model and folder with full tool history, `-n/--name <title>` names the chat, `--server <url>` (or automatic discovery of a running `da serve`) shares one loaded model across sessions and waits for the server to come back across restarts, `--dir <folder>` connects a single working folder with fast 3-tier search (`rg`, `git grep`, or multi-core raw-byte scanning with `symbols: true`), streaming large-file reads, targeted editing up to 4MB, durable disk backups, line locks, `workspace_git`, and automatic `AGENTS.md` loading, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it search the web (Tavily) and read public web pages. Supports `/context`, `/compact` auto-compaction, `/git`, `/diff`, `/web`, and `/cron` (`/schedule`). Chat writes a live JSONL transcript and asks single-key `? ` approvals before each file edit, mutating Git action, and web request; see [transcript.md](transcript.md) for the format and `--capabilities` / `--list-commands`.
+- `da chat <model>`: chat in the terminal. `--continue` resumes the last session, `--resume <id>` reopens a specific chat on its model and folder with full tool history (and `--fork` copies an already-open chat into a new session instead of colliding with another process), `-n/--name <title>` names the chat, `--server <url>` (or automatic discovery of a running `da serve`) shares one loaded model across sessions and waits for the server to come back across restarts, `--dir <folder>` connects a single working folder with fast 3-tier search (`rg`, `git grep`, or multi-core raw-byte scanning with `symbols: true`), streaming large-file reads, targeted editing up to 4MB, durable disk backups, line locks, `workspace_git`, and automatic `AGENTS.md` loading, `--tools` lets the model call Desert Ant models such as Voz and Redact, and `--web` lets it search the web (Tavily) and read public web pages. Supports `/context` (live token breakdown and no-op resize skip), `/compact [--fast]` (instant deterministic ledger rollup plus archived tool outputs expandable via `context_expand`), `/git`, `/diff`, `/web`, and `/cron` (`/schedule`). Chat writes a live JSONL transcript and asks single-key `? ` approvals before each file edit, mutating Git action, and web request; see [transcript.md](transcript.md) for the format and `--capabilities` / `--list-commands`.
+- `da sessions list [--json] [--dir <folder>]`: list saved chats with title, folder, model, turn count, transcript path, and any live `openPid`. Saved chats are never automatically deleted.
+- `da paths --json [--dir <folder>]`: print canonical cache, config, status, session, server, and workspace state paths for external tools.
 - `da web`: inspect or set up optional Tavily sign-in for web search (`da web status`, `da web login`, `da web key`, `da web logout`). Web search works right away without an account; signing in gives 1,000 free searches a month. See [serve.md](serve.md).
 - `da cron`: schedule recurring or one-shot local prompts (`da cron add`, `list`, `run`, `pause`, `resume`, `cancel`, `rm`, `logs`); see [cron.md](cron.md).
 - `da run <model> "<prompt>"`: print one reply. `-f` attaches a file, `--dir <folder>` grants scoped folder tools and loads `AGENTS.md`, and `--json-schema schema.json` makes the reply match a JSON schema.
@@ -4853,6 +4855,21 @@ curl -N -X POST localhost:11437/api/pull -d '{"model":"gemma-4-e2b"}'
 Each line of the reply is one JSON object. While the file downloads, a line reads `{"status":"pulling 3f1c...","digest":"sha256:...","total":N,"completed":M}`, and the last line is `{"status":"success"}`. A failure ends the stream with `{"error":"..."}`. Send `"stream":false` to get one reply when the download ends. A pull runs the same download as `da pull`: Desert Ant Silver unless the server runs Standard or the name ends in `:standard`, with the same memory and disk check.
 
 Downloads work while the server listens on this machine (127.0.0.1 by default) and from your other devices signed into your own Tailscale account over `--tailscale-https`. With `--tailscale` (plain HTTP), `--tailscale-https --public`, or a `--host` other than loopback, the picker hides Download and `/api/pull` answers 403. A page from another website can't start a download in your browser. A second pull of a model that is still downloading gets a 409. If the client disconnects, the download still finishes in the server.
+
+## Context and compaction
+
+Every model has two numbers that matter during a long chat:
+
+- **Context window** (for example `64K` or `128K`): the total token capacity allocated in memory for the session. Change it with `--context` or `/context <size>`.
+- **Compact at** (the tick mark on the context bar): the active token limit where older turns are compacted automatically so the model stays sharp and fast.
+
+Smaller local models lose accuracy and slow down long before filling a 64K or 128K window, so the CLI sets this limit by model size:
+
+- Small models (up to 4B): up to `12K` tokens
+- Medium models (8B to 35B): up to `32K` tokens
+- Large models: up to `64K` tokens
+
+When a conversation crosses that mark, older turns and large tool outputs fold into a compact summary in a few milliseconds while your recent turns stay verbatim and full tool outputs remain saved on disk. Run `/context` in `da chat` to inspect usage, `/context artifacts` and `/context expand <id>` to pull any saved output back into view, or `/compact` (or **Compact now** in web chat) to compact on demand.
 
 ## SDK
 
@@ -4967,7 +4984,7 @@ Inside Web Chat:
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
 - **Slash commands, modes, `@` mentions, and unified history:** Type `/` in the composer to open a floating command and skill menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/context [auto|32k|128k|1m|max]`, `/compact [focus]`, `/mode [ask|plan|auto-edit]`, `/skills`, `/sessions`, `/new`, `/clear`, `/files`, `/git`, `/cron`, `/agents`, `/folder`, `/web [on|off|login|key|logout|status]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`, plus built-in and custom slash skills (`/proofread`, `/tighten`, `/outline`, `/summarize`, `/review`, `/explain`). Type `@` to attach workspace files or headings (`@file#Heading`), switch modes with the composer pill or `Shift+Tab`, and open **History** (`/sessions`) to browse and continue both Web Chat and `da chat` JSONL sessions.
-- **Model switching, editions, context window, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), change the live context window (`Auto`, `32K`, `128K`, `1M`, `Max`) in **Settings** (`POST /v1/context`), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine or from another device signed into your own Tailscale account over `--tailscale-https`. On other users' devices or plain HTTP LAN/tailnet access, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
+- **Model switching, editions, context window, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the model picker below the composer, change the live context window (`Auto`, `32K`, `128K`, `1M`, `Max`) in **Settings** (`POST /v1/context`), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine or from another device signed into your own Tailscale account over `--tailscale-https`. On other users' devices or plain HTTP LAN/tailnet access, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
 - **Background weight warm-up and `--keep-warm`:** Right after `da serve` starts listening or swaps models, the server runs one background warm-up pass capped to leave 6GB of RAM for the OS and context. `/health` and Web Chat respond during warm-up, and the pass pauses if a live turn starts. `/health` reports `warming` progress, `warmed`, and `weight_bytes`, and the first turn shows live GB warm-up progress in Web Chat and `da chat`. If a model leaves less than 10GB of RAM headroom, `da serve` prints a startup warning. Pass `--keep-warm` (or `DESERTANT_KEEP_WARM=1` / `"keepWarm": true` in `config.json`) to run a 1-token touch after wake or 30 minutes idle when memory pressure allows.
 - **Live terminal shortcuts:** While `da serve` is running in a terminal, press `o` to open the browser, `m` to switch models, `e` to toggle Silver / Standard, `f` to change or toggle the working folder, `s` to switch model storage (local drive, external SSD, or custom folder), `h` for status, or `q` to stop.
 
@@ -5072,7 +5089,9 @@ Settings resolve in order from lowest to highest priority:
 | `GET/POST /v1/permissions` | Auto-edit, protected paths, always-allow web, and project allowlist settings (host and owner Tailscale only) |
 | `GET/POST /v1/sessions`, `GET /v1/sessions/<id>`, `POST /v1/sessions/turn` | Unified JSONL session history shared with `da chat --resume` (host and owner Tailscale only) |
 | `GET/POST /v1/skills`, `POST /v1/skills/expand` | Built-in and custom slash skills listing, expansion, and management |
-| `POST /v1/context` | Live context window switching without restarting `da serve` |
+| `GET/POST /v1/context` | Inspect active context budget, sweet spot, and KV prefix reuse, or switch context window live (skips reload when unchanged) |
+| `POST /v1/context/compact`, `GET/POST /v1/sessions/<id>/context[/compact]` | Stateless and session-level 3-tier context compaction (fast deterministic ledger rollup or semantic distillation) |
+| `GET /v1/context/artifacts[/<id>]`, `GET /v1/sessions/<id>/context/artifacts[/<id>]` | List, slice, or search archived tool outputs stored by the local context engine |
 | `GET /v1/workspace/suggest`, `POST /v1/workspace/mentions`, `POST /v1/workspace/run/*` | `@file#Heading` mention resolution and sandboxed command runner |
 | `GET /v1/tools`, `GET /health` | Active tool schemas and server health |
 
@@ -5112,7 +5131,7 @@ da chat --list-commands --json
 ```json
 {
   "approval": {
-    "keys": ["y", "a", "p", "w", "n", "d"],
+    "keys": ["y", "a", "e", "p", "w", "n", "d"],
     "promptPrefix": "? ",
     "singleKey": true
   },
@@ -5174,6 +5193,7 @@ da chat --list-commands --json
     "tool_result",
     "turn_end",
     "context_compaction",
+    "context_compaction_rollback",
     "history_rewind"
   ],
   "screen": {
@@ -5190,7 +5210,7 @@ da chat --list-commands --json
 }
 ```
 
-`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ], "skills": [ { "name", "description", "argumentsHint", "category", "preferredMode", "source" } ] }`, generated from the same registries used by `/help`, `/skills`, and composer `/` autocomplete.
+`--list-commands --json` returns `{ "schemaVersion": 1, "cliVersion": "...", "capabilities": [...], "commands": [...], "skills": [...] }`, generated from the same registries used by `/help`, `/skills`, and composer `/` autocomplete. Run `da paths --json [--dir <folder>]` to resolve every state and session path without reimplementing slug or FNV-64 rules.
 
 ## Starting, naming, and resuming sessions
 
@@ -5225,7 +5245,7 @@ Every chat writes one line-delimited JSON file at:
 - `<folder>` is the canonical working folder path (or current directory with `--no-dir`), with leading and trailing slashes stripped and each `/`, `\`, or `:` replaced by `-`. For example, `/Users/you/Notes` becomes `--Users-you-Notes--`.
 - `<timestamp>` is UTC ISO-8601 with `:` and `.` replaced by `-`, for example `2026-12-21T19-05-12-345Z`.
 - Each record is a single JSON object terminated by `\n` and appended directly with an unbuffered OS write so tailing readers see every line immediately.
-- Up to 100 `.jsonl` transcripts are retained across folders.
+- Saved chats stay on disk until you remove them.
 - Resuming an existing `.jsonl` session appends to that same file and writes a `session_info` record carrying the new `pid`.
 
 ## Record format (version 1)
@@ -7008,7 +7028,21 @@ body.app.chat-shell {
 }
 
 :where(body.chat-shell) .app-help {
+  display: block;
   color: var(--chat-ink-muted);
+}
+
+:where(body.chat-shell) .app-help--error {
+  display: flex;
+}
+
+:where(body.chat-shell) .app-help code {
+  display: inline;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--chat-fill);
+  font-size: 0.92em;
+  color: var(--chat-ink);
 }
 
 :where(body.chat-shell) .app-check input {
@@ -7069,6 +7103,26 @@ body.app.chat-shell::before {
   pointer-events: none;
 }
 
+@media (min-width: 1080px) {
+  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+  }
+  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-header-left {
+    justify-self: start;
+  }
+  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-header-right-group {
+    display: contents;
+  }
+  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-toolbar-tray {
+    justify-self: center;
+  }
+  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-header-new {
+    justify-self: end;
+  }
+}
+
 .chat-header-left,
 .chat-header-right,
 .chat-header-pill {
@@ -7123,13 +7177,22 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 30px;
+  gap: 6px;
   height: 30px;
+  padding: 0 8px 0 4px;
   border-radius: 999px;
   corner-shape: round;
   color: var(--chat-ink);
   text-decoration: none;
   flex: none;
+}
+
+.chat-brand-name {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--chat-ink);
+  white-space: nowrap;
 }
 
 .chat-brand svg {
@@ -7262,39 +7325,185 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   color: var(--chat-info);
 }
 
-#edition-badge {
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-#edition-badge:hover {
-  background: color-mix(in srgb, var(--chat-info) 20%, transparent);
-}
-
 #edition-badge::before {
   display: none;
 }
 
-.chat-model-label {
+.composer-model-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 7px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+  max-width: min(19rem, 62vw);
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.composer-model-btn:hover,
+.composer-model-btn:focus-visible,
+.composer-model-btn[aria-expanded="true"] {
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+  outline: none;
+}
+
+.composer-model-btn .chat-model-label {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  color: var(--chat-ink-secondary);
+}
+
+.composer-model-btn:hover .chat-model-label,
+.composer-model-btn[aria-expanded="true"] .chat-model-label {
+  color: var(--chat-ink);
+}
+
+.composer-model-sep {
+  color: var(--chat-ink-faint);
+  user-select: none;
+}
+
+.composer-model-edition {
+  color: var(--chat-ink-faint);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.composer-model-btn #model-chevron svg,
+.composer-think-btn #think-chevron svg {
+  width: 11px;
+  height: 11px;
+  color: var(--chat-ink-faint);
+}
+
+.composer-think-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.composer-think-label {
+  color: var(--chat-ink-secondary);
+  font-weight: 500;
+}
+
+.composer-think-btn:hover .composer-think-label,
+.composer-think-btn[aria-expanded="true"] .composer-think-label {
+  color: var(--chat-ink);
+}
+
+.think-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 65;
+  width: 210px;
+  padding: 6px;
+  border-radius: 16px;
+  background: var(--chat-popover-bg);
+  box-shadow: var(--chat-glass-shadow-hover), 0 0 0 1px var(--chat-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.think-popover[hidden] {
+  display: none;
+}
+
+.think-popover-title {
+  padding: 5px 9px 4px;
+  font-size: 0.7rem;
   font-weight: 600;
-  letter-spacing: -0.01em;
+  color: var(--chat-ink-muted);
+}
+
+.think-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--chat-ink);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.think-option:hover,
+.think-option:focus-visible {
+  background: var(--chat-fill);
+  outline: none;
+}
+
+.think-option-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  color: var(--chat-info);
+  flex: none;
+}
+
+.think-option-check svg {
+  width: 13px;
+  height: 13px;
+  opacity: 0;
+}
+
+.think-option[aria-checked="true"] .think-option-check svg {
+  opacity: 1;
+}
+
+.think-option-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.think-option-name {
+  font-size: 0.78rem;
+  font-weight: 500;
+  color: var(--chat-ink);
+}
+
+.think-option-desc {
+  font-size: 0.68rem;
+  color: var(--chat-ink-muted);
 }
 
 .chat-model-dropdown .app-options {
-  left: 0;
-  right: auto;
-  top: calc(100% + 10px);
+  left: auto;
+  right: 0;
+  top: auto;
+  bottom: calc(100% + 10px);
   min-width: 18rem;
-  max-height: min(32rem, calc(100vh - 6rem));
+  max-height: min(32rem, calc(100vh - 7rem));
   padding: 6px;
   overflow-y: auto;
   background: var(--chat-popover-bg);
   border: 0;
   border-radius: 18px;
   box-shadow: var(--chat-glass-shadow-hover), 0 0 0 1px var(--chat-border-strong);
+  z-index: 65;
 }
 
 .chat-model-dropdown .app-option {
@@ -7436,7 +7645,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   min-height: 26px;
 }
 
-.chat-header .chat-pull-btn {
+.chat-model-dropdown .chat-pull-btn {
   height: 26px;
   padding: 0 10px;
   border-radius: 999px;
@@ -7448,7 +7657,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   gap: 6px;
 }
 
-.chat-header .chat-pull-btn:hover {
+.chat-model-dropdown .chat-pull-btn:hover {
   background: var(--chat-fill-hover);
 }
 
@@ -9043,6 +9252,325 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   transform: scale(1.006);
 }
 
+.composer-ctx-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+}
+
+.composer-ctx-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 24px;
+  min-width: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.composer-ctx-btn:hover,
+.composer-ctx-btn:focus-visible,
+.composer-ctx-btn[aria-expanded="true"] {
+  background: var(--chat-fill);
+  outline: none;
+}
+
+.ctx-hover-pct {
+  max-width: 0;
+  opacity: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+  transition: max-width 160ms ease, opacity 140ms ease, margin 160ms ease;
+}
+
+.composer-ctx-btn:hover .ctx-hover-pct,
+.composer-ctx-btn:focus-visible .ctx-hover-pct,
+.composer-ctx-btn[aria-expanded="true"] .ctx-hover-pct {
+  max-width: 3rem;
+  opacity: 1;
+}
+
+.composer-ctx-btn.is-warm .ctx-hover-pct {
+  color: #b87324;
+}
+
+.ctx-ring-track {
+  stroke: color-mix(in srgb, var(--chat-ink) 16%, transparent);
+}
+
+.ctx-ring-fill {
+  stroke: var(--chat-ink-muted);
+  stroke-linecap: round;
+  transition: stroke-dashoffset 220ms ease, stroke 180ms ease;
+}
+
+.composer-ctx-btn.is-warm .ctx-ring-fill {
+  stroke: #d9822b;
+}
+
+.ctx-hero {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin-top: -4px;
+}
+
+.ctx-hero-num {
+  font-size: 1.3rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  font-variant-numeric: tabular-nums;
+  color: var(--chat-ink);
+  line-height: 1.1;
+}
+
+.ctx-hero-sub {
+  font-size: 0.78rem;
+  color: var(--chat-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ctx-popover {
+  position: absolute;
+  right: 0;
+  bottom: calc(100% + 10px);
+  z-index: 65;
+  width: min(288px, calc(100vw - 24px));
+  padding: 14px;
+  border-radius: 18px;
+  border: 0;
+  background: var(--chat-popover-bg);
+  box-shadow: var(--chat-glass-shadow-hover), 0 0 0 1px var(--chat-border-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ctx-popover[hidden] {
+  display: none;
+}
+
+.ctx-popover-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ctx-popover-title-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.ctx-popover-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+}
+
+.ctx-popover-meta {
+  font-family: var(--font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+}
+
+.ctx-bar-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ctx-bar-track {
+  position: relative;
+  height: 7px;
+  border-radius: 99px;
+  background: color-mix(in srgb, var(--chat-ink) 10%, transparent);
+  overflow: visible;
+}
+
+.ctx-bar-fill {
+  height: 100%;
+  border-radius: 99px;
+  background: #148496;
+  transition: width 220ms ease, background 180ms ease;
+}
+
+.ctx-bar-fill.is-warm {
+  background: #d9822b;
+}
+
+.ctx-bar-sweet {
+  position: absolute;
+  top: -3px;
+  width: 2px;
+  height: 13px;
+  border-radius: 2px;
+  background: var(--chat-ink-muted);
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.ctx-bar-caption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.ctx-info-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 16px;
+  border-radius: 999px;
+  color: var(--chat-ink-faint);
+  text-decoration: none;
+  transition: color 120ms ease, background-color 120ms ease;
+}
+
+.ctx-info-link:hover,
+.ctx-info-link:focus-visible {
+  color: var(--chat-ink);
+  background: var(--chat-fill);
+  outline: none;
+}
+
+.ctx-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.ctx-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 7px 9px;
+  border-radius: 10px;
+  background: var(--chat-fill);
+}
+
+.ctx-stat-label {
+  font-size: 0.68rem;
+  color: var(--chat-ink-muted);
+}
+
+.ctx-stat-val {
+  font-family: var(--font-family-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+}
+
+.ctx-popover-foot {
+  display: flex;
+  gap: 8px;
+}
+
+.ctx-pop-btn {
+  flex: 1;
+  justify-content: center;
+  font-size: 0.76rem;
+  padding: 6px 10px;
+}
+
+.composer-thumb-badge {
+  position: absolute;
+  left: 4px;
+  bottom: 4px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: rgba(14, 17, 19, 0.76);
+  color: #fbfaf4;
+  font-size: 0.62rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  pointer-events: none;
+}
+
+.chat-drop-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 90;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+  background: color-mix(in srgb, var(--chat-canvas) 72%, transparent);
+  backdrop-filter: blur(18px) saturate(140%);
+  -webkit-backdrop-filter: blur(18px) saturate(140%);
+  pointer-events: none;
+  animation: dropFadeIn 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chat-drop-overlay[hidden] {
+  display: none;
+}
+
+.chat-drop-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  min-width: min(380px, 90vw);
+  padding: 36px 40px;
+  border-radius: 22px;
+  border: 1.5px dashed color-mix(in srgb, var(--chat-ink) 28%, transparent);
+  background: var(--chat-surface);
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.16);
+  text-align: center;
+  animation: dropPopIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.chat-drop-icon {
+  display: grid;
+  place-items: center;
+  width: 52px;
+  height: 52px;
+  margin-bottom: 4px;
+  border-radius: 14px;
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+}
+
+.chat-drop-title {
+  font-size: 1rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  letter-spacing: -0.01em;
+}
+
+.chat-drop-sub {
+  font-size: 0.84rem;
+  color: var(--chat-ink-muted);
+}
+
+@keyframes dropFadeIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes dropPopIn {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+
 .composer-attachments {
   display: none;
   flex-wrap: wrap;
@@ -9139,6 +9667,24 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   height: 9px;
 }
 
+dialog.app-modal[open] {
+  display: flex;
+  flex-direction: column;
+  margin: auto;
+  max-height: calc(100dvh - 3rem);
+}
+
+dialog.app-modal .app-modal-head,
+dialog.app-modal .app-modal-foot {
+  flex: none;
+}
+
+dialog.app-modal .app-modal-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+}
+
 .ws-modal-body {
   display: flex;
   flex-direction: column;
@@ -9164,14 +9710,258 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 .ws-input-row {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 
 .ws-input-row .app-input {
-  flex: 1;
+  flex: 1 1 200px;
   min-width: 0;
   font-family: var(--chat-font-mono);
   font-size: 0.8rem;
+}
+
+.ws-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ws-picker-btn .app-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.ws-section-label {
+  font-size: 0.7rem;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  color: var(--chat-ink-muted);
+}
+
+.ws-recent-box {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.ws-recent-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.ws-recent-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-sunken);
+  box-shadow: 0 0 0 1px var(--chat-border);
+  color: var(--chat-ink);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, box-shadow 120ms ease;
+}
+
+.ws-recent-chip:hover {
+  background: var(--chat-fill);
+}
+
+.ws-recent-chip.is-current {
+  background: color-mix(in srgb, var(--chat-info) 12%, var(--chat-sunken));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--chat-info) 34%, transparent);
+  color: var(--chat-info);
+}
+
+.ws-recent-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--chat-info);
+  flex: none;
+}
+
+.ws-recent-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-recent-chip-path {
+  font-family: var(--chat-font-mono);
+  font-size: 0.67rem;
+  color: var(--chat-ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 140px;
+}
+
+.ws-dir-browser {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  background: var(--chat-sunken);
+  box-shadow: 0 0 0 1px var(--chat-border);
+}
+
+.ws-dir-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.ws-dir-up-btn {
+  padding: 4px 9px;
+  border: 0;
+  border-radius: 8px;
+  background: var(--chat-fill);
+  color: var(--chat-ink-muted);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 600;
+  cursor: pointer;
+  flex: none;
+}
+
+.ws-dir-up-btn:hover:not(:disabled) {
+  background: var(--chat-fill-hover);
+  color: var(--chat-ink);
+}
+
+.ws-dir-up-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
+}
+
+.ws-dir-crumbs {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  flex: 1 1 160px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ws-dir-crumbs::-webkit-scrollbar {
+  display: none;
+}
+
+.ws-dir-crumb {
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-mono);
+  font-size: 0.71rem;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ws-dir-crumb:hover {
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+}
+
+.ws-dir-crumb.is-last {
+  color: var(--chat-ink);
+  font-weight: 600;
+}
+
+.ws-dir-crumb-sep {
+  color: var(--chat-ink-faint);
+  font-size: 0.68rem;
+  user-select: none;
+}
+
+.ws-dir-filter {
+  width: 118px;
+  flex: none;
+  padding: 4px 8px;
+  font-size: 0.74rem;
+}
+
+.ws-dir-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 11rem;
+  overflow-y: auto;
+}
+
+.ws-dir-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--chat-ink);
+  font-family: inherit;
+  font-size: 0.78rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.ws-dir-row:hover {
+  background: var(--chat-fill);
+}
+
+.ws-dir-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ws-dir-row-left .app-icon {
+  width: 14px;
+  height: 14px;
+  color: var(--chat-ink-muted);
+  flex: none;
+}
+
+.ws-dir-row-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-dir-row-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.ws-dir-badge {
+  padding: 1px 6px;
+  border-radius: 999px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.64rem;
+  background: var(--chat-fill);
+  color: var(--chat-ink-muted);
+}
+
+.ws-dir-badge--current {
+  background: color-mix(in srgb, var(--chat-info) 14%, transparent);
+  color: var(--chat-info);
 }
 
 .ws-toggle-row {
@@ -9312,6 +10102,46 @@ html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
   white-space: nowrap;
 }
 
+.ws-file-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.ws-file-row-attach {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  cursor: pointer;
+  opacity: 0.72;
+  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.ws-file-row-attach:hover {
+  opacity: 1;
+  background: var(--chat-fill-hover);
+  color: var(--chat-ink);
+}
+
+.ws-file-row-attach.is-attached {
+  opacity: 1;
+  color: var(--chat-info);
+  background: color-mix(in srgb, var(--chat-info) 12%, transparent);
+}
+
+.ws-file-row-attach .app-icon {
+  width: 13px;
+  height: 13px;
+}
+
 .ws-file-empty {
   font-size: 0.76rem;
   color: var(--chat-ink-faint);
@@ -9338,9 +10168,9 @@ html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
   display: block;
   width: 100%;
   box-sizing: border-box;
-  min-height: 2.75rem;
-  max-height: 13rem;
-  padding: 14px 20px 6px;
+  min-height: 3.75rem;
+  max-height: 15rem;
+  padding: 16px 20px 10px;
   border: 0;
   background: transparent;
   color: var(--chat-ink);
@@ -9391,8 +10221,310 @@ html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
   white-space: nowrap;
 }
 
-.chat-composer-wrap:has(.tools-popover:not([hidden])) {
-  z-index: 24;
+.chat-composer-wrap:has(.tools-popover:not([hidden])),
+.chat-composer-wrap:has(.attach-popover:not([hidden])),
+.chat-composer-wrap:has(.ctx-popover:not([hidden])),
+.chat-composer-wrap:has(.think-popover:not([hidden])),
+.chat-composer-wrap:has(.chat-model-dropdown .app-options:not([hidden])) {
+  z-index: 60;
+}
+
+.composer-attach-wrap {
+  position: relative;
+  display: inline-flex;
+}
+
+.attach-popover {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + 10px);
+  width: min(340px, calc(100vw - 32px));
+  padding: 8px;
+  border-radius: 18px;
+  background: var(--chat-popover-bg);
+  box-shadow: var(--chat-glass-shadow-hover), 0 0 0 1px var(--chat-border-strong);
+  z-index: 65;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.attach-popover[hidden] {
+  display: none;
+}
+
+.attach-pop-upload {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 9px 10px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--chat-sunken);
+  color: var(--chat-ink);
+  text-align: left;
+  font-family: inherit;
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.attach-pop-upload:hover,
+.attach-pop-upload:focus-visible {
+  background: var(--chat-fill);
+  outline: none;
+}
+
+.attach-pop-upload-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--chat-info) 12%, transparent);
+  color: var(--chat-info);
+  flex: none;
+}
+
+.attach-pop-upload-icon .app-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.attach-pop-upload-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.attach-pop-upload-title {
+  font-size: 0.8rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+}
+
+.attach-pop-upload-sub {
+  font-size: 0.69rem;
+  color: var(--chat-ink-muted);
+}
+
+.attach-pop-ws {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 6px;
+  border-top: 1px solid var(--chat-border);
+}
+
+.attach-pop-ws-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.attach-pop-ws-title {
+  font-size: 0.71rem;
+  font-weight: 600;
+  color: var(--chat-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attach-pop-search {
+  padding: 6px 10px;
+  font-size: 0.78rem;
+}
+
+.attach-pop-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 220px;
+  overflow-y: auto;
+}
+
+.attach-pop-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--chat-ink);
+  font-family: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 110ms ease;
+}
+
+.attach-pop-item:hover,
+.attach-pop-item.is-active {
+  background: var(--chat-fill);
+}
+
+.attach-pop-item.is-attached {
+  background: color-mix(in srgb, var(--chat-info) 10%, transparent);
+}
+
+.attach-pop-item-main {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.attach-pop-item-name {
+  font-family: var(--chat-font-mono);
+  font-size: 0.75rem;
+  font-weight: 500;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attach-pop-item-dir {
+  font-family: var(--chat-font-mono);
+  font-size: 0.66rem;
+  color: var(--chat-ink-faint);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.attach-pop-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.attach-pop-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 6px;
+  font-size: 0.72rem;
+  color: var(--chat-ink-faint);
+}
+
+.attach-pop-item.is-attached .attach-pop-check {
+  background: var(--chat-info);
+  color: #fff;
+}
+
+html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
+  color: #101216;
+}
+
+.attach-pop-check .app-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.attach-pop-empty {
+  padding: 12px 8px;
+  text-align: center;
+  font-size: 0.75rem;
+  color: var(--chat-ink-faint);
+}
+
+.composer-file-chip.is-workspace {
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--chat-info) 28%, var(--chat-border));
+}
+
+.composer-file-chip.is-workspace .composer-file-name {
+  cursor: pointer;
+}
+
+.composer-file-chip-icon {
+  display: inline-flex;
+  align-items: center;
+  color: var(--chat-info);
+  flex: none;
+}
+
+.composer-file-chip-icon .app-icon {
+  width: 12px;
+  height: 12px;
+}
+
+.ws-attach-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.ws-attach-btn:hover {
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+}
+
+.ws-attach-btn.is-attached {
+  background: color-mix(in srgb, var(--chat-info) 12%, transparent);
+  color: var(--chat-info);
+}
+
+.ws-browser-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.ws-browser-row .ws-browser-item {
+  flex: 1;
+  min-width: 0;
+}
+
+.ws-browser-attach {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  cursor: pointer;
+  flex: none;
+  opacity: 0.55;
+  transition: background-color 120ms ease, color 120ms ease, opacity 120ms ease;
+}
+
+.ws-browser-row:hover .ws-browser-attach,
+.ws-browser-attach:focus-visible,
+.ws-browser-attach.is-attached {
+  opacity: 1;
+}
+
+.ws-browser-attach:hover {
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+}
+
+.ws-browser-attach.is-attached {
+  background: color-mix(in srgb, var(--chat-info) 12%, transparent);
+  color: var(--chat-info);
 }
 
 /* Composer buttons */
@@ -9974,10 +11106,18 @@ html[data-theme="dark"] .tools-popover-item[aria-checked="true"] .tools-popover-
   display: flex;
   justify-content: space-between;
   align-items: center;
+  gap: 12px;
   font-size: 0.7rem;
   color: var(--chat-ink-faint);
   padding: 0 2px;
   pointer-events: auto;
+}
+
+.composer-hint-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  margin-left: auto;
 }
 
 /* --- Modals and lightbox ------------------------------------------------- */
@@ -10871,7 +12011,7 @@ dialog.studio-modal {
   #edition-badge,
   .bench-btn-label,
   .chat-hw-badge,
-  .composer-hint {
+  .composer-hint-text {
     display: none;
   }
   .chat-header .chat-bench-btn,
@@ -13518,18 +14658,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
     <div class="chat-header-left">
       <span class="chat-brand" title="Desert Ant Labs">
         <span id="brand-mark"></span>
-      </span>
-      <div class="app-dropdown chat-model-dropdown">
-        <button class="app-filter" id="model-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-          <span class="chat-model-label" id="model-label">__DISPLAY_NAME__</span>
-          <span id="model-chevron"></span>
-        </button>
-        <ul class="app-options" id="model-options" role="listbox" hidden></ul>
-      </div>
-      <span class="app-badge app-badge--info" id="edition-badge">__EDITION__</span>
-      <span class="chat-model-status" id="model-status" hidden aria-live="polite">
-        <span class="chat-model-status-dot" aria-hidden="true"></span>
-        <span id="model-status-text">Loading...</span>
+        <span class="chat-brand-name">Desert Ant</span>
       </span>
     </div>
 
@@ -13615,6 +14744,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
           </div>
         </div>
         <div class="ws-pane-head-right">
+          <button class="ws-attach-btn" id="ws-attach-file-btn" type="button" title="Attach this file to chat" aria-label="Attach this file to chat" hidden></button>
           <button class="ws-protect-btn" id="ws-protect-btn" type="button" aria-pressed="false" title="Always ask before editing this file" hidden></button>
           <button class="ws-agents-btn" id="ws-agents-btn" type="button" title="Workspace instructions (AGENTS.md)" hidden></button>
           <button class="app-modal-close ws-pane-close" id="ws-pane-close" type="button" aria-label="Close file pane"></button>
@@ -13757,10 +14887,29 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
         <div class="slash-popover" id="mention-popover" role="listbox" aria-label="Mention files or headings" hidden></div>
         <div class="composer-attachments" id="composer-attachments"></div>
         <textarea class="composer-input" id="input" rows="1" placeholder="Message, @ for files, or / for commands..."></textarea>
-        <input id="file-input" type="file" accept="image/*,audio/*,video/*,.txt,.md,.swift,.py,.ts,.tsx,.js,.jsx,.json,.yaml,.yml,.toml,.csv,.html,.css,.sql,.sh,.rs,.go,.kt,.java,.c,.h,.cpp,.xml,.log" multiple hidden>
+        <input id="file-input" type="file" multiple hidden>
         <div class="composer-bar">
           <div class="composer-bar-left">
-            <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="attach-btn" type="button" title="Attach file (code, text, audio, image)" aria-label="Attach file"></button>
+            <div class="composer-attach-wrap" id="attach-wrap">
+              <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="attach-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="attach-popover" title="Attach files from computer or working folder" aria-label="Attach files"></button>
+              <div class="attach-popover" id="attach-popover" role="dialog" aria-label="Attach files" hidden>
+                <button class="attach-pop-upload" id="attach-pop-upload" type="button">
+                  <span class="attach-pop-upload-icon" id="attach-pop-upload-icon"></span>
+                  <span class="attach-pop-upload-copy">
+                    <span class="attach-pop-upload-title">Choose files from computer...</span>
+                    <span class="attach-pop-upload-sub">Images, code, text, audio, video, or drop anywhere</span>
+                  </span>
+                </button>
+                <div class="attach-pop-ws" id="attach-pop-ws" hidden>
+                  <div class="attach-pop-ws-head">
+                    <span class="attach-pop-ws-title" id="attach-pop-ws-title">Working folder</span>
+                    <button class="ws-git-filter-btn attach-pop-changed" id="attach-pop-changed-btn" type="button" aria-pressed="false" hidden>Changed</button>
+                  </div>
+                  <input class="app-input attach-pop-search" id="attach-pop-search" type="search" placeholder="Filter files..." autocomplete="off" aria-label="Filter files in working folder">
+                  <div class="attach-pop-list" id="attach-pop-list" role="listbox" aria-label="Working folder files"></div>
+                </div>
+              </div>
+            </div>
             <div class="composer-tools-wrap" id="tools-wrap">
               <button class="composer-pill composer-tools-btn" id="tools-toggle" type="button" aria-pressed="true" aria-haspopup="menu" aria-expanded="false" aria-controls="tools-popover" title="Choose local tools">
                 <span id="tools-toggle-icon"></span>
@@ -13803,8 +14952,93 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
       </div>
     </form>
     <div class="composer-hint">
-      <span>Enter to send, Shift+Enter for newline, paste or drop files</span>
-      <span>Private local session</span>
+      <span class="composer-hint-text">Enter to send, Shift+Enter for newline, paste or drop files</span>
+      <div class="composer-hint-right">
+        <span class="chat-model-status" id="model-status" hidden aria-live="polite">
+          <span class="chat-model-status-dot" aria-hidden="true"></span>
+          <span id="model-status-text">Loading...</span>
+        </span>
+        <div class="app-dropdown chat-model-dropdown">
+          <button class="composer-model-btn" id="model-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Switch local model or edition">
+            <span class="chat-model-label" id="model-label">__DISPLAY_NAME__</span>
+            <span class="composer-model-sep" aria-hidden="true">·</span>
+            <span class="composer-model-edition" id="edition-badge">__EDITION__</span>
+            <span id="model-chevron"></span>
+          </button>
+          <ul class="app-options" id="model-options" role="listbox" hidden></ul>
+        </div>
+        <div class="composer-think-wrap" id="think-wrap">
+          <button class="composer-model-btn composer-think-btn" id="think-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="think-popover" title="Thinking effort">
+            <span class="composer-think-label" id="think-label">Thinking</span>
+            <span class="composer-model-sep" id="think-sep" aria-hidden="true" hidden>·</span>
+            <span class="composer-model-edition" id="think-level" hidden></span>
+            <span id="think-chevron"></span>
+          </button>
+          <div class="think-popover" id="think-popover" role="menu" aria-label="Thinking effort" hidden>
+            <div class="think-popover-title">Thinking</div>
+            <button class="think-option" type="button" role="menuitemradio" data-think-effort="auto" aria-checked="true">
+              <span class="think-option-check" aria-hidden="true"></span>
+              <span class="think-option-main"><span class="think-option-name">Auto</span><span class="think-option-desc">Model default</span></span>
+            </button>
+            <button class="think-option" type="button" role="menuitemradio" data-think-effort="none" aria-checked="false">
+              <span class="think-option-check" aria-hidden="true"></span>
+              <span class="think-option-main"><span class="think-option-name">Off</span><span class="think-option-desc">Fastest direct reply</span></span>
+            </button>
+            <button class="think-option" type="button" role="menuitemradio" data-think-effort="low" aria-checked="false">
+              <span class="think-option-check" aria-hidden="true"></span>
+              <span class="think-option-main"><span class="think-option-name">Low</span><span class="think-option-desc">Brief reasoning</span></span>
+            </button>
+            <button class="think-option" type="button" role="menuitemradio" data-think-effort="medium" aria-checked="false">
+              <span class="think-option-check" aria-hidden="true"></span>
+              <span class="think-option-main"><span class="think-option-name">Medium</span><span class="think-option-desc">Balanced depth</span></span>
+            </button>
+            <button class="think-option" type="button" role="menuitemradio" data-think-effort="high" aria-checked="false">
+              <span class="think-option-check" aria-hidden="true"></span>
+              <span class="think-option-main"><span class="think-option-name">High</span><span class="think-option-desc">Deep reasoning</span></span>
+            </button>
+          </div>
+        </div>
+        <div class="composer-ctx-wrap" id="ctx-meter-wrap">
+          <button class="composer-ctx-btn" id="ctx-meter-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="ctx-popover" title="Context usage" aria-label="Inspect context usage">
+            <span class="ctx-hover-pct" id="ctx-hover-pct" aria-hidden="true">0%</span>
+            <svg class="ctx-ring" viewBox="0 0 18 18" width="15" height="15" aria-hidden="true">
+              <circle class="ctx-ring-track" cx="9" cy="9" r="6.5" fill="none" stroke-width="2.1"/>
+              <circle class="ctx-ring-fill" id="ctx-ring-fill" cx="9" cy="9" r="6.5" fill="none" stroke-width="2.1" stroke-dasharray="40.84" stroke-dashoffset="40.84" transform="rotate(-90 9 9)"/>
+            </svg>
+          </button>
+          <div class="ctx-popover" id="ctx-popover" role="dialog" aria-label="Context window inspector" hidden>
+            <div class="ctx-popover-head">
+              <span class="ctx-popover-title-wrap">
+                <span class="ctx-popover-title">Context</span>
+                <a class="ctx-info-link" id="ctx-info-link" href="https://github.com/Desert-Ant-Labs/desert-ant-cli/blob/main/docs/llm.md#context-and-compaction" target="_blank" rel="noopener noreferrer" title="Older turns compact automatically at the bar mark so local models stay fast and sharp. Full tool outputs stay on disk." aria-label="Learn about context and compaction">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                </a>
+              </span>
+              <span class="ctx-popover-meta" id="ctx-pop-meta">0%</span>
+            </div>
+            <div class="ctx-hero">
+              <strong class="ctx-hero-num" id="ctx-pop-hero-used">0</strong>
+              <span class="ctx-hero-sub" id="ctx-pop-hero-of">of 32K tokens</span>
+            </div>
+            <div class="ctx-bar-wrap">
+              <div class="ctx-bar-track">
+                <div class="ctx-bar-fill" id="ctx-pop-bar" style="width: 0%"></div>
+                <div class="ctx-bar-sweet" id="ctx-pop-sweet" title="Auto-compact mark" style="left: 38%"></div>
+              </div>
+            </div>
+            <div class="ctx-grid">
+              <div class="ctx-stat"><span class="ctx-stat-label">Cache</span><strong class="ctx-stat-val" id="ctx-pop-kv">--</strong></div>
+              <div class="ctx-stat"><span class="ctx-stat-label">Model size</span><strong class="ctx-stat-val" id="ctx-pop-tier">--</strong></div>
+              <div class="ctx-stat"><span class="ctx-stat-label">Turns</span><strong class="ctx-stat-val" id="ctx-pop-turns">0</strong></div>
+              <div class="ctx-stat"><span class="ctx-stat-label">Last compact</span><strong class="ctx-stat-val" id="ctx-pop-fold">--</strong></div>
+            </div>
+            <div class="ctx-popover-foot">
+              <button class="app-btn app-btn--outline ctx-pop-btn" id="ctx-pop-fold-btn" type="button">Compact now</button>
+              <button class="app-btn app-btn--outline ctx-pop-btn" id="ctx-pop-resize-btn" type="button">Resize</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </footer>
 
@@ -13892,11 +15126,11 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
           <label class="app-check perms-toggle-row" id="set-auto-edit-row">
             <input type="checkbox" id="set-auto-edit">
             <span class="tools-item-text">
-              <span class="tools-item-name">Auto-edit files</span>
-              <span class="tools-item-desc" id="set-auto-edit-desc">Apply edits to unlocked files in the working folder without asking.</span>
+              <span class="tools-item-name">Auto-edit files and safe tests</span>
+              <span class="tools-item-desc" id="set-auto-edit-desc">Apply edits to unlocked files and run safe build or test commands without asking.</span>
             </span>
           </label>
-          <p class="perms-warning" id="set-auto-edit-warning" hidden>Auto-edit applies unlocked file changes without asking. Locked lines still ask, and every edit saves a backup in History.</p>
+          <p class="perms-warning" id="set-auto-edit-warning" hidden>Auto-edit applies unlocked file edits and runs safe build or test commands without asking. Protected paths, locked lines, destructive Git actions, and shell commands still ask, and every edit saves a backup in History.</p>
           <div class="perms-allowlist" id="set-allowlist-wrap">
             <div class="web-search-key-row">
               <input class="app-input" id="set-allow-rule-input" type="text" autocomplete="off" spellcheck="false" placeholder="docs/*.md, src/**, or web:docs.swift.org" aria-label="Add project allowlist rule">
@@ -14010,7 +15244,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   </dialog>
 
   <!-- Working folder -->
-  <dialog class="app-modal" id="workspace-modal">
+  <dialog class="app-modal app-modal--wide" id="workspace-modal">
     <div class="app-modal-head">
       <h2 class="app-modal-title">Working Folder</h2>
       <button class="app-modal-close" id="workspace-close" type="button" aria-label="Close"></button>
@@ -14019,8 +15253,21 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
       <p class="ws-desc">Give this local chat one dedicated folder on your machine so it can read notes, search files, and save transcripts or drafts. Symlinks outside the folder and secrets like <code>.env</code> or private keys are always blocked.</p>
       <div class="ws-input-row">
         <input class="app-input" id="workspace-path-input" type="text" placeholder="~/DesertAnt" aria-label="Working folder path">
-        <button class="app-btn app-btn--outline" id="workspace-browse-btn" type="button" hidden>Browse...</button>
+        <button class="app-btn app-btn--outline ws-picker-btn" id="workspace-browse-btn" type="button" hidden>Finder...</button>
+        <button class="app-btn app-btn--outline" id="workspace-tree-btn" type="button" aria-expanded="false" hidden>Browse</button>
         <button class="app-btn app-btn--outline" id="workspace-default-btn" type="button">Use ~/DesertAnt</button>
+      </div>
+      <div class="ws-recent-box" id="workspace-recent-box" hidden>
+        <span class="ws-section-label">Recent folders</span>
+        <div class="ws-recent-list" id="workspace-recent-list"></div>
+      </div>
+      <div class="ws-dir-browser" id="workspace-dir-browser" hidden>
+        <div class="ws-dir-bar">
+          <button class="ws-dir-up-btn" id="workspace-dir-up" type="button" title="Parent folder" aria-label="Parent folder">Up</button>
+          <div class="ws-dir-crumbs" id="workspace-dir-crumbs" aria-label="Current folder path"></div>
+          <input class="app-input ws-dir-filter" id="workspace-dir-filter" type="search" placeholder="Filter..." aria-label="Filter subfolders" autocomplete="off">
+        </div>
+        <div class="ws-dir-list" id="workspace-dir-list"></div>
       </div>
       <label class="ws-toggle-row">
         <input id="workspace-writable-check" type="checkbox" checked>
@@ -14092,6 +15339,20 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
       <p class="app-help">Chats started here or in <code>da chat</code> share the same local transcript history.</p>
     </div>
   </dialog>
+
+  <div class="chat-drop-overlay" id="drop-overlay" hidden aria-hidden="true">
+    <div class="chat-drop-card">
+      <div class="chat-drop-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="3"/>
+          <circle cx="9" cy="10" r="1.6"/>
+          <path d="m21 16-4.5-4.5a1.5 1.5 0 0 0-2.1 0L7 19"/>
+        </svg>
+      </div>
+      <strong class="chat-drop-title">Drop images or files to attach</strong>
+      <span class="chat-drop-sub" id="drop-overlay-sub">Files stay on this machine.</span>
+    </div>
+  </div>
 
   <div class="chat-toast-wrap" id="toast-wrap" role="status" aria-live="polite">
     <div class="app-toast">
@@ -14322,6 +15583,15 @@ const state = {
   maxContextWindow: null,
   contextNote: null,
   contextMode: "auto",
+  supportsVision: Boolean(BOOT.supportsVision),
+  contextEngine: {
+    sweetSpotTokens: 12288,
+    modelTier: "small",
+    kvHitRate: 0,
+    kvCachedTokens: 0,
+    lastFoldMs: null,
+    lastFoldSaved: 0,
+  },
   compaction: { summary: null, readFiles: [], modifiedFiles: [] },
   catalogByEdition: { silver: [], standard: [] },
   catalogLoaded: { silver: false, standard: false },
@@ -14414,6 +15684,7 @@ function loadSettings() {
     systemPrompt: "",
     temperature: 0.6,
     maxTokens: null,
+    reasoningEffort: "auto",
     tools: true,
     disabledTools: [],
     version: 4,
@@ -14508,7 +15779,11 @@ const el = (id) => document.getElementById(id);
 function init() {
   el("brand-mark").innerHTML = MARK_SVG;
   el("empty-mark").innerHTML = MARK_SVG;
-  el("model-chevron").innerHTML = ICONS.chevronDown;
+  el("model-chevron").innerHTML = ICONS.chevronUpDown;
+  const thinkChevron = el("think-chevron");
+  if (thinkChevron) thinkChevron.innerHTML = ICONS.chevronUpDown;
+  document.querySelectorAll(".think-option-check").forEach((n) => { n.innerHTML = ICONS.check; });
+  syncThinkingUI();
   el("bench-btn").innerHTML = `${ICONS.gauge}<span class="bench-btn-label">Benchmark</span>`;
   el("sessions-btn").innerHTML = `${ICONS.history}<span class="bench-btn-label">History</span>`;
   el("sessions-close").innerHTML = ICONS.x;
@@ -14554,8 +15829,8 @@ function init() {
   el("empty-title").textContent = BOOT.displayName;
   el("empty-sub").textContent = `Running locally on ${BOOT.hardware}. Everything stays on this machine.`;
   el("input").placeholder = state.workspace.active
-    ? `Message ${BOOT.displayName}, @ for files, or / for commands...`
-    : `Message ${BOOT.displayName}, or / for commands...`;
+    ? "Message, @ for files, or / for commands..."
+    : "Message, or / for commands...";
 
   const startersEl = el("starters");
   renderStarters();
@@ -14577,6 +15852,8 @@ function init() {
 
   workspacePane = createWorkspacePane({
     onFilesChanged: () => fetchWorkspace(),
+    onAttachFile: (path) => toggleWorkspaceFileAttachment(path),
+    isFileAttached: (path) => isWorkspaceFileAttached(path),
     onToggleProtect: async (path, { exactMatch, globMatch }) => {
       if (exactMatch) {
         const ok = await updatePermissions({ removeProtected: exactMatch });
@@ -14680,9 +15957,20 @@ function bindEvents() {
 
   const modelBtn = el("model-btn");
   const modelList = el("model-options");
+  const thinkBtn = el("think-btn");
+  const thinkPop = el("think-popover");
+  const closeThinkPopover = () => {
+    if (thinkPop) thinkPop.hidden = true;
+    thinkBtn?.setAttribute("aria-expanded", "false");
+  };
   const toggleModelMenu = (e) => {
     e.stopPropagation();
     closeToolsPopover();
+    closeAttachPopover();
+    closeThinkPopover();
+    const ctxPop = el("ctx-popover");
+    if (ctxPop) ctxPop.hidden = true;
+    el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
     const open = modelList.hidden;
     if (open) {
       state.pickerEdition = state.activeEdition;
@@ -14692,11 +15980,37 @@ function bindEvents() {
     modelBtn.setAttribute("aria-expanded", String(open));
   };
   modelBtn.addEventListener("click", toggleModelMenu);
-  el("edition-badge")?.addEventListener("click", toggleModelMenu);
+  thinkBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeToolsPopover();
+    closeAttachPopover();
+    if (!modelList.hidden) {
+      modelList.hidden = true;
+      modelBtn.setAttribute("aria-expanded", "false");
+    }
+    const ctxPop = el("ctx-popover");
+    if (ctxPop) ctxPop.hidden = true;
+    el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
+    const open = thinkPop.hidden;
+    thinkPop.hidden = !open;
+    thinkBtn.setAttribute("aria-expanded", String(open));
+  });
+  thinkPop?.addEventListener("click", (e) => {
+    const opt = e.target.closest("[data-think-effort]");
+    if (!opt) return;
+    const effort = opt.getAttribute("data-think-effort") || "auto";
+    state.settings.reasoningEffort = effort;
+    saveSettings();
+    syncThinkingUI();
+    closeThinkPopover();
+  });
   document.addEventListener("click", (e) => {
     if (!modelList.hidden) {
       modelList.hidden = true;
       modelBtn.setAttribute("aria-expanded", "false");
+    }
+    if (thinkPop && !thinkPop.hidden && !thinkPop.contains(e.target) && !thinkBtn?.contains(e.target)) {
+      closeThinkPopover();
     }
     if (state.toolsPopoverOpen && !e.target.closest("#tools-wrap")) {
       closeToolsPopover();
@@ -14731,11 +16045,53 @@ function bindEvents() {
   el("workspace-close")?.addEventListener("click", () => el("workspace-modal")?.close());
   el("workspace-cancel-btn")?.addEventListener("click", () => el("workspace-modal")?.close());
   wsDefBtn?.addEventListener("click", () => {
+    const target = wsDefBtn.dataset.defaultPath || defaultWorkspacePath;
     const inp = el("workspace-path-input");
-    if (inp) inp.value = wsDefBtn.dataset.defaultPath || defaultWorkspacePath;
+    if (inp) inp.value = target;
+    updateWorkspaceModalNoteForPath(target);
   });
   el("workspace-browse-btn")?.addEventListener("click", () => browseWorkspaceFolder());
+  el("workspace-tree-btn")?.addEventListener("click", () => toggleWorkspaceDirBrowser());
+  el("workspace-dir-up")?.addEventListener("click", () => {
+    const parent = el("workspace-dir-up")?.dataset.parentPath;
+    if (parent) void loadWorkspaceDirBrowser(parent);
+  });
+  el("workspace-dir-crumbs")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-dir-crumb]");
+    if (!btn) return;
+    const p = btn.getAttribute("data-dir-crumb");
+    if (p) void loadWorkspaceDirBrowser(p, { syncInput: true });
+  });
+  el("workspace-dir-filter")?.addEventListener("input", () => renderWorkspaceDirList());
+  el("workspace-dir-list")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-dir-path]");
+    if (!btn) return;
+    const p = btn.getAttribute("data-dir-path");
+    if (p) void loadWorkspaceDirBrowser(p, { syncInput: true });
+  });
+  el("workspace-recent-list")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-recent-folder]");
+    if (!chip) return;
+    const p = chip.getAttribute("data-recent-folder");
+    if (!p) return;
+    const inp = el("workspace-path-input");
+    if (inp) inp.value = p;
+    updateWorkspaceModalNoteForPath(p);
+    if (!el("workspace-dir-browser")?.hidden) {
+      void loadWorkspaceDirBrowser(p, { syncInput: false });
+    }
+  });
+  wsPathInput?.addEventListener("input", () => updateWorkspaceModalNoteForPath(wsPathInput.value));
   el("workspace-files-list")?.addEventListener("click", (e) => {
+    const attachBtn = e.target.closest("[data-ws-modal-attach]");
+    if (attachBtn) {
+      e.stopPropagation();
+      const p = attachBtn.getAttribute("data-ws-modal-attach");
+      if (p) {
+        void toggleWorkspaceFileAttachment(p).then(() => renderWorkspaceModalFiles());
+      }
+      return;
+    }
     const row = e.target.closest("[data-ws-modal-file]");
     if (!row) return;
     const p = row.getAttribute("data-ws-modal-file");
@@ -15028,36 +16384,177 @@ function bindEvents() {
   });
 
   const composerForm = el("composer-form");
-  let dragDepth = 0;
-  composerForm.addEventListener("dragenter", (e) => {
+  const dropOverlay = el("drop-overlay");
+  const dropOverlaySub = el("drop-overlay-sub");
+  let windowDragDepth = 0;
+
+  function hasDraggedFiles(e) {
+    const types = e.dataTransfer?.types;
+    if (!types) return false;
+    return Array.from(types).includes("Files");
+  }
+
+  function setWindowDropVisible(visible) {
+    if (composerForm) composerForm.classList.toggle("is-dragover", visible);
+    if (!dropOverlay) return;
+    if (visible && dropOverlaySub) {
+      const modelName = modelDisplayName(state.activeModel) || "this model";
+      dropOverlaySub.textContent = state.supportsVision
+        ? `Vision ready for ${modelName}. Files stay on this machine.`
+        : "Files stay on this machine.";
+    }
+    dropOverlay.hidden = !visible;
+    dropOverlay.setAttribute("aria-hidden", String(!visible));
+  }
+
+  window.addEventListener("dragenter", (e) => {
+    if (!hasDraggedFiles(e)) return;
     e.preventDefault();
-    dragDepth += 1;
-    composerForm.classList.add("is-dragover");
+    windowDragDepth += 1;
+    setWindowDropVisible(true);
   });
-  composerForm.addEventListener("dragover", (e) => {
+  window.addEventListener("dragover", (e) => {
+    if (!hasDraggedFiles(e)) return;
     e.preventDefault();
-    composerForm.classList.add("is-dragover");
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    setWindowDropVisible(true);
   });
-  composerForm.addEventListener("dragleave", () => {
-    dragDepth = Math.max(0, dragDepth - 1);
-    if (dragDepth === 0) composerForm.classList.remove("is-dragover");
+  window.addEventListener("dragleave", (e) => {
+    if (!hasDraggedFiles(e)) return;
+    windowDragDepth = Math.max(0, windowDragDepth - 1);
+    if (windowDragDepth === 0) setWindowDropVisible(false);
   });
-  composerForm.addEventListener("drop", (e) => {
+  window.addEventListener("drop", (e) => {
+    if (!hasDraggedFiles(e)) return;
     e.preventDefault();
-    dragDepth = 0;
-    composerForm.classList.remove("is-dragover");
-    for (const file of e.dataTransfer?.files || []) {
+    windowDragDepth = 0;
+    setWindowDropVisible(false);
+    const files = Array.from(e.dataTransfer?.files || []);
+    for (const file of files) {
       uploadAttachment(file);
     }
+    focusComposerInput();
   });
 
-  el("attach-btn").addEventListener("click", () => el("file-input").click());
+  const attachBtn = el("attach-btn");
+  const attachPop = el("attach-popover");
+  const attachUploadIcon = el("attach-pop-upload-icon");
+  if (attachUploadIcon) attachUploadIcon.innerHTML = ICONS.paperclip;
+  attachBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!state.workspace.active) {
+      el("file-input").click();
+      return;
+    }
+    toggleAttachPopover();
+  });
+  el("attach-pop-upload")?.addEventListener("click", () => {
+    closeAttachPopover();
+    el("file-input").click();
+  });
+  el("attach-pop-changed-btn")?.addEventListener("click", () => {
+    attachPopoverState.onlyChanged = !attachPopoverState.onlyChanged;
+    attachPopoverState.activeIndex = 0;
+    renderAttachPopover();
+  });
+  el("attach-pop-search")?.addEventListener("input", (e) => {
+    attachPopoverState.filter = e.target.value || "";
+    attachPopoverState.activeIndex = 0;
+    renderAttachPopover();
+  });
+  el("attach-pop-search")?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      closeAttachPopover();
+      focusComposerInput();
+      return;
+    }
+    if (e.key === "ArrowDown" && attachPopoverState.filtered.length > 0) {
+      e.preventDefault();
+      attachPopoverState.activeIndex = (attachPopoverState.activeIndex + 1) % attachPopoverState.filtered.length;
+      renderAttachPopover();
+      return;
+    }
+    if (e.key === "ArrowUp" && attachPopoverState.filtered.length > 0) {
+      e.preventDefault();
+      attachPopoverState.activeIndex = (attachPopoverState.activeIndex - 1 + attachPopoverState.filtered.length) % attachPopoverState.filtered.length;
+      renderAttachPopover();
+      return;
+    }
+    if (e.key === "Enter" && attachPopoverState.filtered.length > 0) {
+      e.preventDefault();
+      const item = attachPopoverState.filtered[attachPopoverState.activeIndex];
+      if (item) void toggleWorkspaceFileAttachment(item.path);
+    }
+  });
+  el("attach-pop-list")?.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-attach-ws-path]");
+    if (!row) return;
+    const p = row.getAttribute("data-attach-ws-path");
+    if (p) void toggleWorkspaceFileAttachment(p);
+  });
+  document.addEventListener("click", (e) => {
+    if (attachPop && !attachPop.hidden && !attachPop.contains(e.target) && !attachBtn.contains(e.target)) {
+      closeAttachPopover();
+    }
+  });
   el("file-input").addEventListener("change", (e) => {
     for (const file of e.target.files || []) {
       uploadAttachment(file);
     }
     e.target.value = "";
   });
+
+  const ctxBtn = el("ctx-meter-btn");
+  const ctxPop = el("ctx-popover");
+  if (ctxBtn && ctxPop) {
+    ctxBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      const willOpen = ctxPop.hidden;
+      if (willOpen) {
+        closeToolsPopover();
+        closeAttachPopover();
+        const tp = el("think-popover");
+        if (tp) tp.hidden = true;
+        el("think-btn")?.setAttribute("aria-expanded", "false");
+        const ml = el("model-options");
+        if (ml) ml.hidden = true;
+        el("model-btn")?.setAttribute("aria-expanded", "false");
+      }
+      ctxPop.hidden = !willOpen;
+      ctxBtn.setAttribute("aria-expanded", String(willOpen));
+      if (willOpen) void refreshContextInspector();
+    });
+    document.addEventListener("click", (e) => {
+      if (!ctxPop.hidden && !ctxPop.contains(e.target) && !ctxBtn.contains(e.target)) {
+        ctxPop.hidden = true;
+        ctxBtn.setAttribute("aria-expanded", "false");
+      }
+    });
+    el("ctx-pop-fold-btn")?.addEventListener("click", async () => {
+      ctxPop.hidden = true;
+      ctxBtn.setAttribute("aria-expanded", "false");
+      if (!state.messages.length || state.busy) {
+        showToast("Nothing to compact yet");
+        return;
+      }
+      const res = await compactWebConversation({ reason: "manual", customInstructions: "--fast" });
+      if (res) {
+        const msStr = res.elapsedMs != null ? ` in ${Math.max(1, Math.round(res.elapsedMs))}ms` : "";
+        showToast(`Compacted context (${formatCompactTokens(res.tokensBefore)} -> ${formatCompactTokens(res.tokensAfter)}${msStr})`);
+      } else {
+        showToast("Context is already compact");
+      }
+      updateContextMeter();
+    });
+    el("ctx-pop-resize-btn")?.addEventListener("click", () => {
+      ctxPop.hidden = true;
+      ctxBtn.setAttribute("aria-expanded", "false");
+      el("settings-btn")?.click();
+      setTimeout(() => el("set-context")?.focus(), 80);
+    });
+  }
+  updateContextMeter();
 
   el("composer-form").addEventListener("submit", (e) => {
     e.preventDefault();
@@ -15166,6 +16663,10 @@ function bindEvents() {
       e.preventDefault();
       clearChat();
     } else if (e.key === "Escape") {
+      const modelList = el("model-options");
+      const thinkPop = el("think-popover");
+      const ctxPop = el("ctx-popover");
+      const attachPop = el("attach-popover");
       if (state.mentionOpen) {
         e.preventDefault();
         closeMentionPopover();
@@ -15175,6 +16676,21 @@ function bindEvents() {
       } else if (state.toolsPopoverOpen) {
         e.preventDefault();
         closeToolsPopover({ restoreFocus: true });
+      } else if (attachPop && !attachPop.hidden) {
+        e.preventDefault();
+        closeAttachPopover();
+      } else if (ctxPop && !ctxPop.hidden) {
+        e.preventDefault();
+        ctxPop.hidden = true;
+        el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
+      } else if (thinkPop && !thinkPop.hidden) {
+        e.preventDefault();
+        thinkPop.hidden = true;
+        el("think-btn")?.setAttribute("aria-expanded", "false");
+      } else if (modelList && !modelList.hidden) {
+        e.preventDefault();
+        modelList.hidden = true;
+        el("model-btn")?.setAttribute("aria-expanded", "false");
       } else if (state.busy && !document.querySelector("dialog[open]")) {
         stopGeneration();
       }
@@ -15270,6 +16786,10 @@ function applyHealthModelStatus(h) {
   if (typeof h.context_mode === "string" && h.context_mode.trim()) {
     state.contextMode = h.context_mode.trim().toLowerCase();
   }
+  if (typeof h.supports_vision === "boolean") {
+    state.supportsVision = h.supports_vision;
+  }
+  updateContextMeter();
   renderSettingsContextInfo();
   const hSpec = healthModelSpec(h) || state.loadedModel;
   if (hSpec && !h.loading) {
@@ -15624,8 +17144,8 @@ function selectModel(id, editionKey = state.activeEdition) {
   el("model-label").textContent = displayName;
   el("edition-badge").textContent = edLabel;
   el("input").placeholder = state.workspace.active
-    ? `Message ${displayName}, @ for files, or / for commands...`
-    : `Message ${displayName}, or / for commands...`;
+    ? "Message, @ for files, or / for commands..."
+    : "Message, or / for commands...";
   renderModelOptions();
   syncDiffusionBar();
   applyPageTitle();
@@ -15946,8 +17466,143 @@ async function fetchWorkspace() {
   } catch {}
 }
 
+const workspaceModalState = {
+  data: null,
+  dirListing: null,
+  canConfigure: true,
+};
+
+function updateWorkspaceModalNoteForPath(rawPath) {
+  const note = el("workspace-note");
+  if (!note) return;
+  if (!workspaceModalState.canConfigure) {
+    note.textContent = "The working folder can only be changed on the machine running da serve. Pass --dir when you start it.";
+    note.hidden = false;
+    return;
+  }
+  const trimmed = String(rawPath || "").trim();
+  const isHomeOrRoot = trimmed === "~" || trimmed === "/" || trimmed === "\\";
+  if (isHomeOrRoot && el("workspace-writable-check")?.checked) {
+    note.textContent = "Writes are blocked on the whole home folder. Pick a subfolder, or uncheck read & write to connect read-only.";
+    note.hidden = false;
+  } else {
+    note.hidden = true;
+  }
+}
+
+function renderWorkspaceModalFiles() {
+  const data = workspaceModalState.data;
+  const filesBox = el("workspace-files-box");
+  const filesList = el("workspace-files-list");
+  const filesTitle = el("workspace-files-title");
+  const filesMode = el("workspace-files-mode");
+  if (!filesBox || !filesList) return;
+  if (data && data.active) {
+    filesBox.hidden = false;
+    const files = Array.isArray(data.files) ? data.files : [];
+    if (filesTitle) filesTitle.textContent = `${data.path || data.displayName} (${files.length} ${files.length === 1 ? "file" : "files"})`;
+    if (filesMode) filesMode.textContent = data.writable ? "read & write" : "read-only";
+    filesList.innerHTML = files.length
+      ? files.map((f) => {
+          const attached = isWorkspaceFileAttached(f.path);
+          return (
+            `<div class="ws-file-row" data-ws-modal-file="${escapeHTML(f.path)}" title="Click to open ${escapeHTML(f.path)}">` +
+              `<span class="ws-file-row-name">${escapeHTML(f.path)}</span>` +
+              `<span class="ws-file-row-right">` +
+                `<span class="composer-file-meta">${escapeHTML(formatFileBytes(f.bytes))}</span>` +
+                `<button class="ws-file-row-attach${attached ? " is-attached" : ""}" type="button" data-ws-modal-attach="${escapeHTML(f.path)}" title="${attached ? "Remove from chat" : "Attach to chat"}" aria-label="${attached ? "Remove" : "Attach"} ${escapeHTML(f.path)}">${attached ? ICONS.check : ICONS.plus}</button>` +
+              `</span>` +
+            `</div>`
+          );
+        }).join("")
+      : `<div class="ws-file-empty">Folder is empty. Ask the model to save a note or drop files here.</div>`;
+  } else {
+    filesBox.hidden = true;
+  }
+}
+
+function renderWorkspaceDirList() {
+  const listing = workspaceModalState.dirListing;
+  const listEl = el("workspace-dir-list");
+  const crumbsEl = el("workspace-dir-crumbs");
+  const upBtn = el("workspace-dir-up");
+  if (!listing || !listEl) return;
+  if (upBtn) {
+    upBtn.disabled = !listing.parentPath;
+    upBtn.dataset.parentPath = listing.parentPath || "";
+  }
+  if (crumbsEl) {
+    const crumbs = Array.isArray(listing.breadcrumbs) ? listing.breadcrumbs : [];
+    crumbsEl.innerHTML = crumbs.map((c, idx) => {
+      const isLast = idx === crumbs.length - 1;
+      const sep = idx > 0 ? `<span class="ws-dir-crumb-sep" aria-hidden="true">/</span>` : "";
+      return `${sep}<button class="ws-dir-crumb${isLast ? " is-last" : ""}" type="button" data-dir-crumb="${escapeHTML(c.path)}">${escapeHTML(c.name)}</button>`;
+    }).join("");
+    crumbsEl.scrollLeft = crumbsEl.scrollWidth;
+  }
+  const q = (el("workspace-dir-filter")?.value || "").trim().toLowerCase();
+  const dirs = (Array.isArray(listing.directories) ? listing.directories : []).filter((d) =>
+    !q || d.name.toLowerCase().includes(q)
+  );
+  listEl.innerHTML = dirs.length
+    ? dirs.map((d) => {
+        const badges = [
+          d.hasGit ? `<span class="ws-dir-badge">git</span>` : "",
+          d.isCurrent ? `<span class="ws-dir-badge ws-dir-badge--current">active</span>` : "",
+        ].join("");
+        return (
+          `<button class="ws-dir-row" type="button" data-dir-path="${escapeHTML(d.path)}">` +
+            `<span class="ws-dir-row-left">${ICONS.folder}<span class="ws-dir-row-name">${escapeHTML(d.name)}</span></span>` +
+            `<span class="ws-dir-row-badges">${badges}</span>` +
+          `</button>`
+        );
+      }).join("")
+    : `<div class="ws-file-empty">${q ? "No matching subfolders." : "No subfolders here."}</div>`;
+}
+
+async function loadWorkspaceDirBrowser(targetPath, { syncInput = false } = {}) {
+  const listEl = el("workspace-dir-list");
+  if (listEl && !workspaceModalState.dirListing) {
+    listEl.innerHTML = `<div class="ws-file-empty">Loading folders...</div>`;
+  }
+  try {
+    const qs = targetPath ? `?path=${encodeURIComponent(targetPath)}` : "";
+    const resp = await fetch(`/v1/workspace/directories${qs}`);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      if (listEl) listEl.innerHTML = `<div class="ws-file-empty">${escapeHTML(data?.error?.message || "Could not list folders.")}</div>`;
+      return;
+    }
+    workspaceModalState.dirListing = data;
+    const filterEl = el("workspace-dir-filter");
+    if (filterEl) filterEl.value = "";
+    renderWorkspaceDirList();
+    if (syncInput && data.currentPath) {
+      const inp = el("workspace-path-input");
+      if (inp) inp.value = data.currentPath;
+      updateWorkspaceModalNoteForPath(data.currentPath);
+    }
+  } catch {
+    if (listEl) listEl.innerHTML = `<div class="ws-file-empty">Could not list folders.</div>`;
+  }
+}
+
+function toggleWorkspaceDirBrowser(forceOpen = null) {
+  const box = el("workspace-dir-browser");
+  const btn = el("workspace-tree-btn");
+  if (!box) return;
+  const open = forceOpen !== null ? Boolean(forceOpen) : box.hidden;
+  box.hidden = !open;
+  if (btn) btn.setAttribute("aria-expanded", String(open));
+  if (open) {
+    const startPath = (el("workspace-path-input")?.value || "").trim() || "~";
+    void loadWorkspaceDirBrowser(startPath, { syncInput: false });
+  }
+}
+
 async function openWorkspaceModal() {
   closeToolsPopover();
+  closeAttachPopover();
   const modal = el("workspace-modal");
   if (!modal) return;
   modal.showModal();
@@ -15955,19 +17610,20 @@ async function openWorkspaceModal() {
     const resp = await fetch("/v1/workspace");
     if (!resp.ok) throw new Error();
     const data = await resp.json();
+    workspaceModalState.data = data;
+    workspaceModalState.canConfigure = data.canConfigure !== false;
     updateWorkspacePill(data);
     const input = el("workspace-path-input");
     const check = el("workspace-writable-check");
     const saveBtn = el("workspace-save-btn");
     const discBtn = el("workspace-disconnect-btn");
     const browseBtn = el("workspace-browse-btn");
+    const treeBtn = el("workspace-tree-btn");
     const defBtn = el("workspace-default-btn");
-    const note = el("workspace-note");
-    const filesBox = el("workspace-files-box");
-    const filesList = el("workspace-files-list");
-    const filesTitle = el("workspace-files-title");
-    const filesMode = el("workspace-files-mode");
+    const recentBox = el("workspace-recent-box");
+    const recentList = el("workspace-recent-list");
     const defPath = data.defaultPath || BOOT.defaultWorkspacePath || "~/DesertAnt";
+    const nativeLabel = data.nativePickerLabel || "Browse";
 
     if (input) {
       input.placeholder = defPath;
@@ -15977,42 +17633,55 @@ async function openWorkspaceModal() {
     if (check) {
       check.checked = data.active ? Boolean(data.writable) : true;
       check.disabled = data.canConfigure === false;
+      check.onchange = () => updateWorkspaceModalNoteForPath(input?.value || "");
     }
     if (saveBtn) {
       saveBtn.textContent = data.active ? "Update Folder" : "Connect Folder";
       saveBtn.disabled = data.canConfigure === false;
     }
     if (browseBtn) {
-      browseBtn.hidden = data.canConfigure === false;
-      browseBtn.disabled = data.canConfigure === false;
+      const showNative = data.canConfigure !== false && data.canBrowseNative !== false;
+      browseBtn.hidden = !showNative;
+      browseBtn.disabled = !showNative;
+      browseBtn.dataset.nativeLabel = nativeLabel;
+      browseBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(nativeLabel)}...</span>`;
     }
+    if (treeBtn) {
+      const canTree = data.canConfigure !== false;
+      treeBtn.hidden = !canTree;
+      treeBtn.disabled = !canTree;
+    }
+    const recents = Array.isArray(data.recentFolders) ? data.recentFolders : [];
+    const defInRecents = recents.some((r) => (r.path || "").toLowerCase() === defPath.toLowerCase());
     if (defBtn) {
       defBtn.dataset.defaultPath = defPath;
       defBtn.textContent = `Use ${defPath}`;
+      defBtn.hidden = defInRecents;
       defBtn.disabled = data.canConfigure === false;
     }
     if (discBtn) discBtn.hidden = !data.active || data.canConfigure === false;
-    if (note) {
-      if (data.canConfigure === false) {
-        note.textContent = "The working folder can only be changed on the machine running da serve. Pass --dir when you start it.";
-        note.hidden = false;
+    if (recentBox && recentList) {
+      if (recents.length > 0 && data.canConfigure !== false) {
+        recentBox.hidden = false;
+        recentList.innerHTML = recents.map((r) => {
+          const cur = r.isCurrent ? " is-current" : "";
+          const dot = r.isCurrent ? `<span class="ws-recent-chip-dot" aria-hidden="true"></span>` : "";
+          return (
+            `<button class="ws-recent-chip${cur}" type="button" data-recent-folder="${escapeHTML(r.path)}" title="${escapeHTML(r.path)}">` +
+              dot +
+              `<span class="ws-recent-chip-name">${escapeHTML(r.displayName)}</span>` +
+              `<span class="ws-recent-chip-path">${escapeHTML(r.path)}</span>` +
+            `</button>`
+          );
+        }).join("");
       } else {
-        note.hidden = true;
+        recentBox.hidden = true;
       }
     }
-    if (filesBox && filesList) {
-      if (data.active) {
-        filesBox.hidden = false;
-        const files = Array.isArray(data.files) ? data.files : [];
-        if (filesTitle) filesTitle.textContent = `${data.path || data.displayName} (${files.length} ${files.length === 1 ? "file" : "files"})`;
-        if (filesMode) filesMode.textContent = data.writable ? "read & write" : "read-only";
-        filesList.innerHTML = files.length
-          ? files.map((f) => `<div class="ws-file-row" data-ws-modal-file="${escapeHTML(f.path)}" title="Click to open ${escapeHTML(f.path)}"><span class="ws-file-row-name">${escapeHTML(f.path)}</span><span class="composer-file-meta">${escapeHTML(formatFileBytes(f.bytes))}</span></div>`).join("")
-          : `<div class="ws-file-empty">Folder is empty. Ask the model to save a note or drop files here.</div>`;
-      } else {
-        filesBox.hidden = true;
-      }
-    }
+    // Auto-open the inline folder browser on hosts without a native OS dialog (remote/Tailscale/Linux).
+    toggleWorkspaceDirBrowser(data.canConfigure !== false && data.canBrowseNative === false);
+    updateWorkspaceModalNoteForPath(input?.value || "");
+    renderWorkspaceModalFiles();
   } catch {
     // Servers without /v1/workspace keep the folder state from boot.
   }
@@ -16021,6 +17690,7 @@ async function openWorkspaceModal() {
 async function browseWorkspaceFolder() {
   const browseBtn = el("workspace-browse-btn");
   const input = el("workspace-path-input");
+  const nativeLabel = browseBtn?.dataset.nativeLabel || "Finder";
   if (browseBtn) {
     browseBtn.disabled = true;
     browseBtn.textContent = "Choosing...";
@@ -16030,10 +17700,15 @@ async function browseWorkspaceFolder() {
     const data = await resp.json().catch(() => ({}));
     if (!resp.ok) {
       showToast(data?.error?.message || "Folder picker unavailable on this host");
+      toggleWorkspaceDirBrowser(true);
       return;
     }
     if (!data.cancelled && data.path && input) {
       input.value = data.path;
+      updateWorkspaceModalNoteForPath(data.path);
+      if (!el("workspace-dir-browser")?.hidden) {
+        void loadWorkspaceDirBrowser(data.path, { syncInput: false });
+      }
       input.focus();
     }
   } catch {
@@ -16041,7 +17716,7 @@ async function browseWorkspaceFolder() {
   } finally {
     if (browseBtn) {
       browseBtn.disabled = false;
-      browseBtn.textContent = "Browse...";
+      browseBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(nativeLabel)}...</span>`;
     }
   }
 }
@@ -16321,13 +17996,13 @@ function syncModePill() {
   }
 }
 
-function setWebMode(nextMode) {
+function setWebMode(nextMode, { skipConfirm = false } = {}) {
   if (nextMode === "auto-edit" && (!state.workspace.active || !state.workspace.writable || !state.permissions.canConfigure)) {
     nextMode = "plan";
   }
-  if (nextMode === "auto-edit" && state.mode !== "auto-edit") {
+  if (nextMode === "auto-edit" && state.mode !== "auto-edit" && !skipConfirm) {
     const ok = window.confirm(
-      `Turn on Auto-edit for ${state.workspace.displayName || "this folder"}? Unlocked files will edit without asking in this chat. Locked lines, protected files, Git actions, and commands still ask, and every edit saves a backup.`
+      `Turn on Auto-edit for ${state.workspace.displayName || "this folder"}? Unlocked files and safe build or test commands run without asking in this chat. Protected paths, locked lines, destructive Git actions, and shell commands still ask, and every edit saves a backup.`
     );
     if (!ok) return;
   }
@@ -16512,6 +18187,9 @@ async function uploadAttachment(file) {
       truncated: Boolean(info.truncated),
     });
     renderComposerAttachments();
+    if (kind === "image" && !state.supportsVision) {
+      showToast("Attached for specialist tools. Switch to a vision model (such as Gemma 4 or Qwen3.5) for visual chat.");
+    }
   } catch {
     if (file.type.startsWith("image/")) {
       const url = URL.createObjectURL(file);
@@ -16523,29 +18201,305 @@ async function uploadAttachment(file) {
   }
 }
 
+function formatContextShort(n) {
+  const v = Math.max(0, Number(n) || 0);
+  if (v >= 1048576) return `${Math.round(v / 1048576)}M`;
+  if (v >= 1024 && v % 1024 === 0) return `${v / 1024}K`;
+  if (v >= 1000) return `${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}K`;
+  return String(v);
+}
+
+function syncThinkingUI() {
+  const effort = state.settings.reasoningEffort || "auto";
+  const labelEl = el("think-label");
+  const sepEl = el("think-sep");
+  const levelEl = el("think-level");
+  const labels = { auto: null, none: "Off", low: "Low", medium: "Medium", high: "High" };
+  const val = labels[effort] || null;
+  if (labelEl) labelEl.textContent = "Thinking";
+  if (sepEl) sepEl.hidden = !val;
+  if (levelEl) {
+    levelEl.hidden = !val;
+    levelEl.textContent = val || "";
+  }
+  document.querySelectorAll("[data-think-effort]").forEach((btn) => {
+    btn.setAttribute("aria-checked", String(btn.getAttribute("data-think-effort") === effort));
+  });
+}
+
+function updateContextMeter() {
+  const btn = el("ctx-meter-btn");
+  const ring = el("ctx-ring-fill");
+  if (!btn || !ring) return;
+
+  const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
+  const used = estimateMessagesTokens(state.messages);
+  const ratio = Math.min(1, Math.max(0, used / ctxWin));
+  const pct = Math.round(ratio * 100);
+  const sweet = Math.min(ctxWin, Math.max(2048, Number(state.contextEngine.sweetSpotTokens) || Math.floor(ctxWin * 0.45)));
+  const sweetRatio = Math.min(0.96, Math.max(0.08, sweet / ctxWin));
+  const circumference = 40.84;
+
+  // Show a subtle minimum arc once a conversation starts so progress is visible immediately.
+  const visualRatio = used > 0 ? Math.max(0.06, ratio) : 0;
+  ring.setAttribute("stroke-dashoffset", (circumference * (1 - visualRatio)).toFixed(2));
+  const hoverPct = el("ctx-hover-pct");
+  if (hoverPct) hoverPct.textContent = `${pct}%`;
+  const summary = used > 0
+    ? `Context: ${formatContextShort(used)} of ${formatContextShort(ctxWin)} tokens (${pct}%)`
+    : `Context window: ${formatContextShort(ctxWin)} tokens`;
+  btn.title = summary;
+  btn.setAttribute("aria-label", summary);
+
+  const isWarm = ratio >= 0.78 || used > sweet;
+  btn.classList.toggle("is-warm", isWarm);
+
+  const metaEl = el("ctx-pop-meta");
+  if (metaEl) metaEl.textContent = `${pct}%`;
+  const heroUsed = el("ctx-pop-hero-used");
+  if (heroUsed) heroUsed.textContent = formatContextShort(used);
+  const heroOf = el("ctx-pop-hero-of");
+  if (heroOf) heroOf.textContent = `of ${formatContextShort(ctxWin)} tokens`;
+  const bar = el("ctx-pop-bar");
+  if (bar) {
+    bar.style.width = `${Math.max(used > 0 ? 3 : 0, pct)}%`;
+    bar.classList.toggle("is-warm", isWarm);
+  }
+  const sweetTick = el("ctx-pop-sweet");
+  if (sweetTick) {
+    sweetTick.style.left = `${Math.round(sweetRatio * 100)}%`;
+    sweetTick.title = `Auto-compacts around ${formatContextShort(sweet)} tokens`;
+  }
+  const infoLink = el("ctx-info-link");
+  if (infoLink) {
+    infoLink.title = `Older turns compact automatically around ${formatContextShort(sweet)} tokens so local models stay fast and sharp. Full tool outputs stay on disk.`;
+  }
+  const kvEl = el("ctx-pop-kv");
+  if (kvEl) {
+    kvEl.textContent = state.contextEngine.kvCachedTokens > 0
+      ? `${Math.round(state.contextEngine.kvHitRate * 100)}%`
+      : "ready";
+  }
+  const tierEl = el("ctx-pop-tier");
+  if (tierEl) tierEl.textContent = state.contextEngine.modelTier || "auto";
+  const turnsEl = el("ctx-pop-turns");
+  if (turnsEl) {
+    const userMsgCount = state.messages.filter((m) => m.role === "user").length;
+    turnsEl.textContent = String(Math.max(state.turns.length, userMsgCount));
+  }
+  const foldEl = el("ctx-pop-fold");
+  if (foldEl) {
+    foldEl.textContent = state.contextEngine.lastFoldMs != null
+      ? `${Math.max(1, Math.round(state.contextEngine.lastFoldMs))}ms`
+      : "none";
+  }
+}
+
+async function refreshContextInspector() {
+  updateContextMeter();
+  try {
+    const resp = await fetch("/v1/context");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    if (Number(data.sweet_spot_tokens) > 0) state.contextEngine.sweetSpotTokens = Number(data.sweet_spot_tokens);
+    if (typeof data.model_tier === "string") state.contextEngine.modelTier = data.model_tier;
+    if (typeof data.kv_hit_rate === "number") state.contextEngine.kvHitRate = data.kv_hit_rate;
+    if (typeof data.kv_cached_tokens === "number") state.contextEngine.kvCachedTokens = data.kv_cached_tokens;
+    updateContextMeter();
+  } catch {}
+}
+
+const attachPopoverState = {
+  filter: "",
+  onlyChanged: false,
+  activeIndex: 0,
+  filtered: [],
+};
+
+function isWorkspaceFileAttached(relPath) {
+  return state.attachments.some((a) => a.workspacePath === relPath);
+}
+
+async function toggleWorkspaceFileAttachment(relPath) {
+  const existingIdx = state.attachments.findIndex((a) => a.workspacePath === relPath);
+  if (existingIdx !== -1) {
+    state.attachments.splice(existingIdx, 1);
+    renderComposerAttachments();
+    return false;
+  }
+  try {
+    const resp = await fetch("/v1/workspace/attach", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ path: relPath }),
+    });
+    const info = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      showToast(info?.error?.message || `Could not attach ${relPath}`);
+      return false;
+    }
+    state.attachments.push({
+      url: info.url || null,
+      path: info.path,
+      workspacePath: info.workspacePath || relPath,
+      name: info.name || relPath,
+      mime: info.mime || "application/octet-stream",
+      kind: info.kind || "file",
+      bytes: info.bytes || 0,
+      textContent: info.textContent || null,
+      truncated: Boolean(info.truncated),
+    });
+    renderComposerAttachments();
+    if (info.kind === "image" && !state.supportsVision) {
+      showToast("Attached for specialist tools. Switch to a vision model (such as Gemma 4 or Qwen3.5) for visual chat.");
+    }
+    return true;
+  } catch {
+    showToast(`Could not attach ${relPath}`);
+    return false;
+  }
+}
+
+function closeAttachPopover() {
+  const pop = el("attach-popover");
+  const btn = el("attach-btn");
+  if (pop) pop.hidden = true;
+  if (btn) btn.setAttribute("aria-expanded", "false");
+}
+
+function toggleAttachPopover() {
+  const pop = el("attach-popover");
+  const btn = el("attach-btn");
+  if (!pop || !btn) return;
+  const willOpen = pop.hidden;
+  if (willOpen) {
+    closeToolsPopover();
+    const ctxPop = el("ctx-popover");
+    if (ctxPop) ctxPop.hidden = true;
+    el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
+    attachPopoverState.filter = "";
+    attachPopoverState.activeIndex = 0;
+    const search = el("attach-pop-search");
+    if (search) search.value = "";
+    pop.hidden = false;
+    btn.setAttribute("aria-expanded", "true");
+    renderAttachPopover();
+    setTimeout(() => search?.focus(), 20);
+  } else {
+    closeAttachPopover();
+  }
+}
+
+function fuzzyMatchPath(path, query) {
+  const p = String(path || "").toLowerCase();
+  if (!query) return true;
+  if (p.includes(query)) return true;
+  let qi = 0;
+  for (let i = 0; i < p.length && qi < query.length; i++) {
+    if (p[i] === query[qi]) qi++;
+  }
+  return qi === query.length;
+}
+
+function renderAttachPopover() {
+  const pop = el("attach-popover");
+  const wsSection = el("attach-pop-ws");
+  const wsTitle = el("attach-pop-ws-title");
+  const changedBtn = el("attach-pop-changed-btn");
+  const listEl = el("attach-pop-list");
+  if (!pop || pop.hidden || !wsSection || !listEl) return;
+
+  if (!state.workspace.active) {
+    wsSection.hidden = true;
+    return;
+  }
+  wsSection.hidden = false;
+  const files = Array.isArray(state.workspace.files) ? state.workspace.files : [];
+  const changedCount = files.filter((f) => f.gitStatus).length;
+  if (wsTitle) wsTitle.textContent = `Files in ${state.workspace.displayName || "working folder"}`;
+  if (changedBtn) {
+    changedBtn.hidden = changedCount === 0;
+    changedBtn.textContent = `Changed (${changedCount})`;
+    changedBtn.classList.toggle("is-active", attachPopoverState.onlyChanged);
+    changedBtn.setAttribute("aria-pressed", String(attachPopoverState.onlyChanged));
+  }
+  const q = attachPopoverState.filter.trim().toLowerCase();
+  const filtered = files.filter((f) => {
+    if (attachPopoverState.onlyChanged && !f.gitStatus) return false;
+    return !q || fuzzyMatchPath(f.path, q);
+  }).slice(0, 60);
+  attachPopoverState.filtered = filtered;
+  if (attachPopoverState.activeIndex >= filtered.length) {
+    attachPopoverState.activeIndex = Math.max(0, filtered.length - 1);
+  }
+
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="attach-pop-empty">${q ? "No matching files." : (attachPopoverState.onlyChanged ? "No changed files." : "Folder is empty.")}</div>`;
+    return;
+  }
+  listEl.innerHTML = filtered.map((f, idx) => {
+    const attached = isWorkspaceFileAttached(f.path);
+    const active = idx === attachPopoverState.activeIndex ? " is-active" : "";
+    const slash = f.path.lastIndexOf("/");
+    const base = slash >= 0 ? f.path.slice(slash + 1) : f.path;
+    const dir = slash >= 0 ? f.path.slice(0, slash) : "";
+    const gitTag = f.gitStatus
+      ? `<span class="ws-git-badge ws-git-badge--${f.gitStatus === "A" ? "add" : (f.gitStatus === "?" ? "untracked" : "mod")}">${escapeHTML(f.gitStatus)}</span>`
+      : "";
+    return (
+      `<button class="attach-pop-item${active}${attached ? " is-attached" : ""}" type="button" role="option" aria-selected="${attached}" data-attach-ws-path="${escapeHTML(f.path)}">` +
+        `<span class="attach-pop-item-main">` +
+          `<span class="attach-pop-item-name">${escapeHTML(base)}</span>` +
+          (dir ? `<span class="attach-pop-item-dir">${escapeHTML(dir)}</span>` : "") +
+        `</span>` +
+        `<span class="attach-pop-item-right">` +
+          gitTag +
+          `<span class="composer-file-meta">${escapeHTML(formatFileBytes(f.bytes))}</span>` +
+          `<span class="attach-pop-check">${attached ? ICONS.check : ICONS.plus}</span>` +
+        `</span>` +
+      `</button>`
+    );
+  }).join("");
+}
+
 function renderComposerAttachments() {
   const wrap = el("composer-attachments");
   wrap.classList.toggle("has-items", state.attachments.length > 0);
   wrap.innerHTML = state.attachments.map((a, idx) => {
     if (a.kind === "image") {
+      const badge = state.supportsVision ? "Vision" : "Tools";
       return `<div class="composer-thumb">` +
         `<img src="${escapeHTML(a.url)}" alt="${escapeHTML(a.name)}">` +
+        `<span class="composer-thumb-badge">${badge}</span>` +
         `<button class="composer-thumb-remove" type="button" data-remove-att="${idx}" aria-label="Remove attachment">${ICONS.x}</button>` +
       `</div>`;
     }
     const meta = formatFileBytes(a.bytes);
-    return `<div class="composer-file-chip">` +
-      `<span class="composer-file-name">${escapeHTML(a.name)}</span>` +
+    const wsCls = a.workspacePath ? " is-workspace" : "";
+    const wsAttr = a.workspacePath ? ` data-open-ws-att="${escapeHTML(a.workspacePath)}" title="Open ${escapeHTML(a.workspacePath)}"` : "";
+    const wsIcon = a.workspacePath ? `<span class="composer-file-chip-icon">${ICONS.folder}</span>` : "";
+    return `<div class="composer-file-chip${wsCls}">` +
+      wsIcon +
+      `<span class="composer-file-name"${wsAttr}>${escapeHTML(a.name)}</span>` +
       (meta ? `<span class="composer-file-meta">${escapeHTML(meta)}</span>` : "") +
       `<button class="composer-file-remove" type="button" data-remove-att="${idx}" aria-label="Remove attachment">${ICONS.x}</button>` +
     `</div>`;
   }).join("");
   wrap.onclick = (e) => {
     const btn = e.target.closest("[data-remove-att]");
-    if (!btn) return;
-    state.attachments.splice(Number(btn.dataset.removeAtt), 1);
-    renderComposerAttachments();
+    if (btn) {
+      state.attachments.splice(Number(btn.dataset.removeAtt), 1);
+      renderComposerAttachments();
+      return;
+    }
+    const openChip = e.target.closest("[data-open-ws-att]");
+    if (openChip) {
+      const p = openChip.getAttribute("data-open-ws-att");
+      if (p) workspacePane?.openFile(p);
+    }
   };
+  renderAttachPopover();
+  workspacePane?.refreshAttachments?.();
 }
 
 // --- Chat flow and tool calling loop ---------------------------------------
@@ -16553,7 +18507,7 @@ function renderComposerAttachments() {
 function autoGrowInput() {
   const input = el("input");
   input.style.height = "auto";
-  input.style.height = Math.min(input.scrollHeight, 208) + "px";
+  input.style.height = Math.min(input.scrollHeight, 240) + "px";
 }
 
 function setBusy(on) {
@@ -16591,8 +18545,11 @@ function clearChat() {
   state.messages = [];
   state.turns = [];
   state.compaction = { summary: null, readFiles: [], modifiedFiles: [] };
+  state.contextEngine.lastFoldMs = null;
+  state.contextEngine.lastFoldSaved = 0;
   state.attachments = [];
   renderComposerAttachments();
+  updateContextMeter();
   const thread = el("thread");
   const empty = el("empty");
   thread.innerHTML = "";
@@ -16674,9 +18631,22 @@ async function submitPrompt(overrideText = null, overrideAttachments = null, opt
   const promptForModel = sections.join("\n\n");
   const displayText = options.displayText || text;
 
+  const imageAtts = atts.filter((a) => a.kind === "image" && typeof a.url === "string" && (a.url.startsWith("/uploads/img-") || a.url.startsWith("data:image/")));
+  let wireContent = promptForModel;
+  if (state.supportsVision && imageAtts.length > 0) {
+    const parts = imageAtts.map((a) => ({
+      type: "image_url",
+      image_url: { url: a.url },
+    }));
+    const textBody = promptForModel || (imageAtts.length === 1 ? "Describe this image." : "Describe these images.");
+    parts.push({ type: "text", text: textBody });
+    wireContent = parts;
+  }
+
   state.sessionLoadSeq += 1;
   state.lastUserDisplayText = displayText;
-  state.messages.push({ role: "user", content: promptForModel });
+  state.messages.push({ role: "user", content: wireContent });
+  updateContextMeter();
   setInitialChatTitle(displayText, atts);
   appendUserTurn(displayText, atts);
 
@@ -16717,7 +18687,7 @@ function appendUserTurn(text, attachments) {
 }
 
 async function runAssistantResponse({ forcePlanMode = false, transcriptUserText = null, replaceLastTurn = false } = {}) {
-  const effectiveMode = forcePlanMode ? "plan" : state.mode;
+  let effectiveMode = forcePlanMode ? "plan" : state.mode;
   const runId = ++state.runSeq;
   const turnSessionSeq = state.chatSessionSeq;
   for (const oldBtn of el("thread").querySelectorAll("[data-regen-turn]")) {
@@ -17036,7 +19006,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
   scrollToBottom();
 
   const lastUserMsg = [...state.messages].reverse().find((m) => m.role === "user");
-  const promptText = lastUserMsg ? String(lastUserMsg.content || "") : "";
+  const promptText = lastUserMsg ? extractMessageText(lastUserMsg.content) : "";
   const activeModelMeta = state.models.find((m) => m.id === state.activeModel) || {
     id: state.activeModel,
     displayName: el("model-label").textContent || state.activeModel,
@@ -17167,7 +19137,11 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       for (let i = state.messages.length - 1; i >= 0; i--) {
         if (state.messages[i]?.role === "user") {
           const c = state.messages[i].content;
-          return typeof c === "string" ? c : "";
+          if (typeof c === "string") return c;
+          if (Array.isArray(c)) {
+            return c.filter((p) => p?.type === "text" && typeof p.text === "string").map((p) => p.text).join("\n");
+          }
+          return "";
         }
       }
       return "";
@@ -17240,6 +19214,9 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       };
       if (state.settings.maxTokens) {
         payload.max_tokens = Number(state.settings.maxTokens);
+      }
+      if (state.settings.reasoningEffort && state.settings.reasoningEffort !== "auto") {
+        payload.reasoning_effort = state.settings.reasoningEffort;
       }
       if (tools.length) payload.tools = tools;
       if (isFinalSynthesisRound) payload.tool_choice = "none";
@@ -17662,6 +19639,9 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
               effectiveMode,
               approvalSlot,
               maxReadBytes: readBudget,
+              onModeChange: (nextMode) => {
+                effectiveMode = nextMode;
+              },
               onApprovalStart: () => {
                 awaitingUserApproval = true;
                 setPhase("Waiting for approval");
@@ -17755,6 +19735,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
           proseEl.innerHTML = renderMarkdown(finalMarkdown);
         }
         state.messages.push({ role: "assistant", content: finalMarkdown });
+    updateContextMeter();
         if (lastFinishReason === "length") {
           const note = document.createElement("p");
           note.className = "app-alert app-alert--warning";
@@ -17792,12 +19773,13 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         finalMarkdown = partial;
         proseEl.innerHTML = renderMarkdown(finalMarkdown);
         state.messages.push({ role: "assistant", content: finalMarkdown });
+    updateContextMeter();
       } else if (!finalMarkdown) {
         // Stopped before any answer, such as while thinking: take the request and its tool
         // results out of the history, without deleting an earlier compaction summary prefix.
         const isCompactionPrefix = (m) =>
-          (m?.role === "user" && String(m.content || "").startsWith("[Earlier conversation compacted")) ||
-          (m?.role === "assistant" && String(m.content || "").startsWith("Understood. I have the compacted context"));
+          (m?.role === "user" && (String(m.content || "").startsWith("[Earlier conversation compacted") || String(m.content || "").includes("<context-ledger>"))) ||
+          (m?.role === "assistant" && (String(m.content || "").startsWith("Understood. I have the compacted context") || String(m.content || "").startsWith("Context ledger loaded.")));
         while (state.messages.length && state.messages[state.messages.length - 1].role !== "user" && !isCompactionPrefix(state.messages[state.messages.length - 1])) {
           state.messages.pop();
         }
@@ -17972,6 +19954,9 @@ function mountInlineCommandApproval(slot, plan, onDecision) {
     `<pre class="tool-pre inline-approval-diff"><code>$ ${escapeHTML(plan.command || "")}</code></pre>` +
     `<div class="inline-approval-actions">` +
       `<button class="app-btn ws-btn-apply" type="button" data-cmd-act="run">${ICONS.check}<span>${isDanger ? "Run once" : "Run"}</span></button>` +
+      (!isDanger && plan.autoEditEligible && state.permissions.canConfigure && state.mode !== "auto-edit"
+        ? `<button class="app-btn app-btn--outline" type="button" data-cmd-act="auto-edit" title="Run unlocked edits and safe build/test commands without asking in this chat">Auto-edit</button>`
+        : "") +
       (!isDanger && state.permissions.canConfigure && friendlyScope
         ? `<button class="app-btn app-btn--outline" type="button" data-cmd-act="allow-project">Always allow "${escapeHTML(friendlyScope)}"</button>`
         : "") +
@@ -18030,6 +20015,9 @@ function mountInlinePlanApproval(slot, plan, onDecision) {
     (diffPreview ? `<pre class="tool-pre tool-diff inline-approval-diff">${renderDiffLinesHTML(diffPreview)}</pre>` : "") +
     `<div class="inline-approval-actions">` +
       `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply">${ICONS.check}<span>${hasLockedLines ? "Override lock and apply" : (isProtected ? "Apply once" : "Apply")}</span></button>` +
+      (!isForced && state.permissions.canConfigure && state.mode !== "auto-edit"
+        ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="auto-edit" title="Apply unlocked edits and run safe build/test commands without asking in this chat">Auto-edit</button>`
+        : "") +
       (!isForced ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-file">Allow ${escapeHTML(fileLabel)}</button>` : "") +
       (!isForced && state.permissions.canConfigure ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-project">Allow in project</button>` : "") +
       `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${hasLockedLines ? "Keep locked" : "Decline"}</button>` +
@@ -18528,6 +20516,11 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
         };
       }
 
+      if (decision === "auto-edit" && !plan.forcePrompt && plan.autoEditEligible) {
+        setWebMode("auto-edit", { skipConfirm: true });
+        hooks?.onModeChange?.("auto-edit");
+      }
+
       const allowProject = decision === "allow-project" && !plan.forcePrompt;
       const execResp = await fetch("/v1/workspace/run/execute", {
         method: "POST",
@@ -18601,6 +20594,12 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
           hooks?.onApprovalEnd?.();
           card.classList.remove("is-awaiting-approval");
         }
+      }
+
+      if (decision === "auto-edit" && !plan.forcePrompt) {
+        setWebMode("auto-edit", { skipConfirm: true });
+        hooks?.onModeChange?.("auto-edit");
+        decision = "apply";
       }
 
       if (decision === "allow-project" && !plan.forcePrompt && plan.path) {
@@ -19460,12 +21459,13 @@ async function refreshPermissions() {
       protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
       builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
     };
-    if (patch.autoEdit === true && state.permissions.autoEdit) {
-      state.mode = "auto-edit";
-      state.modeUserSet = true;
-    } else if (patch.autoEdit === false && state.mode === "auto-edit") {
-      state.mode = "ask";
-      state.modeUserSet = true;
+    if (!state.modeUserSet) {
+      if (state.permissions.autoEdit && state.workspace?.writable) {
+        state.mode = "auto-edit";
+      } else if (state.mode === "auto-edit") {
+        state.mode = "ask";
+      }
+      syncModePill();
     }
     renderPermissionsUI();
     return state.permissions;
@@ -19501,12 +21501,13 @@ async function updatePermissions(patch) {
       protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
       builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
     };
-    if (patch.autoEdit === true && state.permissions.autoEdit) {
-      state.mode = "auto-edit";
-      state.modeUserSet = true;
-    } else if (patch.autoEdit === false && state.mode === "auto-edit") {
-      state.mode = "ask";
-      state.modeUserSet = true;
+    if (!state.modeUserSet) {
+      if (state.permissions.autoEdit && state.workspace?.writable) {
+        state.mode = "auto-edit";
+      } else if (state.mode === "auto-edit") {
+        state.mode = "ask";
+      }
+      syncModePill();
     }
     renderPermissionsUI();
     if (patch.autoEdit === true) {
@@ -20124,15 +22125,26 @@ function extractWebFileOps(messages, prevRead = [], prevModified = []) {
   return { readFiles, modifiedFiles };
 }
 
+function extractMessageText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (part && typeof part === "object" && part.type === "text" && typeof part.text === "string") ? part.text : "")
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
 function serializeMessagesForCompaction(messages, maxChars = 48000) {
   const parts = [];
   for (const m of messages || []) {
     if (m.role === "system") continue;
     if (m.role === "user") {
-      const text = typeof m.content === "string" ? m.content.trim() : "";
+      const text = extractMessageText(m.content).trim();
       if (text) parts.push(`[User]: ${text}`);
     } else if (m.role === "assistant") {
-      const text = typeof m.content === "string" ? m.content.trim() : "";
+      const text = extractMessageText(m.content).trim();
       if (text) parts.push(`[Assistant]: ${text}`);
       if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
         const calls = m.tool_calls.map((tc) => `${tc.function?.name || "tool"}(${summarizeToolArgs(tc.function?.arguments)})`).join("; ");
@@ -20169,7 +22181,10 @@ function appendCompactionCard(info, insertBeforeEl = null) {
   const card = document.createElement("div");
   card.className = "compaction-card";
   card.dataset.open = "false";
-  const label = `Compacted context · ${formatCompactTokens(info.tokensBefore)} -> ${formatCompactTokens(info.tokensAfter)} tokens`;
+  const msPart = typeof info.elapsedMs === "number" && info.elapsedMs > 0
+    ? ` · ${info.elapsedMs < 1000 ? `${Math.max(1, Math.round(info.elapsedMs))}ms` : `${(info.elapsedMs / 1000).toFixed(1)}s`}`
+    : "";
+  const label = `Compacted context · ${formatCompactTokens(info.tokensBefore)} -> ${formatCompactTokens(info.tokensAfter)} tokens${msPart}`;
   card.innerHTML =
     `<button class="compaction-toggle" type="button" aria-expanded="false">` +
       `<span class="compaction-label">${escapeHTML(label)}</span>` +
@@ -20194,7 +22209,117 @@ async function compactWebConversation({ reason = "threshold", customInstructions
   const msgs = state.messages;
   if (!msgs.length) return false;
   const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
+  const trimmedFocus = String(customInstructions || "").trim();
+  const wantsFastOnly = trimmedFocus === "--fast" || trimmedFocus === "fast";
+  const focusText = wantsFastOnly ? "" : trimmedFocus;
+
+  // Stage 1+2 deterministic fast fold (< 5ms, zero LLM call) via POST /v1/context/compact.
+  // Works on ALL conversations (plain text, coding with tool calls, and multimodal vision) by
+  // keeping the recent native OpenAI tail intact while folding older turns into <context-ledger>.
   const keepRecent = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.30)));
+  if (!focusText) {
+    const hasStructuredMsgs = msgs.some((m) =>
+      typeof m?.content !== "string" || Array.isArray(m?.tool_calls) || m?.role === "tool"
+    );
+    const toWireMsg = (m) => {
+      if (m.role === "tool") {
+        const nameAttr = m.name ? ` name="${m.name}"` : "";
+        const idAttr = m.tool_call_id ? ` id="${m.tool_call_id}"` : "";
+        return { role: "tool", content: `<tool_response${nameAttr}${idAttr}>\n${String(m.content || "")}\n</tool_response>` };
+      }
+      if (m.role === "assistant" && Array.isArray(m.tool_calls) && m.tool_calls.length) {
+        const callsText = m.tool_calls.map((tc) =>
+          `<tool_call>\n{"id":"${tc.id || ""}","name":"${tc.function?.name || ""}","arguments":${tc.function?.arguments || "{}"}}\n</tool_call>`
+        ).join("\n");
+        const body = typeof m.content === "string" && m.content ? `${m.content}\n${callsText}` : callsText;
+        return { role: "assistant", content: body };
+      }
+      if (Array.isArray(m.content)) {
+        const txt = m.content
+          .map((p) => (p?.type === "text" ? p.text : (p?.type === "image_url" ? "[image]" : "")))
+          .filter(Boolean)
+          .join("\n");
+        return { role: m.role, content: txt || "[image]" };
+      }
+      return { role: m.role, content: String(m.content || "") };
+    };
+
+    try {
+      let olderNative = msgs;
+      let keptNative = [];
+      if (hasStructuredMsgs && msgs.length >= 4) {
+        // Preserve recent native OpenAI turns (including tool_calls and image_url parts) verbatim.
+        let tailTok = 0;
+        let cut = msgs.length;
+        for (let i = msgs.length - 1; i >= 1; i--) {
+          const est = estimateMessageTokens(msgs[i]);
+          if (tailTok + est > keepRecent && cut < msgs.length) break;
+          tailTok += est;
+          if (msgs[i].role === "user") cut = i;
+        }
+        if (cut > 1 && cut < msgs.length) {
+          olderNative = msgs.slice(0, cut);
+          keptNative = msgs.slice(cut);
+        }
+      }
+
+      const wireMsgs = olderNative.map(toWireMsg);
+      const fastResp = await fetch("/v1/context/compact", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: state.activeModel,
+          context_window: ctxWin,
+          mode: "fast",
+          force: reason === "manual" || reason === "overflow" || wantsFastOnly || keptNative.length > 0,
+          previous_summary: state.compaction.summary || undefined,
+          messages: wireMsgs,
+        }),
+        signal,
+      });
+      if (fastResp.ok && !signal?.aborted) {
+        const fastData = await fastResp.json();
+        if (fastData?.did_compact && Array.isArray(fastData.messages) && fastData.messages.length) {
+          const tokensBefore = estimateMessagesTokens(msgs);
+          let nextMessages = null;
+          if (keptNative.length > 0 && fastData.summary) {
+            const prefix = [{ role: "user", content: fastData.summary }];
+            if (keptNative[0]?.role !== "assistant") {
+              prefix.push({ role: "assistant", content: "Context ledger loaded. Continuing with the active request." });
+            }
+            nextMessages = [...prefix, ...keptNative];
+          } else if (!hasStructuredMsgs) {
+            nextMessages = fastData.messages.map((m) => ({ role: m.role, content: m.content }));
+          }
+          if (nextMessages && nextMessages.length > 0) {
+            state.messages = nextMessages;
+            const tokensAfter = estimateMessagesTokens(state.messages);
+            state.contextEngine.lastFoldMs = fastData.elapsed_ms;
+            state.contextEngine.lastFoldSaved = Math.max(0, tokensBefore - tokensAfter);
+            if (fastData.summary) {
+              state.compaction = {
+                summary: fastData.summary,
+                readFiles: fastData.ledger?.filesRead || state.compaction.readFiles || [],
+                modifiedFiles: fastData.ledger?.filesModified || state.compaction.modifiedFiles || [],
+              };
+              appendCompactionCard({
+                tokensBefore,
+                tokensAfter,
+                summary: fastData.summary,
+                elapsedMs: fastData.elapsed_ms,
+                reason,
+              }, insertBeforeEl);
+            }
+            updateContextMeter();
+            return { tokensBefore, tokensAfter, elapsedMs: fastData.elapsed_ms };
+          }
+        }
+        if (wantsFastOnly) return false;
+      }
+    } catch (err) {
+      if (signal?.aborted || err?.name === "AbortError") return false;
+    }
+  }
 
   // Skip an existing compaction summary prefix (1 or 2 messages) when selecting the new span.
   let startIdx = 0;
@@ -20277,7 +22402,7 @@ async function compactWebConversation({ reason = "threshold", customInstructions
         stream: false,
         temperature: 0,
         max_tokens: Math.min(1536, Math.max(512, Math.floor(ctxWin / 8))),
-        reasoning_effort: "0",
+        reasoning_effort: "none",
       }),
       signal,
     });
@@ -20308,6 +22433,7 @@ async function compactWebConversation({ reason = "threshold", customInstructions
     state.messages = [...prefixMsgs, ...kept];
     const tokensAfter = estimateMessagesTokens(state.messages);
     appendCompactionCard({ tokensBefore, tokensAfter, summary, reason }, insertBeforeEl);
+    updateContextMeter();
     return { tokensBefore, tokensAfter };
   } catch {
     return false;
@@ -20320,7 +22446,7 @@ const SLASH_COMMANDS = [
   { name: "/model", args: "[id]", desc: "Switch model or open picker" },
   { name: "/edition", args: "[silver|standard]", desc: "Silver or Standard" },
   { name: "/context", args: "[auto|32k|64k|128k|256k|1m|max]", desc: "Inspect or change context window" },
-  { name: "/compact", args: "[focus]", desc: "Summarize older turns to free context" },
+  { name: "/compact", args: "[--fast | focus]", desc: "Fold older turns into a ledger or focused summary" },
   { name: "/new", args: "", desc: "Start a fresh conversation" },
   { name: "/sessions", args: "", desc: "Browse and resume CLI and Web Chat history" },
   { name: "/clear", args: "", desc: "Clear conversation" },
@@ -20331,6 +22457,7 @@ const SLASH_COMMANDS = [
   { name: "/git", args: "[status|diff|log|branch]", desc: "Inspect Git status, diff, or log" },
   { name: "/agents", args: "", desc: "View or edit AGENTS.md" },
   { name: "/folder", args: "", desc: "Choose working folder" },
+  { name: "/file", args: "", desc: "Attach files from computer or working folder" },
   { name: "/web", args: "[on|off|login|key|logout|status]", desc: "Toggle web search & fetch, or connect Tavily" },
   { name: "/tools", args: "[on|off]", desc: "Manage local tools" },
   { name: "/bench", args: "", desc: "Open Benchmark view" },
@@ -20349,6 +22476,7 @@ const SLASH_ALIASES = {
   "/benchmark": "/bench",
   "/workspace": "/folder",
   "/dir": "/folder",
+  "/attach": "/file",
   "/plan": "/mode",
   "/history": "/sessions",
   "/schedule": "/cron",
@@ -20887,12 +23015,14 @@ function runSlashCommand(cmd, arg) {
       openWorkspaceModal();
       return;
 
-    case "/mode":
-      return filter([
-        { cmd: "/mode", runArg: "ask", name: "ask", args: "", desc: state.mode === "ask" ? "Ask before editing · active" : "Ask before editing", fill: "/mode ask" },
-        { cmd: "/mode", runArg: "plan", name: "plan", args: "", desc: state.mode === "plan" ? "Plan first (read-only) · active" : "Plan first (read-only)", fill: "/mode plan" },
-        { cmd: "/mode", runArg: "auto-edit", name: "auto-edit", args: "", desc: state.mode === "auto-edit" ? "Auto-edit unlocked files · active" : "Auto-edit unlocked files", fill: "/mode auto-edit" },
-      ]);
+    case "/file":
+      if (state.workspace.active) {
+        toggleAttachPopover();
+      } else {
+        el("file-input")?.click();
+      }
+      return;
+
     case "/git": {
       if (!state.workspace.active) {
         showToast("Connect a working folder first");
@@ -21483,6 +23613,7 @@ async function loadUnifiedSession(id) {
     }
 
     el("sessions-modal")?.close();
+    updateContextMeter();
     state.pinnedToBottom = true;
     scrollToBottom(true);
     focusComposerInput();
@@ -22861,6 +24992,7 @@ function icon(paths, cls = "app-icon") {
 
 export const ICONS = {
   chevronDown: icon(`<path d="M6 9l6 6 6-6"/>`),
+  chevronUpDown: icon(`<path d="M8 9l4-4 4 4"/><path d="M8 15l4 4 4-4"/>`),
   chevronLeft: icon(`<path d="M15 18l-6-6 6-6"/>`),
   chevronRight: icon(`<path d="M9 6l6 6-6 6"/>`),
   check: icon(`<path d="M5 13l4 4L19 7"/>`),
@@ -25157,6 +27289,8 @@ const UNDO_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" s
 const X_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
 const CHEVRON_UP_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>`;
 const CHEVRON_DOWN_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
+const ATTACH_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7.07-7.07l9.2-9.2a3.3 3.3 0 1 1 4.67 4.67l-9.2 9.2a1.65 1.65 0 0 1-2.34-2.34L16 7"/></svg>`;
+const PLUS_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 
 function splitLines(text) {
   if (!text) return [];
@@ -25557,13 +27691,14 @@ function lineOffsetInText(text, lineNumber) {
   return pos;
 }
 
-export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
+export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachFile, isFileAttached } = {}) {
   const paneEl = document.getElementById("workspace-pane");
   const resizeEl = document.getElementById("ws-pane-resize");
   const closeBtn = document.getElementById("ws-pane-close");
   const browseFilesBtn = document.getElementById("ws-browse-files-btn");
   const fileSelect = document.getElementById("ws-file-select");
   const fileChevronEl = document.getElementById("ws-file-chevron");
+  const attachFileBtn = document.getElementById("ws-attach-file-btn");
   const protectBtn = document.getElementById("ws-protect-btn");
   const agentsBtn = document.getElementById("ws-agents-btn");
   const headBarEl = document.getElementById("ws-pane-head-bar");
@@ -25589,6 +27724,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
   const dismissBannerBtn = document.getElementById("ws-banner-dismiss");
   const bodyEl = document.getElementById("ws-pane-body");
   if (browseFilesBtn) browseFilesBtn.innerHTML = FOLDER_ICON;
+  if (attachFileBtn) attachFileBtn.innerHTML = ATTACH_ICON;
   if (fileChevronEl) fileChevronEl.innerHTML = CHEVRON_DOWN_ICON;
   if (outlineIconEl) outlineIconEl.innerHTML = OUTLINE_ICON;
   if (outlineChevronEl) outlineChevronEl.innerHTML = CHEVRON_DOWN_ICON;
@@ -26795,7 +28931,6 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
       const q = internal.fileFilter.trim().toLowerCase();
       const onlyChanged = Boolean(internal.onlyChangedFiles);
       const list = internal.files.filter((f) => {
-        if (f.kind !== "text" && f.kind !== "file") return false;
         if (onlyChanged && !f.gitStatus) return false;
         return !q || fuzzyMatch(f.path, q);
       });
@@ -26805,14 +28940,27 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
             const gitTag = f.gitStatus
               ? `<span class="ws-git-badge ws-git-badge--${f.gitStatus === "A" ? "add" : (f.gitStatus === "?" ? "untracked" : "mod")}" title="Git status: ${escapeHTML(f.gitStatus)}">${escapeHTML(f.gitStatus)}</span>`
               : "";
+            const attached = Boolean(isFileAttached && isFileAttached(f.path));
+            const kindTag = (f.kind === "image" || f.kind === "audio" || f.kind === "video")
+              ? `<span class="ws-git-badge">${escapeHTML(f.kind)}</span>`
+              : "";
+            const openAttr = (f.kind === "text" || f.kind === "file")
+              ? `data-ws-open-file="${escapeHTML(f.path)}"`
+              : `data-ws-attach-file="${escapeHTML(f.path)}"`;
+            const attachBtn = onAttachFile
+              ? `<button class="ws-browser-attach${attached ? " is-attached" : ""}" type="button" data-ws-attach-file="${escapeHTML(f.path)}" title="${attached ? "Remove from chat message" : "Attach to chat message"}" aria-label="${attached ? "Remove" : "Attach"} ${escapeHTML(f.path)}">${attached ? CHECK_ICON : PLUS_ICON}</button>`
+              : "";
             return (
-              `<button class="ws-browser-item${active}" type="button" data-ws-open-file="${escapeHTML(f.path)}">` +
-                `<span class="ws-browser-name">${escapeHTML(f.path)}</span>` +
-                `<span class="ws-browser-right">${gitTag}<span class="ws-browser-meta">${escapeHTML(formatSize(f.bytes || 0))}</span></span>` +
-              `</button>`
+              `<div class="ws-browser-row">` +
+                `<button class="ws-browser-item${active}" type="button" ${openAttr}>` +
+                  `<span class="ws-browser-name">${escapeHTML(f.path)}</span>` +
+                  `<span class="ws-browser-right">${kindTag}${gitTag}<span class="ws-browser-meta">${escapeHTML(formatSize(f.bytes || 0))}</span></span>` +
+                `</button>` +
+                attachBtn +
+              `</div>`
             );
           }).join("")
-        : `<div class="ws-pane-empty">${onlyChanged ? "No uncommitted changes." : (q ? "No matching files." : "No text files in this folder yet.")}</div>`;
+        : `<div class="ws-pane-empty">${onlyChanged ? "No uncommitted changes." : (q ? "No matching files." : "No files in this folder yet.")}</div>`;
     };
 
     const meta = internal.workspaceMeta || {};
@@ -26977,9 +29125,27 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
       `</div>`;
   }
 
+  function renderAttachButton() {
+    if (!attachFileBtn) return;
+    const show = Boolean(
+      onAttachFile &&
+      internal.activePath &&
+      internal.mode !== "files" &&
+      internal.mode !== "agents-setup"
+    );
+    attachFileBtn.hidden = !show;
+    if (!show) return;
+    const attached = Boolean(isFileAttached && isFileAttached(internal.activePath));
+    attachFileBtn.classList.toggle("is-attached", attached);
+    attachFileBtn.setAttribute("aria-pressed", String(attached));
+    attachFileBtn.innerHTML = attached ? CHECK_ICON : ATTACH_ICON;
+    attachFileBtn.title = attached ? "Remove from chat message" : "Attach this file to chat";
+  }
+
   function render() {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     renderFileSelector();
+    renderAttachButton();
     renderProtectButton();
     renderAgentsButton();
     renderTabs();
@@ -27166,6 +29332,10 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
     internal.editorDirty = false;
     openAgentsAction();
   });
+  attachFileBtn?.addEventListener("click", () => {
+    if (!internal.activePath || !onAttachFile) return;
+    Promise.resolve(onAttachFile(internal.activePath)).then(() => render());
+  });
   protectBtn?.addEventListener("click", () => {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     if (!doc || !internal.canConfigureProtect || !onToggleProtect) return;
@@ -27237,6 +29407,19 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
     if (toggleHighlightsBtn) {
       internal.showDiffHighlights = !internal.showDiffHighlights;
       render();
+      return;
+    }
+
+    const attachBtn = e.target.closest("[data-ws-attach-file]");
+    if (attachBtn && onAttachFile) {
+      e.stopPropagation();
+      const targetPath = attachBtn.getAttribute("data-ws-attach-file");
+      if (targetPath) {
+        Promise.resolve(onAttachFile(targetPath)).then(() => {
+          if (internal.mode === "files") renderFilesBrowserView();
+          else render();
+        });
+      }
       return;
     }
 
@@ -27402,6 +29585,12 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
     setWorkspaceFiles,
     setWorkspaceMeta,
     setProtectionState,
+    refreshAttachments: () => {
+      renderAttachButton();
+      if (internal.open && internal.mode === "files") {
+        renderFilesBrowserView();
+      }
+    },
     resetSession,
     hasFileGrant,
     openFile,

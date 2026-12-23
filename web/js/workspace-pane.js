@@ -32,6 +32,8 @@ const UNDO_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" s
 const X_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
 const CHEVRON_UP_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>`;
 const CHEVRON_DOWN_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
+const ATTACH_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7.07-7.07l9.2-9.2a3.3 3.3 0 1 1 4.67 4.67l-9.2 9.2a1.65 1.65 0 0 1-2.34-2.34L16 7"/></svg>`;
+const PLUS_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 
 function splitLines(text) {
   if (!text) return [];
@@ -432,13 +434,14 @@ function lineOffsetInText(text, lineNumber) {
   return pos;
 }
 
-export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
+export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachFile, isFileAttached } = {}) {
   const paneEl = document.getElementById("workspace-pane");
   const resizeEl = document.getElementById("ws-pane-resize");
   const closeBtn = document.getElementById("ws-pane-close");
   const browseFilesBtn = document.getElementById("ws-browse-files-btn");
   const fileSelect = document.getElementById("ws-file-select");
   const fileChevronEl = document.getElementById("ws-file-chevron");
+  const attachFileBtn = document.getElementById("ws-attach-file-btn");
   const protectBtn = document.getElementById("ws-protect-btn");
   const agentsBtn = document.getElementById("ws-agents-btn");
   const headBarEl = document.getElementById("ws-pane-head-bar");
@@ -464,6 +467,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
   const dismissBannerBtn = document.getElementById("ws-banner-dismiss");
   const bodyEl = document.getElementById("ws-pane-body");
   if (browseFilesBtn) browseFilesBtn.innerHTML = FOLDER_ICON;
+  if (attachFileBtn) attachFileBtn.innerHTML = ATTACH_ICON;
   if (fileChevronEl) fileChevronEl.innerHTML = CHEVRON_DOWN_ICON;
   if (outlineIconEl) outlineIconEl.innerHTML = OUTLINE_ICON;
   if (outlineChevronEl) outlineChevronEl.innerHTML = CHEVRON_DOWN_ICON;
@@ -1670,7 +1674,6 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
       const q = internal.fileFilter.trim().toLowerCase();
       const onlyChanged = Boolean(internal.onlyChangedFiles);
       const list = internal.files.filter((f) => {
-        if (f.kind !== "text" && f.kind !== "file") return false;
         if (onlyChanged && !f.gitStatus) return false;
         return !q || fuzzyMatch(f.path, q);
       });
@@ -1680,14 +1683,27 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
             const gitTag = f.gitStatus
               ? `<span class="ws-git-badge ws-git-badge--${f.gitStatus === "A" ? "add" : (f.gitStatus === "?" ? "untracked" : "mod")}" title="Git status: ${escapeHTML(f.gitStatus)}">${escapeHTML(f.gitStatus)}</span>`
               : "";
+            const attached = Boolean(isFileAttached && isFileAttached(f.path));
+            const kindTag = (f.kind === "image" || f.kind === "audio" || f.kind === "video")
+              ? `<span class="ws-git-badge">${escapeHTML(f.kind)}</span>`
+              : "";
+            const openAttr = (f.kind === "text" || f.kind === "file")
+              ? `data-ws-open-file="${escapeHTML(f.path)}"`
+              : `data-ws-attach-file="${escapeHTML(f.path)}"`;
+            const attachBtn = onAttachFile
+              ? `<button class="ws-browser-attach${attached ? " is-attached" : ""}" type="button" data-ws-attach-file="${escapeHTML(f.path)}" title="${attached ? "Remove from chat message" : "Attach to chat message"}" aria-label="${attached ? "Remove" : "Attach"} ${escapeHTML(f.path)}">${attached ? CHECK_ICON : PLUS_ICON}</button>`
+              : "";
             return (
-              `<button class="ws-browser-item${active}" type="button" data-ws-open-file="${escapeHTML(f.path)}">` +
-                `<span class="ws-browser-name">${escapeHTML(f.path)}</span>` +
-                `<span class="ws-browser-right">${gitTag}<span class="ws-browser-meta">${escapeHTML(formatSize(f.bytes || 0))}</span></span>` +
-              `</button>`
+              `<div class="ws-browser-row">` +
+                `<button class="ws-browser-item${active}" type="button" ${openAttr}>` +
+                  `<span class="ws-browser-name">${escapeHTML(f.path)}</span>` +
+                  `<span class="ws-browser-right">${kindTag}${gitTag}<span class="ws-browser-meta">${escapeHTML(formatSize(f.bytes || 0))}</span></span>` +
+                `</button>` +
+                attachBtn +
+              `</div>`
             );
           }).join("")
-        : `<div class="ws-pane-empty">${onlyChanged ? "No uncommitted changes." : (q ? "No matching files." : "No text files in this folder yet.")}</div>`;
+        : `<div class="ws-pane-empty">${onlyChanged ? "No uncommitted changes." : (q ? "No matching files." : "No files in this folder yet.")}</div>`;
     };
 
     const meta = internal.workspaceMeta || {};
@@ -1852,9 +1868,27 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
       `</div>`;
   }
 
+  function renderAttachButton() {
+    if (!attachFileBtn) return;
+    const show = Boolean(
+      onAttachFile &&
+      internal.activePath &&
+      internal.mode !== "files" &&
+      internal.mode !== "agents-setup"
+    );
+    attachFileBtn.hidden = !show;
+    if (!show) return;
+    const attached = Boolean(isFileAttached && isFileAttached(internal.activePath));
+    attachFileBtn.classList.toggle("is-attached", attached);
+    attachFileBtn.setAttribute("aria-pressed", String(attached));
+    attachFileBtn.innerHTML = attached ? CHECK_ICON : ATTACH_ICON;
+    attachFileBtn.title = attached ? "Remove from chat message" : "Attach this file to chat";
+  }
+
   function render() {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     renderFileSelector();
+    renderAttachButton();
     renderProtectButton();
     renderAgentsButton();
     renderTabs();
@@ -2041,6 +2075,10 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
     internal.editorDirty = false;
     openAgentsAction();
   });
+  attachFileBtn?.addEventListener("click", () => {
+    if (!internal.activePath || !onAttachFile) return;
+    Promise.resolve(onAttachFile(internal.activePath)).then(() => render());
+  });
   protectBtn?.addEventListener("click", () => {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     if (!doc || !internal.canConfigureProtect || !onToggleProtect) return;
@@ -2112,6 +2150,19 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
     if (toggleHighlightsBtn) {
       internal.showDiffHighlights = !internal.showDiffHighlights;
       render();
+      return;
+    }
+
+    const attachBtn = e.target.closest("[data-ws-attach-file]");
+    if (attachBtn && onAttachFile) {
+      e.stopPropagation();
+      const targetPath = attachBtn.getAttribute("data-ws-attach-file");
+      if (targetPath) {
+        Promise.resolve(onAttachFile(targetPath)).then(() => {
+          if (internal.mode === "files") renderFilesBrowserView();
+          else render();
+        });
+      }
       return;
     }
 
@@ -2277,6 +2328,12 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
     setWorkspaceFiles,
     setWorkspaceMeta,
     setProtectionState,
+    refreshAttachments: () => {
+      renderAttachButton();
+      if (internal.open && internal.mode === "files") {
+        renderFilesBrowserView();
+      }
+    },
     resetSession,
     hasFileGrant,
     openFile,

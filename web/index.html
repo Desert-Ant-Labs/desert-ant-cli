@@ -42,18 +42,7 @@
     <div class="chat-header-left">
       <span class="chat-brand" title="Desert Ant Labs">
         <span id="brand-mark"></span>
-      </span>
-      <div class="app-dropdown chat-model-dropdown">
-        <button class="app-filter" id="model-btn" type="button" aria-haspopup="listbox" aria-expanded="false">
-          <span class="chat-model-label" id="model-label">__DISPLAY_NAME__</span>
-          <span id="model-chevron"></span>
-        </button>
-        <ul class="app-options" id="model-options" role="listbox" hidden></ul>
-      </div>
-      <span class="app-badge app-badge--info" id="edition-badge">__EDITION__</span>
-      <span class="chat-model-status" id="model-status" hidden aria-live="polite">
-        <span class="chat-model-status-dot" aria-hidden="true"></span>
-        <span id="model-status-text">Loading...</span>
+        <span class="chat-brand-name">Desert Ant</span>
       </span>
     </div>
 
@@ -139,6 +128,7 @@
           </div>
         </div>
         <div class="ws-pane-head-right">
+          <button class="ws-attach-btn" id="ws-attach-file-btn" type="button" title="Attach this file to chat" aria-label="Attach this file to chat" hidden></button>
           <button class="ws-protect-btn" id="ws-protect-btn" type="button" aria-pressed="false" title="Always ask before editing this file" hidden></button>
           <button class="ws-agents-btn" id="ws-agents-btn" type="button" title="Workspace instructions (AGENTS.md)" hidden></button>
           <button class="app-modal-close ws-pane-close" id="ws-pane-close" type="button" aria-label="Close file pane"></button>
@@ -281,10 +271,29 @@
         <div class="slash-popover" id="mention-popover" role="listbox" aria-label="Mention files or headings" hidden></div>
         <div class="composer-attachments" id="composer-attachments"></div>
         <textarea class="composer-input" id="input" rows="1" placeholder="Message, @ for files, or / for commands..."></textarea>
-        <input id="file-input" type="file" accept="image/*,audio/*,video/*,.txt,.md,.swift,.py,.ts,.tsx,.js,.jsx,.json,.yaml,.yml,.toml,.csv,.html,.css,.sql,.sh,.rs,.go,.kt,.java,.c,.h,.cpp,.xml,.log" multiple hidden>
+        <input id="file-input" type="file" multiple hidden>
         <div class="composer-bar">
           <div class="composer-bar-left">
-            <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="attach-btn" type="button" title="Attach file (code, text, audio, image)" aria-label="Attach file"></button>
+            <div class="composer-attach-wrap" id="attach-wrap">
+              <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn" id="attach-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="attach-popover" title="Attach files from computer or working folder" aria-label="Attach files"></button>
+              <div class="attach-popover" id="attach-popover" role="dialog" aria-label="Attach files" hidden>
+                <button class="attach-pop-upload" id="attach-pop-upload" type="button">
+                  <span class="attach-pop-upload-icon" id="attach-pop-upload-icon"></span>
+                  <span class="attach-pop-upload-copy">
+                    <span class="attach-pop-upload-title">Choose files from computer...</span>
+                    <span class="attach-pop-upload-sub">Images, code, text, audio, video, or drop anywhere</span>
+                  </span>
+                </button>
+                <div class="attach-pop-ws" id="attach-pop-ws" hidden>
+                  <div class="attach-pop-ws-head">
+                    <span class="attach-pop-ws-title" id="attach-pop-ws-title">Working folder</span>
+                    <button class="ws-git-filter-btn attach-pop-changed" id="attach-pop-changed-btn" type="button" aria-pressed="false" hidden>Changed</button>
+                  </div>
+                  <input class="app-input attach-pop-search" id="attach-pop-search" type="search" placeholder="Filter files..." autocomplete="off" aria-label="Filter files in working folder">
+                  <div class="attach-pop-list" id="attach-pop-list" role="listbox" aria-label="Working folder files"></div>
+                </div>
+              </div>
+            </div>
             <div class="composer-tools-wrap" id="tools-wrap">
               <button class="composer-pill composer-tools-btn" id="tools-toggle" type="button" aria-pressed="true" aria-haspopup="menu" aria-expanded="false" aria-controls="tools-popover" title="Choose local tools">
                 <span id="tools-toggle-icon"></span>
@@ -327,8 +336,93 @@
       </div>
     </form>
     <div class="composer-hint">
-      <span>Enter to send, Shift+Enter for newline, paste or drop files</span>
-      <span>Private local session</span>
+      <span class="composer-hint-text">Enter to send, Shift+Enter for newline, paste or drop files</span>
+      <div class="composer-hint-right">
+        <span class="chat-model-status" id="model-status" hidden aria-live="polite">
+          <span class="chat-model-status-dot" aria-hidden="true"></span>
+          <span id="model-status-text">Loading...</span>
+        </span>
+        <div class="app-dropdown chat-model-dropdown">
+          <button class="composer-model-btn" id="model-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Switch local model or edition">
+            <span class="chat-model-label" id="model-label">__DISPLAY_NAME__</span>
+            <span class="composer-model-sep" aria-hidden="true">·</span>
+            <span class="composer-model-edition" id="edition-badge">__EDITION__</span>
+            <span id="model-chevron"></span>
+          </button>
+          <ul class="app-options" id="model-options" role="listbox" hidden></ul>
+        </div>
+        <div class="composer-think-wrap" id="think-wrap">
+          <button class="composer-model-btn composer-think-btn" id="think-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="think-popover" title="Thinking effort">
+            <span class="composer-think-label" id="think-label">Thinking</span>
+            <span class="composer-model-sep" id="think-sep" aria-hidden="true" hidden>·</span>
+            <span class="composer-model-edition" id="think-level" hidden></span>
+            <span id="think-chevron"></span>
+          </button>
+          <div class="think-popover" id="think-popover" role="menu" aria-label="Thinking effort" hidden>
+            <div class="think-popover-title">Thinking</div>
+            <button class="think-option" type="button" role="menuitemradio" data-think-effort="auto" aria-checked="true">
+              <span class="think-option-check" aria-hidden="true"></span>
+              <span class="think-option-main"><span class="think-option-name">Auto</span><span class="think-option-desc">Model default</span></span>
+            </button>
+            <button class="think-option" type="button" role="menuitemradio" data-think-effort="none" aria-checked="false">
+              <span class="think-option-check" aria-hidden="true"></span>
+              <span class="think-option-main"><span class="think-option-name">Off</span><span class="think-option-desc">Fastest direct reply</span></span>
+            </button>
+            <button class="think-option" type="button" role="menuitemradio" data-think-effort="low" aria-checked="false">
+              <span class="think-option-check" aria-hidden="true"></span>
+              <span class="think-option-main"><span class="think-option-name">Low</span><span class="think-option-desc">Brief reasoning</span></span>
+            </button>
+            <button class="think-option" type="button" role="menuitemradio" data-think-effort="medium" aria-checked="false">
+              <span class="think-option-check" aria-hidden="true"></span>
+              <span class="think-option-main"><span class="think-option-name">Medium</span><span class="think-option-desc">Balanced depth</span></span>
+            </button>
+            <button class="think-option" type="button" role="menuitemradio" data-think-effort="high" aria-checked="false">
+              <span class="think-option-check" aria-hidden="true"></span>
+              <span class="think-option-main"><span class="think-option-name">High</span><span class="think-option-desc">Deep reasoning</span></span>
+            </button>
+          </div>
+        </div>
+        <div class="composer-ctx-wrap" id="ctx-meter-wrap">
+          <button class="composer-ctx-btn" id="ctx-meter-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="ctx-popover" title="Context usage" aria-label="Inspect context usage">
+            <span class="ctx-hover-pct" id="ctx-hover-pct" aria-hidden="true">0%</span>
+            <svg class="ctx-ring" viewBox="0 0 18 18" width="15" height="15" aria-hidden="true">
+              <circle class="ctx-ring-track" cx="9" cy="9" r="6.5" fill="none" stroke-width="2.1"/>
+              <circle class="ctx-ring-fill" id="ctx-ring-fill" cx="9" cy="9" r="6.5" fill="none" stroke-width="2.1" stroke-dasharray="40.84" stroke-dashoffset="40.84" transform="rotate(-90 9 9)"/>
+            </svg>
+          </button>
+          <div class="ctx-popover" id="ctx-popover" role="dialog" aria-label="Context window inspector" hidden>
+            <div class="ctx-popover-head">
+              <span class="ctx-popover-title-wrap">
+                <span class="ctx-popover-title">Context</span>
+                <a class="ctx-info-link" id="ctx-info-link" href="https://github.com/Desert-Ant-Labs/desert-ant-cli/blob/main/docs/llm.md#context-and-compaction" target="_blank" rel="noopener noreferrer" title="Older turns compact automatically at the bar mark so local models stay fast and sharp. Full tool outputs stay on disk." aria-label="Learn about context and compaction">
+                  <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 16v-4"/><path d="M12 8h.01"/></svg>
+                </a>
+              </span>
+              <span class="ctx-popover-meta" id="ctx-pop-meta">0%</span>
+            </div>
+            <div class="ctx-hero">
+              <strong class="ctx-hero-num" id="ctx-pop-hero-used">0</strong>
+              <span class="ctx-hero-sub" id="ctx-pop-hero-of">of 32K tokens</span>
+            </div>
+            <div class="ctx-bar-wrap">
+              <div class="ctx-bar-track">
+                <div class="ctx-bar-fill" id="ctx-pop-bar" style="width: 0%"></div>
+                <div class="ctx-bar-sweet" id="ctx-pop-sweet" title="Auto-compact mark" style="left: 38%"></div>
+              </div>
+            </div>
+            <div class="ctx-grid">
+              <div class="ctx-stat"><span class="ctx-stat-label">Cache</span><strong class="ctx-stat-val" id="ctx-pop-kv">--</strong></div>
+              <div class="ctx-stat"><span class="ctx-stat-label">Model size</span><strong class="ctx-stat-val" id="ctx-pop-tier">--</strong></div>
+              <div class="ctx-stat"><span class="ctx-stat-label">Turns</span><strong class="ctx-stat-val" id="ctx-pop-turns">0</strong></div>
+              <div class="ctx-stat"><span class="ctx-stat-label">Last compact</span><strong class="ctx-stat-val" id="ctx-pop-fold">--</strong></div>
+            </div>
+            <div class="ctx-popover-foot">
+              <button class="app-btn app-btn--outline ctx-pop-btn" id="ctx-pop-fold-btn" type="button">Compact now</button>
+              <button class="app-btn app-btn--outline ctx-pop-btn" id="ctx-pop-resize-btn" type="button">Resize</button>
+            </div>
+          </div>
+        </div>
+      </div>
     </div>
   </footer>
 
@@ -416,11 +510,11 @@
           <label class="app-check perms-toggle-row" id="set-auto-edit-row">
             <input type="checkbox" id="set-auto-edit">
             <span class="tools-item-text">
-              <span class="tools-item-name">Auto-edit files</span>
-              <span class="tools-item-desc" id="set-auto-edit-desc">Apply edits to unlocked files in the working folder without asking.</span>
+              <span class="tools-item-name">Auto-edit files and safe tests</span>
+              <span class="tools-item-desc" id="set-auto-edit-desc">Apply edits to unlocked files and run safe build or test commands without asking.</span>
             </span>
           </label>
-          <p class="perms-warning" id="set-auto-edit-warning" hidden>Auto-edit applies unlocked file changes without asking. Locked lines still ask, and every edit saves a backup in History.</p>
+          <p class="perms-warning" id="set-auto-edit-warning" hidden>Auto-edit applies unlocked file edits and runs safe build or test commands without asking. Protected paths, locked lines, destructive Git actions, and shell commands still ask, and every edit saves a backup in History.</p>
           <div class="perms-allowlist" id="set-allowlist-wrap">
             <div class="web-search-key-row">
               <input class="app-input" id="set-allow-rule-input" type="text" autocomplete="off" spellcheck="false" placeholder="docs/*.md, src/**, or web:docs.swift.org" aria-label="Add project allowlist rule">
@@ -534,7 +628,7 @@
   </dialog>
 
   <!-- Working folder -->
-  <dialog class="app-modal" id="workspace-modal">
+  <dialog class="app-modal app-modal--wide" id="workspace-modal">
     <div class="app-modal-head">
       <h2 class="app-modal-title">Working Folder</h2>
       <button class="app-modal-close" id="workspace-close" type="button" aria-label="Close"></button>
@@ -543,8 +637,21 @@
       <p class="ws-desc">Give this local chat one dedicated folder on your machine so it can read notes, search files, and save transcripts or drafts. Symlinks outside the folder and secrets like <code>.env</code> or private keys are always blocked.</p>
       <div class="ws-input-row">
         <input class="app-input" id="workspace-path-input" type="text" placeholder="~/DesertAnt" aria-label="Working folder path">
-        <button class="app-btn app-btn--outline" id="workspace-browse-btn" type="button" hidden>Browse...</button>
+        <button class="app-btn app-btn--outline ws-picker-btn" id="workspace-browse-btn" type="button" hidden>Finder...</button>
+        <button class="app-btn app-btn--outline" id="workspace-tree-btn" type="button" aria-expanded="false" hidden>Browse</button>
         <button class="app-btn app-btn--outline" id="workspace-default-btn" type="button">Use ~/DesertAnt</button>
+      </div>
+      <div class="ws-recent-box" id="workspace-recent-box" hidden>
+        <span class="ws-section-label">Recent folders</span>
+        <div class="ws-recent-list" id="workspace-recent-list"></div>
+      </div>
+      <div class="ws-dir-browser" id="workspace-dir-browser" hidden>
+        <div class="ws-dir-bar">
+          <button class="ws-dir-up-btn" id="workspace-dir-up" type="button" title="Parent folder" aria-label="Parent folder">Up</button>
+          <div class="ws-dir-crumbs" id="workspace-dir-crumbs" aria-label="Current folder path"></div>
+          <input class="app-input ws-dir-filter" id="workspace-dir-filter" type="search" placeholder="Filter..." aria-label="Filter subfolders" autocomplete="off">
+        </div>
+        <div class="ws-dir-list" id="workspace-dir-list"></div>
       </div>
       <label class="ws-toggle-row">
         <input id="workspace-writable-check" type="checkbox" checked>
@@ -616,6 +723,20 @@
       <p class="app-help">Chats started here or in <code>da chat</code> share the same local transcript history.</p>
     </div>
   </dialog>
+
+  <div class="chat-drop-overlay" id="drop-overlay" hidden aria-hidden="true">
+    <div class="chat-drop-card">
+      <div class="chat-drop-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="28" height="28" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="3" y="4" width="18" height="16" rx="3"/>
+          <circle cx="9" cy="10" r="1.6"/>
+          <path d="m21 16-4.5-4.5a1.5 1.5 0 0 0-2.1 0L7 19"/>
+        </svg>
+      </div>
+      <strong class="chat-drop-title">Drop images or files to attach</strong>
+      <span class="chat-drop-sub" id="drop-overlay-sub">Files stay on this machine.</span>
+    </div>
+  </div>
 
   <div class="chat-toast-wrap" id="toast-wrap" role="status" aria-live="polite">
     <div class="app-toast">
