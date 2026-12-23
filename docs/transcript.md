@@ -2,7 +2,7 @@
 
 `da chat` writes a live JSONL transcript as each turn runs, uses single-key terminal approvals, and can share a running `da serve` instance so multiple sessions share one loaded model in memory.
 
-External tools such as Swarm can tail the transcript file for structured history while reading the terminal screen for transient state (working indicator, approval buttons, and the composer status line).
+External harnesses and local tools can tail the transcript file for structured history while reading the terminal screen for transient state (working indicator, approval buttons, and the composer status line).
 
 ## Discovery
 
@@ -24,6 +24,7 @@ da chat --list-commands --json
   },
   "cliVersion": "1.2.0",
   "features": {
+    "atMentions": true,
     "autoCompaction": true,
     "autoEdit": true,
     "cron": true,
@@ -32,15 +33,19 @@ da chat --list-commands --json
     "liveText": true,
     "liveTranscript": true,
     "noStartQuestions": true,
+    "planMode": true,
     "projectAllowList": true,
+    "protectedPaths": true,
     "queuedInput": true,
     "resumeById": true,
     "serverAutoDiscovery": true,
     "sessionNaming": true,
     "sharedServer": true,
     "singleKeyApprovals": true,
+    "skills": true,
     "statusFile": true,
-    "webAlwaysAllow": true
+    "webAlwaysAllow": true,
+    "workspaceRun": true
   },
   "flags": [
     "--resume",
@@ -91,7 +96,7 @@ da chat --list-commands --json
 }
 ```
 
-`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ] }`, generated from the same registry used by `/help` and composer `/` autocomplete.
+`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ], "skills": [ { "name", "description", "argumentsHint", "category", "preferredMode", "source" } ] }`, generated from the same registries used by `/help`, `/skills`, and composer `/` autocomplete.
 
 ## Starting, naming, and resuming sessions
 
@@ -123,7 +128,7 @@ Every chat writes one line-delimited JSON file at:
 ~/.cache/desert-ant/sessions/--<folder>--/<timestamp>_<sessionId>.jsonl
 ```
 
-- `<folder>` is the canonical working folder path (or current directory with `--no-dir`), with leading and trailing slashes stripped and each `/`, `\`, or `:` replaced by `-`. For example, `/Users/pv/Notes` becomes `--Users-pv-Notes--`.
+- `<folder>` is the canonical working folder path (or current directory with `--no-dir`), with leading and trailing slashes stripped and each `/`, `\`, or `:` replaced by `-`. For example, `/Users/you/Notes` becomes `--Users-you-Notes--`.
 - `<timestamp>` is UTC ISO-8601 with `:` and `.` replaced by `-`, for example `2026-12-21T19-05-12-345Z`.
 - Each record is a single JSON object terminated by `\n` and appended directly with an unbuffered OS write so tailing readers see every line immediately.
 - Up to 100 `.jsonl` transcripts are retained across folders.
@@ -145,7 +150,7 @@ Every record includes three envelope fields:
 Written at startup before the first prompt, and as line 1 of every new file opened by `/new` or `/clear`.
 
 ```json
-{"cliVersion":"1.1.4","contextWindow":65536,"cwd":"/Users/pv/Notes","displayName":"Qwen4 35B-A3B","edition":"silver","id":"r_0001_a1b2c3","model":"qwen4-35b-a3b","name":"Notes review","pid":48210,"serverURL":"http://127.0.0.1:8080","sessionId":"9f4c2a1b7d0e","systemPrompt":null,"thinkingLevel":"on","thinkingVisible":false,"timestamp":"2026-12-21T19:05:12.345Z","toolsEnabled":true,"type":"session","version":1,"webEnabled":false,"workspace":"/Users/pv/Notes","workspaceMode":"rw"}
+{"cliVersion":"1.2.0","contextWindow":65536,"cwd":"/Users/you/Notes","displayName":"Qwen4 35B-A3B","edition":"silver","id":"r_0001_a1b2c3","model":"qwen4-35b-a3b","name":"Notes review","pid":48210,"serverURL":"http://127.0.0.1:8080","sessionId":"9f4c2a1b7d0e","systemPrompt":null,"thinkingLevel":"on","thinkingVisible":false,"timestamp":"2026-12-21T19:05:12.345Z","toolsEnabled":true,"type":"session","version":1,"webEnabled":false,"workspace":"/Users/you/Notes","workspaceMode":"rw"}
 ```
 
 ### `session_info`
@@ -227,11 +232,11 @@ Written immediately before blocking for user approval.
 - `approvalId`: unique approval identifier
 - `callId`: matching tool call id (when available)
 - `tool`: tool name
-- `kind`: `"write"` or `"network"`
+- `kind`: `"write"`, `"network"`, or `"command"`
 - `prompt`: exact `? ...` first line shown on screen (ANSI stripped)
-- `scope`: session-grant scope (file path or host)
-- `forcePrompt`: `true` when locked lines require explicit one-time confirmation
-- `choices`: array of `{ key, label, action }` where `action` is `"once"`, `"always"`, `"no"`, or `"expand"`
+- `scope`: session-grant scope (file path, host, or `run:<prefix>` command scope)
+- `forcePrompt`: `true` when locked lines, protected paths, or high-risk commands require explicit one-time confirmation
+- `choices`: array of `{ key, label, action }` where `action` is `"once"`, `"always"`, `"project"`, `"always_web"`, `"no"`, or `"expand"`
 - `diff` (optional string): unified diff text when editing or writing a file
 
 ### `approval_response`
@@ -239,8 +244,8 @@ Written immediately before blocking for user approval.
 Written immediately when the approval finishes.
 
 - `approvalId`, `callId`, `tool`
-- `decision`: `"once"`, `"always"`, `"no"`, or `"unanswered"` (when stdin is not a TTY)
-- `key` (optional string): key pressed (`"y"`, `"a"`, `"n"`, `"esc"`, `"ctrl-c"`, `"enter"`, `"eof"`)
+- `decision`: `"once"`, `"always"`, `"project"`, `"always_web"`, `"no"`, or `"unanswered"` (when stdin is not a TTY)
+- `key` (optional string): key pressed (`"y"`, `"a"`, `"p"`, `"w"`, `"n"`, `"esc"`, `"ctrl-c"`, `"enter"`, `"eof"`)
 
 ### `tool_result`
 
@@ -301,14 +306,14 @@ Every running `da chat` process writes an atomic JSON status snapshot at:
 ~/.cache/desert-ant/status/<pid>.json
 ```
 
-When `DESERTANT_CACHE` is set, `status` moves under `<DESERTANT_CACHE>/status`. Files are written with `0600` permissions, throttled to ~4 Hz during streaming, updated immediately on state transitions and setting changes, and removed on clean exit (`SIGHUP`/`SIGTERM` included).
+When `DESERTANT_CACHE` is set, `status` moves under `<DESERTANT_CACHE>/status`. Files are written with `0600` permissions, throttled to ~4Hz during streaming, updated immediately on state transitions and setting changes, and removed on clean exit (`SIGHUP`/`SIGTERM` included).
 
 Key fields in schema version `1`:
 
-- **Process & session:** `schema`, `pid`, `sessionId`, `transcript`, `dir`, `name`, `server` (`"local"` or shared server URL)
+- **Process and session:** `schema`, `pid`, `sessionId`, `transcript`, `dir`, `name`, `server` (`"local"` or shared server URL), `workspaceKind` (`"writing"`, `"code"`, `"mixed"`)
 - **Live activity:** `state` (`idle`, `downloading`, `waiting_for_server`, `loading_model`, `reading_prompt`, `reading_results`, `thinking`, `responding`, `running_tool`, `compacting`, `awaiting_approval`, `error`), `working`, `label`, `detail`, `progress`, `tokens`, `turnStartedAt`, `phaseStartedAt`, `lastProgressAt`, `updatedAt`, `queued`, `tool`, `prompt` (with `options` and untruncated `diff`), `notice`
-- **Model & context:** `model`, `displayName`, `edition`, `contextUsed`, `contextWindow`, `maxContextWindow`, `contextMode` (`"auto"`, `"32k"`, `"64k"`, `"128k"`, `"256k"`, `"1m"`, `"max"`), `contextNote`
-- **Live session settings:** `webEnabled`, `webAlwaysAllow`, `toolsEnabled`, `maxTokens` (`null` means auto/uncapped), `temperature`, `autoEdit`, `autoEditScope` (`"off"`, `"session"`, `"project"`), `projectAllowCount`, `projectAllowRules` (display rules such as `"edit:docs/*.md"`, `"git:stage"`, `"web:docs.swift.org"`)
+- **Model and context:** `model`, `displayName`, `edition`, `contextUsed`, `contextWindow`, `maxContextWindow`, `contextMode` (`"auto"`, `"32k"`, `"64k"`, `"128k"`, `"256k"`, `"1m"`, `"max"`), `contextNote`
+- **Live session settings:** `mode` (`"ask"`, `"plan"`, `"auto-edit"`), `webEnabled`, `webAlwaysAllow`, `toolsEnabled`, `maxTokens` (`null` means auto/uncapped), `temperature`, `autoEdit`, `autoEditScope` (`"off"`, `"session"`, `"project"`), `projectAllowCount`, `projectAllowRules` (display rules such as `"edit:docs/*.md"`, `"git:stage"`, `"run:swift test"`, `"web:docs.swift.org"`), `protectedPaths`, `skills`
 
 ## Shared model server
 

@@ -12,7 +12,7 @@ The `desertant` CLI (alias `da`) runs small Desert Ant Labs models on this machi
 - `desertant schema --json` is the tool catalog: every model, whether it runs here, its input, and its options, plus `flowSteps`, every step a flow file can use. Read it once per session instead of guessing flags.
 - `desertant models --json` lists the models that run on this machine, and `--all` the full catalog. `desertant info <id> --json` is one model's card.
 - `desertant flow templates --json` lists ready-made flows.
-- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `diffusion`, `agents`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `files`.
+- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `transcript`, `cron`, `diffusion`, `agents`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `files`, `performance`.
 
 ## Run a model
 
@@ -23,7 +23,7 @@ Every command takes `--json` for one JSON value on stdout, and a text model read
 - Tag what a text is about, from 36 topics: `desertant gist "<article text>" --json`.
 - Name the language a short text is written in: `desertant tongue "<text>" --json`.
 - Check a comment for hate, abuse, and threats before it posts: `desertant toxic "<text>" --json` returns whether it is toxic, which flags fired, and the group a hateful text targets.
-- Write a title and a description for a passage: `desertant title "<text>" --json`. Apple silicon only.
+- Write a title and a description for a passage: `desertant title "<text>" --json`.
 - Transcribe with a time on every word: `desertant voz talk.mp4 --json`. `--srt`, `--vtt`, and `--txt` also write those files beside the input.
 - Label who said what: `desertant voz talk.mp4 --speakers --json` puts a `speaker` on every sentence, and `--names "Anna,Ben"` names them in the order they first speak. `desertant who talk.mp4 --json` alone gives each speaker's time and turns.
 - Clean up a recording's sound, studio sound: `desertant clear meeting.mp4 --json` writes `meeting_clear.mp4` and reports the path.

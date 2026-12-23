@@ -1,6 +1,6 @@
 # Scheduled local tasks (cron)
 
-Run recurring or one-shot prompts on your own machine with `da cron`, `/cron` in `da chat`, or the Cron modal in Web Chat. Nothing leaves the device, and every run writes a standard JSONL chat transcript so you can inspect or continue it from `da chat --resume`, Web Chat, or Swarm.
+Run recurring or one-shot prompts on your own machine with `da cron`, `/cron` in `da chat`, or the Cron modal in Web Chat. Nothing leaves the device, and every run writes a standard JSONL chat transcript so you can inspect or continue it from `da chat --resume`, Web Chat, or external harnesses.
 
 ```sh
 da cron add "daily at 09:00" "Summarize git commits from the last 24 hours" --dir .
@@ -54,9 +54,9 @@ Inside Web Chat (`da serve`), click **Cron** in the top toolbar or type `/cron`:
 - Trigger **Run now**, click **Cancel** while a task is running, **Pause** / **Resume**, **Delete**, or expand the latest run output right in the modal.
 - While `da serve` is open, a built-in 15-second ticker runs due tasks directly against the already-loaded model with zero cold start.
 
-## Safety, OS scheduling, and Swarm
+## Safety, OS scheduling, and transcripts
 
 - **Read-only by default:** unattended scheduled tasks open the working folder read-only and never block on interactive approval prompts. Pass `--writable` only when you explicitly want a task to write files.
 - **No extra daemon required:** when at least one schedule is enabled, `da cron` registers a 1-minute OS trigger (`launchd` LaunchAgent `com.desertant.cron` on macOS, user `crontab` on Linux, or `schtasks` `DesertAntCron` on Windows) that calls `da cron tick`. When the last enabled schedule is paused or removed, the OS trigger is cleaned up automatically.
 - **Shared model and deduplication:** before loading weights, a scheduled run checks for a running `da serve` instance to share the loaded model, and writes `~/.cache/desert-ant/cron/active/<id>.json` with its PID so `da serve` and the OS scheduler never double-run the same task.
-- **Files and Swarm integration:** schedules are stored in `~/.config/desertant/schedules.json`, run logs in `~/.cache/desert-ant/cron/runs/<id>.jsonl`, and full JSONL conversation transcripts in `~/.cache/desert-ant/sessions/` named `[Cron] <name>`. `da doctor --json` reports `schedulesFile` and `cronActiveDir`, and `da chat --list-commands --json` includes `/cron`.
+- **Files and transcript integration:** schedules are stored in `~/.config/desertant/schedules.json`, run logs in `~/.cache/desert-ant/cron/runs/<id>.jsonl`, and full JSONL conversation transcripts in `~/.cache/desert-ant/sessions/` named `[Cron] <name>`. `da doctor --json` reports `schedulesFile` and `cronActiveDir`, and `da chat --list-commands --json` includes `/cron`.

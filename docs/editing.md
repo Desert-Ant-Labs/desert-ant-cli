@@ -31,14 +31,23 @@ Local language models work faster and stay sharper when they read only what they
   - Line-range replacement (`start_line` / `end_line`) with optional `anchor` verification.
   - Atomic multi-hunk `edits` arrays in one diff preview and one approval step.
 - **`workspace_write_file`:** Creates a new file or replaces a full file when explicitly needed.
+- **`workspace_git`:** Inspects status, diffs, logs, branches, blame, and approval-gated staging or local commits.
+- **`workspace_run`:** Runs build, test, or lint commands inside the working folder with process-group timeouts, child environment secret stripping, and `run:<prefix>` project allowlist rules. High-risk binaries, shell pipelines, and arbitrary command wrappers always require one-time confirmation.
 
 Before an approved edit writes to disk, desertant checks that the file was not modified externally while you were reviewing the diff. If it changed, the apply is aborted and nothing is overwritten.
+
+## Modes, `@` mentions, protected paths, and slash skills
+
+- **Modes (`Ask` / `Plan` / `Auto-edit`):** Press `Shift+Tab` (or run `/mode` / `/plan`, or click the composer mode pill in Web Chat) to switch between **Ask** (confirm each edit), **Plan** (read-only planning with mutating tools omitted), and **Auto-edit** (apply edits to unlocked, unprotected files without asking).
+- **`@file` and `@file#Heading` mentions:** Type `@` in `da chat` or Web Chat to autocomplete workspace files and Markdown headings. Referenced slices are attached cleanly inside `<attached_file>` fences on that turn.
+- **Protected paths warn list:** Built-in sensitive workspace files (`AGENTS.md`, `CLAUDE.md`, `.desertant/**`, `.github/workflows/**`, package manifests and lockfiles, `Dockerfile*`, `Makefile`, `*.entitlements`, `.obsidian/**`, at root or in subfolders) always ask for one-time confirmation, even in Auto-edit mode. Add your own patterns with `/protect <pattern>` (such as `/protect chapters/final/**` or `/protect pricing.md`), via Web Chat Settings, or with the one-click shield toggle in the Files pane.
+- **Reusable slash skills:** Built-in writing and coding actions (`/proofread`, `/tighten`, `/outline`, `/summarize`, `/review`, `/explain`) work out of the box. Add custom Markdown skills in `<workspace>/.desertant/commands/` or `~/.config/desertant/commands/`, or create them with `/skills new` or the custom skill form in Web Chat Settings.
 
 ## Approvals, auto-edit, and project allowlists
 
 - **In `da chat`:** Each edit prints a word-wrapped diff preview and asks: `y` approves that change once, `a` approves edits to that file for the rest of the session, `p` adds that file to the project allowlist, `d` prints the full diff, and Enter or `n` declines.
 - **Auto-edit mode:** Pass `--auto-edit` to `da chat` or `da run`, or run `/auto-edit on` (`/auto-edit save` to keep it on for the project) inside chat. Auto-edit shows a warning and applies unlocked file edits in the working folder without asking. Locked lines and destructive Git actions (`commit`, `checkout`, `discard`, `stash`) still ask, and every edit saves a backup snapshot (`/revert` or `/history`).
-- **Project allowlist:** Run `/allow <pattern>` inside `da chat` (or pass `--allow <pattern>` on the command line) to pre-approve specific file globs (`docs/*.md`, `src/**`, `README.md`), safe Git staging (`git:stage`, `git:unstage`), or public web hosts (`web:docs.swift.org`, `web:*.github.com`). Rules are saved outside your folder in the workspace state directory (`permissions.json`, `0600`) so Git stays clean and untrusted repos cannot grant themselves permissions. Run `/allow` to inspect rules, `/allow rm <n>` to remove one, or `/allow clear` to reset.
+- **Project allowlist:** Run `/allow <pattern>` inside `da chat` (or pass `--allow <pattern>` on the command line) to pre-approve specific file globs (`docs/*.md`, `src/**`, `README.md`), safe command prefixes (`run:swift test`, `run:npm test`), safe Git staging (`git:stage`, `git:unstage`), or public web hosts (`web:docs.swift.org`, `web:*.github.com`). Rules are saved outside your folder in the workspace state directory (`permissions.json`, `0600`) so Git stays clean and untrusted repos cannot grant themselves permissions. Run `/allow` to inspect rules, `/allow rm <n>` to remove one, or `/allow clear` to reset.
 - **In `da serve` (Web Chat):** Direct tool writes remain blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply**, **Allow `<file>`**, **Allow in project**, or **Decline**. Open **Settings** to toggle **Auto-edit files** (with warning) or edit the **Project allowlist**.
 
 ## Protected line and paragraph locks
