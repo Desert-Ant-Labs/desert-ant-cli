@@ -754,8 +754,12 @@ enum LLMRun {
         let suppressThink = req.hideThink || req.noThink || (!req.think && (!stdoutIsTTY || req.jsonSchema != nil))
         var lastPrintedChar: Character? = nil
         var result: LLMStreamResult
+        var loopDetection: GenerationLoopDetector.Detection? = nil
 
         if toolDefs.isEmpty {
+            var deltaGate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: false)
+            var deltaSplitter = OpenAIFormat.ReasoningStreamSplitter()
+            let loopDetector = GenerationLoopDetector()
             var filter = ThinkStreamFilter(
                 hideThink: suppressThink,
                 palette: stdoutIsTTY ? out.palette : Palette(enabled: false),
@@ -780,6 +784,17 @@ enum LLMRun {
                     }
                 }
             ) { chunk in
+                let gatedForLoop = deltaGate.push(chunk)
+                if !gatedForLoop.isEmpty {
+                    for seg in deltaSplitter.push(gatedForLoop) {
+                        if let r = seg.reasoning, loopDetector.push(channel: .thinking, text: r) != nil {
+                            return false
+                        }
+                        if let c = seg.content, loopDetector.push(channel: .answer, text: c) != nil {
+                            return false
+                        }
+                    }
+                }
                 if streamToStdout {
                     liveRenderer?.clear()
                     let filtered = filter.push(chunk)
@@ -792,8 +807,9 @@ enum LLMRun {
                 return true
             }
             liveRenderer?.clear()
+            loopDetection = loopDetector.detection
 
-            if streamToStdout {
+            if streamToStdout && loopDetection == nil {
                 let tail = md.push(filter.finish()) + md.finish()
                 if !tail.isEmpty {
                     writeStdout(tail)
@@ -809,6 +825,8 @@ enum LLMRun {
             for step in 0...maxToolRounds {
                 let isSynthesisRound = step == maxToolRounds
                 var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: !isSynthesisRound)
+                var deltaSplitter = OpenAIFormat.ReasoningStreamSplitter()
+                let stepLoopDetector = GenerationLoopDetector()
                 var filter = ThinkStreamFilter(
                     hideThink: suppressThink,
                     palette: stdoutIsTTY ? out.palette : Palette(enabled: false),
@@ -831,9 +849,17 @@ enum LLMRun {
                     toolChoice: isSynthesisRound ? "none" : "auto",
                     prefixCache: prefixCache
                 ) { chunk in
-                    if streamToStdout {
-                        let gated = gate.push(chunk)
-                        if !gated.isEmpty {
+                    let gated = gate.push(chunk)
+                    if !gated.isEmpty {
+                        for seg in deltaSplitter.push(gated) {
+                            if let r = seg.reasoning, stepLoopDetector.push(channel: .thinking, text: r) != nil {
+                                return false
+                            }
+                            if let c = seg.content, stepLoopDetector.push(channel: .answer, text: c) != nil {
+                                return false
+                            }
+                        }
+                        if streamToStdout {
                             let filtered = filter.push(gated)
                             let rendered = md.push(filtered)
                             if !rendered.isEmpty {
@@ -846,6 +872,10 @@ enum LLMRun {
                     return true
                 }
                 lastTurn = turn
+                if let det = stepLoopDetector.detection {
+                    loopDetection = det
+                    break
+                }
                 let parsed = ServeToolCodec.parseToolCalls(
                     from: turn.text,
                     allowedToolNames: allowedToolNames,
@@ -942,6 +972,13 @@ enum LLMRun {
                 }
             }
             result = lastTurn!
+        }
+
+        if let det = loopDetection {
+            if let last = lastPrintedChar, last != "\n", !out.isJSON {
+                writeStdout("\n")
+            }
+            throw RunError(GenerationLoopDetector.formatRunError(det, modelDisplayName: loaded.displayName))
         }
 
         var schemaJSON: String? = nil

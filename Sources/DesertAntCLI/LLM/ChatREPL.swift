@@ -32,6 +32,21 @@ enum ChatREPL {
         var retryForcePlanMode: Bool = false
     }
 
+    private struct TurnCompactionSnapshot {
+        let turns: [ChatTurnRecord]
+        let compactionSummary: String?
+        let compactionReadFiles: [String]
+        let compactionModifiedFiles: [String]
+        let estimatedPosition: Int
+    }
+
+    private struct AbortedRetryInput {
+        let rawRetryText: String
+        let attachmentSource: String?
+        let displayText: String?
+        let forcePlanMode: Bool
+    }
+
     /// Thread-safe holder for the active turn's spinner and input monitor so the approval
     /// observer and queued-input callbacks can coordinate cleanly across threads.
     private final class ActiveTurnHooks: @unchecked Sendable {
@@ -329,6 +344,7 @@ enum ChatREPL {
             initialFiles.compactMap { WorkspaceScope.canonicalAllowedFilePath($0.displayPath) }
         )
         var turns: [ChatTurnRecord] = []
+        var lastAbortedRetry: AbortedRetryInput? = nil
         var compactionSummary: String? = nil
         var compactionReadFiles: [String] = []
         var compactionModifiedFiles: [String] = []
@@ -737,6 +753,7 @@ enum ChatREPL {
                 sessionName = trimmed.isEmpty ? nil : trimmed
             }
             turns.removeAll()
+            lastAbortedRetry = nil
             compactionSummary = nil
             compactionReadFiles = []
             compactionModifiedFiles = []
@@ -1229,6 +1246,30 @@ enum ChatREPL {
             return true
         }
 
+        func captureTurnSnapshot() -> TurnCompactionSnapshot {
+            TurnCompactionSnapshot(
+                turns: turns,
+                compactionSummary: compactionSummary,
+                compactionReadFiles: compactionReadFiles,
+                compactionModifiedFiles: compactionModifiedFiles,
+                estimatedPosition: activePosition()
+            )
+        }
+
+        func rollbackTurnState(to snapshot: TurnCompactionSnapshot) {
+            turns = snapshot.turns
+            compactionSummary = snapshot.compactionSummary
+            compactionReadFiles = snapshot.compactionReadFiles
+            compactionModifiedFiles = snapshot.compactionModifiedFiles
+            switch backend {
+            case .local:
+                replayHistoryIntoSession()
+            case .remote(var r):
+                r.estimatedPosition = snapshot.estimatedPosition
+                backend = .remote(r)
+            }
+        }
+
         func compactActiveConversationIfNeeded(
             _ convo: inout [LLMMessage],
             reason: ChatCompaction.Reason = .threshold,
@@ -1237,7 +1278,7 @@ enum ChatREPL {
             activeUserRequest: String? = nil,
             force: Bool = false,
             isCancelled: @escaping @Sendable () -> Bool = { false }
-        ) async -> (didShrink: Bool, newTurnStartIndex: Int?) {
+        ) async -> (didShrink: Bool, newTurnStartIndex: Int?, didLLMSummarize: Bool) {
             let ctxWin = activeContextLength()
             let estConvo = ChatCompaction.estimateTokens(for: convo)
             // Keep overhead strictly bounded to prompt-side schema/framing overhead (never discarded thinking tokens).
@@ -1248,7 +1289,7 @@ enum ChatREPL {
                 ? max(knownTokens, estConvo + overhead)
                 : max(activePosition(), estConvo + overhead)
             guard force || ChatCompaction.shouldCompact(contextTokens: est, contextWindow: ctxWin) else {
-                return (false, nil)
+                return (false, nil, false)
             }
 
             var didShrink = false
@@ -1276,13 +1317,13 @@ enum ChatREPL {
                         let noun = micro.clearedCount == 1 ? "result" : "results"
                         Terminal.writeError("  \(p.ok("✓")) \(p.dim("Cleared \(micro.clearedCount) earlier tool \(noun) (\(beforeStr) -> \(afterStr) tokens)."))\n")
                     }
-                    return (true, nil)
+                    return (true, nil, false)
                 }
             }
 
             let estAfterMicro = ChatCompaction.estimateTokens(for: convo) + overhead
             if !force && !ChatCompaction.shouldCompact(contextTokens: estAfterMicro, contextWindow: ctxWin) {
-                return (didShrink, nil)
+                return (didShrink, nil, false)
             }
 
             func applyToolTrimFallback(in messages: inout [LLMMessage], tightOverflow: Bool = false) -> Bool {
@@ -1322,7 +1363,7 @@ enum ChatREPL {
                 knownTokensBefore: estAfterMicro
             ), ChatCompaction.estimateTokens(for: plan.messagesToSummarize) >= 512 else {
                 if applyToolTrimFallback(in: &convo, tightOverflow: force) { didShrink = true }
-                return (didShrink, nil)
+                return (didShrink, nil, false)
             }
 
             let compactSpinner = ChatSpinner(
@@ -1353,9 +1394,9 @@ enum ChatREPL {
             } catch {
                 compactSpinner.stop()
                 if applyToolTrimFallback(in: &convo) { didShrink = true }
-                return (didShrink, nil)
+                return (didShrink, nil, false)
             }
-            guard !isCancelled() else { return (didShrink, nil) }
+            guard !isCancelled() else { return (didShrink, nil, false) }
 
             let finalized = ChatCompaction.finalizeSummary(
                 rawModelOutput: rawOutput,
@@ -1419,7 +1460,7 @@ enum ChatREPL {
                 let afterStr = ChatChrome.formatCompactCount(tokensAfter)
                 Terminal.writeError("  \(p.ok("✓")) \(p.dim("Compacted context mid-turn (\(beforeStr) -> \(afterStr) tokens)."))\n")
             }
-            return (shrank, newTurnStartIndex)
+            return (shrank, newTurnStartIndex, true)
         }
 
         // MARK: - Turn Execution
@@ -1500,6 +1541,10 @@ enum ChatREPL {
 
             let width = ChatChrome.cardWidth()
             let preTurnPosition = activePosition()
+            let preTurnSnapshot = captureTurnSnapshot()
+            var midTurnLLMSummarized = false
+            var turnIdleNotice: String? = nil
+            lastAbortedRetry = nil
             let stdoutIsTTY = Terminal.isTTY(STDOUT_FILENO)
             let turnStartedAt = Date().timeIntervalSinceReferenceDate
             let turnStartedAtMs = ChatStatusFile.nowEpochMs()
@@ -1530,7 +1575,7 @@ enum ChatREPL {
                 inputMonitor.finish()
                 // Drain any input typed or pasted right as the turn ended (after the reader thread stops)
                 // so commands like `/compact` sent immediately on turn completion are never dropped.
-                if !inputMonitor.isCancelled {
+                if !inputMonitor.isCancelled && turnIdleNotice == nil {
                     while let nextQ = inputMonitor.dequeueNext() {
                         pendingQueuedInputs.append(nextQ)
                     }
@@ -1541,7 +1586,7 @@ enum ChatREPL {
                 }
                 status.setQueued(pendingQueuedInputs.map(TavilyAuth.redactSlashInput))
                 if !turnEndedWithError {
-                    status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
+                    status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength(), notice: turnIdleNotice)
                 }
             }
 
@@ -1578,6 +1623,7 @@ enum ChatREPL {
                     var totalTurnCompletionTokens = 0
                     var compactedSinceLastPrompt = false
                     var retriedOverflowThisTurn = false
+                    var remoteLoopDetection: GenerationLoopDetector.Detection? = nil
                     let loopGuard = ToolLoopGuard()
                     let activeTier = ToolLoopGuard.inferTier(modelID: remote.modelID, contextWindow: activeContextLength())
 
@@ -1806,6 +1852,7 @@ enum ChatREPL {
                         let modelSpec = "\(remote.modelID):\(editionSlug(remote.edition))"
 
                         let streamResult: ServeChatClient.StreamResult
+                        let stepLoopDetector = GenerationLoopDetector()
                         var reconnectDeadline: Date? = nil
                         var completedStream: ServeChatClient.StreamResult? = nil
                         while completedStream == nil {
@@ -1821,7 +1868,7 @@ enum ChatREPL {
                                     seed: req.seed,
                                     noThink: noThink,
                                     backendName: remote.server.backend,
-                                    isCancelled: { inputMonitor.isCancelled },
+                                    isCancelled: { inputMonitor.isCancelled || stepLoopDetector.isTriggered },
                                     onPhase: { [currentStep = step, pollDisplayName] phase in
                                         if phase == "loading_model" {
                                             phaseGuard.runIfBeforeToken {
@@ -1848,6 +1895,9 @@ enum ChatREPL {
                                     },
                                     onReasoningDelta: { delta in
                                         healthPollTask?.cancel()
+                                        if stepLoopDetector.push(channel: .thinking, text: delta) != nil {
+                                            return
+                                        }
                                         let wasThinking = status.currentSnapshot().state == .thinking
                                         phaseGuard.markTokenAndRun {
                                             let tok = liveTokenCounter.addEstimated(forText: delta)
@@ -1867,6 +1917,9 @@ enum ChatREPL {
                                     },
                                     onContentDelta: { delta in
                                         healthPollTask?.cancel()
+                                        if stepLoopDetector.push(channel: .answer, text: delta) != nil {
+                                            return
+                                        }
                                         phaseGuard.markTokenAndRun {
                                             let tok = liveTokenCounter.addEstimated(forText: delta)
                                             stepSpinner.setTokenCount(tok)
@@ -1957,8 +2010,12 @@ enum ChatREPL {
                         let trimmedReasoning = streamResult.reasoning.trimmingCharacters(in: .whitespacesAndNewlines)
                         let cleanContent = ServeToolCodec.stripFramingTokens(from: streamResult.content)
                             .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let stepLoopHit = stepLoopDetector.detection ?? streamResult.loopDetected
+                        if let stepLoopHit {
+                            remoteLoopDetection = stepLoopHit
+                        }
 
-                        if streamResult.toolCalls.isEmpty || isSynthesisRound || streamResult.cancelled || inputMonitor.isCancelled {
+                        if streamResult.toolCalls.isEmpty || isSynthesisRound || streamResult.cancelled || inputMonitor.isCancelled || stepLoopHit != nil {
                             let roundUsed = lastPromptTokens + lastRoundCompletionTokens
                             let ctxWin = activeContextLength()
                             let promptSchemaOverhead = max(0, lastPromptTokens - ChatCompaction.estimateTokens(for: convo))
@@ -1968,6 +2025,7 @@ enum ChatREPL {
                                 && maxTokensOverride == nil
                                 && !streamResult.cancelled
                                 && !inputMonitor.isCancelled
+                                && stepLoopHit == nil
                                 && !retriedOverflowThisTurn
                                 && roundUsed >= Int(Double(max(4096, ctxWin)) * 0.85)
                             if hitContextOverflow {
@@ -1981,6 +2039,9 @@ enum ChatREPL {
                                     force: true,
                                     isCancelled: { inputMonitor.isCancelled }
                                 )
+                                if compactOutcome.didLLMSummarize {
+                                    midTurnLLMSummarized = true
+                                }
                                 if compactOutcome.didShrink {
                                     liveEmitter.discardStep()
                                     if let newStart = compactOutcome.newTurnStartIndex {
@@ -2107,6 +2168,9 @@ enum ChatREPL {
                             activeUserRequest: userText,
                             isCancelled: { inputMonitor.isCancelled }
                         )
+                        if compactOutcome.didLLMSummarize {
+                            midTurnLLMSummarized = true
+                        }
                         if compactOutcome.didShrink {
                             if let newStart = compactOutcome.newTurnStartIndex {
                                 turnStartIndex = newStart
@@ -2144,47 +2208,107 @@ enum ChatREPL {
                     }
 
                     if let res = finalResult {
-                        let recordedMessages = turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [.user(userText), .assistant(finalReply)]
-                        if !finalReply.isEmpty || recordedMessages.count > 1 {
-                            turns.append(ChatTurnRecord(
-                                userText: userText,
-                                assistantText: finalReply,
-                                transcriptMessages: recordedMessages,
-                                preTurnPosition: preTurnPosition,
-                                rawRetryText: rawUserText,
-                                retryAttachmentSource: attachmentSourceText,
-                                retryDisplayText: displayTranscriptText,
-                                retryForcePlanMode: forcePlanMode
-                            ))
-                        }
                         totalGenerated += totalTurnCompletionTokens
                         lastMetrics = res.metrics
-                        let stopReason = wasStopped ? "stopped" : (res.finishReason == "length" ? "length" : "done")
-                        transcript.writeTurnEnd(
-                            stopReason: stopReason,
-                            usage: makeTurnUsage(
-                                metrics: res.metrics,
-                                contextUsed: remote.estimatedPosition,
-                                contextWindow: remote.contextLength
-                            ),
-                            metrics: makeTurnMetrics(res.metrics)
-                        )
-                        if wasStopped {
+
+                        if let det = remoteLoopDetection {
+                            let rolledBack = midTurnLLMSummarized
+                            rollbackTurnState(to: preTurnSnapshot)
+                            lastAbortedRetry = AbortedRetryInput(
+                                rawRetryText: rawUserText,
+                                attachmentSource: attachmentSourceText,
+                                displayText: displayTranscriptText,
+                                forcePlanMode: forcePlanMode
+                            )
+                            let statusNote = GenerationLoopDetector.formatStatusSummary(det)
+                            turnIdleNotice = statusNote
+                            transcript.writeTurnEnd(
+                                stopReason: "stopped",
+                                error: statusNote,
+                                usage: makeTurnUsage(
+                                    metrics: res.metrics,
+                                    contextUsed: activePosition(),
+                                    contextWindow: remote.contextLength
+                                ),
+                                metrics: makeTurnMetrics(res.metrics)
+                            )
                             _ = inputMonitor.clearQueue()
-                            Terminal.writeError("  " + p.warn("(stopped; partial reply kept, use /undo or /retry if needed)") + "\n\n")
-                        } else {
-                            while let nextQ = inputMonitor.dequeueNext() {
-                                pendingQueuedInputs.append(nextQ)
+                            let fb = GenerationLoopDetector.formatUserFeedback(
+                                det,
+                                modelDisplayName: remote.displayName,
+                                compactionRolledBack: rolledBack
+                            )
+                            Terminal.writeError("  " + p.warn(fb.headline) + "\n")
+                            Terminal.writeError("  " + p.dim(fb.hint) + "\n\n")
+                        } else if wasStopped && (midTurnLLMSummarized || finalReply.isEmpty) {
+                            let rolledBack = midTurnLLMSummarized
+                            if rolledBack {
+                                rollbackTurnState(to: preTurnSnapshot)
                             }
-                            if !req.hideStats && !out.options.quiet {
-                                ChatChrome.printTurnStats(metrics: res.metrics, palette: p)
+                            lastAbortedRetry = AbortedRetryInput(
+                                rawRetryText: rawUserText,
+                                attachmentSource: attachmentSourceText,
+                                displayText: displayTranscriptText,
+                                forcePlanMode: forcePlanMode
+                            )
+                            transcript.writeTurnEnd(
+                                stopReason: "stopped",
+                                usage: makeTurnUsage(
+                                    metrics: res.metrics,
+                                    contextUsed: activePosition(),
+                                    contextWindow: remote.contextLength
+                                ),
+                                metrics: makeTurnMetrics(res.metrics)
+                            )
+                            _ = inputMonitor.clearQueue()
+                            let stopMsg = rolledBack
+                                ? "(stopped; discarded incomplete context compaction from this turn, use /retry if needed)"
+                                : "(stopped; use /retry if needed)"
+                            Terminal.writeError("  " + p.warn(stopMsg) + "\n\n")
+                        } else {
+                            let recordedMessages = turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [.user(userText), .assistant(finalReply)]
+                            if !finalReply.isEmpty || recordedMessages.count > 1 {
+                                turns.append(ChatTurnRecord(
+                                    userText: userText,
+                                    assistantText: finalReply,
+                                    transcriptMessages: recordedMessages,
+                                    preTurnPosition: preTurnPosition,
+                                    rawRetryText: rawUserText,
+                                    retryAttachmentSource: attachmentSourceText,
+                                    retryDisplayText: displayTranscriptText,
+                                    retryForcePlanMode: forcePlanMode
+                                ))
+                            }
+                            let stopReason = wasStopped ? "stopped" : (res.finishReason == "length" ? "length" : "done")
+                            transcript.writeTurnEnd(
+                                stopReason: stopReason,
+                                usage: makeTurnUsage(
+                                    metrics: res.metrics,
+                                    contextUsed: remote.estimatedPosition,
+                                    contextWindow: remote.contextLength
+                                ),
+                                metrics: makeTurnMetrics(res.metrics)
+                            )
+                            if wasStopped {
+                                _ = inputMonitor.clearQueue()
+                                Terminal.writeError("  " + p.warn("(stopped; partial reply kept, use /undo or /retry if needed)") + "\n\n")
                             } else {
-                                LLMRun.writeStdout("\n")
+                                while let nextQ = inputMonitor.dequeueNext() {
+                                    pendingQueuedInputs.append(nextQ)
+                                }
+                                if !req.hideStats && !out.options.quiet {
+                                    ChatChrome.printTurnStats(metrics: res.metrics, palette: p)
+                                } else {
+                                    LLMRun.writeStdout("\n")
+                                }
                             }
                         }
                     }
                     return
                 } catch {
+                    if midTurnLLMSummarized {
+                        rollbackTurnState(to: preTurnSnapshot)
+                    }
                     let msg = LLMRuntime.formatError(error).description
                     turnEndedWithError = true
                     status.setError(msg)
@@ -2258,6 +2382,7 @@ enum ChatREPL {
                     var finalResult: LLMStreamResult?
                     var totalTurnGenerated = 0
                     var retriedOverflowThisTurn = false
+                    var localToolLoopDetection: GenerationLoopDetector.Detection? = nil
                     let loopGuard = ToolLoopGuard()
                     let activeTier = ToolLoopGuard.inferTier(modelID: loaded.modelID, contextWindow: activeContextLength())
 
@@ -2289,6 +2414,7 @@ enum ChatREPL {
 
                         var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: !isSynthesisRound)
                         var deltaSplitter = OpenAIFormat.ReasoningStreamSplitter()
+                        let stepLoopDetector = GenerationLoopDetector()
                         let liveEmitter = ChatTranscript.LiveDeltaEmitter(writer: transcript)
                         let stepStartTokens = liveTokenCounter.total
                         var clearedReadingPhase = false
@@ -2333,6 +2459,9 @@ enum ChatREPL {
                                 guard !gated.isEmpty else { return true }
                                 for seg in deltaSplitter.push(gated) {
                                     if let r = seg.reasoning {
+                                        if stepLoopDetector.push(channel: .thinking, text: r) != nil {
+                                            return false
+                                        }
                                         let wasThinking = status.currentSnapshot().state == .thinking
                                         if !wasThinking {
                                             let pick = AntStatusCopy.initialPhrase(for: .thinking)
@@ -2346,6 +2475,9 @@ enum ChatREPL {
                                         liveEmitter.pushThinking(r)
                                     }
                                     if let c = seg.content {
+                                        if stepLoopDetector.push(channel: .answer, text: c) != nil {
+                                            return false
+                                        }
                                         status.updateStreaming(state: .responding, label: "Responding", tokens: tok)
                                         liveEmitter.pushAssistant(c)
                                     }
@@ -2395,22 +2527,26 @@ enum ChatREPL {
                             .trimmingCharacters(in: .whitespacesAndNewlines)
 
                         let stepInterrupted = inputMonitor.isCancelled
+                        let stepLoopHit = stepLoopDetector.detection
+                        if let stepLoopHit {
+                            localToolLoopDetection = stepLoopHit
+                        }
                         let parsed = ServeToolCodec.parseToolCalls(
                             from: stepResult.text,
                             allowedToolNames: allowedNames,
                             toolDefinitions: toolDefs
                         )
 
-                        // After Esc / Ctrl-C, a half-written tool call never runs.
-                        if parsed.toolCalls.isEmpty || isSynthesisRound || stepInterrupted {
-                            let tailGated = gate.finish(suppressFlush: !parsed.toolCalls.isEmpty)
+                        // After Esc / Ctrl-C or a repetition loop, a half-written tool call never runs.
+                        if parsed.toolCalls.isEmpty || isSynthesisRound || stepInterrupted || stepLoopHit != nil {
+                            let tailGated = gate.finish(suppressFlush: !parsed.toolCalls.isEmpty || stepLoopHit != nil)
                             if tailGated.contains("<think>") { stepSawThink = true }
                             for seg in deltaSplitter.push(tailGated) + deltaSplitter.finish() {
                                 if let r = seg.reasoning { liveEmitter.pushThinking(r) }
                                 if let c = seg.content { liveEmitter.pushAssistant(c) }
                             }
                             let tailFiltered = filter.push(tailGated) + filter.finish()
-                            if !tailFiltered.isEmpty && !stepSawVisible {
+                            if !tailFiltered.isEmpty && !stepSawVisible && stepLoopHit == nil {
                                 stepSawVisible = true
                                 if hideThink && stepSawThink {
                                     ChatChrome.printThoughtSummary(seconds: thinkSecs, palette: p)
@@ -2423,6 +2559,7 @@ enum ChatREPL {
                                 && parsed.toolCalls.isEmpty
                                 && maxTokensOverride == nil
                                 && !stepInterrupted
+                                && stepLoopHit == nil
                                 && !retriedOverflowThisTurn
                                 && session.position >= Int(Double(max(4096, session.contextLength)) * 0.85)
                             if localHitOverflow {
@@ -2437,6 +2574,9 @@ enum ChatREPL {
                                     force: true,
                                     isCancelled: { inputMonitor.isCancelled }
                                 )
+                                if compactOutcome.didLLMSummarize {
+                                    midTurnLLMSummarized = true
+                                }
                                 if compactOutcome.didShrink {
                                     liveEmitter.discardStep()
                                     if let newStart = compactOutcome.newTurnStartIndex {
@@ -2455,22 +2595,24 @@ enum ChatREPL {
                                 finalAssistant: finalReply.isEmpty ? nil : finalReply,
                                 thinkingElapsedMs: thinkSecs * 1000.0
                             )
-                            let tailRendered = md.push(tailFiltered) + md.finish()
-                            if !tailRendered.isEmpty {
-                                LLMRun.writeStdout(tailRendered)
-                                stepLastChar = tailRendered.last
-                            } else if !stepSawVisible && !finalReply.isEmpty {
-                                var fallbackMD = MarkdownStreamRenderer(enabled: stdoutIsTTY, palette: p, indent: stdoutIsTTY ? "  " : "", maxWidth: max(20, width - 2))
-                                let rendered = fallbackMD.push(finalReply) + fallbackMD.finish()
-                                if !rendered.isEmpty {
-                                    LLMRun.writeStdout(rendered)
-                                    stepLastChar = rendered.last
+                            if stepLoopHit == nil {
+                                let tailRendered = md.push(tailFiltered) + md.finish()
+                                if !tailRendered.isEmpty {
+                                    LLMRun.writeStdout(tailRendered)
+                                    stepLastChar = tailRendered.last
+                                } else if !stepSawVisible && !finalReply.isEmpty {
+                                    var fallbackMD = MarkdownStreamRenderer(enabled: stdoutIsTTY, palette: p, indent: stdoutIsTTY ? "  " : "", maxWidth: max(20, width - 2))
+                                    let rendered = fallbackMD.push(finalReply) + fallbackMD.finish()
+                                    if !rendered.isEmpty {
+                                        LLMRun.writeStdout(rendered)
+                                        stepLastChar = rendered.last
+                                    }
                                 }
                             }
                             if let stepLastChar, stepLastChar != "\n" {
                                 LLMRun.writeStdout("\n")
                             }
-                            if !finalReply.isEmpty {
+                            if !finalReply.isEmpty && stepLoopHit == nil {
                                 convo.append(.assistant(finalReply))
                             }
                             break
@@ -2582,6 +2724,9 @@ enum ChatREPL {
                             activeUserRequest: userText,
                             isCancelled: { inputMonitor.isCancelled }
                         )
+                        if compactOutcome.didLLMSummarize {
+                            midTurnLLMSummarized = true
+                        }
                         if let newStart = compactOutcome.newTurnStartIndex {
                             adjustedTurnStart = newStart
                         }
@@ -2589,41 +2734,96 @@ enum ChatREPL {
                     }
 
                     if let res = finalResult {
-                        let recordedMessages = adjustedTurnStart < convo.count ? Array(convo[adjustedTurnStart...]) : [.user(userText), .assistant(finalReply)]
-                        if !finalReply.isEmpty || recordedMessages.count > 1 {
-                            turns.append(ChatTurnRecord(
-                                userText: userText,
-                                assistantText: finalReply,
-                                transcriptMessages: recordedMessages,
-                                preTurnPosition: preTurnPosition,
-                                rawRetryText: rawUserText,
-                                retryAttachmentSource: attachmentSourceText,
-                                retryDisplayText: displayTranscriptText,
-                                retryForcePlanMode: forcePlanMode
-                            ))
-                        }
                         totalGenerated += totalTurnGenerated
                         lastMetrics = res.metrics
                         let toolTurnInterrupted = inputMonitor.isCancelled
-                        let stopReason = toolTurnInterrupted ? "stopped" : (res.metrics.stopped ? "done" : "length")
-                        transcript.writeTurnEnd(
-                            stopReason: stopReason,
-                            usage: makeTurnUsage(
-                                metrics: res.metrics,
-                                contextUsed: session.position,
-                                contextWindow: session.contextLength
-                            ),
-                            metrics: makeTurnMetrics(res.metrics)
-                        )
-                        if toolTurnInterrupted {
+
+                        if let det = localToolLoopDetection {
+                            let rolledBack = midTurnLLMSummarized
+                            rollbackTurnState(to: preTurnSnapshot)
+                            lastAbortedRetry = AbortedRetryInput(
+                                rawRetryText: rawUserText,
+                                attachmentSource: attachmentSourceText,
+                                displayText: displayTranscriptText,
+                                forcePlanMode: forcePlanMode
+                            )
+                            let statusNote = GenerationLoopDetector.formatStatusSummary(det)
+                            turnIdleNotice = statusNote
+                            transcript.writeTurnEnd(
+                                stopReason: "stopped",
+                                error: statusNote,
+                                usage: makeTurnUsage(
+                                    metrics: res.metrics,
+                                    contextUsed: session.position,
+                                    contextWindow: session.contextLength
+                                ),
+                                metrics: makeTurnMetrics(res.metrics)
+                            )
                             _ = inputMonitor.clearQueue()
-                            Terminal.writeError("  " + p.warn("(stopped; partial reply kept, use /undo or /retry if needed)") + "\n\n")
+                            let fb = GenerationLoopDetector.formatUserFeedback(
+                                det,
+                                modelDisplayName: loaded.displayName,
+                                compactionRolledBack: rolledBack
+                            )
+                            Terminal.writeError("  " + p.warn(fb.headline) + "\n")
+                            Terminal.writeError("  " + p.dim(fb.hint) + "\n\n")
+                        } else if toolTurnInterrupted && (midTurnLLMSummarized || finalReply.isEmpty) {
+                            let rolledBack = midTurnLLMSummarized
+                            rollbackTurnState(to: preTurnSnapshot)
+                            lastAbortedRetry = AbortedRetryInput(
+                                rawRetryText: rawUserText,
+                                attachmentSource: attachmentSourceText,
+                                displayText: displayTranscriptText,
+                                forcePlanMode: forcePlanMode
+                            )
+                            transcript.writeTurnEnd(
+                                stopReason: "stopped",
+                                usage: makeTurnUsage(
+                                    metrics: res.metrics,
+                                    contextUsed: session.position,
+                                    contextWindow: session.contextLength
+                                ),
+                                metrics: makeTurnMetrics(res.metrics)
+                            )
+                            _ = inputMonitor.clearQueue()
+                            let stopMsg = rolledBack
+                                ? "(stopped; discarded incomplete context compaction from this turn, use /retry if needed)"
+                                : "(stopped; use /retry if needed)"
+                            Terminal.writeError("  " + p.warn(stopMsg) + "\n\n")
                         } else {
-                            while let nextQ = inputMonitor.dequeueNext() {
-                                pendingQueuedInputs.append(nextQ)
+                            let recordedMessages = adjustedTurnStart < convo.count ? Array(convo[adjustedTurnStart...]) : [.user(userText), .assistant(finalReply)]
+                            if !finalReply.isEmpty || recordedMessages.count > 1 {
+                                turns.append(ChatTurnRecord(
+                                    userText: userText,
+                                    assistantText: finalReply,
+                                    transcriptMessages: recordedMessages,
+                                    preTurnPosition: preTurnPosition,
+                                    rawRetryText: rawUserText,
+                                    retryAttachmentSource: attachmentSourceText,
+                                    retryDisplayText: displayTranscriptText,
+                                    retryForcePlanMode: forcePlanMode
+                                ))
                             }
-                            if !req.hideStats && !out.options.quiet {
-                                ChatChrome.printTurnStats(metrics: res.metrics, session: session, palette: p)
+                            let stopReason = toolTurnInterrupted ? "stopped" : (res.metrics.stopped ? "done" : "length")
+                            transcript.writeTurnEnd(
+                                stopReason: stopReason,
+                                usage: makeTurnUsage(
+                                    metrics: res.metrics,
+                                    contextUsed: session.position,
+                                    contextWindow: session.contextLength
+                                ),
+                                metrics: makeTurnMetrics(res.metrics)
+                            )
+                            if toolTurnInterrupted {
+                                _ = inputMonitor.clearQueue()
+                                Terminal.writeError("  " + p.warn("(stopped; partial reply kept, use /undo or /retry if needed)") + "\n\n")
+                            } else {
+                                while let nextQ = inputMonitor.dequeueNext() {
+                                    pendingQueuedInputs.append(nextQ)
+                                }
+                                if !req.hideStats && !out.options.quiet {
+                                    ChatChrome.printTurnStats(metrics: res.metrics, session: session, palette: p)
+                                }
                             }
                         }
                     }
@@ -2640,6 +2840,7 @@ enum ChatREPL {
 
                 var deltaGate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: false)
                 var deltaSplitter = OpenAIFormat.ReasoningStreamSplitter()
+                let plainLoopDetector = GenerationLoopDetector()
                 let liveEmitter = ChatTranscript.LiveDeltaEmitter(writer: transcript)
                 var filter = ThinkStreamFilter(
                     hideThink: hideThink,
@@ -2701,6 +2902,9 @@ enum ChatREPL {
                         if !normalizedDelta.isEmpty {
                             for seg in deltaSplitter.push(normalizedDelta) {
                                 if let r = seg.reasoning {
+                                    if plainLoopDetector.push(channel: .thinking, text: r) != nil {
+                                        return false
+                                    }
                                     let wasThinking = status.currentSnapshot().state == .thinking
                                     if !wasThinking {
                                         let pick = AntStatusCopy.initialPhrase(for: .thinking)
@@ -2714,6 +2918,9 @@ enum ChatREPL {
                                     liveEmitter.pushThinking(r)
                                 }
                                 if let c = seg.content {
+                                    if plainLoopDetector.push(channel: .answer, text: c) != nil {
+                                        return false
+                                    }
                                     status.updateStreaming(state: .responding, label: "Responding", tokens: tok)
                                     liveEmitter.pushAssistant(c)
                                 }
@@ -2760,28 +2967,30 @@ enum ChatREPL {
                 turnHooks.spinner = nil
                 turnHooks.isStreamingStdout = false
                 liveRenderer?.clear()
-                let deltaTail = deltaGate.finish(suppressFlush: false)
+                let wasInterrupted = inputMonitor.isCancelled
+                let plainLoopHit = plainLoopDetector.detection
+                let deltaTail = deltaGate.finish(suppressFlush: plainLoopHit != nil)
                 for seg in deltaSplitter.push(deltaTail) + deltaSplitter.finish() {
                     if let r = seg.reasoning { liveEmitter.pushThinking(r) }
                     if let c = seg.content { liveEmitter.pushAssistant(c) }
                 }
-                let tailFiltered = filter.finish()
-                if !tailFiltered.isEmpty && !sawVisibleOutput {
-                    sawVisibleOutput = true
-                    if hideThink && sawThinkTag {
-                        ChatChrome.printThoughtSummary(seconds: finalWait, palette: p)
+                if plainLoopHit == nil {
+                    let tailFiltered = filter.finish()
+                    if !tailFiltered.isEmpty && !sawVisibleOutput {
+                        sawVisibleOutput = true
+                        if hideThink && sawThinkTag {
+                            ChatChrome.printThoughtSummary(seconds: finalWait, palette: p)
+                        }
                     }
-                }
-                let tail = md.push(tailFiltered) + md.finish()
-                if !tail.isEmpty {
-                    LLMRun.writeStdout(tail)
-                    lastChar = tail.last
+                    let tail = md.push(tailFiltered) + md.finish()
+                    if !tail.isEmpty {
+                        LLMRun.writeStdout(tail)
+                        lastChar = tail.last
+                    }
                 }
                 if let lastChar, lastChar != "\n" {
                     LLMRun.writeStdout("\n")
                 }
-
-                let wasInterrupted = inputMonitor.isCancelled
 
                 let normalized = LLMRun.normalizedThinking(result.text)
                 let extractedThinking = ServeToolCodec.extractThinkingText(from: normalized)
@@ -2794,45 +3003,98 @@ enum ChatREPL {
                     thinkingElapsedMs: finalWait * 1000.0
                 )
 
-                if !rawMarkdownReply.isEmpty || !extractedThinking.isEmpty {
-                    turns.append(ChatTurnRecord(
-                        userText: userText,
-                        assistantText: rawMarkdownReply,
-                        preTurnPosition: preTurnPosition,
-                        rawRetryText: rawUserText,
-                        retryAttachmentSource: attachmentSourceText,
-                        retryDisplayText: displayTranscriptText,
-                        retryForcePlanMode: forcePlanMode
-                    ))
-                }
                 totalGenerated += result.metrics.generatedTokens
                 lastMetrics = result.metrics
 
-                let stopReason = wasInterrupted ? "stopped" : (result.metrics.stopped ? "done" : "length")
-                transcript.writeTurnEnd(
-                    stopReason: stopReason,
-                    usage: makeTurnUsage(
-                        metrics: result.metrics,
-                        contextUsed: session.position,
-                        contextWindow: session.contextLength
-                    ),
-                    metrics: makeTurnMetrics(result.metrics)
-                )
-
-                if wasInterrupted {
+                if let det = plainLoopHit {
+                    rollbackTurnState(to: preTurnSnapshot)
+                    lastAbortedRetry = AbortedRetryInput(
+                        rawRetryText: rawUserText,
+                        attachmentSource: attachmentSourceText,
+                        displayText: displayTranscriptText,
+                        forcePlanMode: forcePlanMode
+                    )
+                    let statusNote = GenerationLoopDetector.formatStatusSummary(det)
+                    turnIdleNotice = statusNote
+                    transcript.writeTurnEnd(
+                        stopReason: "stopped",
+                        error: statusNote,
+                        usage: makeTurnUsage(
+                            metrics: result.metrics,
+                            contextUsed: session.position,
+                            contextWindow: session.contextLength
+                        ),
+                        metrics: makeTurnMetrics(result.metrics)
+                    )
                     _ = inputMonitor.clearQueue()
-                    Terminal.writeError("  " + p.warn("(stopped; partial reply kept, use /undo or /retry if needed)") + "\n\n")
+                    let fb = GenerationLoopDetector.formatUserFeedback(
+                        det,
+                        modelDisplayName: loaded.displayName,
+                        compactionRolledBack: false
+                    )
+                    Terminal.writeError("  " + p.warn(fb.headline) + "\n")
+                    Terminal.writeError("  " + p.dim(fb.hint) + "\n\n")
+                } else if wasInterrupted && rawMarkdownReply.isEmpty {
+                    rollbackTurnState(to: preTurnSnapshot)
+                    lastAbortedRetry = AbortedRetryInput(
+                        rawRetryText: rawUserText,
+                        attachmentSource: attachmentSourceText,
+                        displayText: displayTranscriptText,
+                        forcePlanMode: forcePlanMode
+                    )
+                    transcript.writeTurnEnd(
+                        stopReason: "stopped",
+                        usage: makeTurnUsage(
+                            metrics: result.metrics,
+                            contextUsed: session.position,
+                            contextWindow: session.contextLength
+                        ),
+                        metrics: makeTurnMetrics(result.metrics)
+                    )
+                    _ = inputMonitor.clearQueue()
+                    Terminal.writeError("  " + p.warn("(stopped; use /retry if needed)") + "\n\n")
                 } else {
-                    while let nextQ = inputMonitor.dequeueNext() {
-                        pendingQueuedInputs.append(nextQ)
+                    if !rawMarkdownReply.isEmpty || !extractedThinking.isEmpty {
+                        turns.append(ChatTurnRecord(
+                            userText: userText,
+                            assistantText: rawMarkdownReply,
+                            preTurnPosition: preTurnPosition,
+                            rawRetryText: rawUserText,
+                            retryAttachmentSource: attachmentSourceText,
+                            retryDisplayText: displayTranscriptText,
+                            retryForcePlanMode: forcePlanMode
+                        ))
                     }
-                    if !req.hideStats && !out.options.quiet {
-                        ChatChrome.printTurnStats(metrics: result.metrics, session: session, palette: p)
+
+                    let stopReason = wasInterrupted ? "stopped" : (result.metrics.stopped ? "done" : "length")
+                    transcript.writeTurnEnd(
+                        stopReason: stopReason,
+                        usage: makeTurnUsage(
+                            metrics: result.metrics,
+                            contextUsed: session.position,
+                            contextWindow: session.contextLength
+                        ),
+                        metrics: makeTurnMetrics(result.metrics)
+                    )
+
+                    if wasInterrupted {
+                        _ = inputMonitor.clearQueue()
+                        Terminal.writeError("  " + p.warn("(stopped; partial reply kept, use /undo or /retry if needed)") + "\n\n")
                     } else {
-                        LLMRun.writeStdout("\n")
+                        while let nextQ = inputMonitor.dequeueNext() {
+                            pendingQueuedInputs.append(nextQ)
+                        }
+                        if !req.hideStats && !out.options.quiet {
+                            ChatChrome.printTurnStats(metrics: result.metrics, session: session, palette: p)
+                        } else {
+                            LLMRun.writeStdout("\n")
+                        }
                     }
                 }
             } catch {
+                if midTurnLLMSummarized {
+                    rollbackTurnState(to: preTurnSnapshot)
+                }
                 liveRenderer?.clear()
                 let msg = LLMRuntime.formatError(error).description
                 turnEndedWithError = true
@@ -3466,6 +3728,7 @@ enum ChatREPL {
                             )
                         }
                         compactionSummary = picked.compactionSummary
+                    lastAbortedRetry = nil
                         compactionReadFiles = picked.compactionReadFiles
                         compactionModifiedFiles = picked.compactionModifiedFiles
                         totalGenerated = 0
@@ -4221,6 +4484,7 @@ enum ChatREPL {
                     continue
 
                 case "/undo":
+                    lastAbortedRetry = nil
                     if rewindLastTurn(reason: "undo") != nil {
                         Terminal.writeError(p.dim("Removed last turn (\(turns.count) turn\(turns.count == 1 ? "" : "s") remaining).") + "\n\n")
                     } else {
@@ -4229,6 +4493,17 @@ enum ChatREPL {
                     continue
 
                 case "/retry", "/regen":
+                    if let aborted = lastAbortedRetry {
+                        lastAbortedRetry = nil
+                        Terminal.writeError(p.dim("Regenerating reply...") + "\n")
+                        await executeUserTurn(
+                            aborted.rawRetryText,
+                            attachmentSourceText: aborted.attachmentSource,
+                            displayTranscriptText: aborted.displayText,
+                            forcePlanMode: aborted.forcePlanMode
+                        )
+                        continue
+                    }
                     guard let last = rewindLastTurn(reason: "retry") else {
                         Terminal.writeError(p.dim("No previous turn to retry.") + "\n\n")
                         continue

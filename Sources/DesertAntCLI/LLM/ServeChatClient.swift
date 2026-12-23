@@ -27,6 +27,25 @@ enum ServeChatClient {
         let finishReason: String
         let metrics: LLMGenerationMetrics
         let cancelled: Bool
+        let loopDetected: GenerationLoopDetector.Detection?
+
+        init(
+            content: String,
+            reasoning: String,
+            toolCalls: [ParsedToolCall],
+            finishReason: String,
+            metrics: LLMGenerationMetrics,
+            cancelled: Bool,
+            loopDetected: GenerationLoopDetector.Detection? = nil
+        ) {
+            self.content = content
+            self.reasoning = reasoning
+            self.toolCalls = toolCalls
+            self.finishReason = finishReason
+            self.metrics = metrics
+            self.cancelled = cancelled
+            self.loopDetected = loopDetected
+        }
     }
 
     struct EncodedToolCall: Encodable, Sendable {
@@ -198,6 +217,7 @@ enum ServeChatClient {
         backendName: String,
         isCancelled: @escaping @Sendable () -> Bool,
         onPhase: (@Sendable (String) -> Void)? = nil,
+        onLoopDetected: (@Sendable (GenerationLoopDetector.Detection) -> Void)? = nil,
         onReasoningDelta: @escaping @Sendable (String) -> Void,
         onContentDelta: @escaping @Sendable (String) -> Void
     ) async throws -> StreamResult {
@@ -236,6 +256,7 @@ enum ServeChatClient {
             backendName: backendName,
             isCancelled: isCancelled,
             onPhase: onPhase,
+            onLoopDetected: onLoopDetected,
             onReasoningDelta: onReasoningDelta,
             onContentDelta: onContentDelta
         )
@@ -247,6 +268,7 @@ enum ServeChatClient {
         private let backendName: String
         private let isCancelledCheck: @Sendable () -> Bool
         private let onPhase: (@Sendable (String) -> Void)?
+        private let onLoopDetected: (@Sendable (GenerationLoopDetector.Detection) -> Void)?
         private let onReasoningDelta: @Sendable (String) -> Void
         private let onContentDelta: @Sendable (String) -> Void
 
@@ -268,6 +290,7 @@ enum ServeChatClient {
         private var dirtyMemoryBytes: UInt64 = 0
         private var streamError: String?
         private var cancelledByUser = false
+        private var detectedLoop: GenerationLoopDetector.Detection?
         private var startedAt = Date().timeIntervalSinceReferenceDate
         private var firstTokenAt: TimeInterval?
 
@@ -282,12 +305,14 @@ enum ServeChatClient {
             backendName: String,
             isCancelled: @escaping @Sendable () -> Bool,
             onPhase: (@Sendable (String) -> Void)? = nil,
+            onLoopDetected: (@Sendable (GenerationLoopDetector.Detection) -> Void)? = nil,
             onReasoningDelta: @escaping @Sendable (String) -> Void,
             onContentDelta: @escaping @Sendable (String) -> Void
         ) {
             self.backendName = backendName
             self.isCancelledCheck = isCancelled
             self.onPhase = onPhase
+            self.onLoopDetected = onLoopDetected
             self.onReasoningDelta = onReasoningDelta
             self.onContentDelta = onContentDelta
         }
@@ -378,6 +403,14 @@ enum ServeChatClient {
                 }
                 return
             }
+            if line.hasPrefix(GenerationLoopDetector.sseCommentPrefix) {
+                let payload = String(line.dropFirst(GenerationLoopDetector.sseCommentPrefix.count))
+                if let det = GenerationLoopDetector.parseSSEComment(payload) {
+                    lock.withLock { detectedLoop = det }
+                    onLoopDetected?(det)
+                }
+                return
+            }
             guard line.hasPrefix("data:") else { return }
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
             guard !payload.isEmpty, payload != "[DONE]" else { return }
@@ -416,6 +449,10 @@ enum ServeChatClient {
                     reasoningText += r
                 }
                 onReasoningDelta(r)
+                if isCancelledCheck() {
+                    cancelFromUser()
+                    return
+                }
             }
             if let c = delta.content, !c.isEmpty {
                 lock.withLock {
@@ -423,6 +460,10 @@ enum ServeChatClient {
                     contentText += c
                 }
                 onContentDelta(c)
+                if isCancelledCheck() {
+                    cancelFromUser()
+                    return
+                }
             }
             if let tcs = delta.tool_calls {
                 lock.withLock {
@@ -524,7 +565,8 @@ enum ServeChatClient {
                     toolCalls: parsedCalls,
                     finishReason: cancelledByUser ? "stopped" : finishReason,
                     metrics: metrics,
-                    cancelled: cancelledByUser
+                    cancelled: cancelledByUser,
+                    loopDetected: detectedLoop
                 )))
             }
 

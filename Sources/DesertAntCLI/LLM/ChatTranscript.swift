@@ -1098,12 +1098,33 @@ enum ChatTranscript {
         var compactionReadFiles: [String] = []
         var compactionModifiedFiles: [String] = []
 
+        // Snapshot before an active turn so mid-turn overflow/threshold compaction summaries
+        // from cancelled or loop-aborted turns never poison subsequent turns on `--resume`.
+        struct ReplaySnapshot {
+            let turns: [ReconstructedTurn]
+            let compactionSummary: String?
+            let compactionReadFiles: [String]
+            let compactionModifiedFiles: [String]
+        }
+        var preTurnSnapshot: ReplaySnapshot?
+        var midTurnCompacted = false
+
         // Active turn accumulator
         var pendingUser: String?
         var pendingMessages: [LLMMessage] = []
         var pendingAssistantChunks: [String] = []
         var pendingToolCalls: [ToolCallRecord] = []
         var pendingToolResponses: [String] = []
+
+        func discardPendingTurn() {
+            pendingUser = nil
+            pendingMessages = []
+            pendingAssistantChunks = []
+            pendingToolCalls = []
+            pendingToolResponses = []
+            preTurnSnapshot = nil
+            midTurnCompacted = false
+        }
 
         func flushToolBatchIntoMessages() {
             if !pendingToolCalls.isEmpty {
@@ -1146,6 +1167,8 @@ enum ChatTranscript {
             pendingAssistantChunks = []
             pendingToolCalls = []
             pendingToolResponses = []
+            preTurnSnapshot = nil
+            midTurnCompacted = false
         }
 
         for rec in records {
@@ -1188,6 +1211,13 @@ enum ChatTranscript {
 
             case .user(let u):
                 finishPendingTurn()
+                preTurnSnapshot = ReplaySnapshot(
+                    turns: turns,
+                    compactionSummary: compactionSummary,
+                    compactionReadFiles: compactionReadFiles,
+                    compactionModifiedFiles: compactionModifiedFiles
+                )
+                midTurnCompacted = false
                 pendingUser = u.text
                 pendingMessages = [.user(u.text)]
 
@@ -1211,8 +1241,21 @@ enum ChatTranscript {
                 let body = tr.payload ?? tr.text
                 pendingToolResponses.append("<tool_response name=\"\(tr.tool)\" id=\"\(tr.callId)\">\n\(body)\n</tool_response>")
 
-            case .turnEnd:
-                finishPendingTurn()
+            case .turnEnd(let te):
+                let aborted = te.stopReason == "stopped" || te.stopReason == "error"
+                if aborted && midTurnCompacted, let snap = preTurnSnapshot {
+                    // Roll back mid-turn compaction from a cancelled, loop-aborted, or failed turn
+                    // so its stale Active Request summary cannot pollute subsequent turns.
+                    turns = snap.turns
+                    compactionSummary = snap.compactionSummary
+                    compactionReadFiles = snap.compactionReadFiles
+                    compactionModifiedFiles = snap.compactionModifiedFiles
+                    discardPendingTurn()
+                } else if aborted && pendingAssistantChunks.isEmpty && pendingToolCalls.isEmpty && pendingToolResponses.isEmpty {
+                    discardPendingTurn()
+                } else {
+                    finishPendingTurn()
+                }
 
             case .historyRewind(let rw):
                 finishPendingTurn()
@@ -1228,6 +1271,7 @@ enum ChatTranscript {
                         // Mid-turn compaction: drop pre-compaction fragments of the in-flight turn
                         // while keeping `pendingUser` active so subsequent tool/assistant/turn_end
                         // records for this turn still reconstruct cleanly on `--resume`.
+                        midTurnCompacted = true
                         pendingMessages = [.user(activeUser!)]
                         pendingAssistantChunks = []
                         pendingToolCalls = []
@@ -1248,7 +1292,16 @@ enum ChatTranscript {
                 break
             }
         }
-        finishPendingTurn()
+        if midTurnCompacted && pendingAssistantChunks.isEmpty, let snap = preTurnSnapshot {
+            // Process exited or crashed right after mid-turn compaction with no reply.
+            turns = snap.turns
+            compactionSummary = snap.compactionSummary
+            compactionReadFiles = snap.compactionReadFiles
+            compactionModifiedFiles = snap.compactionModifiedFiles
+            discardPendingTurn()
+        } else {
+            finishPendingTurn()
+        }
 
         guard let id = sessionId, let model = modelID else { return nil }
         let fallbackTime = (try? FileManager.default.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? Date().timeIntervalSince1970

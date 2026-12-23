@@ -3034,6 +3034,25 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
     }
   };
 
+  const preTurnSnapshot = {
+    messages: state.messages.slice(0, Math.max(0, state.messages.length - 1)).map((m) => ({ ...m })),
+    compaction: {
+      summary: state.compaction.summary,
+      readFiles: [...(state.compaction.readFiles || [])],
+      modifiedFiles: [...(state.compaction.modifiedFiles || [])],
+    },
+  };
+  let midTurnCompacted = false;
+  let loopDetectedInfo = null;
+  const restorePreTurnSnapshot = () => {
+    state.messages = preTurnSnapshot.messages.map((m) => ({ ...m }));
+    state.compaction = {
+      summary: preTurnSnapshot.compaction.summary,
+      readFiles: [...preTurnSnapshot.compaction.readFiles],
+      modifiedFiles: [...preTurnSnapshot.compaction.modifiedFiles],
+    };
+  };
+
   try {
     const tools = activeToolDefinitions(effectiveMode);
     let retriedOverflowThisTurn = false;
@@ -3085,7 +3104,10 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
           if (signal.aborted || runId !== state.runSeq) {
             throw new DOMException("Aborted", "AbortError");
           }
-          if (compacted) changed = true;
+          if (compacted) {
+            changed = true;
+            midTurnCompacted = true;
+          }
           if (estimateMessagesTokens(state.messages) + systemTokens > ctxWin - compactReserve) {
             if (trimWebOversizedToolMessages(ctxWin, systemTokens)) changed = true;
           }
@@ -3319,6 +3341,15 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
             }
             continue;
           }
+          if (trimmedLine.startsWith(": da-loop-detected:")) {
+            const rawLoop = trimmedLine.slice(": da-loop-detected:".length).trim();
+            try {
+              loopDetectedInfo = JSON.parse(rawLoop);
+            } catch {
+              loopDetectedInfo = { channel: "answer", snippet: "" };
+            }
+            continue;
+          }
           if (!trimmedLine.startsWith("data:")) continue;
           const raw = trimmedLine.slice(5).trim();
           if (!raw || raw === "[DONE]") continue;
@@ -3444,6 +3475,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         && !parts.answer
         && roundToolCalls.length === 0
         && !state.settings.maxTokens
+        && !loopDetectedInfo
         && !retriedOverflowThisTurn
         && totalRoundCtx >= Math.floor(ctxWin * 0.85);
       if (hitContextOverflow) {
@@ -3459,6 +3491,9 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         });
         if (signal.aborted || runId !== state.runSeq) {
           throw new DOMException("Aborted", "AbortError");
+        }
+        if (compacted) {
+          midTurnCompacted = true;
         }
         if (compacted && (estimateMessagesTokens(state.messages) + systemTokens) < tokensBeforeOverflow) {
           didShrink = true;
@@ -3493,7 +3528,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         finalizeThinkDisplay(finalThinking, false);
       }
 
-      if (roundToolCalls.length > 0 && !isFinalSynthesisRound) {
+      if (roundToolCalls.length > 0 && !isFinalSynthesisRound && !loopDetectedInfo) {
         state.messages.push({
           role: "assistant",
           content: parts.answer || "",
@@ -3562,12 +3597,13 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
           microCompactWebMessages(midCtxWin, systemTokens);
           if (estimateMessagesTokens(state.messages) + systemTokens > Math.max(1024, midCtxWin - midReserve)) {
             setPhase("Compacting context...");
-            await compactWebConversation({
+            const midCompacted = await compactWebConversation({
               reason: "threshold",
               activeUserRequest: latestUserPrompt,
               signal,
               insertBeforeEl: turn,
             });
+            if (midCompacted) midTurnCompacted = true;
             if (signal.aborted || runId !== state.runSeq) {
               throw new DOMException("Aborted", "AbortError");
             }
@@ -3591,6 +3627,21 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         lastStreamedAnswerLen = finalMarkdown.length;
       }
       proseEl.classList.remove("is-streaming");
+      if (loopDetectedInfo) {
+        restorePreTurnSnapshot();
+        const where = loopDetectedInfo.channel === "thinking" ? " while thinking" : "";
+        const snippet = loopDetectedInfo.snippet ? ` ("${loopDetectedInfo.snippet}")` : "";
+        const rolledBackNote = midTurnCompacted ? " Discarded incomplete context compaction from this turn." : "";
+        const hint = loopDetectedInfo.channel === "thinking"
+          ? "Try rephrasing your prompt, turning off thinking in Settings, or clicking Retry."
+          : "Try clicking Retry, rephrasing your prompt, or adjusting temperature in Settings.";
+        const note = document.createElement("p");
+        note.className = "app-alert app-alert--warning";
+        note.textContent = `Stopped: ${activeName} got stuck repeating itself${where}${snippet}.${rolledBackNote} ${hint}`;
+        stack.insertBefore(note, footEl);
+        finalMarkdown = "";
+        break;
+      }
       if (finalMarkdown) {
         const hasCodeFence = finalMarkdown.includes("```") || finalMarkdown.includes("~~~");
         if (hasCodeFence || finalMarkdown !== lastRenderedAnswer) {
@@ -3625,7 +3676,12 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
     if (err.name === "AbortError") {
       // Keep the partial reply as Markdown (not rendered text) so history and Copy stay faithful.
       const partial = (partialAnswer || proseEl.textContent || "").trim();
-      if (!finalMarkdown && partial) {
+      if (midTurnCompacted) {
+        // Roll back mid-turn overflow/threshold compaction from a cancelled turn so its stale
+        // Active Request summary cannot poison the next turn.
+        restorePreTurnSnapshot();
+        finalMarkdown = "";
+      } else if (!finalMarkdown && partial) {
         finalMarkdown = partial;
         proseEl.innerHTML = renderMarkdown(finalMarkdown);
         state.messages.push({ role: "assistant", content: finalMarkdown });
@@ -3644,9 +3700,14 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       }
       const note = document.createElement("p");
       note.className = "app-alert app-alert--warning";
-      note.textContent = "Generation stopped.";
+      note.textContent = midTurnCompacted
+        ? "Generation stopped. Discarded incomplete context compaction from this turn."
+        : "Generation stopped.";
       stack.insertBefore(note, footEl);
     } else {
+      if (midTurnCompacted) {
+        restorePreTurnSnapshot();
+      }
       const alert = document.createElement("p");
       alert.className = "app-alert app-alert--danger app-alert--box";
       alert.setAttribute("role", "alert");

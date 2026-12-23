@@ -7042,11 +7042,21 @@ struct Serve: AsyncParsableCommand {
 
                 var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: hasTools)
                 var splitter = OpenAIFormat.ReasoningStreamSplitter()
+                // Disable loop detection when callers force fixed token counts (benchmarks with ignore_eos / min_tokens).
+                let loopDetector: GenerationLoopDetector? = (ignoreEOS || (minTokens ?? 0) > 0) ? nil : GenerationLoopDetector()
                 var streamedAnswerChars = 0
                 let clientStillConnected = ServeSocket.keepAliveCheck(fd)
 
                 let emitSegments: ([OpenAIFormat.ReasoningStreamSplitter.Segment]) -> Bool = { segs in
                     for seg in segs {
+                        if let detector = loopDetector {
+                            if let r = seg.reasoning, detector.push(channel: .thinking, text: r) != nil {
+                                return false
+                            }
+                            if let c = seg.content, detector.push(channel: .answer, text: c) != nil {
+                                return false
+                            }
+                        }
                         if let c = seg.content { streamedAnswerChars += c.count }
                         let event = OpenAIFormat.encodeSSEChunk(
                             id: completionID,
@@ -7088,10 +7098,14 @@ struct Serve: AsyncParsableCommand {
                 }
 
                 let m = result.metrics
-                var finishReason = m.stopped ? "stop" : "length"
+                let detectedLoop = loopDetector?.detection
+                var finishReason = (detectedLoop != nil || m.stopped) ? "stop" : "length"
                 var emittedToolCalls = 0
 
-                if hasTools {
+                if let det = detectedLoop {
+                    _ = gate.finish(suppressFlush: true)
+                    _ = writeAll(fd: fd, data: Data(GenerationLoopDetector.encodeSSEComment(det).utf8))
+                } else if hasTools {
                     let parsed = ServeToolCodec.parseToolCalls(
                         from: result.text,
                         allowedToolNames: allowedTools,
@@ -7160,7 +7174,11 @@ struct Serve: AsyncParsableCommand {
                 )
                 _ = writeAll(fd: fd, data: Data(finalEvent.utf8))
                 _ = writeAll(fd: fd, data: Data(OpenAIFormat.sseDone.utf8))
-                logRequest(route: "POST /v1/chat/completions", stream: true, status: 200, metrics: m, toolCalls: emittedToolCalls, log: log)
+                if let det = detectedLoop {
+                    log.logEvent(route: "POST /v1/chat/completions", status: 200, detail: "loop stopped (\(det.channel.rawValue))")
+                } else {
+                    logRequest(route: "POST /v1/chat/completions", stream: true, status: 200, metrics: m, toolCalls: emittedToolCalls, log: log)
+                }
             } catch is ServeEngine.ClientCancelledError {
                 log.logEvent(route: "POST /v1/chat/completions", status: 499, detail: "client disconnected")
             } catch {
@@ -7173,6 +7191,10 @@ struct Serve: AsyncParsableCommand {
         }
 
         do {
+            var nonStreamGate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: false)
+            var nonStreamSplitter = OpenAIFormat.ReasoningStreamSplitter()
+            let nonStreamLoopDetector: GenerationLoopDetector? = (ignoreEOS || (minTokens ?? 0) > 0) ? nil : GenerationLoopDetector()
+            let clientStillConnected = ServeSocket.keepAliveCheck(fd)
             let result = try engine.generate(
                 messages: llmMessages,
                 maxTokens: maxTokens,
@@ -7186,7 +7208,22 @@ struct Serve: AsyncParsableCommand {
                 reasoningEffort: chatReq.reasoningEffort,
                 diffusionOptions: diffusionOpts,
                 isCancelled: { ServeSocket.peerHasClosed(fd) }
-            ) { [clientStillConnected = ServeSocket.keepAliveCheck(fd)] _ in clientStillConnected() }
+            ) { chunk in
+                if let detector = nonStreamLoopDetector {
+                    let ready = nonStreamGate.push(chunk)
+                    if !ready.isEmpty {
+                        for seg in nonStreamSplitter.push(ready) {
+                            if let r = seg.reasoning, detector.push(channel: .thinking, text: r) != nil {
+                                return false
+                            }
+                            if let c = seg.content, detector.push(channel: .answer, text: c) != nil {
+                                return false
+                            }
+                        }
+                    }
+                }
+                return clientStillConnected()
+            }
 
             let rawSplit = OpenAIFormat.splitReasoningAndAnswer(result.text)
             let parsed: (content: String, toolCalls: [ParsedToolCall]) = hasTools
@@ -7275,6 +7312,8 @@ struct Serve: AsyncParsableCommand {
             do {
                 var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: hasTools)
                 var thinkFilter = ThinkStreamFilter(hideThink: true, palette: Palette(enabled: false))
+                var loopSplitter = OpenAIFormat.ReasoningStreamSplitter()
+                let loopDetector = GenerationLoopDetector()
                 var openedTextBlock = false
                 let clientStillConnected = ServeSocket.keepAliveCheck(fd)
                 if !hasTools {
@@ -7295,6 +7334,14 @@ struct Serve: AsyncParsableCommand {
                 ) { chunk in
                     let gated = gate.push(chunk)
                     guard !gated.isEmpty else { return clientStillConnected() }
+                    for seg in loopSplitter.push(gated) {
+                        if let r = seg.reasoning, loopDetector.push(channel: .thinking, text: r) != nil {
+                            return false
+                        }
+                        if let c = seg.content, loopDetector.push(channel: .answer, text: c) != nil {
+                            return false
+                        }
+                    }
                     let visible = thinkFilter.push(gated)
                     guard !visible.isEmpty else { return clientStillConnected() }
                     if !openedTextBlock {
@@ -7307,10 +7354,17 @@ struct Serve: AsyncParsableCommand {
                     return writeAll(fd: fd, data: Data(event.utf8))
                 }
                 let m = result.metrics
-                var stopReasonOverride: String? = nil
+                let detectedLoop = loopDetector.detection
+                var stopReasonOverride: String? = detectedLoop != nil ? "end_turn" : nil
                 var emittedToolCalls = 0
 
-                if hasTools {
+                if detectedLoop != nil {
+                    _ = gate.finish(suppressFlush: true)
+                    _ = thinkFilter.finish()
+                    if openedTextBlock {
+                        _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStop(index: 0).utf8))
+                    }
+                } else if hasTools {
                     let parsed = ServeToolCodec.parseToolCalls(
                         from: result.text,
                         allowedToolNames: allowedTools,
