@@ -432,13 +432,14 @@ function lineOffsetInText(text, lineNumber) {
   return pos;
 }
 
-export function createWorkspacePane({ onFilesChanged } = {}) {
+export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
   const paneEl = document.getElementById("workspace-pane");
   const resizeEl = document.getElementById("ws-pane-resize");
   const closeBtn = document.getElementById("ws-pane-close");
   const browseFilesBtn = document.getElementById("ws-browse-files-btn");
   const fileSelect = document.getElementById("ws-file-select");
   const fileChevronEl = document.getElementById("ws-file-chevron");
+  const protectBtn = document.getElementById("ws-protect-btn");
   const agentsBtn = document.getElementById("ws-agents-btn");
   const headBarEl = document.getElementById("ws-pane-head-bar");
   const tabsEl = document.getElementById("ws-pane-tabs");
@@ -491,7 +492,130 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     editorDraft: "",
     editorDirty: false,
     editorFocusLine: null,
+    canConfigureProtect: false,
+    protectedPaths: [],
+    builtInProtected: [],
   };
+
+  const SHIELD_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/></svg>`;
+
+  function normalizeProtectedPath(raw) {
+    let s = String(raw || "").trim().replace(/\\/g, "/");
+    while (s.startsWith("./")) s = s.slice(2);
+    while (s.startsWith("/")) s = s.slice(1);
+    return s;
+  }
+
+  function normalizeProtectedPattern(raw) {
+    let s = normalizeProtectedPath(raw);
+    if (s.endsWith("/")) s = `${s}**`;
+    return s;
+  }
+
+  // Memoized O(P * T) glob matcher matching Swift PermissionStore.globMatch (no regex, zero ReDoS).
+  function globMatch(rawPattern, rawPath) {
+    const pat = normalizeProtectedPattern(rawPattern).toLowerCase();
+    const txt = normalizeProtectedPath(rawPath).toLowerCase();
+    if (!pat || !txt) return false;
+    const pLen = pat.length;
+    const tLen = txt.length;
+    const memo = new Int8Array((pLen + 1) * (tLen + 1)); // 0 = unknown, 1 = false, 2 = true
+
+    function dp(pi, ti) {
+      const idx = pi * (tLen + 1) + ti;
+      if (memo[idx] !== 0) return memo[idx] === 2;
+      let ok = false;
+      if (pi === pLen) {
+        ok = ti === tLen;
+      } else if (pat[pi] === "*") {
+        if (pi + 1 < pLen && pat[pi + 1] === "*") {
+          let nextPi = pi + 2;
+          if (nextPi < pLen && pat[nextPi] === "/") {
+            // `**/` matches zero or more directory segments.
+            if (dp(nextPi + 1, ti)) {
+              ok = true;
+            } else {
+              for (let k = ti; k < tLen; k++) {
+                if (txt[k] === "/" && dp(nextPi + 1, k + 1)) {
+                  ok = true;
+                  break;
+                }
+              }
+            }
+          } else {
+            for (let k = ti; k <= tLen; k++) {
+              if (dp(nextPi, k)) {
+                ok = true;
+                break;
+              }
+            }
+          }
+        } else {
+          // Single `*` matches anything except `/`.
+          for (let k = ti; k <= tLen; k++) {
+            if (dp(pi + 1, k)) {
+              ok = true;
+              break;
+            }
+            if (k < tLen && txt[k] === "/") break;
+          }
+        }
+      } else if (pat[pi] === "?") {
+        ok = ti < tLen && txt[ti] !== "/" && dp(pi + 1, ti + 1);
+      } else {
+        ok = ti < tLen && pat[pi] === txt[ti] && dp(pi + 1, ti + 1);
+      }
+      memo[idx] = ok ? 2 : 1;
+      return ok;
+    }
+
+    return dp(0, 0);
+  }
+
+  function matchProtectedPattern(path, pattern) {
+    return globMatch(pattern, path);
+  }
+
+  function setProtectionState({ canConfigure = false, protectedPaths = [], builtInProtected = [] } = {}) {
+    internal.canConfigureProtect = Boolean(canConfigure);
+    internal.protectedPaths = Array.isArray(protectedPaths) ? protectedPaths.slice() : [];
+    internal.builtInProtected = Array.isArray(builtInProtected) ? builtInProtected.slice() : [];
+    renderProtectButton();
+  }
+
+  function resolveDocProtection(docPath) {
+    const normDoc = normalizeProtectedPath(docPath).toLowerCase();
+    const exactMatch = internal.protectedPaths.find((r) => normalizeProtectedPath(r).toLowerCase() === normDoc) || null;
+    const globMatchRule = exactMatch || internal.protectedPaths.find((r) => matchProtectedPattern(docPath, r)) || null;
+    const builtInMatch = internal.builtInProtected.find((r) => matchProtectedPattern(docPath, r)) || null;
+    return { exactMatch, globMatch: globMatchRule, builtInMatch };
+  }
+
+  function renderProtectButton() {
+    if (!protectBtn) return;
+    const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
+    if (!doc || internal.mode === "files" || internal.mode === "agents-setup") {
+      protectBtn.hidden = true;
+      return;
+    }
+    const { exactMatch, globMatch: globMatchRule, builtInMatch } = resolveDocProtection(doc.path);
+    const isProtected = Boolean(globMatchRule || builtInMatch);
+    if (!isProtected && !internal.canConfigureProtect) {
+      protectBtn.hidden = true;
+      return;
+    }
+    const onlyBuiltIn = Boolean(builtInMatch && !globMatchRule);
+    protectBtn.hidden = false;
+    protectBtn.classList.toggle("is-protected", isProtected);
+    protectBtn.setAttribute("aria-pressed", String(isProtected));
+    protectBtn.disabled = !internal.canConfigureProtect || onlyBuiltIn;
+    protectBtn.innerHTML = `${SHIELD_ICON}<span>${isProtected ? "Protected" : "Protect"}</span>`;
+    protectBtn.title = onlyBuiltIn
+      ? `Protected by built-in rule "${builtInMatch}" (always asks before editing)`
+      : isProtected
+        ? (exactMatch ? "Protected file (always asks before editing). Click to remove." : `Protected by pattern "${globMatchRule}". Manage in Settings.`)
+        : "Always ask before editing this file, even in Auto-edit mode";
+  }
 
   function setOpen(flag) {
     internal.open = Boolean(flag);
@@ -1721,6 +1845,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   function render() {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     renderFileSelector();
+    renderProtectButton();
     renderAgentsButton();
     renderTabs();
     renderModes(doc);
@@ -1900,6 +2025,13 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     render();
   });
   agentsBtn?.addEventListener("click", () => openAgentsAction());
+  protectBtn?.addEventListener("click", () => {
+    const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
+    if (!doc || !internal.canConfigureProtect || !onToggleProtect) return;
+    const { exactMatch, globMatch, builtInMatch } = resolveDocProtection(doc.path);
+    if (builtInMatch && !globMatch) return;
+    onToggleProtect(doc.path, { exactMatch, globMatch, builtInMatch });
+  });
   dismissBannerBtn?.addEventListener("click", () => {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     if (!doc) return;
@@ -2128,6 +2260,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     },
     setWorkspaceFiles,
     setWorkspaceMeta,
+    setProtectionState,
     resetSession,
     hasFileGrant,
     openFile,

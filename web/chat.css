@@ -3975,7 +3975,9 @@ dialog.studio-modal {
     display: none;
   }
   .chat-header .chat-bench-btn,
-  .chat-header .chat-files-btn {
+  .chat-header .chat-files-btn,
+  .chat-header .chat-sessions-btn,
+  .chat-header .chat-cron-btn {
     width: 30px;
     padding: 0;
   }
@@ -6348,4 +6350,235 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 @keyframes chat-model-pulse {
   0%, 100% { opacity: 0.35; transform: scale(0.88); }
   50% { opacity: 1; transform: scale(1); }
+}
+
+/* Protected paths, custom skills settings, workspace protect button, and unified sessions modal */
+
+.perms-subhead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.perms-rule-chip.is-protected {
+  border-color: color-mix(in srgb, var(--chat-warn) 42%, var(--chat-border));
+  background: color-mix(in srgb, var(--chat-warn) 8%, var(--chat-surface));
+}
+
+.ws-protect-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--chat-ink-secondary);
+  font-size: 0.72rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.ws-protect-btn svg {
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+}
+
+.ws-protect-btn:hover:not(:disabled) {
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+}
+
+.ws-protect-btn:disabled {
+  cursor: default;
+  opacity: 0.78;
+}
+
+.ws-protect-btn.is-protected {
+  border-color: color-mix(in srgb, var(--chat-warn) 48%, transparent);
+  background: color-mix(in srgb, var(--chat-warn) 12%, transparent);
+  color: var(--chat-warn);
+}
+
+.skills-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.skills-settings-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--chat-surface);
+}
+
+.skills-settings-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.skills-settings-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.skills-settings-name {
+  font-family: var(--chat-font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+}
+
+.skills-settings-badge {
+  font-size: 0.67rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--chat-fill);
+  color: var(--chat-ink-muted);
+}
+
+.skills-settings-badge.is-plan {
+  background: color-mix(in srgb, var(--chat-info) 14%, transparent);
+  color: var(--chat-info);
+}
+
+.skills-settings-desc {
+  font-size: 0.75rem;
+  color: var(--chat-ink-secondary);
+  line-height: 1.35;
+}
+
+.skills-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.skills-form-row {
+  display: grid;
+  grid-template-columns: 1fr 1.5fr;
+  gap: 8px;
+}
+
+.skills-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.skills-plan-check {
+  font-size: 0.76rem;
+}
+
+.sessions-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sessions-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sessions-toolbar .app-input {
+  flex: 1;
+}
+
+.sessions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+}
+
+.session-row {
+  appearance: none;
+  text-align: left;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--chat-border);
+  background: var(--chat-surface);
+  color: var(--chat-ink);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.session-row:hover {
+  border-color: var(--chat-border-strong, var(--chat-ink-muted));
+  background: var(--chat-fill);
+}
+
+.session-row.is-current {
+  border-color: color-mix(in srgb, var(--chat-info) 55%, var(--chat-border));
+}
+
+.session-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.session-row-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row-time {
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+.session-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+}
+
+.session-row-preview {
+  font-size: 0.76rem;
+  color: var(--chat-ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .skills-form-row {
+    grid-template-columns: 1fr;
+  }
 }

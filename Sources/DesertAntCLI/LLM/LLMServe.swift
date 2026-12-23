@@ -5604,6 +5604,136 @@ struct Serve: AsyncParsableCommand {
             return
         }
 
+        if (path == "/v1/sessions" || path.hasPrefix("/v1/sessions/")), uiEnabled {
+            guard allowWorkspaceSwitch else {
+                sendResponse(
+                    fd: fd,
+                    status: "403 Forbidden",
+                    contentType: "application/json",
+                    body: OpenAIFormat.encodeError(
+                        message: "Saved chat sessions can only be accessed on the host machine or your own Tailscale account.",
+                        type: "permission_error"
+                    ),
+                    allowCrossOrigin: false
+                )
+                return
+            }
+
+            if req.method == "GET", path == "/v1/sessions" {
+                let queryItems = URLComponents(string: "http://localhost\(req.path)")?.queryItems ?? []
+                let limit = queryItems.first(where: { $0.name == "limit" })?.value.flatMap(Int.init)
+                    ?? UnifiedSessionBridge.defaultSessionsLimit
+                let wsFilterParam = queryItems.first(where: { $0.name == "workspace" })?.value
+                struct SessionsListResp: Encodable {
+                    let sessions: [UnifiedSessionBridge.SessionSummary]
+                }
+                if wsFilterParam == "current" && workspace == nil {
+                    sendResponse(
+                        fd: fd,
+                        status: "200 OK",
+                        contentType: "application/json",
+                        body: OpenAIFormat.encodeJSON(SessionsListResp(sessions: [])),
+                        allowCrossOrigin: false
+                    )
+                    return
+                }
+                let wsFilter: String? = (wsFilterParam == "current") ? workspace?.rootURL.path : nil
+                let sessions = UnifiedSessionBridge.listSessions(limit: limit, workspaceFilter: wsFilter)
+                sendResponse(
+                    fd: fd,
+                    status: "200 OK",
+                    contentType: "application/json",
+                    body: OpenAIFormat.encodeJSON(SessionsListResp(sessions: sessions)),
+                    allowCrossOrigin: false
+                )
+                return
+            }
+
+            if req.method == "POST", path == "/v1/sessions/turn" {
+                guard req.body.count <= UnifiedSessionBridge.maxRequestBodyBytes else {
+                    sendResponse(
+                        fd: fd,
+                        status: "413 Payload Too Large",
+                        contentType: "application/json",
+                        body: OpenAIFormat.encodeError(message: "Session turn exceeds storage size limit."),
+                        allowCrossOrigin: false
+                    )
+                    return
+                }
+                guard let turnReq = try? JSONDecoder().decode(UnifiedSessionBridge.AppendTurnRequest.self, from: req.body) else {
+                    sendResponse(
+                        fd: fd,
+                        status: "400 Bad Request",
+                        contentType: "application/json",
+                        body: OpenAIFormat.encodeError(message: "Invalid JSON body."),
+                        allowCrossOrigin: false
+                    )
+                    return
+                }
+                let snap = engine.currentSnapshot()
+                let editionWire = snap.loaded.edition == .desertAnt ? "standard" : "silver"
+                do {
+                    let saved = try UnifiedSessionBridge.appendTurn(
+                        turnReq,
+                        workspace: workspace,
+                        defaultModel: snap.loaded.modelID,
+                        defaultDisplayName: snap.loaded.displayName,
+                        defaultEdition: editionWire,
+                        defaultContextWindow: snap.contextLength
+                    )
+                    sendResponse(
+                        fd: fd,
+                        status: "200 OK",
+                        contentType: "application/json",
+                        body: OpenAIFormat.encodeJSON(saved),
+                        allowCrossOrigin: false
+                    )
+                    log.logEvent(route: "POST /v1/sessions/turn", status: 200, detail: "saved \(saved.sessionId) (turn \(saved.turnCount))")
+                } catch {
+                    sendResponse(
+                        fd: fd,
+                        status: "400 Bad Request",
+                        contentType: "application/json",
+                        body: OpenAIFormat.encodeError(message: "\(error)"),
+                        allowCrossOrigin: false
+                    )
+                }
+                return
+            }
+
+            if req.method == "GET", path.hasPrefix("/v1/sessions/") {
+                let rawID = String(path.dropFirst("/v1/sessions/".count))
+                guard !rawID.contains("/"), let cleanID = ChatTranscript.sanitizeSessionID(rawID) else {
+                    sendResponse(
+                        fd: fd,
+                        status: "400 Bad Request",
+                        contentType: "application/json",
+                        body: OpenAIFormat.encodeError(message: "Invalid session ID."),
+                        allowCrossOrigin: false
+                    )
+                    return
+                }
+                guard let detail = UnifiedSessionBridge.loadSession(id: cleanID) else {
+                    sendResponse(
+                        fd: fd,
+                        status: "404 Not Found",
+                        contentType: "application/json",
+                        body: OpenAIFormat.encodeError(message: "Session not found.", type: "not_found_error"),
+                        allowCrossOrigin: false
+                    )
+                    return
+                }
+                sendResponse(
+                    fd: fd,
+                    status: "200 OK",
+                    contentType: "application/json",
+                    body: OpenAIFormat.encodeJSON(detail),
+                    allowCrossOrigin: false
+                )
+                return
+            }
+        }
+
         if req.method == "GET", path == "/v1/workspace/suggest", uiEnabled {
             guard let ws = workspace else {
                 sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: Data(#"{"suggestions":[]}"#.utf8), allowCrossOrigin: false)
@@ -7424,7 +7554,7 @@ struct Serve: AsyncParsableCommand {
                 RuleDTO(kind: $0.kind.rawValue, pattern: $0.pattern, display: $0.displayString)
             },
             protectedPaths: projectPerms.protectedPaths,
-            builtInProtected: ["AGENTS.md", "CLAUDE.md", ".desertant/**", ".github/workflows/**", "Package.swift", "package.json", "Cargo.toml", "pyproject.toml", "go.mod", "Dockerfile*", "Makefile"]
+            builtInProtected: ProtectedPaths.builtInRules.map(\.pattern)
         )
         return OpenAIFormat.encodeJSON(resp)
     }

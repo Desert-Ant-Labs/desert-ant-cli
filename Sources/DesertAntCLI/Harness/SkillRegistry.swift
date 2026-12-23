@@ -268,11 +268,13 @@ enum SkillRegistry {
         return loadAll(workspace: workspace, globalDir: globalDir).first { $0.name == clean }
     }
 
-    /// Expands a skill prompt with the user's arguments (`$ARGUMENTS` replacement or clean append).
+    /// Expands a skill prompt with the user's arguments (`$ARGUMENTS` / `{{args}}` replacement or clean append).
     static func expand(_ skill: Skill, arguments rawArgs: String) -> String {
         let args = rawArgs.trimmingCharacters(in: .whitespacesAndNewlines)
-        if skill.promptTemplate.contains("$ARGUMENTS") {
-            let replaced = skill.promptTemplate.replacingOccurrences(of: "$ARGUMENTS", with: args)
+        if skill.promptTemplate.contains("$ARGUMENTS") || skill.promptTemplate.contains("{{args}}") {
+            let replaced = skill.promptTemplate
+                .replacingOccurrences(of: "$ARGUMENTS", with: args)
+                .replacingOccurrences(of: "{{args}}", with: args)
             return replaced.trimmingCharacters(in: .whitespacesAndNewlines)
         }
         let base = skill.promptTemplate.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -388,7 +390,7 @@ enum SkillRegistry {
         return Skill(
             name: name,
             description: String(finalDesc.prefix(120)),
-            argumentsHint: cleanPrompt.contains("$ARGUMENTS") ? "[input]" : nil,
+            argumentsHint: (cleanPrompt.contains("$ARGUMENTS") || cleanPrompt.contains("{{args}}")) ? "[input]" : nil,
             category: cleanCat,
             preferredMode: safeMode,
             source: source,
@@ -511,7 +513,7 @@ enum SkillRegistry {
             description ?? firstSentenceSummary(of: cleanBody),
             allowNewlines: false
         )
-        if argumentsHint == nil && cleanBody.contains("$ARGUMENTS") {
+        if argumentsHint == nil && (cleanBody.contains("$ARGUMENTS") || cleanBody.contains("{{args}}")) {
             argumentsHint = "[input]"
         }
         return Skill(

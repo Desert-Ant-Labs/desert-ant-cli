@@ -62,6 +62,7 @@
         <div class="chat-toolbar-extra" id="header-toolbar-extra">
           <span class="app-badge app-badge--outline chat-hw-badge" id="hw-badge">__HARDWARE__</span>
           <button class="app-btn app-btn--outline chat-files-btn" id="files-pane-btn" type="button" aria-pressed="false" title="Toggle split-pane file and diff viewer" aria-label="Toggle Files pane" hidden></button>
+          <button class="app-btn app-btn--outline chat-sessions-btn" id="sessions-btn" type="button" title="Browse and resume CLI and Web Chat sessions (/sessions)" aria-label="Chat history" hidden></button>
           <button class="app-btn app-btn--outline chat-cron-btn" id="cron-btn" type="button" title="Scheduled local tasks (/cron)" aria-label="Scheduled local tasks"></button>
           <button class="app-btn app-btn--outline chat-bench-btn" id="bench-btn" type="button" aria-pressed="false" title="Open Benchmark" aria-label="Open Benchmark"></button>
           <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn chat-record-btn" id="record-btn" type="button" aria-pressed="false" title="Record next prompt as 1.0x speed video" aria-label="Record speed video"></button>
@@ -138,6 +139,7 @@
           </div>
         </div>
         <div class="ws-pane-head-right">
+          <button class="ws-protect-btn" id="ws-protect-btn" type="button" aria-pressed="false" title="Always ask before editing this file" hidden></button>
           <button class="ws-agents-btn" id="ws-agents-btn" type="button" title="Workspace instructions (AGENTS.md)" hidden></button>
           <button class="app-modal-close ws-pane-close" id="ws-pane-close" type="button" aria-label="Close file pane"></button>
         </div>
@@ -426,9 +428,46 @@
             </div>
             <div class="perms-rules-list" id="set-allow-rules-list"></div>
           </div>
+          <div class="perms-allowlist" id="set-protected-wrap">
+            <div class="perms-subhead">
+              <span class="tools-item-name">Protected files and folders</span>
+              <span class="tools-item-desc">Always ask before editing, even when auto-edit is on.</span>
+            </div>
+            <div class="web-search-key-row">
+              <input class="app-input" id="set-protected-input" type="text" autocomplete="off" spellcheck="false" placeholder="chapters/final/**, pricing.md, or .github/**" aria-label="Add protected file or folder pattern">
+              <button class="app-btn app-btn--outline" id="set-protected-add" type="button">Protect</button>
+            </div>
+            <div class="perms-rules-list" id="set-protected-list"></div>
+            <p class="app-help">Built-in workspace paths always ask: <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.desertant/**</code>, <code>.github/workflows/**</code>, <code>Package.swift</code>, <code>package.json</code>, <code>Dockerfile*</code>, <code>Makefile</code>. Secrets like <code>.env</code> and private keys stay blocked.</p>
+          </div>
           <p class="web-search-feedback" id="set-perms-feedback" hidden></p>
         </div>
-        <p class="app-help" id="set-perms-help">Project allowlist rules are saved outside your folder so Git stays clean.</p>
+        <p class="app-help" id="set-perms-help">Project allowlist and protected rules are saved outside your folder so Git stays clean.</p>
+      </div>
+      <div class="app-field" id="set-skills-field">
+        <span class="app-label">Slash skills &amp; quick actions</span>
+        <div class="web-search-box">
+          <div class="skills-settings-list" id="set-skills-list"></div>
+          <details class="web-search-key-details" id="set-skill-details">
+            <summary class="web-search-key-summary">Create a custom skill</summary>
+            <div class="skills-form">
+              <div class="skills-form-row">
+                <input class="app-input" id="set-skill-name" type="text" autocomplete="off" spellcheck="false" placeholder="Skill name (e.g. changelog)" aria-label="Custom skill name">
+                <input class="app-input" id="set-skill-desc" type="text" autocomplete="off" placeholder="Short description" aria-label="Custom skill description">
+              </div>
+              <textarea class="app-textarea" id="set-skill-prompt" rows="3" placeholder="Instructions for the model. Use $ARGUMENTS where your message or @file goes."></textarea>
+              <div class="skills-form-foot">
+                <label class="app-check skills-plan-check">
+                  <input type="checkbox" id="set-skill-plan">
+                  <span>Run in read-only Plan mode</span>
+                </label>
+                <button class="app-btn app-btn--outline" id="set-skill-save" type="button">Save skill</button>
+              </div>
+            </div>
+          </details>
+          <p class="web-search-feedback" id="set-skills-feedback" hidden></p>
+        </div>
+        <p class="app-help">Type <code>/</code> in chat to run any skill. Custom skills save to your working folder or <code>~/.config/desertant/commands/</code>.</p>
       </div>
       <div class="app-field">
         <span class="app-label">Enabled tools</span>
@@ -559,6 +598,22 @@
       </form>
 
       <div class="cron-list" id="cron-list"></div>
+    </div>
+  </dialog>
+
+  <!-- Unified CLI & Web Chat sessions -->
+  <dialog class="app-modal app-modal--wide sessions-modal" id="sessions-modal">
+    <div class="app-modal-head">
+      <h2 class="app-modal-title">Chat history</h2>
+      <button class="app-modal-close" id="sessions-close" type="button" aria-label="Close"></button>
+    </div>
+    <div class="app-modal-body sessions-modal-body">
+      <div class="sessions-toolbar">
+        <input class="app-input" id="sessions-search" type="search" autocomplete="off" placeholder="Filter CLI and Web Chat sessions..." aria-label="Filter sessions">
+        <button class="app-btn app-btn--outline" id="sessions-new-btn" type="button">New chat</button>
+      </div>
+      <div class="sessions-list" id="sessions-list"></div>
+      <p class="app-help">Chats started here or in <code>da chat</code> share the same local transcript history.</p>
     </div>
   </dialog>
 

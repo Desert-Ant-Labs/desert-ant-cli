@@ -10806,7 +10806,9 @@ dialog.studio-modal {
     display: none;
   }
   .chat-header .chat-bench-btn,
-  .chat-header .chat-files-btn {
+  .chat-header .chat-files-btn,
+  .chat-header .chat-sessions-btn,
+  .chat-header .chat-cron-btn {
     width: 30px;
     padding: 0;
   }
@@ -13180,6 +13182,237 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   0%, 100% { opacity: 0.35; transform: scale(0.88); }
   50% { opacity: 1; transform: scale(1); }
 }
+
+/* Protected paths, custom skills settings, workspace protect button, and unified sessions modal */
+
+.perms-subhead {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.perms-rule-chip.is-protected {
+  border-color: color-mix(in srgb, var(--chat-warn) 42%, var(--chat-border));
+  background: color-mix(in srgb, var(--chat-warn) 8%, var(--chat-surface));
+}
+
+.ws-protect-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  padding: 0 9px;
+  border: 1px solid transparent;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--chat-ink-secondary);
+  font-size: 0.72rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  flex: none;
+  transition: background 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.ws-protect-btn svg {
+  width: 13px;
+  height: 13px;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.8;
+}
+
+.ws-protect-btn:hover:not(:disabled) {
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+}
+
+.ws-protect-btn:disabled {
+  cursor: default;
+  opacity: 0.78;
+}
+
+.ws-protect-btn.is-protected {
+  border-color: color-mix(in srgb, var(--chat-warn) 48%, transparent);
+  background: color-mix(in srgb, var(--chat-warn) 12%, transparent);
+  color: var(--chat-warn);
+}
+
+.skills-settings-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.skills-settings-item {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  background: var(--chat-surface);
+}
+
+.skills-settings-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.skills-settings-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.skills-settings-name {
+  font-family: var(--chat-font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+}
+
+.skills-settings-badge {
+  font-size: 0.67rem;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--chat-fill);
+  color: var(--chat-ink-muted);
+}
+
+.skills-settings-badge.is-plan {
+  background: color-mix(in srgb, var(--chat-info) 14%, transparent);
+  color: var(--chat-info);
+}
+
+.skills-settings-desc {
+  font-size: 0.75rem;
+  color: var(--chat-ink-secondary);
+  line-height: 1.35;
+}
+
+.skills-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.skills-form-row {
+  display: grid;
+  grid-template-columns: 1fr 1.5fr;
+  gap: 8px;
+}
+
+.skills-form-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.skills-plan-check {
+  font-size: 0.76rem;
+}
+
+.sessions-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.sessions-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.sessions-toolbar .app-input {
+  flex: 1;
+}
+
+.sessions-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: min(52vh, 420px);
+  overflow-y: auto;
+}
+
+.session-row {
+  appearance: none;
+  text-align: left;
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--chat-border);
+  background: var(--chat-surface);
+  color: var(--chat-ink);
+  cursor: pointer;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.session-row:hover {
+  border-color: var(--chat-border-strong, var(--chat-ink-muted));
+  background: var(--chat-fill);
+}
+
+.session-row.is-current {
+  border-color: color-mix(in srgb, var(--chat-info) 55%, var(--chat-border));
+}
+
+.session-row-top {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.session-row-title {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.session-row-time {
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+  white-space: nowrap;
+  flex: none;
+}
+
+.session-row-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+}
+
+.session-row-preview {
+  font-size: 0.76rem;
+  color: var(--chat-ink-secondary);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+@media (max-width: 640px) {
+  .skills-form-row {
+    grid-template-columns: 1fr;
+  }
+}
 """###,
         "index.html": ###"""
 <!doctype html>
@@ -13246,6 +13479,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
         <div class="chat-toolbar-extra" id="header-toolbar-extra">
           <span class="app-badge app-badge--outline chat-hw-badge" id="hw-badge">__HARDWARE__</span>
           <button class="app-btn app-btn--outline chat-files-btn" id="files-pane-btn" type="button" aria-pressed="false" title="Toggle split-pane file and diff viewer" aria-label="Toggle Files pane" hidden></button>
+          <button class="app-btn app-btn--outline chat-sessions-btn" id="sessions-btn" type="button" title="Browse and resume CLI and Web Chat sessions (/sessions)" aria-label="Chat history" hidden></button>
           <button class="app-btn app-btn--outline chat-cron-btn" id="cron-btn" type="button" title="Scheduled local tasks (/cron)" aria-label="Scheduled local tasks"></button>
           <button class="app-btn app-btn--outline chat-bench-btn" id="bench-btn" type="button" aria-pressed="false" title="Open Benchmark" aria-label="Open Benchmark"></button>
           <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn chat-record-btn" id="record-btn" type="button" aria-pressed="false" title="Record next prompt as 1.0x speed video" aria-label="Record speed video"></button>
@@ -13322,6 +13556,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
           </div>
         </div>
         <div class="ws-pane-head-right">
+          <button class="ws-protect-btn" id="ws-protect-btn" type="button" aria-pressed="false" title="Always ask before editing this file" hidden></button>
           <button class="ws-agents-btn" id="ws-agents-btn" type="button" title="Workspace instructions (AGENTS.md)" hidden></button>
           <button class="app-modal-close ws-pane-close" id="ws-pane-close" type="button" aria-label="Close file pane"></button>
         </div>
@@ -13610,9 +13845,46 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
             </div>
             <div class="perms-rules-list" id="set-allow-rules-list"></div>
           </div>
+          <div class="perms-allowlist" id="set-protected-wrap">
+            <div class="perms-subhead">
+              <span class="tools-item-name">Protected files and folders</span>
+              <span class="tools-item-desc">Always ask before editing, even when auto-edit is on.</span>
+            </div>
+            <div class="web-search-key-row">
+              <input class="app-input" id="set-protected-input" type="text" autocomplete="off" spellcheck="false" placeholder="chapters/final/**, pricing.md, or .github/**" aria-label="Add protected file or folder pattern">
+              <button class="app-btn app-btn--outline" id="set-protected-add" type="button">Protect</button>
+            </div>
+            <div class="perms-rules-list" id="set-protected-list"></div>
+            <p class="app-help">Built-in workspace paths always ask: <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.desertant/**</code>, <code>.github/workflows/**</code>, <code>Package.swift</code>, <code>package.json</code>, <code>Dockerfile*</code>, <code>Makefile</code>. Secrets like <code>.env</code> and private keys stay blocked.</p>
+          </div>
           <p class="web-search-feedback" id="set-perms-feedback" hidden></p>
         </div>
-        <p class="app-help" id="set-perms-help">Project allowlist rules are saved outside your folder so Git stays clean.</p>
+        <p class="app-help" id="set-perms-help">Project allowlist and protected rules are saved outside your folder so Git stays clean.</p>
+      </div>
+      <div class="app-field" id="set-skills-field">
+        <span class="app-label">Slash skills &amp; quick actions</span>
+        <div class="web-search-box">
+          <div class="skills-settings-list" id="set-skills-list"></div>
+          <details class="web-search-key-details" id="set-skill-details">
+            <summary class="web-search-key-summary">Create a custom skill</summary>
+            <div class="skills-form">
+              <div class="skills-form-row">
+                <input class="app-input" id="set-skill-name" type="text" autocomplete="off" spellcheck="false" placeholder="Skill name (e.g. changelog)" aria-label="Custom skill name">
+                <input class="app-input" id="set-skill-desc" type="text" autocomplete="off" placeholder="Short description" aria-label="Custom skill description">
+              </div>
+              <textarea class="app-textarea" id="set-skill-prompt" rows="3" placeholder="Instructions for the model. Use $ARGUMENTS where your message or @file goes."></textarea>
+              <div class="skills-form-foot">
+                <label class="app-check skills-plan-check">
+                  <input type="checkbox" id="set-skill-plan">
+                  <span>Run in read-only Plan mode</span>
+                </label>
+                <button class="app-btn app-btn--outline" id="set-skill-save" type="button">Save skill</button>
+              </div>
+            </div>
+          </details>
+          <p class="web-search-feedback" id="set-skills-feedback" hidden></p>
+        </div>
+        <p class="app-help">Type <code>/</code> in chat to run any skill. Custom skills save to your working folder or <code>~/.config/desertant/commands/</code>.</p>
       </div>
       <div class="app-field">
         <span class="app-label">Enabled tools</span>
@@ -13743,6 +14015,22 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
       </form>
 
       <div class="cron-list" id="cron-list"></div>
+    </div>
+  </dialog>
+
+  <!-- Unified CLI & Web Chat sessions -->
+  <dialog class="app-modal app-modal--wide sessions-modal" id="sessions-modal">
+    <div class="app-modal-head">
+      <h2 class="app-modal-title">Chat history</h2>
+      <button class="app-modal-close" id="sessions-close" type="button" aria-label="Close"></button>
+    </div>
+    <div class="app-modal-body sessions-modal-body">
+      <div class="sessions-toolbar">
+        <input class="app-input" id="sessions-search" type="search" autocomplete="off" placeholder="Filter CLI and Web Chat sessions..." aria-label="Filter sessions">
+        <button class="app-btn app-btn--outline" id="sessions-new-btn" type="button">New chat</button>
+      </div>
+      <div class="sessions-list" id="sessions-list"></div>
+      <p class="app-help">Chats started here or in <code>da chat</code> share the same local transcript history.</p>
     </div>
   </dialog>
 
@@ -13989,7 +14277,17 @@ const state = {
     autoEdit: false,
     alwaysAllowWeb: false,
     rules: [],
+    protectedPaths: [],
+    builtInProtected: [],
   },
+  sessionId: null,
+  sessionLoadSeq: 0,
+  sessionSystemPrompt: null,
+  sessionSaveChain: Promise.resolve(),
+  sessionsAvailable: null,
+  sessions: [],
+  chatTitleExplicit: false,
+  lastUserDisplayText: "",
   tavilyOAuthPending: false,
   tavilyOAuthStartedAt: 0,
   allowedWebHosts: new Set(),
@@ -14153,6 +14451,8 @@ function init() {
   el("empty-mark").innerHTML = MARK_SVG;
   el("model-chevron").innerHTML = ICONS.chevronDown;
   el("bench-btn").innerHTML = `${ICONS.gauge}<span class="bench-btn-label">Benchmark</span>`;
+  el("sessions-btn").innerHTML = `${ICONS.history}<span class="bench-btn-label">History</span>`;
+  el("sessions-close").innerHTML = ICONS.x;
   el("cron-btn").innerHTML = `${ICONS.clock}<span class="bench-btn-label">Cron</span><span class="cron-btn-count" id="cron-btn-count" hidden>0</span>`;
   el("cron-close").innerHTML = ICONS.x;
   el("files-pane-btn").innerHTML = `${ICONS.folder}<span class="bench-btn-label">Files</span>`;
@@ -14218,6 +14518,18 @@ function init() {
 
   workspacePane = createWorkspacePane({
     onFilesChanged: () => fetchWorkspace(),
+    onToggleProtect: async (path, { exactMatch, globMatch }) => {
+      if (exactMatch) {
+        const ok = await updatePermissions({ removeProtected: exactMatch });
+        if (ok) showToast(`Removed protection from ${path}`);
+      } else if (globMatch) {
+        showToast(`${path} is protected by "${globMatch}". Edit patterns in Settings.`);
+        openSettingsModal();
+      } else {
+        const ok = await updatePermissions({ addProtected: path });
+        if (ok) showToast(`Protected ${path} (always asks before editing)`);
+      }
+    },
   });
   bindEvents();
   benchmark = createBenchmarkController({
@@ -14401,8 +14713,27 @@ function bindEvents() {
     if (!rmBtn) return;
     void updatePermissions({ removeRule: rmBtn.getAttribute("data-remove-rule") });
   });
+  el("set-protected-add")?.addEventListener("click", () => void addProtectedPathFromInput());
+  el("set-protected-input")?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      void addProtectedPathFromInput();
+    }
+  });
+  el("set-protected-list")?.addEventListener("click", (e) => {
+    const rmBtn = e.target.closest("[data-remove-protected]");
+    if (!rmBtn) return;
+    void updatePermissions({ removeProtected: rmBtn.getAttribute("data-remove-protected") });
+  });
+  el("set-skill-save")?.addEventListener("click", () => void saveCustomSkillFromSettings());
+  el("set-skills-list")?.addEventListener("click", (e) => {
+    const delBtn = e.target.closest("[data-delete-skill]");
+    if (!delBtn) return;
+    void deleteCustomSkillFromSettings(delBtn.getAttribute("data-delete-skill"));
+  });
   void refreshPermissions();
   void refreshSkills();
+  initSessionsUI();
 
   el("settings-btn").addEventListener("click", openSettingsModal);
   el("settings-close").addEventListener("click", () => el("settings-modal").close());
@@ -15194,6 +15525,7 @@ async function maybeUpgradeChatTitle(promptText, answerText, sessionSeq) {
     const generated = cleanTabTitle(data?.title, 54);
     if (generated && sessionSeq === state.chatSessionSeq) {
       state.chatTitle = generated;
+      state.chatTitleExplicit = true;
       applyPageTitle();
     }
   } catch {
@@ -15840,7 +16172,10 @@ function toggleToolsPopover() {
 }
 
 function buildSessionSystemPrompt(activeTools, effectiveMode = state.mode) {
-  const custom = state.settings.systemPrompt.trim();
+  const effectiveCustom = state.sessionSystemPrompt !== null
+    ? state.sessionSystemPrompt
+    : state.settings.systemPrompt;
+  const custom = String(effectiveCustom || "").trim();
   if (state.isDiffusion) return custom;
 
   const ws = state.workspace;
@@ -16165,8 +16500,13 @@ function stopGeneration() {
 function clearChat() {
   state.runSeq += 1;
   state.chatSessionSeq += 1;
+  state.sessionLoadSeq += 1;
+  state.sessionId = null;
+  state.sessionSystemPrompt = null;
   state.chatTitle = null;
   state.chatTitleUpgraded = false;
+  state.chatTitleExplicit = false;
+  state.lastUserDisplayText = "";
   applyPageTitle();
   stopGeneration();
   setBusy(false);
@@ -16259,6 +16599,8 @@ async function submitPrompt(overrideText = null, overrideAttachments = null, opt
   const promptForModel = sections.join("\n\n");
   const displayText = options.displayText || text;
 
+  state.sessionLoadSeq += 1;
+  state.lastUserDisplayText = displayText;
   state.messages.push({ role: "user", content: promptForModel });
   setInitialChatTitle(displayText, atts);
   appendUserTurn(displayText, atts);
@@ -16266,7 +16608,10 @@ async function submitPrompt(overrideText = null, overrideAttachments = null, opt
   state.pinnedToBottom = true;
   scrollToBottom(true);
 
-  await runAssistantResponse({ forcePlanMode: Boolean(options.forcePlanMode) });
+  await runAssistantResponse({
+    forcePlanMode: Boolean(options.forcePlanMode),
+    transcriptUserText: displayText,
+  });
 }
 
 function appendUserTurn(text, attachments) {
@@ -16296,9 +16641,10 @@ function appendUserTurn(text, attachments) {
   el("thread").appendChild(turn);
 }
 
-async function runAssistantResponse({ forcePlanMode = false } = {}) {
+async function runAssistantResponse({ forcePlanMode = false, transcriptUserText = null, replaceLastTurn = false } = {}) {
   const effectiveMode = forcePlanMode ? "plan" : state.mode;
   const runId = ++state.runSeq;
+  const turnSessionSeq = state.chatSessionSeq;
   for (const oldBtn of el("thread").querySelectorAll("[data-regen-turn]")) {
     oldBtn.remove();
   }
@@ -17312,6 +17658,15 @@ async function runAssistantResponse({ forcePlanMode = false } = {}) {
       : null;
     if (turnSnapshot) {
       state.turns.push(turnSnapshot);
+      const savedUserText = (transcriptUserText || state.lastUserDisplayText || promptText || "").trim();
+      void persistUnifiedSessionTurn({
+        sessionSeq: turnSessionSeq,
+        userText: savedUserText,
+        assistantText: finalMarkdown,
+        modelMeta: activeModelMeta,
+        usage: lastUsage,
+        replaceLastTurn: Boolean(replaceLastTurn),
+      });
       if (!state.chatTitleUpgraded && BOOT.titleSpecialistReady) {
         void maybeUpgradeChatTitle(promptText, finalMarkdown, state.chatSessionSeq);
       }
@@ -18161,7 +18516,10 @@ function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null,
     }
     if (!state.messages.length) return;
     footEl.closest(".turn")?.remove();
-    runAssistantResponse();
+    runAssistantResponse({
+      transcriptUserText: state.lastUserDisplayText || null,
+      replaceLastTurn: Boolean(markdown),
+    });
   });
 }
 
@@ -18829,6 +19187,30 @@ function renderPermissionsUI() {
       )).join("");
     }
   }
+
+  const protInput = el("set-protected-input");
+  const protAdd = el("set-protected-add");
+  if (protInput) protInput.disabled = !canRules;
+  if (protAdd) protAdd.disabled = !canRules;
+  const protListEl = el("set-protected-list");
+  const protectedPaths = Array.isArray(p.protectedPaths) ? p.protectedPaths : [];
+  if (protListEl) {
+    if (!protectedPaths.length) {
+      protListEl.innerHTML = `<span class="app-help">${p.workspaceActive ? "No custom protected paths yet." : "Connect a working folder to protect specific files or folders."}</span>`;
+    } else {
+      protListEl.innerHTML = protectedPaths.map((pat) => (
+        `<span class="perms-rule-chip is-protected">` +
+          `<span>${escapeHTML(pat)}</span>` +
+          (canRules ? `<button class="perms-rule-remove" type="button" data-remove-protected="${escapeHTML(pat)}" aria-label="Remove protected path">&times;</button>` : "") +
+        `</span>`
+      )).join("");
+    }
+  }
+  workspacePane?.setProtectionState?.({
+    canConfigure: canRules,
+    protectedPaths,
+    builtInProtected: Array.isArray(p.builtInProtected) ? p.builtInProtected : [],
+  });
 }
 
 async function refreshPermissions() {
@@ -18844,6 +19226,8 @@ async function refreshPermissions() {
       autoEdit: Boolean(data.autoEdit),
       alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
       rules: Array.isArray(data.rules) ? data.rules : [],
+      protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
+      builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
     };
     renderPermissionsUI();
     return state.permissions;
@@ -18876,6 +19260,8 @@ async function updatePermissions(patch) {
       autoEdit: Boolean(data.autoEdit),
       alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
       rules: Array.isArray(data.rules) ? data.rules : [],
+      protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
+      builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
     };
     renderPermissionsUI();
     if (patch.autoEdit === true) {
@@ -18907,6 +19293,126 @@ async function addPermissionRuleFromInput() {
   }
 }
 
+async function addProtectedPathFromInput() {
+  const input = el("set-protected-input");
+  const raw = (input?.value || "").trim();
+  if (!raw) return;
+  const ok = await updatePermissions({ addProtected: raw });
+  if (ok && input) {
+    input.value = "";
+    setPermissionsFeedback(`Protected ${raw}. Edits will always ask first.`, "ok");
+  }
+}
+
+function setSkillsFeedback(message, kind = "") {
+  const fb = el("set-skills-feedback");
+  if (!fb) return;
+  fb.className = "web-search-feedback" + (kind ? ` is-${kind}` : "");
+  fb.textContent = message || "";
+  fb.hidden = !message;
+}
+
+function renderSkillsSettingsUI() {
+  const listEl = el("set-skills-list");
+  const detailsEl = el("set-skill-details");
+  if (detailsEl) detailsEl.hidden = !state.skillsCanManage;
+  if (!listEl) return;
+  const skills = Array.isArray(state.skills) ? state.skills : [];
+  if (!skills.length) {
+    listEl.innerHTML = `<span class="app-help">No slash skills loaded.</span>`;
+    return;
+  }
+  listEl.innerHTML = skills.map((s) => {
+    const isCustom = s.source && s.source !== "built-in";
+    const planBadge = s.preferredMode === "plan" ? `<span class="skills-settings-badge is-plan">Plan</span>` : "";
+    const catBadge = s.category ? `<span class="skills-settings-badge">${escapeHTML(s.category)}</span>` : "";
+    const srcBadge = s.source ? `<span class="skills-settings-badge">${escapeHTML(s.source)}</span>` : "";
+    const delBtn = isCustom && state.skillsCanManage
+      ? `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-delete-skill="${escapeHTML(s.name)}">Remove</button>`
+      : "";
+    return (
+      `<div class="skills-settings-item">` +
+        `<div class="skills-settings-main">` +
+          `<div class="skills-settings-head">` +
+            `<span class="skills-settings-name">/${escapeHTML(s.name)}</span>` +
+            `${catBadge}${srcBadge}${planBadge}` +
+          `</div>` +
+          `<span class="skills-settings-desc">${escapeHTML(s.description || "")}</span>` +
+        `</div>` +
+        `${delBtn}` +
+      `</div>`
+    );
+  }).join("");
+}
+
+async function saveCustomSkillFromSettings() {
+  setSkillsFeedback("");
+  const nameEl = el("set-skill-name");
+  const descEl = el("set-skill-desc");
+  const promptEl = el("set-skill-prompt");
+  const planEl = el("set-skill-plan");
+  const name = (nameEl?.value || "").trim().replace(/^\/+/, "");
+  const description = (descEl?.value || "").trim();
+  const prompt = (promptEl?.value || "").trim();
+  if (!name || !prompt) {
+    setSkillsFeedback("Enter both a skill name and instructions.", "error");
+    return;
+  }
+  try {
+    const resp = await fetch("/v1/skills", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        name,
+        description,
+        prompt,
+        preferredMode: planEl?.checked ? "plan" : null,
+      }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      setSkillsFeedback(data?.error?.message || `HTTP ${resp.status}`, "error");
+      return;
+    }
+    state.skills = Array.isArray(data.skills) ? data.skills : state.skills;
+    state.skillsCanManage = Boolean(data.canManage);
+    renderSkillsSettingsUI();
+    const savedName = name.toLowerCase();
+    if (nameEl) nameEl.value = "";
+    if (descEl) descEl.value = "";
+    if (promptEl) promptEl.value = "";
+    if (planEl) planEl.checked = false;
+    setSkillsFeedback(`Saved /${savedName}. Type /${savedName} in chat to run it.`, "ok");
+    showToast(`Saved skill /${savedName}`);
+  } catch (err) {
+    setSkillsFeedback(err?.message || "Could not save skill.", "error");
+  }
+}
+
+async function deleteCustomSkillFromSettings(name) {
+  if (!name) return;
+  setSkillsFeedback("");
+  try {
+    const resp = await fetch("/v1/skills", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ action: "delete", name }),
+    });
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      setSkillsFeedback(data?.error?.message || `HTTP ${resp.status}`, "error");
+      return;
+    }
+    state.skills = Array.isArray(data.skills) ? data.skills : state.skills;
+    state.skillsCanManage = Boolean(data.canManage);
+    renderSkillsSettingsUI();
+    setSkillsFeedback(`Removed /${name}.`, "ok");
+    showToast(`Removed skill /${name}`);
+  } catch (err) {
+    setSkillsFeedback(err?.message || "Could not remove skill.", "error");
+  }
+}
+
 function openSettingsModal() {
   closeToolsPopover();
   el("set-system").value = state.settings.systemPrompt;
@@ -18916,6 +19422,8 @@ function openSettingsModal() {
   if (webKeyInput) webKeyInput.value = "";
   setWebSearchFeedback("");
   setPermissionsFeedback("");
+  setSkillsFeedback("");
+  renderSkillsSettingsUI();
   const ctxSelect = el("set-context");
   if (ctxSelect) {
     ctxSelect.dataset.dirty = "false";
@@ -19568,6 +20076,7 @@ const SLASH_COMMANDS = [
   { name: "/context", args: "[auto|32k|64k|128k|256k|1m|max]", desc: "Inspect or change context window" },
   { name: "/compact", args: "[focus]", desc: "Summarize older turns to free context" },
   { name: "/new", args: "", desc: "Start a fresh conversation" },
+  { name: "/sessions", args: "", desc: "Browse and resume CLI and Web Chat history" },
   { name: "/clear", args: "", desc: "Clear conversation" },
   { name: "/mode", args: "[plan|ask|auto-edit]", desc: "Switch between Plan first, Ask, and Auto-edit (Shift+Tab)" },
   { name: "/skills", args: "", desc: "Show reusable writing and coding slash skills" },
@@ -19595,6 +20104,7 @@ const SLASH_ALIASES = {
   "/workspace": "/folder",
   "/dir": "/folder",
   "/plan": "/mode",
+  "/history": "/sessions",
   "/schedule": "/cron",
 };
 
@@ -19781,6 +20291,7 @@ async function refreshSkills() {
     const data = await resp.json();
     state.skills = Array.isArray(data.skills) ? data.skills : [];
     state.skillsCanManage = Boolean(data.canManage);
+    renderSkillsSettingsUI();
   } catch {}
 }
 
@@ -20112,6 +20623,10 @@ function runSlashCommand(cmd, arg) {
 
     case "/cron":
       openCronModal();
+      return;
+
+    case "/sessions":
+      openSessionsModal();
       return;
 
     case "/folder":
@@ -20499,6 +21014,280 @@ async function refreshCronList() {
       listEl.dataset.lastHtml = rendered;
     }
   } catch {}
+}
+
+// --- Unified CLI & Web Chat Sessions ---
+
+function formatRelativeTime(unixSeconds) {
+  const diff = Math.max(0, Math.round(Date.now() / 1000 - Number(unixSeconds || 0)));
+  if (diff < 60) return "just now";
+  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+  if (diff < 86400 * 7) return `${Math.floor(diff / 86400)}d ago`;
+  try {
+    return new Date(unixSeconds * 1000).toLocaleDateString();
+  } catch {
+    return "";
+  }
+}
+
+function initSessionsUI() {
+  const btn = el("sessions-btn");
+  const modal = el("sessions-modal");
+  if (!btn || !modal) return;
+
+  btn.addEventListener("click", () => void openSessionsModal());
+  el("sessions-close")?.addEventListener("click", () => modal.close());
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) modal.close();
+  });
+  el("sessions-new-btn")?.addEventListener("click", () => {
+    clearChat();
+    modal.close();
+    showToast("Started a new chat");
+  });
+  el("sessions-search")?.addEventListener("input", () => renderSessionsList());
+  el("sessions-list")?.addEventListener("click", (e) => {
+    const row = e.target.closest("[data-session-id]");
+    if (!row) return;
+    const id = row.getAttribute("data-session-id");
+    if (id) void loadUnifiedSession(id);
+  });
+
+  void refreshSessions(true);
+}
+
+async function refreshSessions(quiet = false) {
+  try {
+    const resp = await fetch("/v1/sessions?limit=30");
+    if (resp.status === 403) {
+      state.sessionsAvailable = false;
+      const btn = el("sessions-btn");
+      if (btn) btn.hidden = true;
+      return false;
+    }
+    if (!resp.ok) return false;
+    const data = await resp.json();
+    state.sessionsAvailable = true;
+    state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+    const btn = el("sessions-btn");
+    if (btn) btn.hidden = false;
+    if (!quiet) renderSessionsList();
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+async function openSessionsModal() {
+  closeToolsPopover();
+  const modal = el("sessions-modal");
+  if (!modal) return;
+  const search = el("sessions-search");
+  if (search) search.value = "";
+  const listEl = el("sessions-list");
+  if (listEl && !state.sessions.length) {
+    listEl.innerHTML = `<div class="app-help">Loading chat history...</div>`;
+  }
+  const ok = await refreshSessions(true);
+  if (!ok && !state.sessionsAvailable) {
+    showToast("Chat history is only available on the host machine or your own Tailscale account.");
+    return;
+  }
+  renderSessionsList();
+  modal.showModal();
+  setTimeout(() => el("sessions-search")?.focus(), 40);
+}
+
+function renderSessionsList() {
+  const listEl = el("sessions-list");
+  if (!listEl) return;
+  const q = (el("sessions-search")?.value || "").trim().toLowerCase();
+  const filtered = (state.sessions || []).filter((s) => {
+    if (!q) return true;
+    return (
+      String(s.title || "").toLowerCase().includes(q) ||
+      String(s.preview || "").toLowerCase().includes(q) ||
+      String(s.model || "").toLowerCase().includes(q) ||
+      String(s.workspaceName || "").toLowerCase().includes(q)
+    );
+  });
+  if (!filtered.length) {
+    listEl.innerHTML = `<div class="app-help">${q ? "No matching chats." : "No saved CLI or Web Chat sessions yet."}</div>`;
+    return;
+  }
+  listEl.innerHTML = filtered.map((s) => {
+    const isCurrent = state.sessionId && state.sessionId === s.id;
+    const modelLabel = s.displayName || s.model || "Local model";
+    const turnsLabel = `${s.turnCount} turn${s.turnCount === 1 ? "" : "s"}`;
+    const wsBadge = s.workspaceName ? `<span class="skills-settings-badge">${escapeHTML(s.workspaceName)}</span>` : "";
+    const curBadge = isCurrent ? `<span class="skills-settings-badge is-plan">Current</span>` : "";
+    return (
+      `<button class="session-row${isCurrent ? " is-current" : ""}" type="button" data-session-id="${escapeHTML(s.id)}">` +
+        `<div class="session-row-top">` +
+          `<span class="session-row-title">${escapeHTML(s.title || "(untitled chat)")}</span>` +
+          `<span class="session-row-time">${escapeHTML(formatRelativeTime(s.updatedAt))}</span>` +
+        `</div>` +
+        `<div class="session-row-meta">` +
+          `<span>${escapeHTML(modelLabel)}</span>` +
+          `<span>·</span>` +
+          `<span>${escapeHTML(turnsLabel)}</span>` +
+          `${wsBadge}${curBadge}` +
+        `</div>` +
+        (s.preview ? `<div class="session-row-preview">${escapeHTML(s.preview)}</div>` : "") +
+      `</button>`
+    );
+  }).join("");
+}
+
+function appendRestoredAssistantTurn(markdownText) {
+  const turn = document.createElement("div");
+  turn.className = "turn turn--assistant";
+  const stack = document.createElement("div");
+  stack.className = "assistant-stack";
+  const prose = document.createElement("div");
+  prose.className = "md";
+  prose.innerHTML = renderMarkdown(markdownText || "");
+  stack.appendChild(prose);
+  if (markdownText) {
+    const foot = document.createElement("div");
+    foot.className = "turn-foot";
+    foot.innerHTML =
+      `<span class="turn-metrics"></span>` +
+      `<span class="turn-actions">` +
+        `<button class="turn-action" type="button" data-copy-turn>${ICONS.copy}<span>Copy</span></button>` +
+      `</span>`;
+    foot.querySelector("[data-copy-turn]")?.addEventListener("click", (e) => {
+      copyText(markdownText, e.currentTarget);
+    });
+    stack.appendChild(foot);
+  }
+  turn.appendChild(stack);
+  el("thread").appendChild(turn);
+}
+
+async function loadUnifiedSession(id) {
+  if (state.busy) {
+    showToast("Wait for the current reply to finish before switching sessions");
+    return;
+  }
+  const loadSeq = ++state.sessionLoadSeq;
+  try {
+    const resp = await fetch(`/v1/sessions/${encodeURIComponent(id)}`);
+    if (loadSeq !== state.sessionLoadSeq || state.busy) return;
+    if (!resp.ok) {
+      const err = await resp.json().catch(() => ({}));
+      showToast(err?.error?.message || "Could not load session");
+      return;
+    }
+    const detail = await resp.json();
+    if (loadSeq !== state.sessionLoadSeq || state.busy) return;
+
+    clearChat();
+    state.sessionId = detail.id;
+    state.chatTitle = detail.title || null;
+    state.chatTitleUpgraded = true;
+    state.chatTitleExplicit = Boolean(detail.nameIsExplicit);
+    state.sessionSystemPrompt = typeof detail.systemPrompt === "string" && detail.systemPrompt.trim()
+      ? detail.systemPrompt
+      : null;
+    applyPageTitle();
+
+    const empty = el("empty");
+    if (empty) empty.hidden = true;
+
+    if (detail.compactionSummary) {
+      state.compaction.summary = detail.compactionSummary;
+      state.messages.push(
+        { role: "user", content: `[Earlier conversation compacted]\n\n${detail.compactionSummary}` },
+        { role: "assistant", content: "Understood. I have the compacted context and will continue from here." }
+      );
+      const notice = document.createElement("div");
+      notice.className = "turn turn--assistant";
+      notice.innerHTML = `<div class="assistant-stack"><p class="app-help">Loaded compacted earlier context from this session.</p></div>`;
+      el("thread").appendChild(notice);
+    }
+
+    for (const t of (detail.turns || [])) {
+      if (t.user) {
+        state.messages.push({ role: "user", content: t.user });
+        state.lastUserDisplayText = t.user;
+        appendUserTurn(t.user, []);
+        const assistantBody = t.assistant || "(Tool actions completed in CLI session.)";
+        state.messages.push({ role: "assistant", content: assistantBody });
+        appendRestoredAssistantTurn(assistantBody);
+      } else if (t.assistant) {
+        state.messages.push({ role: "assistant", content: t.assistant });
+        appendRestoredAssistantTurn(t.assistant);
+      }
+    }
+
+    el("sessions-modal")?.close();
+    state.pinnedToBottom = true;
+    scrollToBottom(true);
+    focusComposerInput();
+
+    const notes = [];
+    if (detail.workspaceName && (!state.workspace?.active || state.workspace.path !== detail.workspace)) {
+      notes.push(`folder: ${detail.workspaceName}`);
+    }
+    if (detail.model && detail.model !== state.activeModel) {
+      notes.push(`model: ${detail.displayName || detail.model}`);
+    }
+    const suffix = notes.length ? ` (${notes.join(", ")})` : "";
+    showToast(`Resumed "${detail.title || detail.id}"${suffix}`);
+  } catch {
+    if (loadSeq === state.sessionLoadSeq) {
+      showToast("Could not load session");
+    }
+  }
+}
+
+function persistUnifiedSessionTurn({ sessionSeq, userText, assistantText, modelMeta, usage, replaceLastTurn = false }) {
+  if (state.sessionsAvailable === false) return;
+  if (!userText || !assistantText) return;
+  state.sessionSaveChain = state.sessionSaveChain.then(async () => {
+    if (sessionSeq !== state.chatSessionSeq || state.sessionsAvailable === false) return;
+    try {
+      const effectiveSys = state.sessionSystemPrompt !== null
+        ? state.sessionSystemPrompt
+        : (state.settings?.systemPrompt || null);
+      const resp = await fetch("/v1/sessions/turn", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          sessionId: state.sessionId,
+          title: state.chatTitleExplicit ? (state.chatTitle || null) : null,
+          userText,
+          assistantText,
+          model: modelMeta?.id || state.activeModel,
+          displayName: modelMeta?.displayName || null,
+          edition: state.activeEdition,
+          contextWindow: state.contextWindow || 32768,
+          systemPrompt: effectiveSys,
+          toolsEnabled: Boolean(state.settings?.tools),
+          webEnabled: Boolean(state.webEnabled),
+          promptTokens: usage?.prompt_tokens || 0,
+          completionTokens: usage?.completion_tokens || 0,
+          replaceLastTurn: Boolean(replaceLastTurn),
+        }),
+      });
+      if (resp.status === 403) {
+        state.sessionsAvailable = false;
+        const btn = el("sessions-btn");
+        if (btn) btn.hidden = true;
+        return;
+      }
+      if (!resp.ok) return;
+      const saved = await resp.json();
+      state.sessionsAvailable = true;
+      const btn = el("sessions-btn");
+      if (btn) btn.hidden = false;
+      if (sessionSeq === state.chatSessionSeq && saved?.sessionId) {
+        state.sessionId = saved.sessionId;
+      }
+    } catch {}
+  });
 }
 
 init();
@@ -21839,6 +22628,8 @@ export const ICONS = {
   play: icon(`<polygon points="6,4 20,12 6,20"/>`),
   download: icon(`<path d="M12 4v11"/><path d="M7 10l5 5 5-5"/><path d="M4 19h16"/>`),
   clock: icon(`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`),
+  history: icon(`<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>`),
+  shield: icon(`<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/>`),
 };
 """###,
         "js/markdown.js": ###"""
@@ -24504,13 +25295,14 @@ function lineOffsetInText(text, lineNumber) {
   return pos;
 }
 
-export function createWorkspacePane({ onFilesChanged } = {}) {
+export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
   const paneEl = document.getElementById("workspace-pane");
   const resizeEl = document.getElementById("ws-pane-resize");
   const closeBtn = document.getElementById("ws-pane-close");
   const browseFilesBtn = document.getElementById("ws-browse-files-btn");
   const fileSelect = document.getElementById("ws-file-select");
   const fileChevronEl = document.getElementById("ws-file-chevron");
+  const protectBtn = document.getElementById("ws-protect-btn");
   const agentsBtn = document.getElementById("ws-agents-btn");
   const headBarEl = document.getElementById("ws-pane-head-bar");
   const tabsEl = document.getElementById("ws-pane-tabs");
@@ -24563,7 +25355,130 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     editorDraft: "",
     editorDirty: false,
     editorFocusLine: null,
+    canConfigureProtect: false,
+    protectedPaths: [],
+    builtInProtected: [],
   };
+
+  const SHIELD_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/></svg>`;
+
+  function normalizeProtectedPath(raw) {
+    let s = String(raw || "").trim().replace(/\\/g, "/");
+    while (s.startsWith("./")) s = s.slice(2);
+    while (s.startsWith("/")) s = s.slice(1);
+    return s;
+  }
+
+  function normalizeProtectedPattern(raw) {
+    let s = normalizeProtectedPath(raw);
+    if (s.endsWith("/")) s = `${s}**`;
+    return s;
+  }
+
+  // Memoized O(P * T) glob matcher matching Swift PermissionStore.globMatch (no regex, zero ReDoS).
+  function globMatch(rawPattern, rawPath) {
+    const pat = normalizeProtectedPattern(rawPattern).toLowerCase();
+    const txt = normalizeProtectedPath(rawPath).toLowerCase();
+    if (!pat || !txt) return false;
+    const pLen = pat.length;
+    const tLen = txt.length;
+    const memo = new Int8Array((pLen + 1) * (tLen + 1)); // 0 = unknown, 1 = false, 2 = true
+
+    function dp(pi, ti) {
+      const idx = pi * (tLen + 1) + ti;
+      if (memo[idx] !== 0) return memo[idx] === 2;
+      let ok = false;
+      if (pi === pLen) {
+        ok = ti === tLen;
+      } else if (pat[pi] === "*") {
+        if (pi + 1 < pLen && pat[pi + 1] === "*") {
+          let nextPi = pi + 2;
+          if (nextPi < pLen && pat[nextPi] === "/") {
+            // `**/` matches zero or more directory segments.
+            if (dp(nextPi + 1, ti)) {
+              ok = true;
+            } else {
+              for (let k = ti; k < tLen; k++) {
+                if (txt[k] === "/" && dp(nextPi + 1, k + 1)) {
+                  ok = true;
+                  break;
+                }
+              }
+            }
+          } else {
+            for (let k = ti; k <= tLen; k++) {
+              if (dp(nextPi, k)) {
+                ok = true;
+                break;
+              }
+            }
+          }
+        } else {
+          // Single `*` matches anything except `/`.
+          for (let k = ti; k <= tLen; k++) {
+            if (dp(pi + 1, k)) {
+              ok = true;
+              break;
+            }
+            if (k < tLen && txt[k] === "/") break;
+          }
+        }
+      } else if (pat[pi] === "?") {
+        ok = ti < tLen && txt[ti] !== "/" && dp(pi + 1, ti + 1);
+      } else {
+        ok = ti < tLen && pat[pi] === txt[ti] && dp(pi + 1, ti + 1);
+      }
+      memo[idx] = ok ? 2 : 1;
+      return ok;
+    }
+
+    return dp(0, 0);
+  }
+
+  function matchProtectedPattern(path, pattern) {
+    return globMatch(pattern, path);
+  }
+
+  function setProtectionState({ canConfigure = false, protectedPaths = [], builtInProtected = [] } = {}) {
+    internal.canConfigureProtect = Boolean(canConfigure);
+    internal.protectedPaths = Array.isArray(protectedPaths) ? protectedPaths.slice() : [];
+    internal.builtInProtected = Array.isArray(builtInProtected) ? builtInProtected.slice() : [];
+    renderProtectButton();
+  }
+
+  function resolveDocProtection(docPath) {
+    const normDoc = normalizeProtectedPath(docPath).toLowerCase();
+    const exactMatch = internal.protectedPaths.find((r) => normalizeProtectedPath(r).toLowerCase() === normDoc) || null;
+    const globMatchRule = exactMatch || internal.protectedPaths.find((r) => matchProtectedPattern(docPath, r)) || null;
+    const builtInMatch = internal.builtInProtected.find((r) => matchProtectedPattern(docPath, r)) || null;
+    return { exactMatch, globMatch: globMatchRule, builtInMatch };
+  }
+
+  function renderProtectButton() {
+    if (!protectBtn) return;
+    const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
+    if (!doc || internal.mode === "files" || internal.mode === "agents-setup") {
+      protectBtn.hidden = true;
+      return;
+    }
+    const { exactMatch, globMatch: globMatchRule, builtInMatch } = resolveDocProtection(doc.path);
+    const isProtected = Boolean(globMatchRule || builtInMatch);
+    if (!isProtected && !internal.canConfigureProtect) {
+      protectBtn.hidden = true;
+      return;
+    }
+    const onlyBuiltIn = Boolean(builtInMatch && !globMatchRule);
+    protectBtn.hidden = false;
+    protectBtn.classList.toggle("is-protected", isProtected);
+    protectBtn.setAttribute("aria-pressed", String(isProtected));
+    protectBtn.disabled = !internal.canConfigureProtect || onlyBuiltIn;
+    protectBtn.innerHTML = `${SHIELD_ICON}<span>${isProtected ? "Protected" : "Protect"}</span>`;
+    protectBtn.title = onlyBuiltIn
+      ? `Protected by built-in rule "${builtInMatch}" (always asks before editing)`
+      : isProtected
+        ? (exactMatch ? "Protected file (always asks before editing). Click to remove." : `Protected by pattern "${globMatchRule}". Manage in Settings.`)
+        : "Always ask before editing this file, even in Auto-edit mode";
+  }
 
   function setOpen(flag) {
     internal.open = Boolean(flag);
@@ -25793,6 +26708,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
   function render() {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     renderFileSelector();
+    renderProtectButton();
     renderAgentsButton();
     renderTabs();
     renderModes(doc);
@@ -25972,6 +26888,13 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     render();
   });
   agentsBtn?.addEventListener("click", () => openAgentsAction());
+  protectBtn?.addEventListener("click", () => {
+    const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
+    if (!doc || !internal.canConfigureProtect || !onToggleProtect) return;
+    const { exactMatch, globMatch, builtInMatch } = resolveDocProtection(doc.path);
+    if (builtInMatch && !globMatch) return;
+    onToggleProtect(doc.path, { exactMatch, globMatch, builtInMatch });
+  });
   dismissBannerBtn?.addEventListener("click", () => {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     if (!doc) return;
@@ -26200,6 +27123,7 @@ export function createWorkspacePane({ onFilesChanged } = {}) {
     },
     setWorkspaceFiles,
     setWorkspaceMeta,
+    setProtectionState,
     resetSession,
     hasFileGrant,
     openFile,
