@@ -1,28 +1,31 @@
 # Agent integrations
 
-Adapters that hand the `desertant` CLI to a coding agent. All three teach the agent
-the same thing: call `desertant ... --json`, and read `desertant schema --json` to
-know what is callable. Install the CLI first (see the root README), then add the
-adapter for your agent.
+Adapters that connect coding agents to the `desertant` CLI (`da`). Install the CLI first (see the root README), then add the adapter for your agent.
 
 ## Claude Code
 
-Install `claude/` as a plugin, or drop `claude/skills/desertant/` into a project's
-`.claude/skills/`. Claude loads the skill and reaches for the CLI when a task needs a
-local model: transcription, clips, audio cleanup, redaction, and the rest.
+Install `claude/` as a plugin, or copy `claude/skills/desertant/` into a project's `.claude/skills/`. Claude loads the skill and calls `da ... --json` when a task needs an on-device model.
 
 ## Codex
 
-Add the contents of `codex/AGENTS.md` to a project's `AGENTS.md`. Codex reads it and
-runs the CLI through its shell.
+Add the contents of `codex/AGENTS.md` to a project's `AGENTS.md`. Codex reads the instructions and runs `da` through its shell.
 
 ## Pi
 
-`pi install git:github.com/Desert-Ant-Labs/desert-ant-cli/integrations/pi`, or from the
-published package. Pi loads the skill and calls the CLI with its bash tool.
+Install the Pi package from npm or git:
+
+```bash
+pi install npm:@desert-ant-labs/pi-desertant
+```
+
+Or load the local folder during development:
+
+```bash
+pi -e ./integrations/pi
+```
+
+The Pi package bundles both the `desert-ant` local LLM provider extension (auto-discovering or auto-starting `da serve`, reading models and context windows from `/v1/models`, and coexisting cleanly with `da serve --configure-pi`) and the `desertant` CLI skill.
 
 ## Any other agent
 
-The CLI needs no adapter: `--json` output, stdin input, stable exit codes (0 success,
-1 runtime error, 64 usage error), and `desertant schema --json` as an introspectable
-catalog. An `mcp` subcommand serving the same catalog over MCP is planned.
+The CLI needs no custom adapter: `--json` output, stdin input, stable exit codes (0 success, 1 runtime error, 64 usage error), `da schema --json` as an introspectable catalog, and `da mcp` for stdio MCP access.

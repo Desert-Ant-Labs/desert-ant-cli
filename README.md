@@ -199,8 +199,12 @@ da skills --mcp
 To connect a coding agent directly to a local language model server:
 
 ```sh
-da serve qwen4-35b-a3b --configure-pi        # writes desert-ant provider to ~/.pi/agent/models.json
+# Pi coding agent (extension and skill package)
+pi install npm:@desert-ant-labs/pi-desertant
 pi --provider desert-ant --model qwen4-35b-a3b
+
+# Or write the desert-ant provider directly to ~/.pi/agent/models.json
+da serve qwen4-35b-a3b --configure-pi
 
 # Claude Code (Anthropic Messages API)
 ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=local claude

@@ -1,58 +1,76 @@
 ---
 name: desertant
-description: Run Desert Ant Labs on-device models through the desertant CLI, one at a time or chained in a flow. Use for transcribing a recording, writing captions, cutting clips with burned-in captions, running several models on a file in one command such as meeting notes or podcast clips, cleaning up audio, finding filler words, naming the spoken language, labeling who said what, redacting personal data before text leaves the machine, suggesting emoji, tagging a topic, naming the language of a text, flagging nudity in an image, finding, ranking, or cropping photos, picking a video's thumbnail, or writing a title. Local; add --json for a parseable result.
+description: Run Desert Ant Labs on-device language models and specialist models through the desertant CLI (da). Use for local LLM chat, one-shot prompts, OpenAI and Anthropic compatible serving, MCP tool access, transcribing recordings, cutting clips with burned-in captions, cleaning up audio, finding filler words, naming spoken or written languages, labeling speakers, redacting personal data, suggesting emoji, tagging topics, flagging hate speech or nudity, analyzing or finding photos, picking video thumbnails, writing titles, or chaining models in flows. Everything runs on device; add --json for parseable output.
 ---
 
 # desertant
 
-The `desertant` CLI (alias `da`) runs small Desert Ant Labs models on this machine, one at a time or chained in a flow. Weights download once and cache, and nothing leaves the device when a model runs. Call it with the bash tool.
+The `desertant` CLI (alias `da`) runs Desert Ant Labs open-weight language models and specialist models on this machine. Weights download once and cache locally, and nothing leaves the device when a model runs. Call commands with the bash tool.
 
-These commands show what is available here.
+## Discover
 
-- `desertant schema --json` is the tool catalog: every model, whether it runs here, its input, and its options, plus `flowSteps`, every step a flow file can use. Read it once instead of guessing flags.
-- `desertant models --json` lists the models that run on this machine, and `--all` the full catalog.
-- `desertant flow templates --json` lists ready-made flows.
-- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `diffusion`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`.
+- `da schema --json` prints the tool catalog: every specialist model, whether it runs on this machine, its input, its options, and `flowSteps`. Read it once instead of guessing flags.
+- `da models --json` lists models that run on this machine, `da models --group llm --json` lists open-weight LLMs (including local cache paths), and `--all` shows the full catalog. `da info <id> --json` shows one model's card and memory fit.
+- `da doctor --json` checks hardware, compute backends (Metal, CUDA, Vulkan, CPU), disk space, and cache readiness.
+- `da flow templates --json` lists ready-made flows.
+- `da docs <page>` prints offline docs: `llm`, `editing`, `serve`, `diffusion`, `agents`, `cron`, `transcript`, `json`, `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `files`, `performance`.
 
-To run a model, call its command. Every command takes `--json` and reads stdin when given no argument. The exit code is 0 on success, 1 on a runtime error, and 64 on a usage error, with the message on stderr. Weights download on first use with progress on stderr; stdout stays clean JSON. When `tongue`, `toxic`, or `redact` returns `notes`, the text fell outside what the model reads best, such as a language it does not list; weigh the result less and tell the user why.
+## Open-weight LLMs and local server
 
-- `desertant redact "<text>" --json` replaces names, emails, and numbers with placeholders and returns the map. Redact before sending sensitive text to any remote service.
-- `desertant emo "<text>" --json` suggests emoji.
-- `desertant gist "<text>" --json` tags the topic, from 36.
-- `desertant tongue "<text>" --json` names the language the text is written in.
-- `desertant toxic "<text>" --json` flags hate, abuse, and threats, and the group a hateful text targets.
-- `desertant title "<text>" --json` writes a title and a description (Apple silicon).
-- `desertant voz <file> --json` transcribes a recording with a time on every word; `--srt`, `--vtt`, or `--txt` also writes that file beside the input.
-- `desertant voz <file> --speakers --json` labels each sentence with its speaker, and `--names "Anna,Ben"` names them in the order they first speak. `desertant who <file> --json` gives each speaker's time and turns.
-- `desertant clear <file> --json` gives a recording studio sound and reports the output path. A video keeps its picture.
-- `desertant uhm <file> --json` finds the filler words.
-- `desertant ear <file> --json` names the language spoken.
-- `desertant groove <file> --json` finds the tempo, time signature, sections, drum hits, and energy of a song, with every beat and bar time.
-- `desertant clips <file> --json` cuts the moments worth sharing into clips and reports each clip's start, end, text, and file. `--count 5` sets how many, `--select-only` gives timestamps only, and `--transcript <file>` skips transcribing.
-- `desertant clips <file> --captions burn --json` draws the captions into each clip. Set the look with `--caption-style shadow|outline|box`, `--caption-position bottom|center|top`, `--caption-align left|center|right`, `--caption-color`, `--caption-weight`, `--caption-size`, and `--caption-font`. The captions follow the clip's shape, one short line on a vertical clip and up to two lines on a square or wide one, and `--caption-lines` and `--caption-words` override that. `--quality high|medium|low` sets the compression; high is the default, and every level keeps the source's size and frame rate. `--captions srt` writes an `.srt` beside each clip instead.
-- `desertant moderator <image> --json` scores an image for nudity and says whether the score crosses the threshold.
-- `desertant eye <photo> --json` names what a photo is, scores it, and lists its tags, faces, people, and pets. On a folder, `--has dog --not blurry` lists the matches, `--duplicates` groups near-duplicates, `--best` picks one, and `--sort aesthetic` ranks. `--crop 1:1` writes a crop. On a video, `--thumbnail` writes the best frame. Use `--strict` before moving or deleting anything.
-- `desertant face <photo> --json` lists the faces in a photo. On a folder, `--people` groups the photos into people, and `--find selfie.jpg` lists the photos of that person. Use `--strict` with `--find` before sharing anything.
+- `da serve <model>` starts an OpenAI- and Anthropic-compatible local server (`POST /v1/chat/completions`, `POST /v1/messages`, `GET /v1/models`, `GET /health`, `POST /v1/specialists/<id>`, `POST /v1/audio/transcriptions`) and opens offline Web Chat unless `--no-open` or `--no-ui` is passed. Pass `--configure-pi` to write or update the `desert-ant` provider in `~/.pi/agent/models.json`, `--dir <folder>` to mount a scoped workspace, `--context 128k` (or `32k`, `1m`, `max`, `auto`) to set the context window, and `--standard` for the Standard 4-bit edition instead of Desert Ant Silver.
+- `da chat <model>` starts an interactive terminal chat session. It auto-discovers a running `da serve` from `~/.cache/desert-ant/servers/*.json` to share one loaded model, supports `--continue` and `--resume <id>`, connects a single sandboxed folder with `--dir <folder>` (loading root `AGENTS.md`, saving on-disk backups before edits, and enforcing locked lines), enables specialist tools with `--tools`, and enables opt-in Tavily web search with `--web`.
+- `da run <model> "<prompt>"` prints one reply. Attach files with `-f <path>`, mount a folder with `--dir <folder>`, or enforce structured output with `--json-schema <file>`.
+- `da pull <model>` downloads weights ahead of time, `da rm <model>` removes cached weights, `da cache` inspects or moves the cache location, and `da bench <model>` measures prompt and decode speed.
+- `da cron` schedules recurring or one-shot local prompts (`add`, `list`, `run`, `pause`, `resume`, `cancel`, `rm`, `logs`).
+- `da mcp` serves every local specialist, local LLM, and offline doc page over stdio MCP. Pass `--workspace <dir> --read-only --no-download` to confine access.
+- `da skills [claude|codex|pi] [--global] [--mcp]` installs Desert Ant skills for coding agents and registers `da mcp` when `--mcp` is passed.
+- `da code <model> --lang swift|kotlin|ts|python|curl` prints integration code for embedding the model in an app with `desert-ant-core`.
 
-A file command takes several paths or a folder (`--recursive` for its subfolders) and loads the model once. The result is then an array with one entry per file. A file that fails is reported on stderr, and the exit code is 1 after the rest have run.
+## Specialist models
 
-Run a flow when the user wants several models on a file in one go. desertant comes with these ready-made flows: `studio-sound`, `transcript-and-captions`, `who-said-what`, `meeting-notes`, `podcast-clips`, `filler-words`, `photo-keepers`, `find-receipts`, and `redact-a-document`:
+Every specialist command takes `--json` for one JSON value on stdout, and text models read stdin when given no argument. Exit code 0 means success, 1 means a runtime error, and 64 means a usage error, with messages on stderr. Weights download on first use with progress on stderr so stdout stays valid JSON. When `tongue`, `toxic`, or `redact` returns `notes`, the input fell outside its best-supported scope; weigh the result accordingly and tell the user why.
 
+- `da redact "<text>" --json` replaces names, emails, and numbers with placeholders and returns the map. Redact before sending sensitive text to any remote service.
+- `da emo "<text>" --json` suggests emoji.
+- `da gist "<text>" --json` tags the topic from 36 categories.
+- `da tongue "<text>" --json` names the language of a text across 84 languages.
+- `da toxic "<text>" --json` flags hate, abuse, and threats and names the targeted group.
+- `da title "<text>" --json` writes a title and short description.
+- `da voz <file> --json` transcribes a recording with word-level timestamps; `--srt`, `--vtt`, or `--txt` writes caption files beside the input.
+- `da voz <file> --speakers --json` labels each sentence with its speaker, and `--names "Anna,Ben"` names them in order of first speech. `da who <file> --json` returns per-speaker time and turns.
+- `da clear <file> --json` gives a recording studio sound and reports the output path. Video inputs keep their picture.
+- `da uhm <file> --json` finds filler words (`uh`, `um`, `hmm`) with frame-precise spans.
+- `da ear <file> --json` names the spoken language across 102 languages.
+- `da groove <file> --json` finds tempo, time signature, sections, drum hits, beats, bars, and energy of a song.
+- `da clips <file> --json` cuts shareable moments into clips and reports each clip's start, end, text, and file path. `--count 5` sets the clip count, `--select-only` returns timestamps without cutting files, and `--transcript <file>` skips transcribing.
+- `da clips <file> --captions burn --json` burns captions into each clip. Configure the look with `--caption-style shadow|outline|box`, `--caption-position bottom|center|top`, `--caption-align left|center|right`, `--caption-color`, `--caption-weight`, `--caption-size`, `--caption-font`, `--caption-lines`, `--caption-words`, and `--quality high|medium|low`. `--captions srt` writes an `.srt` beside each clip instead.
+- `da moderator <image> --json` scores an image for nudity and reports whether it crosses the threshold.
+- `da eye <photo> --json` describes a photo, scores quality, and lists tags, faces, people, and pets. On a folder, `--has dog --not blurry` filters matches, `--duplicates` groups near-duplicates, `--best` picks one, and `--sort aesthetic` ranks. `--crop 1:1` writes a crop. On video, `--thumbnail` writes the best frame. Pass `--strict` before moving or deleting files.
+- `da face <photo> --json` detects faces in a photo. On a folder, `--people` groups photos by person, and `--find selfie.jpg` lists matching photos. Pass `--strict` with `--find` before sharing results.
+
+File commands accept multiple paths or a folder (`--recursive` for subfolders), load the model once, and return a JSON array. The uniform syntax for any model is `da run <id> --input "<text>"` or `da run <id> --file <path> --option key=value`.
+
+## Flows and JSON chaining
+
+Run a flow when a task chains several models on a file. Built-in flows: `studio-sound`, `transcript-and-captions`, `who-said-what`, `meeting-notes`, `podcast-clips`, `filler-words`, `photo-keepers`, `find-receipts`, and `redact-a-document`.
+
+```bash
+da flow run meeting-notes standup.m4a --json
+da flow run podcast-clips episode.mp4 --set clips.count=3 --set clips.style=box --json
 ```
-desertant flow run meeting-notes standup.m4a --json
-desertant flow run podcast-clips episode.mp4 --set clips.count=3 --set clips.style=box --json
+
+Pass `--set step.setting=value` to override step settings and `--output-dir <dir>` to choose the output folder. Steps that rename, copy, or move user files print a plan and change nothing until `--apply`: show the plan first and pass `--apply` only when the user asks.
+
+To write a custom flow, read `flowSteps` from `da schema --json`, write YAML with `flow: 1` and `steps`, and validate it with `da flow check <file> --json` before running. Start from a template with `da flow new <template> <file>`.
+
+Commands also chain directly through JSON:
+
+```bash
+da voz talk.mp4 --json | da clips talk.mp4 --transcript - --captions burn --json
 ```
 
-The paths fill the flow's first step; a photos step takes a whole folder in one run, and other flows run once per file. `--set step.setting=value` changes a setting, and `--output-dir` chooses where files go (default: beside the first input). The result lists each step's `status`, what view and table steps show in `outputs`, and every file written in `files`. Steps that rename, copy, or move the user's files print a plan and change nothing until `--apply`: show the plan, and pass `--apply` only when the user asks.
+Commands that write files never overwrite an existing file: a colliding name shifts to `name-2.ext`, so read output paths from the JSON result. Pass `--force` or `--apply` only when the user asks.
 
-To write a flow, read `flowSteps` in the schema and write YAML: `flow: 1`, then `steps`, each with a `type`, an `id` when two steps share a type, `uses` mapping an input to an earlier output as `step.output`, and `with` for settings. An input left out of `uses` takes the nearest earlier output of the same name, else of the same type. Check it with `desertant flow check <file> --json` before running it; `problems` names any step that cannot run here. `desertant flow new <template> <file>` writes a template out in full as a start, and `desertant docs flows` has every step.
+## SDK
 
-Commands also chain through their JSON: `desertant voz talk.mp4 --json | desertant clips talk.mp4 --transcript -` transcribes once and cuts from that transcript.
-
-A command that writes a file never replaces one: a taken name steps aside to `name-2.ext`, so read the paths from the result. Pass `--force` or `--apply` only when the user asks.
-
-The uniform form is `desertant run <id> --input "<text>"` or `--file <path>`.
-
-`desertant mcp` exposes the same local models and offline docs over stdio MCP (register with `desertant skills --mcp`). `desertant chat <model> --dir <folder>` and `desertant serve <model> --dir <folder>` load a folder's root `AGENTS.md` automatically, save on-disk backups before every edit, and enforce locked lines.
-
-Every specialized model and curated open-weight LLM in the CLI also ships as an on-device SDK (`desert-ant-core`) for Swift, Kotlin, TypeScript/JavaScript, and Python/C++. Run `desertant code <model> --lang swift|kotlin|ts|python|curl` to generate integration code, or see `https://desertant.com/docs`.
+Every specialist model and curated open-weight LLM in the CLI ships in the `desert-ant-core` SDK for Swift, Kotlin, TypeScript/JavaScript, and Python/C++. Run `da code <model> --lang swift|kotlin|ts|python|curl` or see `https://desertant.com/docs`.

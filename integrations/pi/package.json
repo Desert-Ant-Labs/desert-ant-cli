@@ -1,13 +1,54 @@
 {
   "name": "@desert-ant-labs/pi-desertant",
-  "version": "0.2.0",
-  "description": "Run Desert Ant Labs on-device models from the Pi coding agent through the desertant CLI: transcription, clips with burned-in captions, speech enhancement, filler words, spoken language, speakers, PII redaction, emoji, topic tags, text language, nudity detection, photos, titles, and flows that chain them, all local with JSON output.",
+  "version": "0.3.0",
+  "description": "Connect Pi to local Desert Ant Labs open-weight LLMs through da serve and run on-device specialist models through the desertant CLI.",
   "type": "module",
+  "keywords": [
+    "pi-package",
+    "desert-ant",
+    "desert-ant-labs",
+    "local-llm",
+    "on-device",
+    "openai-compatible"
+  ],
+  "files": [
+    "extensions",
+    "skills",
+    "README.md",
+    "LICENSE.md"
+  ],
+  "engines": {
+    "node": ">=20.3.0"
+  },
   "pi": {
+    "extensions": [
+      "./extensions"
+    ],
     "skills": [
       "./skills"
     ]
   },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "peerDependenciesMeta": {
+    "@earendil-works/pi-coding-agent": {
+      "optional": true
+    }
+  },
+  "scripts": {
+    "test": "node --test test/*.test.js",
+    "check": "node --check extensions/desert-ant/*.js && node --test test/*.test.js"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Desert-Ant-Labs/desert-ant-cli.git",
+    "directory": "integrations/pi"
+  },
+  "homepage": "https://desertant.com/docs",
+  "bugs": {
+    "url": "https://github.com/Desert-Ant-Labs/desert-ant-cli/issues"
+  },
   "author": "Desert Ant Labs",
-  "license": "SEE LICENSE IN ../../LICENSE.md"
+  "license": "SEE LICENSE IN LICENSE.md"
 }
