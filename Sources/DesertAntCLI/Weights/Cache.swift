@@ -14,9 +14,10 @@ struct Cache: ParsableCommand {
         case status
         case location
         case set
+        case prune
     }
 
-    @Argument(help: "Optional action: location (or set), path, status, or clean (or clear).")
+    @Argument(help: "Optional action: location (or set), path, status, prune, or clean (or clear).")
     var action: Action?
 
     @Argument(help: "Folder path when using `cache location <path>` or `cache set <path>`.")
@@ -31,7 +32,7 @@ struct Cache: ParsableCommand {
     @Flag(name: [.customLong("clean"), .customLong("clear")], help: "Delete every downloaded model.")
     var clean = false
 
-    @Flag(name: .long, help: "Confirm --clean without the prompt.")
+    @Flag(name: [.long, .customLong("yes")], help: "Confirm --clean or prune without prompting.")
     var force = false
 
     @OptionGroup var options: GlobalOptions
@@ -39,13 +40,17 @@ struct Cache: ParsableCommand {
     var wantsPath: Bool { path || action == .path }
     var wantsClean: Bool { clean || action == .clean || action == .clear }
     var wantsLocation: Bool { action == .location || action == .set }
+    var wantsPrune: Bool { action == .prune }
 
     func validate() throws {
         if wantsPath && wantsClean {
             throw ValidationError("Pass either --path or --clean, not both.")
         }
-        if wantsLocation && (wantsPath || wantsClean) {
-            throw ValidationError("Use `cache location` by itself, without --path or --clean.")
+        if wantsLocation && (wantsPath || wantsClean || wantsPrune) {
+            throw ValidationError("Use `cache location` by itself, without --path, --clean, or prune.")
+        }
+        if wantsPrune && (wantsPath || wantsClean) {
+            throw ValidationError("Use `cache prune` by itself, without --path or --clean.")
         }
         if !wantsLocation && (directory != nil || `default`) {
             throw ValidationError("Pass a folder or --default with `cache location` (for example: `\(Invocation.name) cache location /Volumes/SSD`).")
@@ -62,6 +67,8 @@ struct Cache: ParsableCommand {
         let size: String
         let freeDiskBytes: UInt64?
         let freeDisk: String?
+        let nonPurgeableFreeBytes: UInt64?
+        let reclaimableBytes: UInt64
         let downloaded: [String]
         let llms: [DownloadedLLMInfo]
     }
@@ -79,6 +86,11 @@ struct Cache: ParsableCommand {
 
         if wantsLocation {
             try runLocation(out: out)
+            return
+        }
+
+        if wantsPrune {
+            runPrune(out: out)
             return
         }
 
@@ -109,6 +121,8 @@ struct Cache: ParsableCommand {
 
         let bytes = CacheLocation.sizeBytes
         let freeBytes = CacheLocation.freeDiskBytes
+        let nonPurgeable = DiskSpaceCheck.nonPurgeableFreeBytes(atPath: root)
+        let reclaimable = CachePruner.scan(cacheRoot: root)
         let downloaded = CacheLocation.downloadedSpecialists
         let llms = CacheLocation.downloadedLLMs
         let source = CacheLocation.source
@@ -120,6 +134,8 @@ struct Cache: ParsableCommand {
                 size: CacheLocation.human(bytes),
                 freeDiskBytes: freeBytes,
                 freeDisk: freeBytes.map(LLMMemory.formatBytes),
+                nonPurgeableFreeBytes: nonPurgeable,
+                reclaimableBytes: reclaimable.reclaimableBytes,
                 downloaded: downloaded,
                 llms: llms
             ))
@@ -144,6 +160,10 @@ struct Cache: ParsableCommand {
             let freeLabel = LLMMemory.formatBytes(freeBytes)
             let styled = freeBytes < 5 * 1_073_741_824 ? p.warn("\(freeLabel) free") : p.ok("\(freeLabel) free")
             out.line("\(p.dim("volume free  "))\(styled)")
+        }
+        if reclaimable.reclaimableBytes > 0 {
+            let recLabel = LLMMemory.formatBytes(reclaimable.reclaimableBytes)
+            out.line("\(p.dim("reclaimable  "))\(p.warn(recLabel)) \(p.faint("(\(reclaimable.items.count) stale \(reclaimable.items.count == 1 ? "item" : "items"); run `\(Invocation.name) cache prune --yes`)"))")
         }
         out.line("\(p.dim("specialists  "))\(downloaded.isEmpty ? p.dim("none downloaded yet") : downloaded.joined(separator: ", "))")
         if llms.isEmpty {
@@ -237,6 +257,38 @@ struct Cache: ParsableCommand {
             out: out,
             palette: p
         )
+        out.line()
+    }
+
+    private func runPrune(out: Output) {
+        let p = out.palette
+        let result = CachePruner.prune(cacheRoot: CacheLocation.root, dryRun: !force)
+        if out.isJSON {
+            out.emit(result)
+            return
+        }
+        guard !result.items.isEmpty else {
+            out.line("  \(p.ok("✓")) \(p.dim("Cache is clean (\(CacheLocation.displayPath(result.cachePath)))."))")
+            return
+        }
+        let heading = result.dryRun ? "Reclaimable cache" : "Pruned cache"
+        out.line()
+        out.line("  \(p.heading(heading))  \(p.faint(CacheLocation.displayPath(result.cachePath)))")
+        out.line("  \(p.rule(min(Terminal.columns - 4, 80)))")
+        for item in result.items {
+            let sizeStr = item.bytes > 0 ? LLMMemory.formatBytes(item.bytes) : "0B"
+            let paddedSize = sizeStr.count >= 8 ? sizeStr : String(repeating: " ", count: 8 - sizeStr.count) + sizeStr
+            out.line("  \(p.dim(paddedSize))  \(p.ink(item.reason))")
+        }
+        let totalStr = LLMMemory.formatBytes(result.freedBytes)
+        out.line()
+        if result.dryRun {
+            let count = result.items.count
+            out.line("  \(p.warn("Dry run:")) \(p.ink(totalStr)) reclaimable across \(count) \(count == 1 ? "item" : "items").")
+            out.line("  \(p.faint("Run `\(Invocation.name) cache prune --yes` to delete stale files. Saved chats are never touched."))")
+        } else {
+            out.line("  \(p.ok("✓")) \(p.dim("Freed \(totalStr) across \(result.removedCount) \(result.removedCount == 1 ? "item" : "items"). Saved chats were not touched."))")
+        }
         out.line()
     }
 }

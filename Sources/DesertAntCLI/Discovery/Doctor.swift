@@ -37,6 +37,8 @@ struct Doctor: AsyncParsableCommand {
         let cachePath: String
         let cacheUsedBytes: Int64
         let freeDiskBytes: UInt64?
+        var nonPurgeableFreeBytes: UInt64? = nil
+        var reclaimableBytes: UInt64? = nil
         let lowDiskWarning: String?
     }
 
@@ -82,7 +84,7 @@ struct Doctor: AsyncParsableCommand {
     }()
 
     static func buildReport(
-        capabilities: LLMDeviceCapabilities = .current(cacheRoot: CacheLocation.cacheRootOverride),
+        capabilities: LLMDeviceCapabilities = DiskSpaceCheck.unifiedCapabilities(),
         specs: LLMSystemSpecs? = nil,
         cachePath: String = CacheLocation.root,
         downloadsDir: String = DownloadState.defaultDirectory(),
@@ -91,6 +93,8 @@ struct Doctor: AsyncParsableCommand {
         cronActiveDir: String = CronStore.activeDirectory().path,
         cacheUsedBytes: Int64 = CacheLocation.sizeBytes,
         freeDiskBytes: UInt64? = CacheLocation.freeDiskBytes,
+        nonPurgeableFreeBytes: UInt64? = DiskSpaceCheck.nonPurgeableFreeBytes(atPath: CacheLocation.root),
+        reclaimableBytes: UInt64? = nil,
         downloadedSpecialists: [String] = CacheLocation.downloadedSpecialists,
         downloadedLLMs: [String]? = nil,
         runnable: [String] = Runners.all.keys.sorted(),
@@ -162,10 +166,13 @@ struct Doctor: AsyncParsableCommand {
             coreml: hasCoreML,
             ffmpeg: hasFFmpeg
         )
+        let resolvedReclaimable = reclaimableBytes ?? CachePruner.scan(cacheRoot: cachePath).reclaimableBytes
         let disk = DiskInfo(
             cachePath: cachePath,
             cacheUsedBytes: cacheUsedBytes,
             freeDiskBytes: resolvedFreeDisk,
+            nonPurgeableFreeBytes: nonPurgeableFreeBytes,
+            reclaimableBytes: resolvedReclaimable,
             lowDiskWarning: lowWarning
         )
         let readiness = LLMReadiness(
@@ -293,6 +300,10 @@ struct Doctor: AsyncParsableCommand {
             let freeText = LLMMemory.formatBytes(free)
             let styled = report.disk.lowDiskWarning != nil ? p.warn("\(freeText) free") : p.ok("\(freeText) free")
             lines.append(field("Available", styled))
+        }
+        if let reclaimable = report.disk.reclaimableBytes, reclaimable > 0 {
+            let recText = LLMMemory.formatBytes(reclaimable)
+            lines.append(field("Reclaimable", "\(p.warn(recText)) \(p.faint("(run `\(Invocation.name) cache prune --yes`)"))"))
         }
         if let warning = report.disk.lowDiskWarning {
             lines.append("  \(p.warn(warning))")

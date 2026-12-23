@@ -1,4 +1,5 @@
 import Foundation
+import LLM
 import ModelStore
 #if canImport(Darwin)
 import Darwin
@@ -161,6 +162,147 @@ enum DiskSpaceCheck {
             return free.uint64Value
         }
         return nil
+    }
+
+    /// Non-purgeable free bytes (`systemFreeSize`), without macOS purgeable caches/snapshots.
+    static func nonPurgeableFreeBytes(atPath path: String) -> UInt64? {
+        if CacheLocation.unmountedVolumePath(for: path) != nil {
+            return nil
+        }
+        var probe = URL(fileURLWithPath: path)
+        while !FileManager.default.fileExists(atPath: probe.path) && probe.path != "/" {
+            let parent = probe.deletingLastPathComponent()
+            if parent.path == probe.path { break }
+            probe = parent
+        }
+        if let attrs = try? FileManager.default.attributesOfFileSystem(forPath: probe.path),
+           let free = attrs[.systemFreeSize] as? NSNumber {
+            return free.uint64Value
+        }
+        return nil
+    }
+
+    /// Returns `LLMDeviceCapabilities` whose `freeDiskBytes` matches `DiskSpaceCheck.freeBytes`
+    /// so `da models`, `da info`, `da doctor`, and `da pull` always report one consistent disk figure.
+    static func unifiedCapabilities(
+        cacheRoot: String? = CacheLocation.cacheRootOverride,
+        cachePath: String = CacheLocation.root
+    ) -> LLMDeviceCapabilities {
+        let base = LLMDeviceCapabilities.current(cacheRoot: cacheRoot)
+        let unifiedFree = freeBytes(atPath: cachePath) ?? base.freeDiskBytes
+        return LLMDeviceCapabilities(
+            totalMemoryBytes: base.totalMemoryBytes,
+            availableMemoryBytes: base.availableMemoryBytes,
+            freeDiskBytes: unifiedFree,
+            hasMetal: base.hasMetal,
+            hasCUDA: base.hasCUDA,
+            hasVulkan: base.hasVulkan,
+            autoSkipsVulkan: base.autoSkipsVulkan,
+            vulkanSharesSystemMemory: base.vulkanSharesSystemMemory,
+            gpuMemoryBytes: base.gpuMemoryBytes,
+            gpuDeviceName: base.gpuDeviceName,
+            isConstrainedMobileOS: base.isConstrainedMobileOS
+        )
+    }
+
+    /// Structured model readiness breakdown for machine clients (`da models --json`, `da info --json`).
+    struct ModelReadiness: Equatable, Sendable {
+        let downloadBytes: UInt64?
+        let blockedBy: String?
+        let neededBytes: UInt64?
+        let freeBytes: UInt64?
+        let runnableHere: Bool
+    }
+
+    static func evaluateReadiness(
+        entry: CuratedLLM,
+        descriptor: LLMDescriptor?,
+        isDownloaded: Bool,
+        fit: LLMFit,
+        compat: LLMCompatibility?,
+        capabilities: LLMDeviceCapabilities,
+        freeDiskBytes: UInt64?
+    ) -> ModelReadiness {
+        let downloadBytes = descriptor.map(\.approximateBytes).flatMap { $0 > 0 ? $0 : nil }
+        let compatSupported = compat?.isSupported ?? true
+        let resolvedFreeDisk = freeDiskBytes ?? capabilities.freeDiskBytes
+
+        // Check hardware/memory first, then disk space, then backend availability.
+        if fit.label == .tooLarge {
+            let needed = descriptor?.minimumMemoryBytes ?? entry.defaultEstimatedMemoryBytes
+            return ModelReadiness(
+                downloadBytes: downloadBytes,
+                blockedBy: "memory",
+                neededBytes: needed > 0 ? needed : nil,
+                freeBytes: capabilities.totalMemoryBytes > 0 ? capabilities.totalMemoryBytes : nil,
+                runnableHere: false
+            )
+        }
+
+        if !isDownloaded, let approx = downloadBytes, let free = resolvedFreeDisk {
+            let needed = approx &+ defaultHeadroomBytes
+            if free < needed {
+                return ModelReadiness(
+                    downloadBytes: downloadBytes,
+                    blockedBy: "disk",
+                    neededBytes: needed,
+                    freeBytes: free,
+                    runnableHere: false
+                )
+            }
+        }
+
+        if !compatSupported {
+            let reasonLower = (compat?.reason ?? "").lowercased()
+            if reasonLower.contains("free disk") || reasonLower.contains("disk space") {
+                let needed = downloadBytes.map { $0 &+ defaultHeadroomBytes }
+                return ModelReadiness(
+                    downloadBytes: downloadBytes,
+                    blockedBy: "disk",
+                    neededBytes: needed,
+                    freeBytes: resolvedFreeDisk,
+                    runnableHere: false
+                )
+            }
+            if reasonLower.contains("memory") || reasonLower.contains("working set") || reasonLower.contains("vram") {
+                let needed = descriptor?.minimumMemoryBytes ?? entry.defaultEstimatedMemoryBytes
+                let avail = reasonLower.contains("working set") || reasonLower.contains("gpu")
+                    ? (capabilities.gpuMemoryBytes ?? capabilities.totalMemoryBytes)
+                    : capabilities.totalMemoryBytes
+                return ModelReadiness(
+                    downloadBytes: downloadBytes,
+                    blockedBy: "memory",
+                    neededBytes: needed > 0 ? needed : nil,
+                    freeBytes: avail > 0 ? avail : nil,
+                    runnableHere: false
+                )
+            }
+            return ModelReadiness(
+                downloadBytes: downloadBytes,
+                blockedBy: "backend",
+                neededBytes: nil,
+                freeBytes: nil,
+                runnableHere: false
+            )
+        }
+
+        if !isDownloaded && !entry.canDownload {
+            return ModelReadiness(
+                downloadBytes: downloadBytes,
+                blockedBy: "backend",
+                neededBytes: nil,
+                freeBytes: nil,
+                runnableHere: false
+            )
+        }
+
+        return ModelReadiness(
+            downloadBytes: downloadBytes,
+            blockedBy: nil,
+            neededBytes: nil,
+            freeBytes: nil,
+            runnableHere: true
+        )
     }
 
     static func validate(

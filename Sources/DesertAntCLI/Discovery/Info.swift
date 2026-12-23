@@ -61,11 +61,15 @@ struct Info: ParsableCommand {
         let localPath: String?
         let tokenizerPath: String?
         let approximateDownloadBytes: UInt64?
+        var downloadBytes: UInt64? = nil
         let estimatedMemoryBytes: UInt64
         let downloadable: Bool
         let ramFit: String
         let backend: String?
         let compatibilityReason: String?
+        var blockedBy: String? = nil
+        var neededBytes: UInt64? = nil
+        var freeBytes: UInt64? = nil
         let machineMemoryBytes: UInt64
         let freeDiskBytes: UInt64?
         let diskFit: String
@@ -290,7 +294,7 @@ struct Info: ParsableCommand {
     static func buildLLMCard(
         for entry: CuratedLLM,
         edition requested: LLMEditionPreference? = nil,
-        capabilities: LLMDeviceCapabilities = .current(cacheRoot: CacheLocation.cacheRootOverride),
+        capabilities: LLMDeviceCapabilities = DiskSpaceCheck.unifiedCapabilities(),
         freeDiskBytes: UInt64? = CacheLocation.freeDiskBytes,
         extraDir: String? = nil
     ) -> (card: LLMCard, avail: LocalModelAvailability, compat: LLMCompatibility?) {
@@ -301,7 +305,6 @@ struct Info: ParsableCommand {
         let fit = LLMCatalog.fit(for: entry, edition: wanted, capabilities: capabilities)
         let activeDesc = entry.descriptor(for: wanted)
         let compat = activeDesc?.checkCompatibility(on: capabilities, alreadyDownloaded: true)
-        let compatSupported = compat?.isSupported ?? true
         let downloadable = entry.downloadableDescriptor(for: wanted) != nil
         let approxDownload = activeDesc.map(\.approximateBytes).flatMap { $0 > 0 ? $0 : nil }
         let estMemory = activeDesc?.estimatedMemoryBytes ?? entry.defaultEstimatedMemoryBytes
@@ -337,6 +340,16 @@ struct Info: ParsableCommand {
             ))
         }
 
+        let readiness = DiskSpaceCheck.evaluateReadiness(
+            entry: entry,
+            descriptor: activeDesc,
+            isDownloaded: local != nil,
+            fit: fit,
+            compat: compat,
+            capabilities: capabilities,
+            freeDiskBytes: resolvedFreeDisk
+        )
+
         let card = LLMCard(
             id: entry.id,
             name: entry.displayName,
@@ -349,15 +362,19 @@ struct Info: ParsableCommand {
             localPath: local?.weightPath,
             tokenizerPath: local?.tokenizerPath,
             approximateDownloadBytes: approxDownload,
+            downloadBytes: approxDownload,
             estimatedMemoryBytes: estMemory,
             downloadable: downloadable,
             ramFit: fit.label.rawValue,
             backend: compat?.backend?.displayName,
             compatibilityReason: compat?.reason ?? fit.reason,
+            blockedBy: readiness.blockedBy,
+            neededBytes: readiness.neededBytes,
+            freeBytes: readiness.freeBytes,
             machineMemoryBytes: totalRAM,
             freeDiskBytes: resolvedFreeDisk,
             diskFit: diskFit,
-            runnableHere: (local != nil || (downloadable && diskFit != "insufficient")) && fit.label != .tooLarge && compatSupported,
+            runnableHere: readiness.runnableHere,
             swiftSnippet: swiftSnippet(forLLM: entry, edition: wanted)
         )
         return (card, avail, compat)

@@ -38,11 +38,15 @@ struct Models: ParsableCommand {
         let edition: String?
         let editions: [String]?
         let sizeBytes: UInt64?
+        var downloadBytes: UInt64? = nil
         let localPath: String?
         let silverPath: String?
         let standardPath: String?
         let ramFit: String?
         let compatibility: String?
+        var blockedBy: String? = nil
+        var neededBytes: UInt64? = nil
+        var freeBytes: UInt64? = nil
         /// Whether `pull` can fetch a language model; nil for specialist models.
         var downloadable: Bool? = nil
     }
@@ -70,16 +74,26 @@ struct Models: ParsableCommand {
         let out = Output(options: options)
         let specialists = selectedSpecialists()
         let showLLMs = includeLLMs()
-        let caps = showLLMs ? LLMDeviceCapabilities.current(cacheRoot: CacheLocation.cacheRootOverride) : nil
+        let caps = showLLMs ? DiskSpaceCheck.unifiedCapabilities() : nil
 
-        let llmItems: [(entry: CuratedLLM, avail: LocalModelAvailability, fit: LLMFit, compat: LLMCompatibility?)] =
+        let llmItems: [(entry: CuratedLLM, avail: LocalModelAvailability, fit: LLMFit, compat: LLMCompatibility?, readiness: DiskSpaceCheck.ModelReadiness)] =
             caps.map { caps in
                 LLMCatalog.all.map { entry in
                     let avail = LLMCatalog.findLocalEditions(for: entry, extraDir: modelDir)
                     let fit = LLMCatalog.fit(for: entry, local: avail.preferred, capabilities: caps)
-                    let preferredPref: LLMEditionPreference? = avail.preferred.map { $0.edition == .desertAnt ? .standard : .silver }
-                    let compat = entry.descriptor(for: preferredPref)?.checkCompatibility(on: caps, alreadyDownloaded: avail.preferred != nil)
-                    return (entry, avail, fit, compat)
+                    let preferredPref: LLMEditionPreference = avail.preferred.map { $0.edition == .desertAnt ? .standard : .silver } ?? entry.defaultEdition
+                    let desc = entry.descriptor(for: preferredPref)
+                    let compat = desc?.checkCompatibility(on: caps, alreadyDownloaded: avail.preferred != nil)
+                    let readiness = DiskSpaceCheck.evaluateReadiness(
+                        entry: entry,
+                        descriptor: desc,
+                        isDownloaded: avail.preferred != nil,
+                        fit: fit,
+                        compat: compat,
+                        capabilities: caps,
+                        freeDiskBytes: caps.freeDiskBytes
+                    )
+                    return (entry, avail, fit, compat, readiness)
                 }
             } ?? []
 
@@ -95,7 +109,6 @@ struct Models: ParsableCommand {
             }
             for item in llmItems {
                 let preferred = item.avail.preferred
-                let compatSupported = item.compat?.isSupported ?? true
                 let compatLabel: String? = item.compat.map { c in
                     switch c {
                     case .supported(let b): "supported (\(b.displayName))"
@@ -113,15 +126,19 @@ struct Models: ParsableCommand {
                     runtime: ["antkernels"],
                     platforms: ["apple", "linux", "windows"],
                     ships: true,
-                    runnableHere: (preferred != nil || item.entry.canDownload) && item.fit.label != .tooLarge && compatSupported,
+                    runnableHere: item.readiness.runnableHere,
                     edition: preferred?.edition.rawValue,
                     editions: item.avail.availableEditions.map(\.rawValue),
                     sizeBytes: preferred?.fileSizeBytes,
+                    downloadBytes: item.readiness.downloadBytes,
                     localPath: preferred?.weightPath,
                     silverPath: item.avail.silver?.weightPath,
                     standardPath: item.avail.standard?.weightPath,
                     ramFit: item.fit.label.rawValue,
                     compatibility: compatLabel,
+                    blockedBy: item.readiness.blockedBy,
+                    neededBytes: item.readiness.neededBytes,
+                    freeBytes: item.readiness.freeBytes,
                     downloadable: item.entry.canDownload
                 ))
             }
@@ -200,6 +217,12 @@ struct Models: ParsableCommand {
                 if let reason = item.fit.reason {
                     let indent = String(repeating: " ", count: idCol + 2)
                     out.line("\(indent)\(p.faint(reason))")
+                } else if item.readiness.blockedBy == "disk",
+                          let needed = item.readiness.neededBytes,
+                          let free = item.readiness.freeBytes {
+                    let indent = String(repeating: " ", count: idCol + 2)
+                    let msg = "Needs \(LLMMemory.formatBytes(needed)) free (\(LLMMemory.formatBytes(free)) available). Free space with `\(Invocation.name) cache prune`, `\(Invocation.name) rm <model>`, or `\(Invocation.name) cache location`."
+                    out.line("\(indent)\(p.faint(msg))")
                 }
 
                 if paths {
