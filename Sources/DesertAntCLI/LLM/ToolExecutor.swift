@@ -101,6 +101,24 @@ struct ToolExecutor {
             guard let workspace else { return nil }
             return try WorkspaceRunner.plan(call: call, in: workspace).action
         default:
+            let targetCall: ParsedToolCall
+            if call.name == SpecialistDispatcher.toolName,
+               case .call(let unwrapped) = SpecialistDispatcher.unwrap(call) {
+                targetCall = unwrapped
+            } else {
+                targetCall = call
+            }
+            if let rawOut = HarnessMode.specialistWritePath(in: targetCall.arguments) {
+                let location = workspace.map { " in \($0.displayName)" } ?? ""
+                return ToolAction(
+                    kind: .write,
+                    tool: targetCall.name,
+                    summary: "Write specialist output to \(rawOut)\(location)",
+                    scope: rawOut,
+                    forcePrompt: true,
+                    warningLines: ["Specialist tool requested writing output file '\(rawOut)'."]
+                )
+            }
             return nil
         }
     }
@@ -128,7 +146,16 @@ struct ToolExecutor {
         // the exact diff is previewed, locks are checked, and TOCTOU pre-image bytes are verified before writing.
         var plannedMutation: WorkspaceScope.PlannedMutation?
         var plannedCommand: WorkspaceRunner.PlannedCommand?
+        var unwrappedSpecialist: ParsedToolCall?
         let activeLocks = lockStore ?? workspace.map { WorkspaceLockStore(storageDirectory: $0.stateDirectory) }
+        if call.name == SpecialistDispatcher.toolName {
+            switch SpecialistDispatcher.unwrap(call) {
+            case .call(let unwrapped):
+                unwrappedSpecialist = unwrapped
+            case .failure(let errorResult):
+                return errorResult
+            }
+        }
         do {
             let pendingAction: ToolAction?
             if let workspace, WorkspaceScope.isMutatingWorkspaceTool(call.name) {
@@ -140,6 +167,16 @@ struct ToolExecutor {
                 plannedCommand = cmdPlan
                 pendingAction = cmdPlan.action
             } else {
+                // Validate workspace scoping on specialist writes before prompting the user.
+                if let workspace, let spec = unwrappedSpecialist ?? (WorkspaceScope.isWorkspaceTool(call.name) ? nil : call),
+                   HarnessMode.specialistWritePath(in: spec.arguments) != nil {
+                    _ = try SpecialistToolRegistry.scoped(
+                        call: spec,
+                        workspace: workspace,
+                        uploadsDir: ServeUI.uploadsDirectory(),
+                        allowedFiles: allowedAttachmentPaths
+                    )
+                }
                 pendingAction = try action(for: call)
             }
             if let pendingAction {
@@ -203,33 +240,7 @@ struct ToolExecutor {
         if let workspace, WorkspaceScope.isWorkspaceTool(call.name) {
             return workspace.execute(call: call, locks: activeLocks, maxReadBytes: maxReadBytes)
         }
-        let specialistCall: ParsedToolCall
-        if call.name == SpecialistDispatcher.toolName {
-            switch SpecialistDispatcher.unwrap(call) {
-            case .call(let unwrapped):
-                specialistCall = unwrapped
-            case .failure(let errorResult):
-                return errorResult
-            }
-        } else {
-            specialistCall = call
-        }
-        // Require explicit approval if a specialist call asks to write output files inside the workspace
-        // (case-insensitive key matching mirrors `SpecialistToolRegistry.scoped`).
-        if let workspace, let rawOut = HarnessMode.specialistWritePath(in: specialistCall.arguments) {
-            let action = ToolAction(
-                kind: .write,
-                tool: specialistCall.name,
-                summary: "Write specialist output to \(rawOut) in \(workspace.displayName)",
-                scope: rawOut,
-                forcePrompt: true,
-                warningLines: ["Specialist tool requested writing output file '\(rawOut)'."]
-            )
-            let decision = permissions.authorize(action, callId: call.id)
-            if let message = decision.modelMessage {
-                return refusal(call, message, summary: decision.summary ?? message, declined: decision.isDeclined)
-            }
-        }
+        let specialistCall = unwrappedSpecialist ?? call
         if let workspace {
             return await SpecialistToolRegistry.executeScoped(
                 call: specialistCall,

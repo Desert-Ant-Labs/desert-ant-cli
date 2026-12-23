@@ -3151,7 +3151,8 @@ struct Serve: AsyncParsableCommand {
             #endif
         }()
         let tailscaleOwnerLogin = cfg.tailscaleHTTPS ? tsInfo?.node.ownerLogin : nil
-        let restrictToTailscaleOwner = cfg.tailscaleHTTPS && !cfg.publicAccess && tailscaleOwnerLogin != nil
+        // Fail closed when --tailscale-https is active without --public, even if ownerLogin is unavailable.
+        let restrictToTailscaleOwner = cfg.tailscaleHTTPS && !cfg.publicAccess
 
         if !out.options.quiet {
             Self.printStartupPanel(
@@ -4112,6 +4113,14 @@ struct Serve: AsyncParsableCommand {
         }
 
         if (path == "/v1/cron" || path.hasPrefix("/v1/cron/")), uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Scheduled tasks can only be viewed or managed on the machine running `da serve` or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
             if req.method == "GET", path == "/v1/cron" {
                 struct CronItem: Encodable {
                     let job: CronJob
@@ -4530,6 +4539,14 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/web/fetch", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Web fetch is only allowed on the machine running `da serve` or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
             struct WebFetchReq: Decodable {
                 let url: String
                 let allowedHosts: [String]?
@@ -4662,6 +4679,14 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/web/search", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Web search is only allowed on the machine running `da serve` or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
             struct WebSearchReq: Decodable {
                 let query: String
                 let max_results: Double?
@@ -5031,6 +5056,11 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/workspace/agents/init", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(message: "Workspace instructions can only be created on the host machine or your own Tailscale account.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
             guard let ws = workspace else {
                 let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
                 sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
@@ -5095,6 +5125,11 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/workspace/save", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(message: "Direct file saves are only allowed on the host machine or your own Tailscale account.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
             guard workspace != nil else {
                 let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
                 sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
@@ -5349,6 +5384,11 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/workspace/unlock", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(message: "File locks can only be removed on the host machine or your own Tailscale account.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
             guard let ws = workspace, ws.writable else {
                 let body = OpenAIFormat.encodeError(message: "Working folder is read-only or not connected.", type: "permission_error")
                 sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
@@ -5424,6 +5464,11 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/workspace/restore", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(message: "Restoring file snapshots is only allowed on the host machine or your own Tailscale account.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
             guard workspace != nil else {
                 let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
                 sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
@@ -5933,7 +5978,7 @@ struct Serve: AsyncParsableCommand {
                     sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
                     return
                 }
-                let entry = workspaceBox.planStore.store(toolName: planReq.tool, mutation: mutation)
+                let entry = workspaceBox.planStore.store(toolName: planReq.tool, mutation: mutation, workspaceRootPath: ws.rootURL.path)
                 struct DiffLineDTO: Encodable {
                     let kind: String
                     let lineNumber: Int?
@@ -6062,7 +6107,10 @@ struct Serve: AsyncParsableCommand {
                 return
             }
             let (result, recOpt): (ToolExecutionResult, WorkspaceEditHistory.Record?) = workspaceBox.mutationLock.withLock {
-                guard let activeWS = workspaceBox.current, activeWS.writable, activeWS.rootURL == ws.rootURL else {
+                guard let activeWS = workspaceBox.current,
+                      activeWS.writable,
+                      WorkspaceScope.normalizedPathKey(activeWS.rootURL.path) == WorkspaceScope.normalizedPathKey(ws.rootURL.path),
+                      WorkspaceScope.normalizedPathKey(activeWS.rootURL.path) == WorkspaceScope.normalizedPathKey(entry.workspaceRootPath) else {
                     return (
                         ToolExecutionResult(
                             toolName: entry.toolName,
@@ -6137,6 +6185,11 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/workspace/revert", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(message: "Reverting edits is only allowed on the host machine or your own Tailscale account.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
             guard workspace != nil else {
                 let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
                 sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
@@ -6231,6 +6284,14 @@ struct Serve: AsyncParsableCommand {
             }
             let args: ToolJSONValue = (try? JSONDecoder().decode(ToolJSONValue.self, from: req.body)) ?? .object([:])
             if toolName == WorkspaceGit.toolName, WorkspaceGit.isMutatingAction(in: args) {
+                guard allowWorkspaceSwitch else {
+                    let body = OpenAIFormat.encodeError(
+                        message: "Mutating git actions are only allowed on the host machine or your own Tailscale account.",
+                        type: "permission_error"
+                    )
+                    sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                    return
+                }
                 let confirmed: Bool = {
                     if case .object(let dict) = args, case .bool(let b)? = dict["confirmed"] { return b }
                     return false
@@ -6333,7 +6394,7 @@ struct Serve: AsyncParsableCommand {
                     )
                 }
             ))
-            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body, allowCrossOrigin: true)
             return
         }
 
@@ -6371,7 +6432,7 @@ struct Serve: AsyncParsableCommand {
                 contextWindow: snap.contextLength,
                 extraDir: engine.modelDir
             )
-            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body, allowCrossOrigin: true)
             return
         }
 
@@ -6382,7 +6443,7 @@ struct Serve: AsyncParsableCommand {
                 activeEdition: snap.loaded.edition,
                 extraDir: engine.modelDir
             )
-            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body, allowCrossOrigin: true)
             return
         }
 
@@ -6416,7 +6477,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/audio/transcriptions" {
-            handleAudioTranscription(fd: fd, req: req, log: log)
+            handleAudioTranscription(fd: fd, req: req, allowDownload: !requestIsRemote, log: log)
             return
         }
 
@@ -6616,6 +6677,7 @@ struct Serve: AsyncParsableCommand {
     private static func handleAudioTranscription(
         fd: ServeSocket.Handle,
         req: HTTPRequest,
+        allowDownload: Bool,
         log: ServeLog
     ) {
         guard Runners.runner(for: "voz") != nil else {
@@ -6646,7 +6708,7 @@ struct Serve: AsyncParsableCommand {
         let box = ResultBox<ToolExecutionResult>()
         let sem = DispatchSemaphore(value: 0)
         Task {
-            box.value = await SpecialistToolRegistry.execute(call: call, maxPayloadChars: 512_000, quiet: true)
+            box.value = await SpecialistToolRegistry.execute(call: call, maxPayloadChars: 512_000, quiet: true, allowDownload: allowDownload)
             sem.signal()
         }
         sem.wait()
@@ -7046,13 +7108,13 @@ struct Serve: AsyncParsableCommand {
                 metrics: result.metrics,
                 toolCalls: parsed.toolCalls
             )
-            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body, allowCrossOrigin: true)
             logRequest(route: "POST /v1/chat/completions", stream: false, status: 200, metrics: result.metrics, toolCalls: parsed.toolCalls.count, log: log)
         } catch is ServeEngine.ClientCancelledError {
             log.logEvent(route: "POST /v1/chat/completions", status: 499, detail: "client disconnected")
         } catch {
             let body = OpenAIFormat.encodeError(message: "\(error)", type: "server_error")
-            sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)
+            sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body, allowCrossOrigin: true)
             log.logEvent(route: "POST /v1/chat/completions", status: 500, detail: "\(error)")
         }
     }
@@ -7253,13 +7315,13 @@ struct Serve: AsyncParsableCommand {
                 metrics: result.metrics,
                 toolCalls: parsed.toolCalls
             )
-            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body, allowCrossOrigin: true)
             logRequest(route: "POST /v1/messages", stream: false, status: 200, metrics: result.metrics, toolCalls: parsed.toolCalls.count, log: log)
         } catch is ServeEngine.ClientCancelledError {
             log.logEvent(route: "POST /v1/messages", status: 499, detail: "client disconnected")
         } catch {
             let body = AnthropicFormat.encodeError(message: "\(error)", type: "api_error")
-            sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body)
+            sendResponse(fd: fd, status: "500 Internal Server Error", contentType: "application/json", body: body, allowCrossOrigin: true)
             log.logEvent(route: "POST /v1/messages", status: 500, detail: "\(error)")
         }
     }
@@ -7327,7 +7389,7 @@ struct Serve: AsyncParsableCommand {
         let path = String(parts[1])
 
         var headers: [String: String] = [:]
-        let singleValueHeaders: Set<String> = ["host", "origin", "content-length"]
+        let singleValueHeaders: Set<String> = ["host", "origin", "content-length", "sec-fetch-site", "tailscale-user-login"]
         for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let key = line[..<colon].trimmingCharacters(in: .whitespaces).lowercased()
@@ -7340,9 +7402,14 @@ struct Serve: AsyncParsableCommand {
             headers[key] = val
         }
 
-        if headers["transfer-encoding"] != nil && headers["content-length"] != nil {
-            let msg = OpenAIFormat.encodeError(message: "Conflicting Transfer-Encoding and Content-Length headers.")
-            sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: msg)
+        if headers["transfer-encoding"] != nil {
+            if headers["content-length"] != nil {
+                let msg = OpenAIFormat.encodeError(message: "Conflicting Transfer-Encoding and Content-Length headers.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: msg)
+            } else {
+                let msg = OpenAIFormat.encodeError(message: "Transfer-Encoding is not supported; send a Content-Length header.")
+                sendResponse(fd: fd, status: "501 Not Implemented", contentType: "application/json", body: msg)
+            }
             return nil
         }
 
@@ -7383,7 +7450,7 @@ struct Serve: AsyncParsableCommand {
         body: Data,
         cacheControl: String? = nil,
         extraHeaders: [String] = [],
-        allowCrossOrigin: Bool = true
+        allowCrossOrigin: Bool = false
     ) {
         let cacheHeader = cacheControl.map { "Cache-Control: \($0)\r\n" } ?? ""
         let hasCSP = extraHeaders.contains { $0.lowercased().hasPrefix("content-security-policy:") }

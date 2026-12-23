@@ -122,6 +122,7 @@ enum WorkspaceRunner {
     ]
 
     /// Safe subcommands per runner that are eligible for standing `run:` allowlisting.
+    /// Runners in `subcommandRunners` without an entry here always require one-time confirmation.
     private static let safeRunnerSubcommands: [String: Set<String>] = [
         "swift": ["test", "build", "package"],
         "cargo": ["test", "check", "build", "clippy", "fmt", "doc"],
@@ -135,12 +136,29 @@ enum WorkspaceRunner {
         "flutter": ["test", "analyze"],
         "dart": ["test", "analyze", "format"],
         "zig": ["test", "build", "fmt"],
-        "bundle": ["exec"],
         "mix": ["test", "compile", "format"],
         "gradle": ["test", "check", "build"],
         "mvn": ["test", "compile", "verify"],
         "xcodebuild": ["test", "build"],
     ]
+
+    /// Normalizes Windows extensions (`.exe`, `.cmd`, `.bat`, `.com`) and versioned script binaries
+    /// (`python3.12` -> `python3`, `ruby3.2` -> `ruby`, `perl5` -> `perl`) for safety checks.
+    static func normalizeBinaryName(_ raw: String) -> String {
+        var name = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        for ext in [".exe", ".cmd", ".bat", ".com"] where name.hasSuffix(ext) {
+            name = String(name.dropLast(ext.count))
+            break
+        }
+        if name == "python3" { return "python3" }
+        for prefix in ["python3", "python", "ruby", "perl", "php", "node"] where name.hasPrefix(prefix) && name.count > prefix.count {
+            let tail = name.dropFirst(prefix.count)
+            if tail.allSatisfy({ $0.isNumber || $0 == "." }) {
+                return prefix
+            }
+        }
+        return name
+    }
 
     /// Subcommands that always force one-time confirmation even on known runners.
     private static let dangerousGitSubcommands: Set<String> = [
@@ -198,13 +216,15 @@ enum WorkspaceRunner {
     }
 
     private static func hasDangerousGitFlags(_ tokens: [String]) -> Bool {
-        guard tokens.first?.lowercased() == "git" else { return false }
+        guard let first = tokens.first, normalizeBinaryName(first) == "git" else { return false }
         for (idx, tok) in tokens.enumerated() where idx > 0 {
             let lower = tok.lowercased()
-            if lower == "-c" || lower == "-C" || tok == "-C" || lower.hasPrefix("-c")
+            if tok == "-C" || lower.hasPrefix("-c")
                 || lower.hasPrefix("--git-dir") || lower.hasPrefix("--work-tree")
                 || lower.hasPrefix("--exec-path") || lower == "--force" || lower == "-f"
-                || lower == "-D" || lower == "--delete" {
+                || lower == "-D" || lower == "--delete"
+                || lower == "--output" || lower.hasPrefix("--output=")
+                || lower == "--ext-diff" {
                 return true
             }
             if idx == 1 && dangerousGitSubcommands.contains(lower) {
@@ -217,11 +237,26 @@ enum WorkspaceRunner {
         return false
     }
 
+    private static func hasDangerousRunnerFlags(binary: String, tokens: [String]) -> Bool {
+        for tok in tokens.dropFirst() {
+            let lower = tok.lowercased()
+            if binary == "go" && (lower == "-exec" || lower.hasPrefix("-exec=") || lower == "--exec" || lower.hasPrefix("--exec=")) {
+                return true
+            }
+            if (binary == "npm" || binary == "pnpm" || binary == "yarn" || binary == "bun")
+                && (lower == "--script-shell" || lower.hasPrefix("--script-shell=")) {
+                return true
+            }
+        }
+        return false
+    }
+
     /// Extracts a canonical `run:<prefix>` scope for allowlisting, or `nil` if the command
     /// is not eligible for a standing allowlist rule.
     static func canonicalAllowlistScope(forStrictTokens tokens: [String]) -> String? {
-        guard let first = tokens.first?.lowercased(), !first.isEmpty else { return nil }
-        guard !forbiddenAllowlistBinaries.contains(first) else { return nil }
+        guard let rawFirst = tokens.first, !rawFirst.isEmpty else { return nil }
+        let first = normalizeBinaryName(rawFirst)
+        guard !first.isEmpty, !forbiddenAllowlistBinaries.contains(first) else { return nil }
 
         if first == "python" || first == "python3" {
             // Only `python3 -m <safe-module>` (for example `python3 -m pytest` or `python3 -m unittest`).
@@ -236,7 +271,7 @@ enum WorkspaceRunner {
             guard tokens.count >= 2 else { return nil }
             let second = tokens[1].lowercased()
             guard !second.hasPrefix("-") else { return nil }
-            if let allowedSubs = safeRunnerSubcommands[first], !allowedSubs.contains(second) {
+            guard let allowedSubs = safeRunnerSubcommands[first], allowedSubs.contains(second) else {
                 return nil
             }
             if (first == "npm" || first == "pnpm" || first == "yarn" || first == "bun") && second == "run" {
@@ -262,7 +297,7 @@ enum WorkspaceRunner {
             return scope
         }
         let tokens = tokenizeWhitespace(command)
-        let first = tokens.first?.lowercased() ?? "command"
+        let first = tokens.first.map(normalizeBinaryName) ?? "command"
         return "run:\(first)"
     }
 
@@ -279,7 +314,7 @@ enum WorkspaceRunner {
         guard let tokens = parseStrictDirectArgv(trimmed), let first = tokens.first else {
             return (true, "Path-qualified executables and environment assignments require one-time confirmation.")
         }
-        let bin = first.lowercased()
+        let bin = normalizeBinaryName(first)
         if forbiddenAllowlistBinaries.contains(bin) {
             return (true, "Command '\(bin)' requires one-time confirmation and cannot be auto-allowed.")
         }
@@ -288,6 +323,9 @@ enum WorkspaceRunner {
         }
         if hasDangerousGitFlags(tokens) {
             return (true, "Mutating or overridden Git command requires one-time confirmation.")
+        }
+        if hasDangerousRunnerFlags(binary: bin, tokens: tokens) {
+            return (true, "Command flag can execute arbitrary programs and requires one-time confirmation.")
         }
         if canonicalAllowlistScope(forStrictTokens: tokens) == nil {
             return (true, "Command '\(bin)' needs an explicit safe subcommand to be allowlisted; confirm one time.")
@@ -419,20 +457,53 @@ enum WorkspaceRunner {
         )
     }
 
+    /// Strips parent API keys and cloud credentials before spawning workspace child commands.
+    static func sanitizedChildEnvironment(_ base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        let secretPrefixes = [
+            "DESERT_ANT_", "DESERTANT_API", "TAVILY_", "OPENAI_", "ANTHROPIC_",
+            "AWS_", "HF_", "HUGGINGFACE_", "STRIPE_", "SLACK_", "CLOUDFLARE_",
+            "DIGITALOCEAN_", "GEMINI_", "GOOGLE_API_", "AZURE_", "GCP_",
+        ]
+        let secretExact: Set<String> = [
+            "GITHUB_TOKEN", "GH_TOKEN", "NPM_TOKEN", "PYPI_TOKEN", "CARGO_REGISTRY_TOKEN",
+            "DOCKER_PASSWORD", "KUBECONFIG_TOKEN",
+        ]
+        var env: [String: String] = [:]
+        env.reserveCapacity(base.count + 4)
+        for (key, value) in base {
+            let upper = key.uppercased()
+            if secretExact.contains(upper) || secretPrefixes.contains(where: { upper.hasPrefix($0) }) {
+                continue
+            }
+            env[key] = value
+        }
+        env["CI"] = "true"
+        env["TERM"] = "dumb"
+        env["NO_COLOR"] = "1"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+        return env
+    }
+
     private static func resolveExecutableInPATH(_ name: String, env: [String: String]) -> String? {
+        #if os(Windows)
+        let pathStr = env.first(where: { $0.key.caseInsensitiveCompare("PATH") == .orderedSame })?.value ?? ""
+        let pathExtStr = env.first(where: { $0.key.caseInsensitiveCompare("PATHEXT") == .orderedSame })?.value
+            ?? ".COM;.EXE;.BAT;.CMD"
+        let extensions = [""] + pathExtStr.split(separator: ";").map { String($0).lowercased() }
+        let sep: Character = ";"
+        #else
         let pathStr = env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        let sep: Character = {
-            #if os(Windows)
-            return ";"
-            #else
-            return ":"
-            #endif
-        }()
+        let extensions = [""]
+        let sep: Character = ":"
+        #endif
         let fm = FileManager.default
         for dir in pathStr.split(separator: sep) {
-            let candidate = (String(dir) as NSString).appendingPathComponent(name)
-            if fm.isExecutableFile(atPath: candidate) {
-                return candidate
+            for ext in extensions {
+                let targetName = (!ext.isEmpty && name.lowercased().hasSuffix(ext)) ? name : "\(name)\(ext)"
+                let candidate = (String(dir) as NSString).appendingPathComponent(targetName)
+                if fm.isExecutableFile(atPath: candidate) {
+                    return candidate
+                }
             }
         }
         return nil
@@ -444,11 +515,7 @@ enum WorkspaceRunner {
         timeoutSeconds: Int,
         isCancelled: @escaping @Sendable () -> Bool
     ) -> (exitCode: Int32, timedOut: Bool, cancelled: Bool, rawOutput: String) {
-        var env = ProcessInfo.processInfo.environment
-        env["CI"] = "true"
-        env["TERM"] = "dumb"
-        env["NO_COLOR"] = "1"
-        env["GIT_TERMINAL_PROMPT"] = "0"
+        let env = sanitizedChildEnvironment()
 
         #if !os(Windows)
         let execPath: String
@@ -463,6 +530,7 @@ enum WorkspaceRunner {
             execPath = "/bin/sh"
             argv = ["sh", "-c", plan.command]
         }
+        #if canImport(Darwin)
         return runPOSIXSpawn(
             executable: execPath,
             argv: argv,
@@ -472,11 +540,21 @@ enum WorkspaceRunner {
             isCancelled: isCancelled
         )
         #else
+        return runFallbackProcess(
+            executable: execPath,
+            argv: argv,
+            cwd: cwd.path,
+            env: env,
+            timeoutSeconds: timeoutSeconds,
+            isCancelled: isCancelled
+        )
+        #endif
+        #else
         return runWindowsProcess(plan: plan, cwd: cwd, env: env, timeoutSeconds: timeoutSeconds, isCancelled: isCancelled)
         #endif
     }
 
-    #if !os(Windows)
+    #if canImport(Darwin)
     /// Uses `posix_spawn` with `POSIX_SPAWN_SETPGROUP` (pgroup = 0 -> pid == pgid) and
     /// non-blocking `poll` + `read` on a raw pipe fd so:
     /// 1. Timeout or Esc kills the ENTIRE process tree (`kill(-pid, ...)`).
@@ -515,9 +593,7 @@ enum WorkspaceRunner {
         posix_spawn_file_actions_adddup2(&fileActions, writeFd, STDERR_FILENO)
         posix_spawn_file_actions_addclose(&fileActions, readFd)
         posix_spawn_file_actions_addclose(&fileActions, writeFd)
-        #if canImport(Darwin)
         posix_spawn_file_actions_addchdir_np(&fileActions, cwd)
-        #endif
 
         var attrs: posix_spawnattr_t? = nil
         posix_spawnattr_init(&attrs)
@@ -532,14 +608,6 @@ enum WorkspaceRunner {
             for p in cEnv where p != nil { free(p) }
         }
 
-        #if !canImport(Darwin)
-        // On Linux without addchdir_np in older glibc, run via `/usr/bin/env --chdir` or chdir lock.
-        // Modern glibc >= 2.29 has posix_spawn_file_actions_addchdir_np; fall back cleanly via Process if unavailable.
-        _ = close(writeFd)
-        if devNull >= 0 { _ = close(devNull) }
-        _ = close(readFd)
-        return runFallbackProcess(executable: executable, argv: argv, cwd: cwd, env: env, timeoutSeconds: timeoutSeconds, isCancelled: isCancelled)
-        #else
         var childPid: pid_t = 0
         let spawnErr = posix_spawn(&childPid, executable, &fileActions, &attrs, cArgs, cEnv)
         _ = close(writeFd)
@@ -558,7 +626,7 @@ enum WorkspaceRunner {
         var timedOut = false
         var cancelled = false
         var buf = [UInt8](repeating: 0, count: 8192)
-        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
+        let deadline = ProcessInfo.processInfo.systemUptime + TimeInterval(timeoutSeconds)
 
         func drainPipe() {
             while !readEOF {
@@ -593,15 +661,16 @@ enum WorkspaceRunner {
                 }
             }
 
-            if !childExited && (isCancelled() || Date() >= deadline) {
-                if isCancelled() {
+            let cancelledNow = isCancelled()
+            if !childExited && (cancelledNow || ProcessInfo.processInfo.systemUptime >= deadline) {
+                if cancelledNow {
                     cancelled = true
                 } else {
                     timedOut = true
                 }
                 _ = kill(-childPid, SIGTERM)
-                let killDeadline = Date().addingTimeInterval(1.5)
-                while Date() < killDeadline {
+                let killDeadline = ProcessInfo.processInfo.systemUptime + 1.5
+                while ProcessInfo.processInfo.systemUptime < killDeadline {
                     drainPipe()
                     if waitpid(childPid, &waitStatus, WNOHANG) == childPid {
                         childExited = true
@@ -611,7 +680,10 @@ enum WorkspaceRunner {
                 }
                 if !childExited {
                     _ = kill(-childPid, SIGKILL)
-                    _ = waitpid(childPid, &waitStatus, 0)
+                    while true {
+                        let r = waitpid(childPid, &waitStatus, 0)
+                        if r == childPid || (r < 0 && errno != EINTR) { break }
+                    }
                     childExited = true
                 }
                 drainPipe()
@@ -645,9 +717,39 @@ enum WorkspaceRunner {
             exitCode = 128 + (waitStatus & 0x7f)
         }
         return (exitCode, timedOut, cancelled, text)
-        #endif
     }
     #endif
+
+    private final class OutputCollector: @unchecked Sendable {
+        private let lock = NSLock()
+        private var data = Data()
+        private var capped = false
+        private let maxBytes: Int
+
+        init(maxBytes: Int) { self.maxBytes = maxBytes }
+
+        func append(_ chunk: Data) {
+            lock.lock()
+            defer { lock.unlock() }
+            if data.count < maxBytes {
+                let remaining = maxBytes - data.count
+                if chunk.count <= remaining {
+                    data.append(chunk)
+                } else {
+                    data.append(chunk.prefix(remaining))
+                    capped = true
+                }
+            } else {
+                capped = true
+            }
+        }
+
+        func snapshot() -> (data: Data, capped: Bool) {
+            lock.lock()
+            defer { lock.unlock() }
+            return (data, capped)
+        }
+    }
 
     private static func runFallbackProcess(
         executable: String,
@@ -672,7 +774,22 @@ enum WorkspaceRunner {
             return (127, false, false, "Could not launch '\(executable)': \(error.localizedDescription)")
         }
         try? pipe.fileHandleForWriting.close()
-        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
+
+        // Drain stdout/stderr concurrently to EOF so children producing > 64KB (Linux) / 4KB (Windows) never deadlock.
+        let readHandle = pipe.fileHandleForReading
+        let collector = OutputCollector(maxBytes: maxCapturedBytes)
+        let drainDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            while true {
+                let chunk = (try? readHandle.read(upToCount: 8192)) ?? Data()
+                if chunk.isEmpty { break }
+                collector.append(chunk)
+            }
+            try? readHandle.close()
+            drainDone.signal()
+        }
+
+        let deadline = ProcessInfo.processInfo.systemUptime + TimeInterval(timeoutSeconds)
         var timedOut = false
         var cancelled = false
         while proc.isRunning {
@@ -681,18 +798,33 @@ enum WorkspaceRunner {
                 proc.terminate()
                 break
             }
-            if Date() >= deadline {
+            if ProcessInfo.processInfo.systemUptime >= deadline {
                 timedOut = true
                 proc.terminate()
                 break
             }
             Thread.sleep(forTimeInterval: 0.05)
         }
+        if timedOut || cancelled {
+            let killDeadline = ProcessInfo.processInfo.systemUptime + 1.5
+            while proc.isRunning && ProcessInfo.processInfo.systemUptime < killDeadline {
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+            #if !os(Windows)
+            if proc.isRunning {
+                _ = kill(proc.processIdentifier, SIGKILL)
+            }
+            #endif
+        }
         proc.waitUntilExit()
-        let data = (try? pipe.fileHandleForReading.read(upToCount: maxCapturedBytes)) ?? Data()
-        try? pipe.fileHandleForReading.close()
-        let safeBytes = WorkspaceScope.trimIncompleteUTF8Tail(data)
-        let text = String(data: safeBytes, encoding: .utf8) ?? String(decoding: safeBytes, as: UTF8.self)
+        _ = drainDone.wait(timeout: .now() + .seconds(2))
+
+        let snap = collector.snapshot()
+        let safeBytes = snap.capped ? WorkspaceScope.trimIncompleteUTF8Tail(snap.data) : snap.data
+        var text = String(data: safeBytes, encoding: .utf8) ?? String(decoding: safeBytes, as: UTF8.self)
+        if snap.capped {
+            text += "\n...(output capped at 256KB)..."
+        }
         let code: Int32 = cancelled ? 130 : (timedOut ? 124 : proc.terminationStatus)
         return (code, timedOut, cancelled, text)
     }
@@ -705,11 +837,14 @@ enum WorkspaceRunner {
         timeoutSeconds: Int,
         isCancelled: @escaping @Sendable () -> Bool
     ) -> (exitCode: Int32, timedOut: Bool, cancelled: Bool, rawOutput: String) {
-        let comspec = env["ComSpec"] ?? "C:\\Windows\\System32\\cmd.exe"
+        let comspec = env.first(where: { $0.key.caseInsensitiveCompare("ComSpec") == .orderedSame })?.value
+            ?? "C:\\Windows\\System32\\cmd.exe"
         let exec: String
         let argv: [String]
-        if let direct = plan.directArgv, !plan.useShell, let first = direct.first,
-           let resolved = resolveExecutableInPATH(first, env: env) {
+        if let direct = plan.directArgv, !plan.useShell, let first = direct.first {
+            guard let resolved = resolveExecutableInPATH(first, env: env) else {
+                return (127, false, false, "Command not found on PATH: \(first)")
+            }
             exec = resolved
             argv = direct
         } else {

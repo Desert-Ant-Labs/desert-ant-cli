@@ -1236,10 +1236,20 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
         bannerTitleEl.textContent = `Locked lines affected (${range})`;
         bannerSubEl.textContent = doc.warningLines?.[0] || "This edit changes text you locked. Confirm to override, or keep locked.";
         approveOnceBtn.hidden = false;
-        approveOnceBtn.innerHTML = `${LOCK_ICON_OPEN}<span>Override lock &amp; apply</span>`;
+        approveOnceBtn.innerHTML = `${LOCK_ICON_OPEN}<span>Override lock and apply</span>`;
         approveFileBtn.hidden = true;
         declineBtn.hidden = false;
         declineBtn.innerHTML = `${LOCK_ICON_CLOSED}<span>Keep locked</span>`;
+        undoBtn.hidden = true;
+      } else if (doc.forcePrompt) {
+        bannerEl.classList.add("is-locked-warning");
+        bannerTitleEl.textContent = `Protected file: ${doc.path}`;
+        bannerSubEl.textContent = doc.warningLines?.[0] || "This file is on your protected warn list. Confirm to apply once, or decline.";
+        approveOnceBtn.hidden = false;
+        approveOnceBtn.innerHTML = `${CHECK_ICON}<span>Apply once</span>`;
+        approveFileBtn.hidden = true;
+        declineBtn.hidden = false;
+        declineBtn.innerHTML = `<span>Decline</span>`;
         undoBtn.hidden = true;
       } else {
         bannerTitleEl.textContent = doc.summary || `Edit ${doc.path}`;
@@ -2015,6 +2025,8 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
   // Event wiring
   closeBtn?.addEventListener("click", () => setOpen(false));
   browseFilesBtn?.addEventListener("click", () => {
+    if (internal.editorDirty && !window.confirm("Discard unsaved edits?")) return;
+    internal.editorDirty = false;
     setOpen(true);
     if (internal.mode === "files" && internal.activePath) {
       const doc = internal.recent.get(internal.activePath);
@@ -2024,7 +2036,11 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
     }
     render();
   });
-  agentsBtn?.addEventListener("click", () => openAgentsAction());
+  agentsBtn?.addEventListener("click", () => {
+    if (internal.editorDirty && !window.confirm("Discard unsaved edits?")) return;
+    internal.editorDirty = false;
+    openAgentsAction();
+  });
   protectBtn?.addEventListener("click", () => {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     if (!doc || !internal.canConfigureProtect || !onToggleProtect) return;

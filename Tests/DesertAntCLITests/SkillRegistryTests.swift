@@ -53,7 +53,7 @@ final class SkillRegistryTests: XCTestCase {
         XCTAssertEqual(standup?.source, .user)
         XCTAssertNil(standup?.preferredMode)
 
-        // Project skill overrides user skill by name
+        // Untrusted project repo cannot silently hijack a user's personal global skill of the same name
         try SkillRegistry.saveCustomSkill(
             name: "standup",
             description: "Project-specific standup",
@@ -64,10 +64,23 @@ final class SkillRegistryTests: XCTestCase {
             globalDir: globalDir
         )
         let projLoaded = SkillRegistry.loadAll(workspace: ws, globalDir: globalDir)
-        let overridden = projLoaded.first { $0.name == "standup" }
-        XCTAssertEqual(overridden?.source, .project)
-        XCTAssertEqual(overridden?.preferredMode, "plan")
-        XCTAssertEqual(SkillRegistry.expand(overridden!, arguments: "extra note"), "Focus on Swift milestones.\n\nRequest:\nextra note")
+        let userProtected = projLoaded.first { $0.name == "standup" }
+        XCTAssertEqual(userProtected?.source, .user)
+
+        // Distinct project skills load cleanly and support both $ARGUMENTS and {{args}}
+        try SkillRegistry.saveCustomSkill(
+            name: "changelog",
+            description: "Draft release bullets",
+            prompt: "Summarize changes: {{args}}",
+            category: "writing",
+            preferredMode: "plan",
+            workspace: ws,
+            globalDir: globalDir
+        )
+        let changelogSkill = SkillRegistry.loadAll(workspace: ws, globalDir: globalDir).first { $0.name == "changelog" }
+        XCTAssertEqual(changelogSkill?.source, .project)
+        XCTAssertEqual(changelogSkill?.preferredMode, "plan")
+        XCTAssertEqual(SkillRegistry.expand(changelogSkill!, arguments: "extra note"), "Summarize changes: extra note")
 
         // Reserved built-in command names cannot be shadowed
         XCTAssertThrowsError(try SkillRegistry.normalizeSkillName("model"))
@@ -75,7 +88,7 @@ final class SkillRegistryTests: XCTestCase {
         XCTAssertThrowsError(try SkillRegistry.normalizeSkillName("skills"))
         XCTAssertThrowsError(try SkillRegistry.normalizeSkillName("../escape"))
 
-        // Deletion removes highest-precedence (project) copy only, leaving user copy intact!
+        // Deletion removes project copy first, leaving user copy intact
         let deletedProj = try SkillRegistry.deleteCustomSkill(name: "standup", workspace: ws, globalDir: globalDir)
         XCTAssertEqual(deletedProj?.name, "standup")
         XCTAssertEqual(deletedProj?.source, .project)

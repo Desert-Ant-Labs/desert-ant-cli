@@ -459,8 +459,8 @@ final class LineEditor {
                     if let seq = readEscapeSequence(), seq == "[201~" {
                         inPaste = false
                         redraw()
-                        continue
                     }
+                    continue
                 }
                 if byte == 0x0D || byte == 0x0A {
                     // Convert CR, LF, or CRLF inside paste into one `\n`. Only an LF that directly
@@ -474,6 +474,9 @@ final class LineEditor {
                     continue
                 }
                 pasteLastByteWasCR = false
+                if byte < 0x20 && byte != 0x09 {
+                    continue
+                }
                 if let ch = readUTF8Character(firstByte: byte) {
                     chars.insert(ch, at: cursor)
                     cursor += 1
@@ -639,19 +642,23 @@ final class LineEditor {
         return n == 1 ? b : nil
     }
 
-    private func readEscapeSequence() -> String? {
+    private func readByteWithTimeout(ms: Int32) -> UInt8? {
         var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
-        guard poll(&pfd, 1, 25) > 0 else { return nil }
-        guard let b2 = readByte() else { return nil }
+        guard poll(&pfd, 1, ms) > 0 else { return nil }
+        return readByte()
+    }
+
+    private func readEscapeSequence() -> String? {
+        guard let b2 = readByteWithTimeout(ms: 25) else { return nil }
         var bytes: [UInt8] = [b2]
         if b2 == 0x5B { // CSI '['
             while bytes.count < 16 {
-                guard let next = readByte() else { break }
+                guard let next = readByteWithTimeout(ms: 25) else { break }
                 bytes.append(next)
                 if next >= 0x40 && next <= 0x7E { break }
             }
         } else if b2 == 0x4F { // SS3 'O'
-            if let next = readByte() { bytes.append(next) }
+            if let next = readByteWithTimeout(ms: 25) { bytes.append(next) }
         }
         return String(bytes: bytes, encoding: .utf8)
     }

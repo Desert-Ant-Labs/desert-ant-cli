@@ -100,14 +100,17 @@ enum WorkspaceProfile {
         if topNames.contains("pyproject.toml") || topNames.contains("pytest.ini") { addCmd("Python tests", "pytest") }
         if topNames.contains("go.mod") { addCmd("Go tests", "go test ./...") }
         if topNames.contains("package.json"),
-           let data = try? Data(contentsOf: root.appendingPathComponent("package.json")),
+           let pkgURL = try? workspace.resolve("package.json"),
+           let data = try? WorkspaceScope.readBounded(from: pkgURL, maxBytes: 256 * 1024, limitLabel: "256KB"),
            let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
            let scripts = obj["scripts"] as? [String: Any] {
             if scripts["test"] != nil { addCmd("Node tests", "npm test") }
             if scripts["build"] != nil { addCmd("Node build", "npm run build") }
         }
         if topNames.contains("Makefile"),
-           let makeText = try? String(contentsOf: root.appendingPathComponent("Makefile"), encoding: .utf8),
+           let makeURL = try? workspace.resolve("Makefile"),
+           let makeData = try? WorkspaceScope.readBounded(from: makeURL, maxBytes: 128 * 1024, limitLabel: "128KB"),
+           let makeText = String(data: makeData, encoding: .utf8),
            makeText.split(separator: "\n").contains(where: { $0.hasPrefix("test:") }) {
             addCmd("Make tests", "make test")
         }

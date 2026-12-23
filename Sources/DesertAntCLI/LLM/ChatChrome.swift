@@ -527,6 +527,8 @@ enum ChatChrome {
             toolCount: toolCount,
             workspace: workspace,
             webEnabled: webEnabled,
+            autoEdit: autoEdit,
+            webAlwaysAllow: webAlwaysAllow,
             diffusionOptions: diffusionOptions,
             resumedTurnCount: resumedTurnCount,
             sessionName: sessionName,
@@ -795,9 +797,13 @@ enum ChatChrome {
             width: width,
             palette: p
         )
-        let placeholderText = workspace != nil
+        let rawPlaceholder = workspace != nil
             ? "Message \(displayName), @ for files, or / for commands..."
             : "Message \(displayName), or / for commands..."
+        let maxPlaceholder = max(12, width - 6)
+        let placeholderText = rawPlaceholder.count > maxPlaceholder
+            ? String(rawPlaceholder.prefix(maxPlaceholder - 3)) + "..."
+            : rawPlaceholder
         let mentionClosure: (@Sendable (String) -> [LineEditor.MentionChoice])?
         if let ws = workspace {
             // Snapshot workspace file list once per composer prompt so typing `@` filters

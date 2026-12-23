@@ -26,6 +26,10 @@ enum ChatREPL {
         let assistantText: String
         var transcriptMessages: [LLMMessage] = []
         let preTurnPosition: Int
+        var rawRetryText: String? = nil
+        var retryAttachmentSource: String? = nil
+        var retryDisplayText: String? = nil
+        var retryForcePlanMode: Bool = false
     }
 
     /// Thread-safe holder for the active turn's spinner and input monitor so the approval
@@ -1027,7 +1031,7 @@ enum ChatREPL {
                 : "\n\nWeb access is currently off. If the user asks to search the web or read a live URL, tell them they can turn it on with /web (or start with da chat --web); every request still asks for their approval before leaving this machine."
             let effectiveMode = overrideMode ?? activeMode
             let modeNote = HarnessMode.promptBlock(for: effectiveMode, workspaceKind: activeWorkspaceProfile?.kind).map { "\n\n\($0)" } ?? ""
-            let wsNote = folderNote + profileNote + locksNote + agentsNote + webNote + modeNote
+            let wsNote = folderNote + profileNote + agentsNote + locksNote + webNote + modeNote
             if let sys = systemPrompt, !sys.isEmpty {
                 return "\(sys)\n\n\(wsNote)"
             }
@@ -2146,7 +2150,11 @@ enum ChatREPL {
                                 userText: userText,
                                 assistantText: finalReply,
                                 transcriptMessages: recordedMessages,
-                                preTurnPosition: preTurnPosition
+                                preTurnPosition: preTurnPosition,
+                                rawRetryText: rawUserText,
+                                retryAttachmentSource: attachmentSourceText,
+                                retryDisplayText: displayTranscriptText,
+                                retryForcePlanMode: forcePlanMode
                             ))
                         }
                         totalGenerated += totalTurnCompletionTokens
@@ -2587,7 +2595,11 @@ enum ChatREPL {
                                 userText: userText,
                                 assistantText: finalReply,
                                 transcriptMessages: recordedMessages,
-                                preTurnPosition: preTurnPosition
+                                preTurnPosition: preTurnPosition,
+                                rawRetryText: rawUserText,
+                                retryAttachmentSource: attachmentSourceText,
+                                retryDisplayText: displayTranscriptText,
+                                retryForcePlanMode: forcePlanMode
                             ))
                         }
                         totalGenerated += totalTurnGenerated
@@ -2786,7 +2798,11 @@ enum ChatREPL {
                     turns.append(ChatTurnRecord(
                         userText: userText,
                         assistantText: rawMarkdownReply,
-                        preTurnPosition: preTurnPosition
+                        preTurnPosition: preTurnPosition,
+                        rawRetryText: rawUserText,
+                        retryAttachmentSource: attachmentSourceText,
+                        retryDisplayText: displayTranscriptText,
+                        retryForcePlanMode: forcePlanMode
                     ))
                 }
                 totalGenerated += result.metrics.generatedTokens
@@ -3202,9 +3218,6 @@ enum ChatREPL {
                         if sub == "save" || sub == "project" {
                             projectPerms.autoEdit = true
                             try? PermissionStore.saveProject(projectPerms, in: ws)
-                        } else if projectPerms.autoEdit {
-                            projectPerms.autoEdit = false
-                            try? PermissionStore.saveProject(projectPerms, in: ws)
                         }
                         syncStatusMetadata()
                         let savedTag = (sub == "save" || sub == "project") ? " Saved for \(ws.displayName)." : ""
@@ -3582,7 +3595,9 @@ enum ChatREPL {
                         projectPerms = PermissionStore.ProjectSettings()
                         autoEditEnabled = false
                         if activeMode == .autoEdit { activeMode = .ask }
+                        webAlwaysAllow = req.allowWeb || globalPerms.alwaysAllowWeb
                         toolPermissions.setAutoEdit(false)
+                        toolPermissions.setAlwaysAllowWeb(webAlwaysAllow)
                         toolPermissions.setProjectRules([], canSave: false)
                         toolPermissions.reset(kind: .write)
                         toolPermissions.reset(kind: .command)
@@ -3612,10 +3627,8 @@ enum ChatREPL {
                                 }
                                 toolPermissions.setAutoEdit(autoEditEnabled)
                                 toolPermissions.setProjectRules(projectPerms.rules, canSave: true)
-                                if projectPerms.allowWeb {
-                                    webAlwaysAllow = true
-                                    toolPermissions.setAlwaysAllowWeb(true)
-                                }
+                                webAlwaysAllow = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
+                                toolPermissions.setAlwaysAllowWeb(webAlwaysAllow)
                             }
                             activeWorkspace = scope
                             activeWorkspaceProfile = WorkspaceProfile.inspect(workspace: scope, includeNotes: true)
@@ -4221,7 +4234,12 @@ enum ChatREPL {
                         continue
                     }
                     Terminal.writeError(p.dim("Regenerating reply...") + "\n")
-                    await executeUserTurn(last.userText)
+                    await executeUserTurn(
+                        last.rawRetryText ?? last.userText,
+                        attachmentSourceText: last.retryAttachmentSource,
+                        displayTranscriptText: last.retryDisplayText,
+                        forcePlanMode: last.retryForcePlanMode
+                    )
                     continue
 
                 case "/file", "/attach":

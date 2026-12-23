@@ -22,7 +22,6 @@ enum EditRecovery {
         let startLine: Int
         let endLine: Int
         let headingLine: String
-        let hadTrailingBlankLine: Bool
     }
 
     /// Normalizes common typographic drift between human prose and LLM output:
@@ -174,7 +173,6 @@ enum EditRecovery {
         let level = atxHeadingLevel(of: headingLine) ?? Int(chosen.kind.dropFirst()) ?? 2
         // Leave trailing blank separator lines before the next heading outside the replaced range
         // so adjacent headings never get glued together and diffs stay minimal.
-        let hadTrailingBlank = end < lines.count && end > start && lines[end - 1].trimmingCharacters(in: .whitespaces).isEmpty
         while end < lines.count && end > start && lines[end - 1].trimmingCharacters(in: .whitespaces).isEmpty {
             end -= 1
         }
@@ -183,8 +181,7 @@ enum EditRecovery {
             level: level,
             startLine: start,
             endLine: end,
-            headingLine: headingLine,
-            hadTrailingBlankLine: hadTrailingBlank
+            headingLine: headingLine
         )
     }
 

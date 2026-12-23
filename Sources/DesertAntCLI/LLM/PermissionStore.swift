@@ -336,8 +336,10 @@ enum PermissionStore {
         return action.tool == "workspace_edit_file" || action.tool == "workspace_write_file"
     }
 
-    /// Glob matcher supporting `*`, `?`, and `**` (including `dir/**/*.md` matching `dir/a.md`).
+    /// Glob matcher supporting `*`, `?`, and `**` (including `dir/**/*.md` matching `dir/a.md`
+    /// while respecting path-segment boundaries so `docs/**/readme.md` never matches `docs/not_readme.md`).
     static func globMatch(pattern: String, text: String, pathAware: Bool) -> Bool {
+        guard pattern.count <= 512 else { return false }
         let p = Array(pattern)
         let t = Array(text)
         var memo: [Int: Bool] = [:]
@@ -354,8 +356,24 @@ enum PermissionStore {
                 var nextPi = pi + 2
                 while nextPi < p.count && p[nextPi] == "*" { nextPi += 1 }
                 if nextPi < p.count && p[nextPi] == "/" {
-                    // `**/` matches zero or more path segments.
-                    result = match(nextPi + 1, ti) || (ti < t.count && match(pi, ti + 1))
+                    // `**/` matches zero or more whole directory segments at a segment boundary.
+                    let atBoundary = (ti == 0) || (t[ti - 1] == "/")
+                    if atBoundary && match(nextPi + 1, ti) {
+                        result = true
+                    } else if atBoundary {
+                        var k = ti
+                        var matched = false
+                        while k < t.count {
+                            if t[k] == "/" && match(nextPi + 1, k + 1) {
+                                matched = true
+                                break
+                            }
+                            k += 1
+                        }
+                        result = matched
+                    } else {
+                        result = false
+                    }
                 } else {
                     // Trailing `**` matches anything remaining (including `/`).
                     result = match(nextPi, ti) || (ti < t.count && match(pi, ti + 1))

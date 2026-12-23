@@ -20,40 +20,38 @@ enum ProtectedPaths {
         let reason: String
     }
 
-    /// Built-in files and folders that always ask for one-time confirmation.
+    /// Built-in files and folders that always ask for one-time confirmation (both at root and nested).
     static let builtInRules: [BuiltInRule] = [
         // Assistant instructions and custom commands (blocks silent prompt-injection self-modification).
-        .init(pattern: "AGENTS.md", reason: "Workspace assistant instructions"),
-        .init(pattern: "agents.md", reason: "Workspace assistant instructions"),
-        .init(pattern: "CLAUDE.md", reason: "Workspace assistant instructions"),
+        .init(pattern: "**/AGENTS.md", reason: "Workspace assistant instructions"),
+        .init(pattern: "**/CLAUDE.md", reason: "Workspace assistant instructions"),
         .init(pattern: ".desertant/**", reason: "Custom Desert Ant commands and workspace settings"),
         // CI/CD and release pipelines.
         .init(pattern: ".github/workflows/**", reason: "CI/CD workflow configuration"),
-        .init(pattern: ".gitlab-ci.yml", reason: "CI/CD workflow configuration"),
-        .init(pattern: "Jenkinsfile", reason: "CI/CD workflow configuration"),
+        .init(pattern: "**/.gitlab-ci.yml", reason: "CI/CD workflow configuration"),
+        .init(pattern: "**/Jenkinsfile", reason: "CI/CD workflow configuration"),
         // Package manifests and dependency lockfiles.
-        .init(pattern: "Package.swift", reason: "Swift package manifest"),
-        .init(pattern: "Package.resolved", reason: "Swift dependency lockfile"),
-        .init(pattern: "package.json", reason: "Node package manifest and scripts"),
-        .init(pattern: "package-lock.json", reason: "Node dependency lockfile"),
-        .init(pattern: "pnpm-lock.yaml", reason: "Node dependency lockfile"),
-        .init(pattern: "yarn.lock", reason: "Node dependency lockfile"),
-        .init(pattern: "Cargo.toml", reason: "Rust package manifest"),
-        .init(pattern: "Cargo.lock", reason: "Rust dependency lockfile"),
-        .init(pattern: "pyproject.toml", reason: "Python project configuration"),
-        .init(pattern: "poetry.lock", reason: "Python dependency lockfile"),
-        .init(pattern: "go.mod", reason: "Go module manifest"),
-        .init(pattern: "go.sum", reason: "Go dependency checksums"),
-        .init(pattern: "Gemfile", reason: "Ruby dependency manifest"),
-        .init(pattern: "Gemfile.lock", reason: "Ruby dependency lockfile"),
+        .init(pattern: "**/Package.swift", reason: "Swift package manifest"),
+        .init(pattern: "**/Package.resolved", reason: "Swift dependency lockfile"),
+        .init(pattern: "**/package.json", reason: "Node package manifest and scripts"),
+        .init(pattern: "**/package-lock.json", reason: "Node dependency lockfile"),
+        .init(pattern: "**/pnpm-lock.yaml", reason: "Node dependency lockfile"),
+        .init(pattern: "**/yarn.lock", reason: "Node dependency lockfile"),
+        .init(pattern: "**/Cargo.toml", reason: "Rust package manifest"),
+        .init(pattern: "**/Cargo.lock", reason: "Rust dependency lockfile"),
+        .init(pattern: "**/pyproject.toml", reason: "Python project configuration"),
+        .init(pattern: "**/poetry.lock", reason: "Python dependency lockfile"),
+        .init(pattern: "**/go.mod", reason: "Go module manifest"),
+        .init(pattern: "**/go.sum", reason: "Go dependency checksums"),
+        .init(pattern: "**/Gemfile", reason: "Ruby dependency manifest"),
+        .init(pattern: "**/Gemfile.lock", reason: "Ruby dependency lockfile"),
         // Build, container, and platform entitlements.
-        .init(pattern: "Dockerfile", reason: "Container build file"),
-        .init(pattern: "Dockerfile.*", reason: "Container build file"),
-        .init(pattern: "docker-compose*.yml", reason: "Container orchestration file"),
-        .init(pattern: "docker-compose*.yaml", reason: "Container orchestration file"),
-        .init(pattern: "Makefile", reason: "Build automation script"),
+        .init(pattern: "**/Dockerfile", reason: "Container build file"),
+        .init(pattern: "**/Dockerfile.*", reason: "Container build file"),
+        .init(pattern: "**/docker-compose*.yml", reason: "Container orchestration file"),
+        .init(pattern: "**/docker-compose*.yaml", reason: "Container orchestration file"),
+        .init(pattern: "**/Makefile", reason: "Build automation script"),
         .init(pattern: "**/*.entitlements", reason: "App security entitlements"),
-        .init(pattern: "*.entitlements", reason: "App security entitlements"),
         .init(pattern: ".obsidian/**", reason: "Obsidian vault configuration"),
     ]
 

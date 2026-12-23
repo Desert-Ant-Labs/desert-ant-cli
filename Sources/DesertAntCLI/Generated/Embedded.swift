@@ -3401,8 +3401,8 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 
 - [Open-weight LLMs](docs/llm.md): the nine language models, Silver and Standard editions, workspace editing with locks and AGENTS.md, the commands that run them, and backends.
 - [Chat transcripts and harness integration](docs/transcript.md): live JSONL transcripts, `--resume`, `-n/--name`, single-key `? ` approvals, narrow status line, Esc stop and queued input, shared `da serve` mode, and `--capabilities` / `--list-commands`.
-- [Scheduled local tasks (cron)](docs/cron.md): `da cron`, `/cron` in `da chat`, Web Chat Cron UI and `/v1/cron` routes, human shorthands and 5-field cron, OS scheduler sync, live cancellation, and Swarm transcript integration.
-- [Writing, targeted editing, locks, and AGENTS.md](docs/editing.md): single-folder jail, outline-first targeted edits, paragraph and line locks, inline lock markers, durable backup history and restore, and workspace AGENTS.md instructions.
+- [Scheduled local tasks (cron)](docs/cron.md): `da cron`, `/cron` in `da chat`, Web Chat Cron UI and `/v1/cron` routes, human shorthands and 5-field cron, OS scheduler sync, live cancellation, and JSONL transcript integration.
+- [Writing, targeted editing, locks, and AGENTS.md](docs/editing.md): single-folder jail, outline-first targeted edits, Plan/Ask/Auto-edit modes, `@file#Heading` mentions, sandboxed `workspace_run`, protected paths, reusable slash skills, paragraph and line locks, durable backup history and restore, and workspace AGENTS.md instructions.
 - [Local server, Web Chat, and web browsing](docs/serve.md): da serve, config.json and DESERTANT_* defaults, split-pane Document and Diff Canvas, opt-in Tavily web_search (free without an account + da web login/key), web_fetch permissions and SSRF rules, browser isolation, Tailscale HTTPS, and OpenAI/Anthropic API routes.
 - [DiffusionGemma](docs/diffusion.md): DiffusionGemma 26B, its settings, and the chat presets.
 - [Using desertant from an agent](docs/agents.md): the machine surface, `da mcp` stdio server, workspace `AGENTS.md`, what to call, what to expect on stdout and stderr, and what never to do.
@@ -3599,7 +3599,7 @@ The pipeline is in `Sources/DesertAntCLI/Clipping/`. `ClipPipeline` orders the t
         (name: "cron", markdown: ###"""
 # Scheduled local tasks (cron)
 
-Run recurring or one-shot prompts on your own machine with `da cron`, `/cron` in `da chat`, or the Cron modal in Web Chat. Nothing leaves the device, and every run writes a standard JSONL chat transcript so you can inspect or continue it from `da chat --resume`, Web Chat, or Swarm.
+Run recurring or one-shot prompts on your own machine with `da cron`, `/cron` in `da chat`, or the Cron modal in Web Chat. Nothing leaves the device, and every run writes a standard JSONL chat transcript so you can inspect or continue it from `da chat --resume`, Web Chat, or external harnesses.
 
 ```sh
 da cron add "daily at 09:00" "Summarize git commits from the last 24 hours" --dir .
@@ -3653,12 +3653,12 @@ Inside Web Chat (`da serve`), click **Cron** in the top toolbar or type `/cron`:
 - Trigger **Run now**, click **Cancel** while a task is running, **Pause** / **Resume**, **Delete**, or expand the latest run output right in the modal.
 - While `da serve` is open, a built-in 15-second ticker runs due tasks directly against the already-loaded model with zero cold start.
 
-## Safety, OS scheduling, and Swarm
+## Safety, OS scheduling, and transcripts
 
 - **Read-only by default:** unattended scheduled tasks open the working folder read-only and never block on interactive approval prompts. Pass `--writable` only when you explicitly want a task to write files.
 - **No extra daemon required:** when at least one schedule is enabled, `da cron` registers a 1-minute OS trigger (`launchd` LaunchAgent `com.desertant.cron` on macOS, user `crontab` on Linux, or `schtasks` `DesertAntCron` on Windows) that calls `da cron tick`. When the last enabled schedule is paused or removed, the OS trigger is cleaned up automatically.
 - **Shared model and deduplication:** before loading weights, a scheduled run checks for a running `da serve` instance to share the loaded model, and writes `~/.cache/desert-ant/cron/active/<id>.json` with its PID so `da serve` and the OS scheduler never double-run the same task.
-- **Files and Swarm integration:** schedules are stored in `~/.config/desertant/schedules.json`, run logs in `~/.cache/desert-ant/cron/runs/<id>.jsonl`, and full JSONL conversation transcripts in `~/.cache/desert-ant/sessions/` named `[Cron] <name>`. `da doctor --json` reports `schedulesFile` and `cronActiveDir`, and `da chat --list-commands --json` includes `/cron`.
+- **Files and transcript integration:** schedules are stored in `~/.config/desertant/schedules.json`, run logs in `~/.cache/desert-ant/cron/runs/<id>.jsonl`, and full JSONL conversation transcripts in `~/.cache/desert-ant/sessions/` named `[Cron] <name>`. `da doctor --json` reports `schedulesFile` and `cronActiveDir`, and `da chat --list-commands --json` includes `/cron`.
 """###),
         (name: "diffusion", markdown: ###"""
 # DiffusionGemma
@@ -3736,14 +3736,23 @@ Local language models work faster and stay sharper when they read only what they
   - Line-range replacement (`start_line` / `end_line`) with optional `anchor` verification.
   - Atomic multi-hunk `edits` arrays in one diff preview and one approval step.
 - **`workspace_write_file`:** Creates a new file or replaces a full file when explicitly needed.
+- **`workspace_git`:** Inspects status, diffs, logs, branches, blame, and approval-gated staging or local commits.
+- **`workspace_run`:** Runs build, test, or lint commands inside the working folder with process-group timeouts, child environment secret stripping, and `run:<prefix>` project allowlist rules. High-risk binaries, shell pipelines, and arbitrary command wrappers always require one-time confirmation.
 
 Before an approved edit writes to disk, desertant checks that the file was not modified externally while you were reviewing the diff. If it changed, the apply is aborted and nothing is overwritten.
+
+## Modes, `@` mentions, protected paths, and slash skills
+
+- **Modes (`Ask` / `Plan` / `Auto-edit`):** Press `Shift+Tab` (or run `/mode` / `/plan`, or click the composer mode pill in Web Chat) to switch between **Ask** (confirm each edit), **Plan** (read-only planning with mutating tools omitted), and **Auto-edit** (apply edits to unlocked, unprotected files without asking).
+- **`@file` and `@file#Heading` mentions:** Type `@` in `da chat` or Web Chat to autocomplete workspace files and Markdown headings. Referenced slices are attached cleanly inside `<attached_file>` fences on that turn.
+- **Protected paths warn list:** Built-in sensitive workspace files (`AGENTS.md`, `CLAUDE.md`, `.desertant/**`, `.github/workflows/**`, package manifests and lockfiles, `Dockerfile*`, `Makefile`, `*.entitlements`, `.obsidian/**`, at root or in subfolders) always ask for one-time confirmation, even in Auto-edit mode. Add your own patterns with `/protect <pattern>` (such as `/protect chapters/final/**` or `/protect pricing.md`), via Web Chat Settings, or with the one-click shield toggle in the Files pane.
+- **Reusable slash skills:** Built-in writing and coding actions (`/proofread`, `/tighten`, `/outline`, `/summarize`, `/review`, `/explain`) work out of the box. Add custom Markdown skills in `<workspace>/.desertant/commands/` or `~/.config/desertant/commands/`, or create them with `/skills new` or the custom skill form in Web Chat Settings.
 
 ## Approvals, auto-edit, and project allowlists
 
 - **In `da chat`:** Each edit prints a word-wrapped diff preview and asks: `y` approves that change once, `a` approves edits to that file for the rest of the session, `p` adds that file to the project allowlist, `d` prints the full diff, and Enter or `n` declines.
 - **Auto-edit mode:** Pass `--auto-edit` to `da chat` or `da run`, or run `/auto-edit on` (`/auto-edit save` to keep it on for the project) inside chat. Auto-edit shows a warning and applies unlocked file edits in the working folder without asking. Locked lines and destructive Git actions (`commit`, `checkout`, `discard`, `stash`) still ask, and every edit saves a backup snapshot (`/revert` or `/history`).
-- **Project allowlist:** Run `/allow <pattern>` inside `da chat` (or pass `--allow <pattern>` on the command line) to pre-approve specific file globs (`docs/*.md`, `src/**`, `README.md`), safe Git staging (`git:stage`, `git:unstage`), or public web hosts (`web:docs.swift.org`, `web:*.github.com`). Rules are saved outside your folder in the workspace state directory (`permissions.json`, `0600`) so Git stays clean and untrusted repos cannot grant themselves permissions. Run `/allow` to inspect rules, `/allow rm <n>` to remove one, or `/allow clear` to reset.
+- **Project allowlist:** Run `/allow <pattern>` inside `da chat` (or pass `--allow <pattern>` on the command line) to pre-approve specific file globs (`docs/*.md`, `src/**`, `README.md`), safe command prefixes (`run:swift test`, `run:npm test`), safe Git staging (`git:stage`, `git:unstage`), or public web hosts (`web:docs.swift.org`, `web:*.github.com`). Rules are saved outside your folder in the workspace state directory (`permissions.json`, `0600`) so Git stays clean and untrusted repos cannot grant themselves permissions. Run `/allow` to inspect rules, `/allow rm <n>` to remove one, or `/allow clear` to reset.
 - **In `da serve` (Web Chat):** Direct tool writes remain blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply**, **Allow `<file>`**, **Allow in project**, or **Decline**. Open **Settings** to toggle **Auto-edit files** (with warning) or edit the **Project allowlist**.
 
 ## Protected line and paragraph locks
@@ -4915,7 +4924,7 @@ Inside Web Chat:
 - **Collapsible toolbar and tab titles:** Click the chevron next to `+ New` in the top-right bar to minimize the toolbar down to expand and `+ New` (saved in `localStorage`). The browser tab title updates immediately from the first prompt.
 - **Local tools and attachments:** Drag and drop text, code, images, audio, or video straight into the composer, and toggle individual specialist or workspace tools from the **Tools** popover.
 - **Benchmark view and Share Cards:** Open **Benchmark** in the top bar (or start with `da bench <model> --ui`) to compare local models across `pp512 / tg128`, Coding, Prose, and 4-Prompt presets and export high-DPI Hardware Scorecard PNGs. Click **Share** on any reply or arm **Record** in the top bar to export PNG share cards or record 1.0x real-time speed videos in the browser.
-- **Slash commands with autocomplete:** Type `/` in the composer to open a floating command menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/new`, `/clear`, `/files`, `/agents`, `/folder`, `/web [on|off]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`.
+- **Slash commands, modes, `@` mentions, and unified history:** Type `/` in the composer to open a floating command and skill menu (`↑`/`↓`, `Tab`, `Enter`, `Esc`) with argument completion for `/model [id]`, `/edition [silver|standard]`, `/context [auto|32k|128k|1m|max]`, `/compact [focus]`, `/mode [ask|plan|auto-edit]`, `/skills`, `/sessions`, `/new`, `/clear`, `/files`, `/git`, `/cron`, `/agents`, `/folder`, `/web [on|off|login|key|logout|status]`, `/tools [on|off]`, `/bench`, `/max-tokens [n|auto]`, `/temp [0-2]`, `/settings`, `/theme [system|light|dark]`, and `/help`, plus built-in and custom slash skills (`/proofread`, `/tighten`, `/outline`, `/summarize`, `/review`, `/explain`). Type `@` to attach workspace files or headings (`@file#Heading`), switch modes with the composer pill or `Shift+Tab`, and open **History** (`/sessions`) to browse and continue both Web Chat and `da chat` JSONL sessions.
 - **Model switching, editions, context window, and downloads:** Switch between **Silver (Faster)** and **Standard (4-bit)** right inside the top-left model picker (or click the edition badge), change the live context window (`Auto`, `32K`, `128K`, `1M`, `Max`) in **Settings** (`POST /v1/context`), hot-swap downloaded models without restarting `da serve`, and download models that fit your machine while browsing from the host machine or from another device signed into your own Tailscale account over `--tailscale-https`. On other users' devices or plain HTTP LAN/tailnet access, the picker stays read-only and offers one-click copyable `da pull` commands to run on the host machine.
 - **Background weight warm-up and `--keep-warm`:** Right after `da serve` starts listening or swaps models, the server runs one background warm-up pass capped to leave 6GB of RAM for the OS and context. `/health` and Web Chat respond during warm-up, and the pass pauses if a live turn starts. `/health` reports `warming` progress, `warmed`, and `weight_bytes`, and the first turn shows live GB warm-up progress in Web Chat and `da chat`. If a model leaves less than 10GB of RAM headroom, `da serve` prints a startup warning. Pass `--keep-warm` (or `DESERTANT_KEEP_WARM=1` / `"keepWarm": true` in `config.json`) to run a 1-token touch after wake or 30 minutes idle when memory pressure allows.
 - **Live terminal shortcuts:** While `da serve` is running in a terminal, press `o` to open the browser, `m` to switch models, `e` to toggle Silver / Standard, `f` to change or toggle the working folder, `s` to switch model storage (local drive, external SSD, or custom folder), `h` for status, or `q` to stop.
@@ -5017,8 +5026,12 @@ Settings resolve in order from lowest to highest priority:
 | `GET /v1/models` | Loaded and cached model listing (`context_window`, `max_model_len`, `meta.n_ctx`) |
 | `GET /api/tags` | Ollama-compatible cached model listing |
 | `POST /api/pull` | Ollama-compatible model download stream (loopback only) |
-| `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (used by the Cron modal and built-in 15s live ticker) |
-| `GET/POST /v1/permissions` | Auto-edit, always-allow web, and project allowlist settings (host and owner Tailscale only) |
+| `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (host and owner Tailscale only) |
+| `GET/POST /v1/permissions` | Auto-edit, protected paths, always-allow web, and project allowlist settings (host and owner Tailscale only) |
+| `GET/POST /v1/sessions`, `GET /v1/sessions/<id>`, `POST /v1/sessions/turn` | Unified JSONL session history shared with `da chat --resume` (host and owner Tailscale only) |
+| `GET/POST /v1/skills`, `POST /v1/skills/expand` | Built-in and custom slash skills listing, expansion, and management |
+| `POST /v1/context` | Live context window switching without restarting `da serve` |
+| `GET /v1/workspace/suggest`, `POST /v1/workspace/mentions`, `POST /v1/workspace/run/*` | `@file#Heading` mention resolution and sandboxed command runner |
 | `GET /v1/tools`, `GET /health` | Active tool schemas and server health |
 
 Connect Pi, Claude Code, or OpenAI clients:
@@ -5036,7 +5049,7 @@ OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=local
 
 `da chat` writes a live JSONL transcript as each turn runs, uses single-key terminal approvals, and can share a running `da serve` instance so multiple sessions share one loaded model in memory.
 
-External tools such as Swarm can tail the transcript file for structured history while reading the terminal screen for transient state (working indicator, approval buttons, and the composer status line).
+External harnesses and local tools can tail the transcript file for structured history while reading the terminal screen for transient state (working indicator, approval buttons, and the composer status line).
 
 ## Discovery
 
@@ -5058,6 +5071,7 @@ da chat --list-commands --json
   },
   "cliVersion": "1.2.0",
   "features": {
+    "atMentions": true,
     "autoCompaction": true,
     "autoEdit": true,
     "cron": true,
@@ -5066,15 +5080,19 @@ da chat --list-commands --json
     "liveText": true,
     "liveTranscript": true,
     "noStartQuestions": true,
+    "planMode": true,
     "projectAllowList": true,
+    "protectedPaths": true,
     "queuedInput": true,
     "resumeById": true,
     "serverAutoDiscovery": true,
     "sessionNaming": true,
     "sharedServer": true,
     "singleKeyApprovals": true,
+    "skills": true,
     "statusFile": true,
-    "webAlwaysAllow": true
+    "webAlwaysAllow": true,
+    "workspaceRun": true
   },
   "flags": [
     "--resume",
@@ -5125,7 +5143,7 @@ da chat --list-commands --json
 }
 ```
 
-`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ] }`, generated from the same registry used by `/help` and composer `/` autocomplete.
+`--list-commands --json` returns `{ "commands": [ { "name", "arguments", "description", "aliases", "category" } ], "skills": [ { "name", "description", "argumentsHint", "category", "preferredMode", "source" } ] }`, generated from the same registries used by `/help`, `/skills`, and composer `/` autocomplete.
 
 ## Starting, naming, and resuming sessions
 
@@ -5157,7 +5175,7 @@ Every chat writes one line-delimited JSON file at:
 ~/.cache/desert-ant/sessions/--<folder>--/<timestamp>_<sessionId>.jsonl
 ```
 
-- `<folder>` is the canonical working folder path (or current directory with `--no-dir`), with leading and trailing slashes stripped and each `/`, `\`, or `:` replaced by `-`. For example, `/Users/pv/Notes` becomes `--Users-pv-Notes--`.
+- `<folder>` is the canonical working folder path (or current directory with `--no-dir`), with leading and trailing slashes stripped and each `/`, `\`, or `:` replaced by `-`. For example, `/Users/you/Notes` becomes `--Users-you-Notes--`.
 - `<timestamp>` is UTC ISO-8601 with `:` and `.` replaced by `-`, for example `2026-12-21T19-05-12-345Z`.
 - Each record is a single JSON object terminated by `\n` and appended directly with an unbuffered OS write so tailing readers see every line immediately.
 - Up to 100 `.jsonl` transcripts are retained across folders.
@@ -5179,7 +5197,7 @@ Every record includes three envelope fields:
 Written at startup before the first prompt, and as line 1 of every new file opened by `/new` or `/clear`.
 
 ```json
-{"cliVersion":"1.1.4","contextWindow":65536,"cwd":"/Users/pv/Notes","displayName":"Qwen4 35B-A3B","edition":"silver","id":"r_0001_a1b2c3","model":"qwen4-35b-a3b","name":"Notes review","pid":48210,"serverURL":"http://127.0.0.1:8080","sessionId":"9f4c2a1b7d0e","systemPrompt":null,"thinkingLevel":"on","thinkingVisible":false,"timestamp":"2026-12-21T19:05:12.345Z","toolsEnabled":true,"type":"session","version":1,"webEnabled":false,"workspace":"/Users/pv/Notes","workspaceMode":"rw"}
+{"cliVersion":"1.2.0","contextWindow":65536,"cwd":"/Users/you/Notes","displayName":"Qwen4 35B-A3B","edition":"silver","id":"r_0001_a1b2c3","model":"qwen4-35b-a3b","name":"Notes review","pid":48210,"serverURL":"http://127.0.0.1:8080","sessionId":"9f4c2a1b7d0e","systemPrompt":null,"thinkingLevel":"on","thinkingVisible":false,"timestamp":"2026-12-21T19:05:12.345Z","toolsEnabled":true,"type":"session","version":1,"webEnabled":false,"workspace":"/Users/you/Notes","workspaceMode":"rw"}
 ```
 
 ### `session_info`
@@ -5261,11 +5279,11 @@ Written immediately before blocking for user approval.
 - `approvalId`: unique approval identifier
 - `callId`: matching tool call id (when available)
 - `tool`: tool name
-- `kind`: `"write"` or `"network"`
+- `kind`: `"write"`, `"network"`, or `"command"`
 - `prompt`: exact `? ...` first line shown on screen (ANSI stripped)
-- `scope`: session-grant scope (file path or host)
-- `forcePrompt`: `true` when locked lines require explicit one-time confirmation
-- `choices`: array of `{ key, label, action }` where `action` is `"once"`, `"always"`, `"no"`, or `"expand"`
+- `scope`: session-grant scope (file path, host, or `run:<prefix>` command scope)
+- `forcePrompt`: `true` when locked lines, protected paths, or high-risk commands require explicit one-time confirmation
+- `choices`: array of `{ key, label, action }` where `action` is `"once"`, `"always"`, `"project"`, `"always_web"`, `"no"`, or `"expand"`
 - `diff` (optional string): unified diff text when editing or writing a file
 
 ### `approval_response`
@@ -5273,8 +5291,8 @@ Written immediately before blocking for user approval.
 Written immediately when the approval finishes.
 
 - `approvalId`, `callId`, `tool`
-- `decision`: `"once"`, `"always"`, `"no"`, or `"unanswered"` (when stdin is not a TTY)
-- `key` (optional string): key pressed (`"y"`, `"a"`, `"n"`, `"esc"`, `"ctrl-c"`, `"enter"`, `"eof"`)
+- `decision`: `"once"`, `"always"`, `"project"`, `"always_web"`, `"no"`, or `"unanswered"` (when stdin is not a TTY)
+- `key` (optional string): key pressed (`"y"`, `"a"`, `"p"`, `"w"`, `"n"`, `"esc"`, `"ctrl-c"`, `"enter"`, `"eof"`)
 
 ### `tool_result`
 
@@ -5335,14 +5353,14 @@ Every running `da chat` process writes an atomic JSON status snapshot at:
 ~/.cache/desert-ant/status/<pid>.json
 ```
 
-When `DESERTANT_CACHE` is set, `status` moves under `<DESERTANT_CACHE>/status`. Files are written with `0600` permissions, throttled to ~4 Hz during streaming, updated immediately on state transitions and setting changes, and removed on clean exit (`SIGHUP`/`SIGTERM` included).
+When `DESERTANT_CACHE` is set, `status` moves under `<DESERTANT_CACHE>/status`. Files are written with `0600` permissions, throttled to ~4Hz during streaming, updated immediately on state transitions and setting changes, and removed on clean exit (`SIGHUP`/`SIGTERM` included).
 
 Key fields in schema version `1`:
 
-- **Process & session:** `schema`, `pid`, `sessionId`, `transcript`, `dir`, `name`, `server` (`"local"` or shared server URL)
+- **Process and session:** `schema`, `pid`, `sessionId`, `transcript`, `dir`, `name`, `server` (`"local"` or shared server URL), `workspaceKind` (`"writing"`, `"code"`, `"mixed"`)
 - **Live activity:** `state` (`idle`, `downloading`, `waiting_for_server`, `loading_model`, `reading_prompt`, `reading_results`, `thinking`, `responding`, `running_tool`, `compacting`, `awaiting_approval`, `error`), `working`, `label`, `detail`, `progress`, `tokens`, `turnStartedAt`, `phaseStartedAt`, `lastProgressAt`, `updatedAt`, `queued`, `tool`, `prompt` (with `options` and untruncated `diff`), `notice`
-- **Model & context:** `model`, `displayName`, `edition`, `contextUsed`, `contextWindow`, `maxContextWindow`, `contextMode` (`"auto"`, `"32k"`, `"64k"`, `"128k"`, `"256k"`, `"1m"`, `"max"`), `contextNote`
-- **Live session settings:** `webEnabled`, `webAlwaysAllow`, `toolsEnabled`, `maxTokens` (`null` means auto/uncapped), `temperature`, `autoEdit`, `autoEditScope` (`"off"`, `"session"`, `"project"`), `projectAllowCount`, `projectAllowRules` (display rules such as `"edit:docs/*.md"`, `"git:stage"`, `"web:docs.swift.org"`)
+- **Model and context:** `model`, `displayName`, `edition`, `contextUsed`, `contextWindow`, `maxContextWindow`, `contextMode` (`"auto"`, `"32k"`, `"64k"`, `"128k"`, `"256k"`, `"1m"`, `"max"`), `contextNote`
+- **Live session settings:** `mode` (`"ask"`, `"plan"`, `"auto-edit"`), `webEnabled`, `webAlwaysAllow`, `toolsEnabled`, `maxTokens` (`null` means auto/uncapped), `temperature`, `autoEdit`, `autoEditScope` (`"off"`, `"session"`, `"project"`), `projectAllowCount`, `projectAllowRules` (display rules such as `"edit:docs/*.md"`, `"git:stage"`, `"run:swift test"`, `"web:docs.swift.org"`), `protectedPaths`, `skills`
 
 ## Shared model server
 
@@ -5530,7 +5548,7 @@ The `desertant` CLI (alias `da`) runs small Desert Ant Labs models on this machi
 - `desertant schema --json` is the tool catalog: every model, whether it runs here, its input, and its options, plus `flowSteps`, every step a flow file can use. Read it once per session instead of guessing flags.
 - `desertant models --json` lists the models that run on this machine, and `--all` the full catalog. `desertant info <id> --json` is one model's card.
 - `desertant flow templates --json` lists ready-made flows.
-- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `diffusion`, `agents`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `files`.
+- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `transcript`, `cron`, `diffusion`, `agents`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `files`, `performance`.
 
 ## Run a model
 
@@ -5541,7 +5559,7 @@ Every command takes `--json` for one JSON value on stdout, and a text model read
 - Tag what a text is about, from 36 topics: `desertant gist "<article text>" --json`.
 - Name the language a short text is written in: `desertant tongue "<text>" --json`.
 - Check a comment for hate, abuse, and threats before it posts: `desertant toxic "<text>" --json` returns whether it is toxic, which flags fired, and the group a hateful text targets.
-- Write a title and a description for a passage: `desertant title "<text>" --json`. Apple silicon only.
+- Write a title and a description for a passage: `desertant title "<text>" --json`.
 - Transcribe with a time on every word: `desertant voz talk.mp4 --json`. `--srt`, `--vtt`, and `--txt` also write those files beside the input.
 - Label who said what: `desertant voz talk.mp4 --speakers --json` puts a `speaker` on every sentence, and `--names "Anna,Ben"` names them in the order they first speak. `desertant who talk.mp4 --json` alone gives each speaker's time and turns.
 - Clean up a recording's sound, studio sound: `desertant clear meeting.mp4 --json` writes `meeting_clear.mp4` and reports the path.
@@ -5659,7 +5677,7 @@ These commands show what is available here.
 - `desertant schema --json` is the tool catalog: every model, whether it runs here, its input, and its options, plus `flowSteps`, every step a flow file can use. Read it once instead of guessing flags.
 - `desertant models --json` lists the models that run on this machine, and `--all` the full catalog.
 - `desertant flow templates --json` lists ready-made flows.
-- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `diffusion`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`.
+- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `transcript`, `cron`, `diffusion`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `performance`.
 
 To run a model, call its command. Every command takes `--json` and reads stdin when given no argument. The exit code is 0 on success, 1 on a runtime error, and 64 on a usage error, with the message on stderr. Weights download on first use with progress on stderr; stdout stays clean JSON. When `tongue`, `toxic`, or `redact` returns `notes`, the text fell outside what the model reads best, such as a language it does not list; weigh the result less and tell the user why.
 
@@ -5668,7 +5686,7 @@ To run a model, call its command. Every command takes `--json` and reads stdin w
 - `desertant gist "<text>" --json` tags the topic, from 36.
 - `desertant tongue "<text>" --json` names the language the text is written in.
 - `desertant toxic "<text>" --json` flags hate, abuse, and threats, and the group a hateful text targets.
-- `desertant title "<text>" --json` writes a title and a description (Apple silicon).
+- `desertant title "<text>" --json` writes a title and a description.
 - `desertant voz <file> --json` transcribes a recording with a time on every word; `--srt`, `--vtt`, or `--txt` also writes that file beside the input.
 - `desertant voz <file> --speakers --json` labels each sentence with its speaker, and `--names "Anna,Ben"` names them in the order they first speak. `desertant who <file> --json` gives each speaker's time and turns.
 - `desertant clear <file> --json` gives a recording studio sound and reports the output path. A video keeps its picture.
@@ -9450,7 +9468,7 @@ html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
   position: absolute;
   left: 0;
   bottom: calc(100% + 10px);
-  width: min(23rem, calc(100vw - 32px));
+  width: min(23rem, 100%);
   max-height: min(24.5rem, calc(100dvh - 10.5rem));
   display: flex;
   flex-direction: column;
@@ -13035,16 +13053,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   color: var(--chat-err);
 }
 
-.composer-autoedit-btn {
-  border-color: color-mix(in srgb, var(--chat-warn) 45%, var(--chat-border));
-  color: var(--chat-warn);
-}
-
-.composer-autoedit-btn .composer-pill-dot {
-  background: var(--chat-warn);
-  opacity: 1;
-}
-
 .composer-mode-btn.is-plan {
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-info) 55%, transparent);
   color: var(--chat-info);
@@ -13828,7 +13836,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
         <p class="app-help" id="set-web-help">Web stays off until you turn it on in the chat bar. You approve each search and page before it runs.</p>
       </div>
       <div class="app-field" id="set-permissions-field">
-        <span class="app-label">Editing &amp; project allowlist</span>
+        <span class="app-label">Editing and project allowlist</span>
         <div class="web-search-box">
           <label class="app-check perms-toggle-row" id="set-auto-edit-row">
             <input type="checkbox" id="set-auto-edit">
@@ -13862,7 +13870,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
         <p class="app-help" id="set-perms-help">Project allowlist and protected rules are saved outside your folder so Git stays clean.</p>
       </div>
       <div class="app-field" id="set-skills-field">
-        <span class="app-label">Slash skills &amp; quick actions</span>
+        <span class="app-label">Slash skills and quick actions</span>
         <div class="web-search-box">
           <div class="skills-settings-list" id="set-skills-list"></div>
           <details class="web-search-key-details" id="set-skill-details">
@@ -14828,6 +14836,14 @@ function bindEvents() {
     autoGrowInput();
     updateSlashPopover();
     updateMentionPopover();
+  });
+  input.addEventListener("click", () => {
+    if (state.mentionOpen && !getActiveMentionAtCursor()) closeMentionPopover();
+  });
+  input.addEventListener("keyup", (e) => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+      if (state.mentionOpen && !getActiveMentionAtCursor()) closeMentionPopover();
+    }
   });
   el("mode-toggle-btn")?.addEventListener("click", () => {
     void cycleWebMode();
@@ -16023,12 +16039,12 @@ const TOOL_SHORT_DESCRIPTIONS = {
   desertant_eye: "Caption and inspect images on device",
   desertant_voz: "Transcribe speech audio on device",
   desertant_clear: "Clean up and level speech audio",
-  desertant_uhm: "Remove filler words from speech",
+  desertant_uhm: "Find filler words in speech",
   desertant_groove: "Find the beats, tempo, and sections of a song",
   desertant_clips: "Pick the highest-scoring clips",
-  desertant_title: "Generate concise clip titles",
+  desertant_title: "Suggest a title and short description for text",
   desertant_who: "Diarize speakers in audio",
-  desertant_moderator: "Moderate text across safety categories",
+  desertant_moderator: "Flag nudity or sexual content in images",
   workspace_list_files: "List files in the connected folder",
   workspace_read_file: "Read a file from the connected folder",
   workspace_search_files: "Search text across files in folder",
@@ -16247,7 +16263,7 @@ function syncModePill() {
 }
 
 function setWebMode(nextMode) {
-  if (nextMode === "auto-edit" && (!state.workspace.active || !state.workspace.writable)) {
+  if (nextMode === "auto-edit" && (!state.workspace.active || !state.workspace.writable || !state.permissions.canConfigure)) {
     nextMode = "plan";
   }
   if (nextMode === "auto-edit" && state.mode !== "auto-edit") {
@@ -16264,7 +16280,7 @@ function setWebMode(nextMode) {
 }
 
 function cycleWebMode() {
-  const order = (state.workspace.active && state.workspace.writable)
+  const order = (state.workspace.active && state.workspace.writable && state.permissions.canConfigure)
     ? ["ask", "plan", "auto-edit"]
     : ["ask", "plan"];
   const idx = order.indexOf(state.mode);
@@ -17671,7 +17687,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         void maybeUpgradeChatTitle(promptText, finalMarkdown, state.chatSessionSeq);
       }
     }
-    renderTurnFooter(footEl, finalMarkdown, lastTimings, lastUsage, turnSnapshot, lastUserMsg);
+    renderTurnFooter(footEl, finalMarkdown, lastTimings, lastUsage, turnSnapshot, lastUserMsg, Boolean(forcePlanMode));
     setBusy(false);
     state.abortController = null;
     scrollToBottom();
@@ -17807,19 +17823,27 @@ function mountInlineCommandApproval(slot, plan, onDecision) {
 function mountInlinePlanApproval(slot, plan, onDecision) {
   if (!slot) return () => {};
   const fileLabel = String(plan.path || "file").split("/").pop() || plan.path || "file";
-  const isLocked = Boolean(plan.forcePrompt);
-  const titleText = isLocked
+  const hasLockedLines = Boolean(plan.forcePrompt && Array.isArray(plan.touchedLocks) && plan.touchedLocks.length > 0);
+  const isProtected = Boolean(plan.forcePrompt && !hasLockedLines);
+  const isForced = hasLockedLines || isProtected;
+  const titleText = hasLockedLines
     ? `Locked lines affected in ${fileLabel}`
-    : (plan.summary || `Edit ${fileLabel}`);
-  const subText = isLocked
+    : isProtected
+      ? `Protected file: ${fileLabel}`
+      : (plan.summary || `Edit ${fileLabel}`);
+  const subText = hasLockedLines
     ? (Array.isArray(plan.warningLines) && plan.warningLines.length
       ? plan.warningLines[0]
       : "This edit changes text you locked. Confirm to override, or keep locked.")
-    : "Auto-backup saved before writing";
+    : isProtected
+      ? (Array.isArray(plan.warningLines) && plan.warningLines.length
+        ? plan.warningLines[0]
+        : "This file is on your protected warn list. Confirm to apply once, or decline.")
+      : "Auto-backup saved before writing";
   const diffPreview = buildCompactDiff(plan.beforeContent, plan.afterContent, 14);
 
   const box = document.createElement("div");
-  box.className = `inline-approval-card${isLocked ? " is-locked-warning" : ""}`;
+  box.className = `inline-approval-card${isForced ? " is-locked-warning" : ""}`;
   box.innerHTML =
     `<div class="inline-approval-head">` +
       `<div class="inline-approval-copy">` +
@@ -17830,10 +17854,10 @@ function mountInlinePlanApproval(slot, plan, onDecision) {
     `</div>` +
     (diffPreview ? `<pre class="tool-pre tool-diff inline-approval-diff">${renderDiffLinesHTML(diffPreview)}</pre>` : "") +
     `<div class="inline-approval-actions">` +
-      `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply">${ICONS.check}<span>${isLocked ? "Override lock &amp; apply" : "Apply"}</span></button>` +
-      (!isLocked ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-file">Allow ${escapeHTML(fileLabel)}</button>` : "") +
-      (!isLocked && state.permissions.canConfigure ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-project">Allow in project</button>` : "") +
-      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${isLocked ? "Keep locked" : "Decline"}</button>` +
+      `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply">${ICONS.check}<span>${hasLockedLines ? "Override lock and apply" : (isProtected ? "Apply once" : "Apply")}</span></button>` +
+      (!isForced ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-file">Allow ${escapeHTML(fileLabel)}</button>` : "") +
+      (!isForced && state.permissions.canConfigure ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-project">Allow in project</button>` : "") +
+      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${hasLockedLines ? "Keep locked" : "Decline"}</button>` +
     `</div>`;
 
   box.addEventListener("click", (e) => {
@@ -18385,8 +18409,11 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
       const allowAutoByEdit = activeRunMode === "auto-edit";
       const allowAutoByRule = Boolean(plan.autoApprovedByRule ?? (plan.autoApproved && !state.permissions.autoEdit));
       let decision = (!plan.forcePrompt && (allowAutoByEdit || allowAutoByRule || workspacePane.hasFileGrant(plan.path))) ? "apply" : null;
+      const hasLockedLines = Boolean(plan.forcePrompt && Array.isArray(plan.touchedLocks) && plan.touchedLocks.length > 0);
       if (!decision) {
-        card.querySelector(".tool-time").textContent = plan.forcePrompt ? "locked lines · awaiting approval" : "awaiting approval";
+        card.querySelector(".tool-time").textContent = hasLockedLines
+          ? "locked lines · awaiting approval"
+          : (plan.forcePrompt ? "protected file · awaiting approval" : "awaiting approval");
         card.classList.add("is-awaiting-approval");
         hooks?.onApprovalStart?.();
         const unmountInline = mountInlinePlanApproval(hooks?.approvalSlot, plan, (act) => {
@@ -18419,7 +18446,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
         return {
           ok: false,
           declined: true,
-          badgeText: plan.forcePrompt ? "kept locked" : "declined",
+          badgeText: hasLockedLines ? "kept locked" : "declined",
           content: JSON.stringify({ error: declineError }),
           elapsedMs: Math.round(performance.now() - t0),
           viewPath: plan.path,
@@ -18475,7 +18502,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
   return res;
 }
 
-function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null, retryUserMsg = null) {
+function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null, retryUserMsg = null, retryForcePlanMode = false) {
   // Only the latest assistant turn carries a Retry button so clicking Retry always
   // matches the message it sits under (including errored or stopped last turns).
   for (const oldBtn of el("thread").querySelectorAll("[data-regen-turn]")) {
@@ -18515,8 +18542,12 @@ function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null,
       state.messages.pop();
     }
     if (!state.messages.length) return;
+    if (turnSnapshot && state.turns.length && state.turns[state.turns.length - 1] === turnSnapshot) {
+      state.turns.pop();
+    }
     footEl.closest(".turn")?.remove();
     runAssistantResponse({
+      forcePlanMode: Boolean(retryForcePlanMode),
       transcriptUserText: state.lastUserDisplayText || null,
       replaceLastTurn: Boolean(markdown),
     });
@@ -19088,13 +19119,39 @@ async function clearTavilyCredentials() {
     }
     state.webSearchAuth = data;
     renderWebSearchSettings();
-    setWebSearchFeedback("Removed saved Tavily credentials. Using keyless mode.", "ok");
+    setWebSearchFeedback("Removed saved Tavily credentials. Using free search without an account.", "ok");
     showToast("Removed saved Tavily credentials");
   } catch (err) {
     const msg = err?.message || "Could not remove saved Tavily credentials.";
     setWebSearchFeedback(msg, "error");
     showToast(msg);
   }
+}
+
+function simpleGlobMatch(pat, txt) {
+  if (!pat || pat.length > 256) return false;
+  const pLen = pat.length;
+  const tLen = txt.length;
+  const memo = new Int8Array((pLen + 1) * (tLen + 1));
+  function dp(pi, ti) {
+    const idx = pi * (tLen + 1) + ti;
+    if (memo[idx] !== 0) return memo[idx] === 2;
+    let ok = false;
+    if (pi === pLen) {
+      ok = ti === tLen;
+    } else if (pat[pi] === "*") {
+      for (let k = ti; k <= tLen; k++) {
+        if (dp(pi + 1, k)) { ok = true; break; }
+      }
+    } else if (pat[pi] === "?") {
+      ok = ti < tLen && dp(pi + 1, ti + 1);
+    } else {
+      ok = ti < tLen && pat[pi] === txt[ti] && dp(pi + 1, ti + 1);
+    }
+    memo[idx] = ok ? 2 : 1;
+    return ok;
+  }
+  return dp(0, 0);
 }
 
 function matchesProjectWebRule(host) {
@@ -19111,8 +19168,7 @@ function matchesProjectWebRule(host) {
       if (cleanHost === dom || cleanHost.endsWith("." + dom)) return true;
     }
     if (p.includes("*") || p.includes("?")) {
-      const rx = "^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$";
-      if (new RegExp(rx).test(cleanHost)) return true;
+      if (simpleGlobMatch(p, cleanHost)) return true;
     }
   }
   return false;
@@ -19229,6 +19285,13 @@ async function refreshPermissions() {
       protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
       builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
     };
+    if (patch.autoEdit === true && state.permissions.autoEdit) {
+      state.mode = "auto-edit";
+      state.modeUserSet = true;
+    } else if (patch.autoEdit === false && state.mode === "auto-edit") {
+      state.mode = "ask";
+      state.modeUserSet = true;
+    }
     renderPermissionsUI();
     return state.permissions;
   } catch {
@@ -19263,6 +19326,13 @@ async function updatePermissions(patch) {
       protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
       builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
     };
+    if (patch.autoEdit === true && state.permissions.autoEdit) {
+      state.mode = "auto-edit";
+      state.modeUserSet = true;
+    } else if (patch.autoEdit === false && state.mode === "auto-edit") {
+      state.mode = "ask";
+      state.modeUserSet = true;
+    }
     renderPermissionsUI();
     if (patch.autoEdit === true) {
       showToast("Auto-edit is on. Locked lines still ask.");
@@ -19415,7 +19485,7 @@ async function deleteCustomSkillFromSettings(name) {
 
 function openSettingsModal() {
   closeToolsPopover();
-  el("set-system").value = state.settings.systemPrompt;
+  el("set-system").value = state.sessionSystemPrompt !== null ? state.sessionSystemPrompt : state.settings.systemPrompt;
   el("set-temp").value = String(state.settings.temperature);
   el("set-max-tokens").value = state.settings.maxTokens ? String(state.settings.maxTokens) : "";
   const webKeyInput = el("set-web-key");
@@ -19466,6 +19536,7 @@ async function saveSettingsModal() {
   }
 
   state.settings.systemPrompt = el("set-system").value;
+  state.sessionSystemPrompt = null;
   state.settings.temperature = Math.max(0, Math.min(2, Number(el("set-temp").value) || 0));
   const rawMax = el("set-max-tokens").value.trim();
   if (!rawMax) {
@@ -20181,6 +20252,12 @@ function slashArgumentCompletions(cmd, argQuery) {
       });
       return filter(items);
     }
+    case "/mode":
+      return filter([
+        { cmd: "/mode", runArg: "ask", name: "ask", args: "", desc: state.mode === "ask" ? "Ask before editing · active" : "Ask before editing", fill: "/mode ask" },
+        { cmd: "/mode", runArg: "plan", name: "plan", args: "", desc: state.mode === "plan" ? "Plan first (read-only) · active" : "Plan first (read-only)", fill: "/mode plan" },
+        { cmd: "/mode", runArg: "auto-edit", name: "auto-edit", args: "", desc: state.mode === "auto-edit" ? "Auto-edit unlocked files · active" : "Auto-edit unlocked files", fill: "/mode auto-edit" },
+      ]);
     case "/git":
       return filter([
         { cmd: "/git", runArg: "status", name: "status", args: "", desc: "Branch and changed files", fill: "/git status" },
@@ -20211,7 +20288,7 @@ function slashArgumentCompletions(cmd, argQuery) {
       ]);
     case "/theme":
       return filter([
-        { cmd: "/theme", runArg: "system", name: "system", args: "", desc: state.theme === "system" ? "Active" : "Follow macOS appearance", fill: "/theme system" },
+        { cmd: "/theme", runArg: "system", name: "system", args: "", desc: state.theme === "system" ? "Active" : "Follow system appearance", fill: "/theme system" },
         { cmd: "/theme", runArg: "light", name: "light", args: "", desc: state.theme === "light" ? "Active" : "Light appearance", fill: "/theme light" },
         { cmd: "/theme", runArg: "dark", name: "dark", args: "", desc: state.theme === "dark" ? "Active" : "Dark appearance", fill: "/theme dark" },
       ]);
@@ -20569,7 +20646,7 @@ function runSlashCommand(cmd, arg) {
               ? `Tavily key saved (${st.maskedKey || "tvly-..."})`
               : st.mode === "env_key"
                 ? "Tavily key from TAVILY_API_KEY"
-                : "Tavily keyless mode";
+                : "Free Tavily search (no account)";
           showToast(`Web ${state.webEnabled ? "on" : "off"} · ${label}`);
         });
         return;
@@ -20593,7 +20670,9 @@ function runSlashCommand(cmd, arg) {
       el("web-toggle-btn")?.setAttribute("aria-pressed", String(state.webEnabled));
       syncToolsPill();
       showToast(
-        state.webEnabled ? "Web on. You approve each request." : "Web off",
+        state.webEnabled
+          ? (state.permissions.alwaysAllowWeb ? "Web on (always allowed for public sites)." : "Web on. You approve each request.")
+          : "Web off",
         state.webEnabled ? "success" : ""
       );
       return;
@@ -20633,6 +20712,12 @@ function runSlashCommand(cmd, arg) {
       openWorkspaceModal();
       return;
 
+    case "/mode":
+      return filter([
+        { cmd: "/mode", runArg: "ask", name: "ask", args: "", desc: state.mode === "ask" ? "Ask before editing · active" : "Ask before editing", fill: "/mode ask" },
+        { cmd: "/mode", runArg: "plan", name: "plan", args: "", desc: state.mode === "plan" ? "Plan first (read-only) · active" : "Plan first (read-only)", fill: "/mode plan" },
+        { cmd: "/mode", runArg: "auto-edit", name: "auto-edit", args: "", desc: state.mode === "auto-edit" ? "Auto-edit unlocked files · active" : "Auto-edit unlocked files", fill: "/mode auto-edit" },
+      ]);
     case "/git": {
       if (!state.workspace.active) {
         showToast("Connect a working folder first");
@@ -21444,8 +21529,8 @@ function fmtMs(ms) {
 function fmtBytes(bytes) {
   if (!bytes || !Number.isFinite(bytes)) return "--";
   const gb = bytes / (1024 * 1024 * 1024);
-  if (gb >= 1) return `${gb.toFixed(1)} GB`;
-  return `${Math.round(bytes / (1024 * 1024))} MB`;
+  if (gb >= 1) return `${gb.toFixed(1)}GB`;
+  return `${Math.round(bytes / (1024 * 1024))}MB`;
 }
 
 function roundRect(ctx, x, y, w, h, r) {
@@ -24451,7 +24536,7 @@ function shortHostLabel(rawURL) {
 const SPECIALIST_VERBS = {
   redact: { past: "Redacted", active: "Redacting text" },
   title: { past: "Titled", active: "Generating title" },
-  gist: { past: "Summarized", active: "Summarizing" },
+  gist: { past: "Tagged topics", active: "Tagging topics" },
   summary: { past: "Summarized", active: "Summarizing" },
   summarize: { past: "Summarized", active: "Summarizing" },
   voz: { past: "Transcribed", active: "Transcribing audio" },
@@ -24459,24 +24544,24 @@ const SPECIALIST_VERBS = {
   whisper: { past: "Transcribed", active: "Transcribing audio" },
   asr: { past: "Transcribed", active: "Transcribing audio" },
   translate: { past: "Translated", active: "Translating" },
-  emo: { past: "Analyzed emotion", active: "Analyzing emotion" },
-  emotion: { past: "Analyzed emotion", active: "Analyzing emotion" },
+  emo: { past: "Suggested emoji", active: "Suggesting emoji" },
+  emotion: { past: "Suggested emoji", active: "Suggesting emoji" },
   tongue: { past: "Detected language", active: "Detecting language" },
   lang: { past: "Detected language", active: "Detecting language" },
   language: { past: "Detected language", active: "Detecting language" },
   clear: { past: "Cleaned audio", active: "Cleaning audio" },
   denoise: { past: "Cleaned audio", active: "Cleaning audio" },
-  uhm: { past: "Trimmed fillers", active: "Trimming fillers" },
-  filler: { past: "Trimmed fillers", active: "Trimming fillers" },
+  uhm: { past: "Found fillers", active: "Finding fillers" },
+  filler: { past: "Found fillers", active: "Finding fillers" },
   groove: { past: "Analyzed music", active: "Analyzing music" },
   eye: { past: "Analyzed image", active: "Analyzing image" },
   ocr: { past: "Read image", active: "Reading image" },
   face: { past: "Detected faces", active: "Detecting faces" },
   who: { past: "Diarized speakers", active: "Diarizing speakers" },
-  ear: { past: "Classified audio", active: "Classifying audio" },
+  ear: { past: "Detected spoken language", active: "Detecting spoken language" },
   clips: { past: "Extracted clips", active: "Extracting clips" },
   toxic: { past: "Checked safety", active: "Checking safety" },
-  moderator: { past: "Moderated text", active: "Moderating text" },
+  moderator: { past: "Checked image", active: "Checking image" },
   embed: { past: "Embedded", active: "Embedding text" },
 };
 
@@ -26099,10 +26184,20 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
         bannerTitleEl.textContent = `Locked lines affected (${range})`;
         bannerSubEl.textContent = doc.warningLines?.[0] || "This edit changes text you locked. Confirm to override, or keep locked.";
         approveOnceBtn.hidden = false;
-        approveOnceBtn.innerHTML = `${LOCK_ICON_OPEN}<span>Override lock &amp; apply</span>`;
+        approveOnceBtn.innerHTML = `${LOCK_ICON_OPEN}<span>Override lock and apply</span>`;
         approveFileBtn.hidden = true;
         declineBtn.hidden = false;
         declineBtn.innerHTML = `${LOCK_ICON_CLOSED}<span>Keep locked</span>`;
+        undoBtn.hidden = true;
+      } else if (doc.forcePrompt) {
+        bannerEl.classList.add("is-locked-warning");
+        bannerTitleEl.textContent = `Protected file: ${doc.path}`;
+        bannerSubEl.textContent = doc.warningLines?.[0] || "This file is on your protected warn list. Confirm to apply once, or decline.";
+        approveOnceBtn.hidden = false;
+        approveOnceBtn.innerHTML = `${CHECK_ICON}<span>Apply once</span>`;
+        approveFileBtn.hidden = true;
+        declineBtn.hidden = false;
+        declineBtn.innerHTML = `<span>Decline</span>`;
         undoBtn.hidden = true;
       } else {
         bannerTitleEl.textContent = doc.summary || `Edit ${doc.path}`;
@@ -26878,6 +26973,8 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
   // Event wiring
   closeBtn?.addEventListener("click", () => setOpen(false));
   browseFilesBtn?.addEventListener("click", () => {
+    if (internal.editorDirty && !window.confirm("Discard unsaved edits?")) return;
+    internal.editorDirty = false;
     setOpen(true);
     if (internal.mode === "files" && internal.activePath) {
       const doc = internal.recent.get(internal.activePath);
@@ -26887,7 +26984,11 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect } = {}) {
     }
     render();
   });
-  agentsBtn?.addEventListener("click", () => openAgentsAction());
+  agentsBtn?.addEventListener("click", () => {
+    if (internal.editorDirty && !window.confirm("Discard unsaved edits?")) return;
+    internal.editorDirty = false;
+    openAgentsAction();
+  });
   protectBtn?.addEventListener("click", () => {
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     if (!doc || !internal.canConfigureProtect || !onToggleProtect) return;

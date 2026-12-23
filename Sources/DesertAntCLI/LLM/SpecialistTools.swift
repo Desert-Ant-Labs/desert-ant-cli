@@ -218,7 +218,7 @@ enum SpecialistToolRegistry {
     }
 
     static let readPathKeys: Set<String> = ["similar-to", "find", "transcript", "caption-font"]
-    static let writePathKeys: Set<String> = ["output", "output-dir"]
+    static let writePathKeys: Set<String> = ["output", "output-dir", "out", "out-dir"]
 
     /// Resolves every path a call names against the uploads folder, explicitly attached read-only
     /// files, and the granted working folder, and returns the call with those paths made absolute,

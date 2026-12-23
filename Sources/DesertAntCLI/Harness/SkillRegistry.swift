@@ -237,16 +237,18 @@ enum SkillRegistry {
         for skill in builtIn {
             byName[skill.name] = skill
         }
+        var userNames: Set<String> = []
         if let globalDir {
             for skill in loadDirectory(globalDir, source: .user) {
                 byName[skill.name] = skill
+                userNames.insert(skill.name)
             }
         }
         if let workspace,
            let projDir = try? validatedProjectCommandsDirectory(in: workspace, createIfMissing: false) {
             for skill in loadDirectory(projDir, source: .project) {
-                // Untrusted project repos cannot shadow built-in starter skills (for example stripping Plan mode from /review).
-                if builtInNames.contains(skill.name) { continue }
+                // Untrusted project repos cannot shadow built-in starter skills or the user's personal global skills.
+                if builtInNames.contains(skill.name) || userNames.contains(skill.name) { continue }
                 byName[skill.name] = skill
             }
         }
@@ -409,11 +411,14 @@ enum SkillRegistry {
     ) throws -> (name: String, source: Source)? {
         let name = try normalizeSkillName(rawName, allowBuiltInOverride: true)
         let fm = FileManager.default
-        if let workspace, workspace.writable,
+        if let workspace,
            let projDir = try validatedProjectCommandsDirectory(in: workspace, createIfMissing: false) {
             let projFile = projDir.appendingPathComponent("\(name).md")
             if let vals = try? projFile.resourceValues(forKeys: [.isSymbolicLinkKey, .isRegularFileKey]),
                vals.isSymbolicLink != true, vals.isRegularFile == true {
+                guard workspace.writable else {
+                    throw RunError("Skill '/\(name)' lives in read-only working folder '\(workspace.displayName)'. Reconnect writable to remove it.")
+                }
                 try fm.removeItem(at: projFile)
                 return (name, .project)
             }

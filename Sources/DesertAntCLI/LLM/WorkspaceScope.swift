@@ -261,7 +261,12 @@ struct WorkspaceScope: Sendable, Equatable {
     }
 
     /// Reads at most `maxBytes` from `url` without loading arbitrarily large files into memory.
+    /// Rejects named pipes (FIFOs), sockets, and devices so opening never blocks indefinitely.
     static func readBounded(from url: URL, maxBytes: Int, limitLabel: String) throws -> Data {
+        if let vals = try? url.resourceValues(forKeys: [.isRegularFileKey]),
+           vals.isRegularFile != true {
+            throw RunError("'\(url.lastPathComponent)' is not a regular file.")
+        }
         let handle = try FileHandle(forReadingFrom: url)
         defer { try? handle.close() }
         let data = (try handle.read(upToCount: maxBytes + 1)) ?? Data()
@@ -432,10 +437,15 @@ struct WorkspaceScope: Sendable, Equatable {
     }
 
     func relativePath(for url: URL) -> String {
-        let rootPath = rootURL.path
-        let path = url.resolvingSymlinksInPath().standardizedFileURL.path
-        guard path.hasPrefix(rootPath) else { return url.lastPathComponent }
-        let trimmed = String(path.dropFirst(rootPath.count)).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let normRoot = Self.normalizedPathKey(rootURL.path)
+        let resolvedPath = url.resolvingSymlinksInPath().standardizedFileURL.path
+            .replacingOccurrences(of: "\\", with: "/")
+        let normPath = Self.normalizedPathKey(resolvedPath)
+        let prefix = normRoot == "/" ? "/" : normRoot + "/"
+        if normPath == normRoot { return "." }
+        guard normPath.hasPrefix(prefix) else { return url.lastPathComponent }
+        let trimmed = String(resolvedPath.dropFirst(normRoot.count))
+            .trimmingCharacters(in: CharacterSet(charactersIn: "/\\"))
         return trimmed.isEmpty ? "." : trimmed
     }
 
@@ -477,13 +487,15 @@ struct WorkspaceScope: Sendable, Equatable {
         let expanded = WorkspaceConfig.expandPath(trimmed)
         if Self.isAbsolute(expanded) {
             let candidate = URL(fileURLWithPath: expanded).resolvingSymlinksInPath().standardizedFileURL
-            let uploads = uploadsDir.resolvingSymlinksInPath().standardizedFileURL.path
-            if candidate.path.hasPrefix(uploads + "/") {
+            let normUploads = normalizedPathKey(uploadsDir.resolvingSymlinksInPath().standardizedFileURL.path)
+            let normCandidate = normalizedPathKey(candidate.path)
+            let uploadsPrefix = normUploads == "/" ? "/" : normUploads + "/"
+            if normCandidate.hasPrefix(uploadsPrefix) {
                 return candidate
             }
             if !allowedFiles.isEmpty,
                !isDeniedPathComponent(candidate.lastPathComponent),
-               allowedFiles.contains(normalizedPathKey(candidate.path)) {
+               allowedFiles.contains(normCandidate) {
                 return candidate
             }
         }
@@ -1623,10 +1635,10 @@ struct WorkspaceScope: Sendable, Equatable {
     }
 
     func applyPlannedWrite(_ plan: PlannedWrite, locks: WorkspaceLockStore? = nil) throws -> WriteResult {
-        // Re-verify write permission, path containment, and pre-image so nothing changed on disk
+        // Re-verify write permission, path containment, locks, and pre-image so nothing changed on disk
         // while the approval prompt was waiting.
         let rechecked = try resolveForWrite(plan.relativePath)
-        guard rechecked.path == plan.url.path else {
+        guard Self.normalizedPathKey(rechecked.path) == Self.normalizedPathKey(plan.url.path) else {
             throw RunError("Target path for '\(plan.relativePath)' changed while waiting for approval.")
         }
         let fm = FileManager.default
@@ -1640,6 +1652,18 @@ struct WorkspaceScope: Sendable, Equatable {
                   let current = try? Self.readBounded(from: rechecked, maxBytes: Self.maxWriteBytes, limitLabel: "2MB write"),
                   current == plan.originalBytes else {
                 throw RunError("'\(plan.relativePath)' changed on disk while waiting for approval. Read the file again before writing.")
+            }
+            let activeLocks = locks ?? WorkspaceLockStore(storageDirectory: stateDirectory)
+            let beforeText = String(data: current, encoding: .utf8) ?? ""
+            let afterText = String(data: plan.finalBytes, encoding: .utf8) ?? ""
+            let nowTouched = activeLocks.overlappingLocks(
+                relativePath: plan.relativePath,
+                beforeText: beforeText,
+                afterText: afterText
+            )
+            let priorLockIDs = Set(plan.touchedLocks.map(\.id))
+            if !plan.appended && nowTouched.contains(where: { !priorLockIDs.contains($0.id) }) {
+                throw RunError("New locked lines were added to '\(plan.relativePath)' while waiting for approval. Plan the write again.")
             }
         } else if nowExists {
             throw RunError("'\(plan.relativePath)' was created on disk while waiting for approval. Read the file first before overwriting.")

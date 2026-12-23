@@ -2619,7 +2619,7 @@ html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
   position: absolute;
   left: 0;
   bottom: calc(100% + 10px);
-  width: min(23rem, calc(100vw - 32px));
+  width: min(23rem, 100%);
   max-height: min(24.5rem, calc(100dvh - 10.5rem));
   display: flex;
   flex-direction: column;
@@ -6202,16 +6202,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 
 .perms-rule-remove:hover {
   color: var(--chat-err);
-}
-
-.composer-autoedit-btn {
-  border-color: color-mix(in srgb, var(--chat-warn) 45%, var(--chat-border));
-  color: var(--chat-warn);
-}
-
-.composer-autoedit-btn .composer-pill-dot {
-  background: var(--chat-warn);
-  opacity: 1;
 }
 
 .composer-mode-btn.is-plan {

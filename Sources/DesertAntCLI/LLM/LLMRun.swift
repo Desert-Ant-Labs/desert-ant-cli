@@ -4,6 +4,8 @@ import LLM
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+#elseif canImport(ucrt)
+import ucrt
 #endif
 
 // MARK: - Streaming Thinking Filter (<think>...</think> and <|channel>thought...<channel|>)
@@ -665,6 +667,7 @@ enum LLMRun {
         if effectiveAutoEdit && !out.options.quiet && !out.isJSON {
             Terminal.writeError("  \(out.palette.warn("!")) \(out.palette.warn(PermissionStore.autoEditWarning(folderName: req.workspace?.displayName)))\n")
         }
+        let allowedAttachments = Set(req.attachedFiles.compactMap { WorkspaceScope.canonicalAllowedFilePath($0) })
         let executor = ToolExecutor(
             specialists: req.enableTools,
             workspace: req.workspace,
@@ -675,10 +678,24 @@ enum LLMRun {
                 alwaysAllowWeb: effectiveAllowWeb,
                 projectRules: projectPerms.rules,
                 sessionRules: req.allowRules,
-                canSaveProjectRule: req.workspace != nil
+                canSaveProjectRule: req.workspace != nil,
+                onSaveProjectRule: { rule in
+                    guard let ws = req.workspace else { return }
+                    var proj = PermissionStore.loadProject(in: ws)
+                    if !proj.rules.contains(rule) {
+                        proj.rules.append(rule)
+                        try? PermissionStore.saveProject(proj, in: ws)
+                    }
+                },
+                onEnableAlwaysWeb: {
+                    var g = PermissionStore.loadGlobal()
+                    g.alwaysAllowWeb = true
+                    try? PermissionStore.saveGlobal(g)
+                }
             ),
             editHistory: oneShotHistory,
-            lockStore: oneShotLocks
+            lockStore: oneShotLocks,
+            allowedAttachmentPaths: allowedAttachments
         )
         let toolDefs = executor.definitions()
         let allowedToolNames: Set<String>? = toolDefs.isEmpty ? nil : executor.allowedToolNames()
@@ -1061,7 +1078,8 @@ enum LLMRun {
             var written = 0
             while written < raw.count {
                 #if os(Windows)
-                let n = Int(_write(1, base.advanced(by: written), UInt32(raw.count - written)))
+                let chunkLen = UInt32(min(raw.count - written, Int(Int32.max)))
+                let n = Int(_write(1, base.advanced(by: written), chunkLen))
                 #else
                 let n = write(STDOUT_FILENO, base.advanced(by: written), raw.count - written)
                 // Ctrl-C lands as EINTR in a blocked write; retry instead of dropping the reply.

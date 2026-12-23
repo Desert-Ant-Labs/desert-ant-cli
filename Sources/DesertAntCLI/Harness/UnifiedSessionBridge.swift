@@ -122,11 +122,10 @@ enum UnifiedSessionBridge {
         let clampedLimit = max(1, min(limit, maxSessionsLimit))
         let targetWorkspace = normalizedPath(workspaceFilter)
         var byID: [String: ChatTranscript.LoadedSession] = [:]
-        var collected: [ChatTranscript.LoadedSession] = []
 
         // 1. Live JSONL transcripts (already sorted newest-first by mtime).
         for path in ChatTranscript.discoverTranscriptFiles(in: directory) {
-            guard isSafeRegularFile(path, inside: directory) else { continue }
+            guard isSafeReadableTranscriptFile(path, inside: directory) else { continue }
             guard let loaded = ChatTranscript.loadSession(from: path) else { continue }
             guard !loaded.turns.isEmpty || loaded.compactionSummary != nil else { continue }
             if let existing = byID[loaded.id] {
@@ -137,8 +136,7 @@ enum UnifiedSessionBridge {
                 guard candidate == targetWorkspace else { continue }
             }
             byID[loaded.id] = loaded
-            collected.append(loaded)
-            if collected.count >= clampedLimit { break }
+            if byID.count >= clampedLimit { break }
         }
 
         // 2. Legacy flat `<id>.json` sessions (only when needed and never shadowing JSONL).
@@ -148,7 +146,7 @@ enum UnifiedSessionBridge {
             var legacyPaths: [(path: String, mtime: TimeInterval)] = []
             for file in files where file.hasSuffix(".json") {
                 let path = (directory as NSString).appendingPathComponent(file)
-                guard isSafeRegularFile(path, inside: directory) else { continue }
+                guard isSafeReadableTranscriptFile(path, inside: directory) else { continue }
                 let mtime = (try? fm.attributesOfItem(atPath: path)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
                 legacyPaths.append((path, mtime))
             }
@@ -410,14 +408,14 @@ enum UnifiedSessionBridge {
                     guard let children = try? fm.contentsOfDirectory(atPath: full) else { continue }
                     for child in children where child.hasSuffix(suffix) || child == exactFile {
                         let childPath = (full as NSString).appendingPathComponent(child)
-                        guard isSafeRegularFile(childPath, inside: directory) else { continue }
+                        guard isSafeReadableTranscriptFile(childPath, inside: directory) else { continue }
                         let mtime = (try? fm.attributesOfItem(atPath: childPath)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
                         if bestJSONL == nil || mtime > bestJSONL!.mtime {
                             bestJSONL = (childPath, mtime)
                         }
                     }
                 } else if entry.hasSuffix(suffix) || entry == exactFile {
-                    guard isSafeRegularFile(full, inside: directory) else { continue }
+                    guard isSafeReadableTranscriptFile(full, inside: directory) else { continue }
                     let mtime = (try? fm.attributesOfItem(atPath: full)[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
                     if bestJSONL == nil || mtime > bestJSONL!.mtime {
                         bestJSONL = (full, mtime)
@@ -431,7 +429,7 @@ enum UnifiedSessionBridge {
 
         // Fall back to legacy flat `<id>.json` session.
         let legacyPath = (directory as NSString).appendingPathComponent("\(cleanID).json")
-        if isSafeRegularFile(legacyPath, inside: directory),
+        if isSafeReadableTranscriptFile(legacyPath, inside: directory),
            let data = fm.contents(atPath: legacyPath),
            let legacy = try? JSONDecoder().decode(SavedChatSession.self, from: data),
            legacy.id == cleanID,
@@ -505,7 +503,8 @@ enum UnifiedSessionBridge {
         guard let raw else { return nil }
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
-        return URL(fileURLWithPath: trimmed).resolvingSymlinksInPath().standardizedFileURL.path
+        let resolved = URL(fileURLWithPath: trimmed).resolvingSymlinksInPath().standardizedFileURL.path
+        return WorkspaceScope.normalizedPathKey(resolved)
     }
 
     private static func normalizedNonEmpty(_ raw: String?) -> String? {
@@ -539,10 +538,20 @@ enum UnifiedSessionBridge {
         return isPathContained(filePath, inside: rootDirectory)
     }
 
+    private static func isSafeReadableTranscriptFile(_ filePath: String, inside rootDirectory: String) -> Bool {
+        guard isSafeRegularFile(filePath, inside: rootDirectory) else { return false }
+        let size = (try? FileManager.default.attributesOfItem(atPath: filePath)[.size] as? NSNumber)?.uint64Value ?? 0
+        return size <= maxTranscriptFileBytes
+    }
+
     private static func isPathContained(_ filePath: String, inside directory: String) -> Bool {
-        let dirResolved = URL(fileURLWithPath: directory).resolvingSymlinksInPath().standardizedFileURL.path
-        let fileResolved = URL(fileURLWithPath: filePath).resolvingSymlinksInPath().standardizedFileURL.path
-        let prefix = dirResolved.hasSuffix("/") ? dirResolved : dirResolved + "/"
+        let dirResolved = WorkspaceScope.normalizedPathKey(
+            URL(fileURLWithPath: directory).resolvingSymlinksInPath().standardizedFileURL.path
+        )
+        let fileResolved = WorkspaceScope.normalizedPathKey(
+            URL(fileURLWithPath: filePath).resolvingSymlinksInPath().standardizedFileURL.path
+        )
+        let prefix = dirResolved == "/" ? "/" : dirResolved + "/"
         return fileResolved.hasPrefix(prefix)
     }
 

@@ -14,7 +14,7 @@ import WinSDK
 /// `~/.cache/desert-ant/sessions/--<folder>--/<timestamp>_<sessionId>.jsonl`
 /// where `<folder>` encodes the canonical working folder with `/` replaced by `-`.
 /// Every record has `type`, `id`, and `timestamp` and is flushed immediately per line
-/// so external readers (such as Swarm) can tail the conversation in real time.
+/// so external harnesses and local tools can tail the conversation in real time.
 enum ChatTranscript {
     static let formatVersion = 1
     static let maxRetainedFiles = 100
@@ -23,7 +23,7 @@ enum ChatTranscript {
         ChatSessionStore.defaultDirectory()
     }
 
-    /// Encodes a working folder path into a Pi-compatible directory key (`--Users-pv-Notes--`).
+    /// Encodes a working folder path into a Pi-compatible directory key (`--Users-you-Notes--`).
     static func folderKey(for path: String) -> String {
         let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
         let isWindowsDrivePath: Bool = {

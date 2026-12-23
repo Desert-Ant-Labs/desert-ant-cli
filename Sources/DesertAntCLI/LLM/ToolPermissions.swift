@@ -849,8 +849,10 @@ enum TerminalApprovalPrompt {
                 out.append(scalars[i])
             } else if v == 0x09 {
                 out.append(UnicodeScalar(0x20)!)
-            } else if v < 0x20 || v == 0x7F || (v >= 0x80 && v <= 0x9F) {
-                // Drop control characters (including \r and C1 controls).
+            } else if v < 0x20 || v == 0x7F || (v >= 0x80 && v <= 0x9F)
+                || (v >= 0x202A && v <= 0x202E) || (v >= 0x2066 && v <= 0x2069)
+                || v == 0x200E || v == 0x200F || v == 0x061C {
+                // Drop control characters and Unicode BiDi override/isolate controls.
             } else {
                 out.append(scalars[i])
             }

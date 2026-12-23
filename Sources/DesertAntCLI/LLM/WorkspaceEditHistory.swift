@@ -561,6 +561,7 @@ final class WorkspacePlanStore: @unchecked Sendable {
         let id: String
         let toolName: String
         let mutation: WorkspaceScope.PlannedMutation
+        let workspaceRootPath: String
         let createdAt: Date
     }
 
@@ -606,9 +607,9 @@ final class WorkspacePlanStore: @unchecked Sendable {
         }
     }
 
-    func store(toolName: String, mutation: WorkspaceScope.PlannedMutation) -> Entry {
+    func store(toolName: String, mutation: WorkspaceScope.PlannedMutation, workspaceRootPath: String) -> Entry {
         let id = "plan_\(UUID().uuidString.prefix(10))"
-        let entry = Entry(id: id, toolName: toolName, mutation: mutation, createdAt: Date())
+        let entry = Entry(id: id, toolName: toolName, mutation: mutation, workspaceRootPath: workspaceRootPath, createdAt: Date())
         lock.withLock {
             pending[id] = entry
             order.append(id)

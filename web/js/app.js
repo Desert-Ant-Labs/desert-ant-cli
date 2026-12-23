@@ -781,6 +781,14 @@ function bindEvents() {
     updateSlashPopover();
     updateMentionPopover();
   });
+  input.addEventListener("click", () => {
+    if (state.mentionOpen && !getActiveMentionAtCursor()) closeMentionPopover();
+  });
+  input.addEventListener("keyup", (e) => {
+    if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
+      if (state.mentionOpen && !getActiveMentionAtCursor()) closeMentionPopover();
+    }
+  });
   el("mode-toggle-btn")?.addEventListener("click", () => {
     void cycleWebMode();
   });
@@ -1975,12 +1983,12 @@ const TOOL_SHORT_DESCRIPTIONS = {
   desertant_eye: "Caption and inspect images on device",
   desertant_voz: "Transcribe speech audio on device",
   desertant_clear: "Clean up and level speech audio",
-  desertant_uhm: "Remove filler words from speech",
+  desertant_uhm: "Find filler words in speech",
   desertant_groove: "Find the beats, tempo, and sections of a song",
   desertant_clips: "Pick the highest-scoring clips",
-  desertant_title: "Generate concise clip titles",
+  desertant_title: "Suggest a title and short description for text",
   desertant_who: "Diarize speakers in audio",
-  desertant_moderator: "Moderate text across safety categories",
+  desertant_moderator: "Flag nudity or sexual content in images",
   workspace_list_files: "List files in the connected folder",
   workspace_read_file: "Read a file from the connected folder",
   workspace_search_files: "Search text across files in folder",
@@ -2199,7 +2207,7 @@ function syncModePill() {
 }
 
 function setWebMode(nextMode) {
-  if (nextMode === "auto-edit" && (!state.workspace.active || !state.workspace.writable)) {
+  if (nextMode === "auto-edit" && (!state.workspace.active || !state.workspace.writable || !state.permissions.canConfigure)) {
     nextMode = "plan";
   }
   if (nextMode === "auto-edit" && state.mode !== "auto-edit") {
@@ -2216,7 +2224,7 @@ function setWebMode(nextMode) {
 }
 
 function cycleWebMode() {
-  const order = (state.workspace.active && state.workspace.writable)
+  const order = (state.workspace.active && state.workspace.writable && state.permissions.canConfigure)
     ? ["ask", "plan", "auto-edit"]
     : ["ask", "plan"];
   const idx = order.indexOf(state.mode);
@@ -3623,7 +3631,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         void maybeUpgradeChatTitle(promptText, finalMarkdown, state.chatSessionSeq);
       }
     }
-    renderTurnFooter(footEl, finalMarkdown, lastTimings, lastUsage, turnSnapshot, lastUserMsg);
+    renderTurnFooter(footEl, finalMarkdown, lastTimings, lastUsage, turnSnapshot, lastUserMsg, Boolean(forcePlanMode));
     setBusy(false);
     state.abortController = null;
     scrollToBottom();
@@ -3759,19 +3767,27 @@ function mountInlineCommandApproval(slot, plan, onDecision) {
 function mountInlinePlanApproval(slot, plan, onDecision) {
   if (!slot) return () => {};
   const fileLabel = String(plan.path || "file").split("/").pop() || plan.path || "file";
-  const isLocked = Boolean(plan.forcePrompt);
-  const titleText = isLocked
+  const hasLockedLines = Boolean(plan.forcePrompt && Array.isArray(plan.touchedLocks) && plan.touchedLocks.length > 0);
+  const isProtected = Boolean(plan.forcePrompt && !hasLockedLines);
+  const isForced = hasLockedLines || isProtected;
+  const titleText = hasLockedLines
     ? `Locked lines affected in ${fileLabel}`
-    : (plan.summary || `Edit ${fileLabel}`);
-  const subText = isLocked
+    : isProtected
+      ? `Protected file: ${fileLabel}`
+      : (plan.summary || `Edit ${fileLabel}`);
+  const subText = hasLockedLines
     ? (Array.isArray(plan.warningLines) && plan.warningLines.length
       ? plan.warningLines[0]
       : "This edit changes text you locked. Confirm to override, or keep locked.")
-    : "Auto-backup saved before writing";
+    : isProtected
+      ? (Array.isArray(plan.warningLines) && plan.warningLines.length
+        ? plan.warningLines[0]
+        : "This file is on your protected warn list. Confirm to apply once, or decline.")
+      : "Auto-backup saved before writing";
   const diffPreview = buildCompactDiff(plan.beforeContent, plan.afterContent, 14);
 
   const box = document.createElement("div");
-  box.className = `inline-approval-card${isLocked ? " is-locked-warning" : ""}`;
+  box.className = `inline-approval-card${isForced ? " is-locked-warning" : ""}`;
   box.innerHTML =
     `<div class="inline-approval-head">` +
       `<div class="inline-approval-copy">` +
@@ -3782,10 +3798,10 @@ function mountInlinePlanApproval(slot, plan, onDecision) {
     `</div>` +
     (diffPreview ? `<pre class="tool-pre tool-diff inline-approval-diff">${renderDiffLinesHTML(diffPreview)}</pre>` : "") +
     `<div class="inline-approval-actions">` +
-      `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply">${ICONS.check}<span>${isLocked ? "Override lock &amp; apply" : "Apply"}</span></button>` +
-      (!isLocked ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-file">Allow ${escapeHTML(fileLabel)}</button>` : "") +
-      (!isLocked && state.permissions.canConfigure ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-project">Allow in project</button>` : "") +
-      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${isLocked ? "Keep locked" : "Decline"}</button>` +
+      `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply">${ICONS.check}<span>${hasLockedLines ? "Override lock and apply" : (isProtected ? "Apply once" : "Apply")}</span></button>` +
+      (!isForced ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-file">Allow ${escapeHTML(fileLabel)}</button>` : "") +
+      (!isForced && state.permissions.canConfigure ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-project">Allow in project</button>` : "") +
+      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${hasLockedLines ? "Keep locked" : "Decline"}</button>` +
     `</div>`;
 
   box.addEventListener("click", (e) => {
@@ -4337,8 +4353,11 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
       const allowAutoByEdit = activeRunMode === "auto-edit";
       const allowAutoByRule = Boolean(plan.autoApprovedByRule ?? (plan.autoApproved && !state.permissions.autoEdit));
       let decision = (!plan.forcePrompt && (allowAutoByEdit || allowAutoByRule || workspacePane.hasFileGrant(plan.path))) ? "apply" : null;
+      const hasLockedLines = Boolean(plan.forcePrompt && Array.isArray(plan.touchedLocks) && plan.touchedLocks.length > 0);
       if (!decision) {
-        card.querySelector(".tool-time").textContent = plan.forcePrompt ? "locked lines · awaiting approval" : "awaiting approval";
+        card.querySelector(".tool-time").textContent = hasLockedLines
+          ? "locked lines · awaiting approval"
+          : (plan.forcePrompt ? "protected file · awaiting approval" : "awaiting approval");
         card.classList.add("is-awaiting-approval");
         hooks?.onApprovalStart?.();
         const unmountInline = mountInlinePlanApproval(hooks?.approvalSlot, plan, (act) => {
@@ -4371,7 +4390,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
         return {
           ok: false,
           declined: true,
-          badgeText: plan.forcePrompt ? "kept locked" : "declined",
+          badgeText: hasLockedLines ? "kept locked" : "declined",
           content: JSON.stringify({ error: declineError }),
           elapsedMs: Math.round(performance.now() - t0),
           viewPath: plan.path,
@@ -4427,7 +4446,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
   return res;
 }
 
-function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null, retryUserMsg = null) {
+function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null, retryUserMsg = null, retryForcePlanMode = false) {
   // Only the latest assistant turn carries a Retry button so clicking Retry always
   // matches the message it sits under (including errored or stopped last turns).
   for (const oldBtn of el("thread").querySelectorAll("[data-regen-turn]")) {
@@ -4467,8 +4486,12 @@ function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null,
       state.messages.pop();
     }
     if (!state.messages.length) return;
+    if (turnSnapshot && state.turns.length && state.turns[state.turns.length - 1] === turnSnapshot) {
+      state.turns.pop();
+    }
     footEl.closest(".turn")?.remove();
     runAssistantResponse({
+      forcePlanMode: Boolean(retryForcePlanMode),
       transcriptUserText: state.lastUserDisplayText || null,
       replaceLastTurn: Boolean(markdown),
     });
@@ -5040,13 +5063,39 @@ async function clearTavilyCredentials() {
     }
     state.webSearchAuth = data;
     renderWebSearchSettings();
-    setWebSearchFeedback("Removed saved Tavily credentials. Using keyless mode.", "ok");
+    setWebSearchFeedback("Removed saved Tavily credentials. Using free search without an account.", "ok");
     showToast("Removed saved Tavily credentials");
   } catch (err) {
     const msg = err?.message || "Could not remove saved Tavily credentials.";
     setWebSearchFeedback(msg, "error");
     showToast(msg);
   }
+}
+
+function simpleGlobMatch(pat, txt) {
+  if (!pat || pat.length > 256) return false;
+  const pLen = pat.length;
+  const tLen = txt.length;
+  const memo = new Int8Array((pLen + 1) * (tLen + 1));
+  function dp(pi, ti) {
+    const idx = pi * (tLen + 1) + ti;
+    if (memo[idx] !== 0) return memo[idx] === 2;
+    let ok = false;
+    if (pi === pLen) {
+      ok = ti === tLen;
+    } else if (pat[pi] === "*") {
+      for (let k = ti; k <= tLen; k++) {
+        if (dp(pi + 1, k)) { ok = true; break; }
+      }
+    } else if (pat[pi] === "?") {
+      ok = ti < tLen && dp(pi + 1, ti + 1);
+    } else {
+      ok = ti < tLen && pat[pi] === txt[ti] && dp(pi + 1, ti + 1);
+    }
+    memo[idx] = ok ? 2 : 1;
+    return ok;
+  }
+  return dp(0, 0);
 }
 
 function matchesProjectWebRule(host) {
@@ -5063,8 +5112,7 @@ function matchesProjectWebRule(host) {
       if (cleanHost === dom || cleanHost.endsWith("." + dom)) return true;
     }
     if (p.includes("*") || p.includes("?")) {
-      const rx = "^" + p.replace(/[.+^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*").replace(/\?/g, ".") + "$";
-      if (new RegExp(rx).test(cleanHost)) return true;
+      if (simpleGlobMatch(p, cleanHost)) return true;
     }
   }
   return false;
@@ -5181,6 +5229,13 @@ async function refreshPermissions() {
       protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
       builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
     };
+    if (patch.autoEdit === true && state.permissions.autoEdit) {
+      state.mode = "auto-edit";
+      state.modeUserSet = true;
+    } else if (patch.autoEdit === false && state.mode === "auto-edit") {
+      state.mode = "ask";
+      state.modeUserSet = true;
+    }
     renderPermissionsUI();
     return state.permissions;
   } catch {
@@ -5215,6 +5270,13 @@ async function updatePermissions(patch) {
       protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
       builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
     };
+    if (patch.autoEdit === true && state.permissions.autoEdit) {
+      state.mode = "auto-edit";
+      state.modeUserSet = true;
+    } else if (patch.autoEdit === false && state.mode === "auto-edit") {
+      state.mode = "ask";
+      state.modeUserSet = true;
+    }
     renderPermissionsUI();
     if (patch.autoEdit === true) {
       showToast("Auto-edit is on. Locked lines still ask.");
@@ -5367,7 +5429,7 @@ async function deleteCustomSkillFromSettings(name) {
 
 function openSettingsModal() {
   closeToolsPopover();
-  el("set-system").value = state.settings.systemPrompt;
+  el("set-system").value = state.sessionSystemPrompt !== null ? state.sessionSystemPrompt : state.settings.systemPrompt;
   el("set-temp").value = String(state.settings.temperature);
   el("set-max-tokens").value = state.settings.maxTokens ? String(state.settings.maxTokens) : "";
   const webKeyInput = el("set-web-key");
@@ -5418,6 +5480,7 @@ async function saveSettingsModal() {
   }
 
   state.settings.systemPrompt = el("set-system").value;
+  state.sessionSystemPrompt = null;
   state.settings.temperature = Math.max(0, Math.min(2, Number(el("set-temp").value) || 0));
   const rawMax = el("set-max-tokens").value.trim();
   if (!rawMax) {
@@ -6133,6 +6196,12 @@ function slashArgumentCompletions(cmd, argQuery) {
       });
       return filter(items);
     }
+    case "/mode":
+      return filter([
+        { cmd: "/mode", runArg: "ask", name: "ask", args: "", desc: state.mode === "ask" ? "Ask before editing · active" : "Ask before editing", fill: "/mode ask" },
+        { cmd: "/mode", runArg: "plan", name: "plan", args: "", desc: state.mode === "plan" ? "Plan first (read-only) · active" : "Plan first (read-only)", fill: "/mode plan" },
+        { cmd: "/mode", runArg: "auto-edit", name: "auto-edit", args: "", desc: state.mode === "auto-edit" ? "Auto-edit unlocked files · active" : "Auto-edit unlocked files", fill: "/mode auto-edit" },
+      ]);
     case "/git":
       return filter([
         { cmd: "/git", runArg: "status", name: "status", args: "", desc: "Branch and changed files", fill: "/git status" },
@@ -6163,7 +6232,7 @@ function slashArgumentCompletions(cmd, argQuery) {
       ]);
     case "/theme":
       return filter([
-        { cmd: "/theme", runArg: "system", name: "system", args: "", desc: state.theme === "system" ? "Active" : "Follow macOS appearance", fill: "/theme system" },
+        { cmd: "/theme", runArg: "system", name: "system", args: "", desc: state.theme === "system" ? "Active" : "Follow system appearance", fill: "/theme system" },
         { cmd: "/theme", runArg: "light", name: "light", args: "", desc: state.theme === "light" ? "Active" : "Light appearance", fill: "/theme light" },
         { cmd: "/theme", runArg: "dark", name: "dark", args: "", desc: state.theme === "dark" ? "Active" : "Dark appearance", fill: "/theme dark" },
       ]);
@@ -6521,7 +6590,7 @@ function runSlashCommand(cmd, arg) {
               ? `Tavily key saved (${st.maskedKey || "tvly-..."})`
               : st.mode === "env_key"
                 ? "Tavily key from TAVILY_API_KEY"
-                : "Tavily keyless mode";
+                : "Free Tavily search (no account)";
           showToast(`Web ${state.webEnabled ? "on" : "off"} · ${label}`);
         });
         return;
@@ -6545,7 +6614,9 @@ function runSlashCommand(cmd, arg) {
       el("web-toggle-btn")?.setAttribute("aria-pressed", String(state.webEnabled));
       syncToolsPill();
       showToast(
-        state.webEnabled ? "Web on. You approve each request." : "Web off",
+        state.webEnabled
+          ? (state.permissions.alwaysAllowWeb ? "Web on (always allowed for public sites)." : "Web on. You approve each request.")
+          : "Web off",
         state.webEnabled ? "success" : ""
       );
       return;
@@ -6585,6 +6656,12 @@ function runSlashCommand(cmd, arg) {
       openWorkspaceModal();
       return;
 
+    case "/mode":
+      return filter([
+        { cmd: "/mode", runArg: "ask", name: "ask", args: "", desc: state.mode === "ask" ? "Ask before editing · active" : "Ask before editing", fill: "/mode ask" },
+        { cmd: "/mode", runArg: "plan", name: "plan", args: "", desc: state.mode === "plan" ? "Plan first (read-only) · active" : "Plan first (read-only)", fill: "/mode plan" },
+        { cmd: "/mode", runArg: "auto-edit", name: "auto-edit", args: "", desc: state.mode === "auto-edit" ? "Auto-edit unlocked files · active" : "Auto-edit unlocked files", fill: "/mode auto-edit" },
+      ]);
     case "/git": {
       if (!state.workspace.active) {
         showToast("Connect a working folder first");

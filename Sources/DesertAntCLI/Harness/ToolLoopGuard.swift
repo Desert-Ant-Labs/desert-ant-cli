@@ -5,11 +5,11 @@ import Foundation
 /// 2. Drowning a smaller context window in oversized tool outputs.
 ///
 /// Key invariants:
-/// - Mutations (`workspace_edit_file`, `workspace_write_file`, mutating `workspace_git`,
-///   `workspace_run`) bump the guard's epoch on success so post-edit re-tests (`swift test`)
-///   and re-reads (`workspace_read_file`) are NEVER flagged as loops!
+/// - File and Git mutations (`workspace_edit_file`, `workspace_write_file`, mutating
+///   `workspace_git`) bump the guard's epoch on success so post-edit re-tests (`swift test`)
+///   and re-reads (`workspace_read_file`) are never flagged as loops.
 /// - Loop notices are injected cleanly inside the JSON payload (`"loopNotice": "..."`) so
-///   tool responses ALWAYS remain valid JSON for `ChatCompaction.microCompact`.
+///   tool responses always remain valid JSON for `ChatCompaction.microCompact`.
 final class ToolLoopGuard: @unchecked Sendable {
     enum ModelTier: String, Equatable, Sendable {
         case small   // <= 9B or <= 32K active context
@@ -43,18 +43,18 @@ final class ToolLoopGuard: @unchecked Sendable {
         let isError: Bool
     }
 
+    private let lock = NSLock()
     private var history: [CallRecord] = []
     private var epoch = 0
 
-    /// Infers a practical model tier by parsing numeric `<N>b` parameter tags at token boundaries
-    /// (ignoring MoE active-param tags like `a3b`) and checking active context window.
+    /// Infers a practical model tier by parsing numeric `<N>b` parameter tags (including decimals
+    /// like `2.5b`, ignoring MoE active-param tags like `a3b`) and checking active context window.
     static func inferTier(modelID: String, contextWindow: Int) -> ModelTier {
-        let lower = modelID.lowercased()
-        let tokens = lower.split { !$0.isLetter && !$0.isNumber }.map(String.init)
-        let smallWords: Set<String> = ["mini", "nano", "small", "tiny"]
-        if contextWindow <= 32_768 || tokens.contains(where: { smallWords.contains($0) }) {
+        if contextWindow <= 32_768 {
             return .small
         }
+        let lower = modelID.lowercased()
+        let tokens = lower.split { !($0.isLetter || $0.isNumber || $0 == ".") }.map(String.init)
 
         var largestParamBillions: Double? = nil
         for tok in tokens {
@@ -76,6 +76,10 @@ final class ToolLoopGuard: @unchecked Sendable {
             if b <= 40.0 { return .medium }
             return .large
         }
+        let smallWords: Set<String> = ["mini", "nano", "small", "tiny"]
+        if tokens.contains(where: { smallWords.contains($0) }) {
+            return .small
+        }
         return contextWindow >= 131_072 ? .medium : .small
     }
 
@@ -93,51 +97,55 @@ final class ToolLoopGuard: @unchecked Sendable {
     }
 
     func reset() {
-        history.removeAll(keepingCapacity: true)
-        epoch = 0
+        lock.withLock {
+            history.removeAll(keepingCapacity: true)
+            epoch = 0
+        }
     }
 
     /// Records a completed tool call and returns an optional crisp recovery hint when a loop
     /// or repeated failure is detected within the current workspace state epoch.
     func recordAndEvaluate(call: ParsedToolCall, result: ToolExecutionResult) -> String? {
-        // A successful workspace mutation changes disk state, so bump the epoch:
-        // re-running `swift test`, `git diff`, or reading the edited file afterward is NOT a loop.
-        if !result.isError && Self.isStateMutatingCall(call) {
-            epoch += 1
-            return nil
-        }
-
-        let sig = Self.signature(for: call)
-        let target = Self.targetKey(for: call)
-        let rec = CallRecord(epoch: epoch, signature: sig, toolName: call.name, targetKey: target, isError: result.isError)
-        history.append(rec)
-
-        let epochRecords = history.filter { $0.epoch == epoch }
-        let exactRepeats = epochRecords.filter { $0.signature == sig }.count
-        if exactRepeats >= 2 {
-            if result.isError {
-                return "Loop notice: You already tried this exact \(call.name) call and it failed. Change your approach (read the file outline or line range first, or try a different query/tool) instead of repeating it."
+        lock.withLock {
+            // A successful workspace mutation changes disk state, so bump the epoch:
+            // re-running `swift test`, `git diff`, or reading the edited file afterward is NOT a loop.
+            if !result.isError && Self.isStateMutatingCall(call) {
+                epoch += 1
+                return nil
             }
-            return "Loop notice: You already ran this exact \(call.name) call with no file changes in between. Use the result above and move to the next step."
-        }
 
-        if result.isError {
-            let sameTargetFails = epochRecords.filter { $0.isError && $0.toolName == call.name && $0.targetKey == target }.count
-            if sameTargetFails >= 2 {
-                switch call.name {
-                case "workspace_edit_file":
-                    return "Recovery tip: \(sameTargetFails) edits to '\(target)' failed. Call workspace_read_file on the relevant lines (or use heading or start_line/end_line) before trying again."
-                case "workspace_search_files":
-                    return "Recovery tip: Multiple searches failed. Call workspace_list_files to inspect available file paths and try a simpler keyword."
-                case WorkspaceRunner.toolName:
-                    return "Recovery tip: \(call.name) failed \(sameTargetFails) times without a file edit in between. Inspect the error output and edit the code before re-running."
-                default:
-                    return "Recovery tip: \(call.name) failed \(sameTargetFails) times on '\(target)'. Re-check arguments or inspect the workspace state before retrying."
+            let sig = Self.signature(for: call)
+            let target = Self.targetKey(for: call)
+            let rec = CallRecord(epoch: epoch, signature: sig, toolName: call.name, targetKey: target, isError: result.isError)
+            history.append(rec)
+
+            let epochRecords = history.filter { $0.epoch == epoch }
+            let exactRepeats = epochRecords.filter { $0.signature == sig }.count
+            if exactRepeats >= 2 {
+                if result.isError {
+                    return "Loop notice: You already tried this exact \(call.name) call and it failed. Change your approach (read the file outline or line range first, or try a different query/tool) instead of repeating it."
+                }
+                return "Loop notice: You already ran this exact \(call.name) call with no file changes in between. Use the result above and move to the next step."
+            }
+
+            if result.isError {
+                let sameTargetFails = epochRecords.filter { $0.isError && $0.toolName == call.name && $0.targetKey == target }.count
+                if sameTargetFails >= 2 {
+                    switch call.name {
+                    case "workspace_edit_file":
+                        return "Recovery tip: \(sameTargetFails) edits to '\(target)' failed. Call workspace_read_file on the relevant lines (or use heading or start_line/end_line) before trying again."
+                    case "workspace_search_files":
+                        return "Recovery tip: Multiple searches failed. Call workspace_list_files to inspect available file paths and try a simpler keyword."
+                    case WorkspaceRunner.toolName:
+                        return "Recovery tip: \(call.name) failed \(sameTargetFails) times without a file edit in between. Inspect the error output and edit the code before re-running."
+                    default:
+                        return "Recovery tip: \(call.name) failed \(sameTargetFails) times on '\(target)'. Re-check arguments or inspect the workspace state before retrying."
+                    }
                 }
             }
-        }
 
-        return nil
+            return nil
+        }
     }
 
     /// Injects `hint` into `payload` while preserving valid JSON so downstream parsers

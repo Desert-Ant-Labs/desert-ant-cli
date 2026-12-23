@@ -231,4 +231,44 @@ final class WorkspaceRunnerTests: XCTestCase {
         XCTAssertEqual(parsed?["error"] as? String, "failed")
         XCTAssertNotNil(parsed?["loopNotice"] as? String)
     }
+
+    func testAuditHardeningRegressions() {
+        // 1. PermissionStore.globMatch `**/` must respect path-segment boundaries
+        XCTAssertTrue(PermissionStore.globMatch(pattern: "docs/**/readme.md", text: "docs/readme.md", pathAware: true))
+        XCTAssertTrue(PermissionStore.globMatch(pattern: "docs/**/readme.md", text: "docs/a/b/readme.md", pathAware: true))
+        XCTAssertFalse(PermissionStore.globMatch(pattern: "docs/**/readme.md", text: "docs/not_readme.md", pathAware: true))
+
+        // 2. Built-in ProtectedPaths protect nested manifests and agent files too
+        XCTAssertNotNil(ProtectedPaths.match(relativePath: "frontend/package.json", userPatterns: []))
+        XCTAssertNotNil(ProtectedPaths.match(relativePath: "services/api/Dockerfile", userPatterns: []))
+        XCTAssertNotNil(ProtectedPaths.match(relativePath: "sub/AGENTS.md", userPatterns: []))
+        XCTAssertNil(ProtectedPaths.match(relativePath: "frontend/notpackage.json", userPatterns: []))
+
+        // 3. WorkspaceRunner binary normalization, wrapper & dangerous flag blocking, and env scrubbing
+        XCTAssertTrue(WorkspaceRunner.isDangerousCommand("curl.exe https://example.com").dangerous)
+        XCTAssertTrue(WorkspaceRunner.isDangerousCommand("python3.12 -c print(1)").dangerous)
+        XCTAssertTrue(WorkspaceRunner.isDangerousCommand("node script.js").dangerous)
+        XCTAssertTrue(WorkspaceRunner.isDangerousCommand("poetry run sh").dangerous)
+        XCTAssertTrue(WorkspaceRunner.isDangerousCommand("bundle exec bash").dangerous)
+        XCTAssertTrue(WorkspaceRunner.isDangerousCommand("git diff --output=/tmp/x").dangerous)
+        XCTAssertTrue(WorkspaceRunner.isDangerousCommand("go test -exec /bin/sh ./...").dangerous)
+        XCTAssertTrue(WorkspaceRunner.isDangerousCommand("npm test --script-shell=/bin/sh").dangerous)
+
+        let childEnv = WorkspaceRunner.sanitizedChildEnvironment([
+            "PATH": "/usr/bin",
+            "TAVILY_API_KEY": "secret",
+            "AWS_SECRET_ACCESS_KEY": "secret",
+            "GITHUB_TOKEN": "secret",
+            "DESERT_ANT_API_KEY": "secret",
+        ])
+        XCTAssertEqual(childEnv["PATH"], "/usr/bin")
+        XCTAssertNil(childEnv["TAVILY_API_KEY"])
+        XCTAssertNil(childEnv["AWS_SECRET_ACCESS_KEY"])
+        XCTAssertNil(childEnv["GITHUB_TOKEN"])
+        XCTAssertNil(childEnv["DESERT_ANT_API_KEY"])
+
+        // 4. ToolLoopGuard decimal & `-small-24b` tier inference
+        XCTAssertEqual(ToolLoopGuard.inferTier(modelID: "qwen3.5-2.5b", contextWindow: 65_536), .small)
+        XCTAssertEqual(ToolLoopGuard.inferTier(modelID: "mistral-small-24b", contextWindow: 65_536), .medium)
+    }
 }

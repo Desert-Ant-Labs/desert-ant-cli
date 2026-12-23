@@ -7,7 +7,7 @@ import Glibc
 
 /// Atomic per-process live status file for `da chat` (`~/.cache/desert-ant/status/<pid>.json`).
 ///
-/// Gives Swarm and local tools structured, zero-screen-scraping visibility into a running
+/// Gives external harnesses and local tools structured, zero-screen-scraping visibility into a running
 /// `da chat` session: active phase, turn/phase/progress millisecond timestamps, streaming token
 /// count, queued follow-up messages, active tool call id, structured approval/choice prompts
 /// with untruncated line-numbered diffs, and notices/errors.
