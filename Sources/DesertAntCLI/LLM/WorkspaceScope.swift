@@ -641,6 +641,10 @@ struct WorkspaceScope: Sendable, Equatable {
                                 "type": .string("string"),
                                 "description": .string("Optional 4-char line anchor hash or expected start line snippet to guard line-range edits against stale line numbers."),
                             ]),
+                            "heading": .object([
+                                "type": .string("string"),
+                                "description": .string("Optional Markdown heading name to replace that entire section cleanly (keeps the heading line if new_text starts with body text). Ideal for editing one section of a note or doc without copying old_text."),
+                            ]),
                             "replace_all": .object([
                                 "type": .string("boolean"),
                                 "description": .string("Optional. When true, replaces every occurrence of old_text instead of requiring a unique match."),
@@ -655,6 +659,7 @@ struct WorkspaceScope: Sendable, Equatable {
                                         "new_text": .object(["type": .string("string")]),
                                         "start_line": .object(["type": .string("integer")]),
                                         "end_line": .object(["type": .string("integer")]),
+                                        "heading": .object(["type": .string("string")]),
                                         "anchor": .object(["type": .string("string")]),
                                         "replace_all": .object(["type": .string("boolean")]),
                                     ]),
@@ -1030,6 +1035,7 @@ struct WorkspaceScope: Sendable, Equatable {
     enum EditTarget: Sendable, Equatable {
         case text(oldText: String, replaceAll: Bool)
         case lineRange(startLine: Int, endLine: Int, anchor: String?)
+        case heading(String)
     }
 
     struct EditHunk: Sendable, Equatable {
@@ -1043,6 +1049,11 @@ struct WorkspaceScope: Sendable, Equatable {
 
         init(startLine: Int, endLine: Int, newText: String, anchor: String? = nil) {
             self.target = .lineRange(startLine: startLine, endLine: endLine, anchor: anchor)
+            self.newText = newText
+        }
+
+        init(heading: String, newText: String) {
+            self.target = .heading(heading)
             self.newText = newText
         }
     }
@@ -1666,8 +1677,12 @@ struct WorkspaceScope: Sendable, Equatable {
             let anchor = firstStringArg(["anchor", "expected_anchor"], in: value)
             return EditHunk(startLine: startLine, endLine: endLine, newText: newText, anchor: anchor)
         }
+        if let heading = firstStringArg(["heading", "section"], in: value),
+           !heading.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return EditHunk(heading: heading, newText: newText)
+        }
         guard let oldText = firstStringArg(["old_text", "old_string", "oldText"], in: value) else {
-            throw RunError("\(label)Provide either 'old_text' or 'start_line'/'end_line' (or an 'edits' array).")
+            throw RunError("\(label)Provide 'old_text', 'heading', or 'start_line'/'end_line' (or an 'edits' array).")
         }
         let replaceAll = boolArg("replace_all", in: value) ?? boolArg("replaceAll", in: value) ?? false
         return EditHunk(oldText: oldText, newText: newText, replaceAll: replaceAll)
@@ -1793,6 +1808,22 @@ struct WorkspaceScope: Sendable, Equatable {
                     )
                     totalReplacements += 1
                     matchedStrategies.insert("normalized")
+                } else if !replaceAll, let typoMatch = EditRecovery.findUniqueTypographicBlock(needle: oldNorm, in: working) {
+                    // Self-healing typographic fallback: matches curly quotes and non-breaking spaces
+                    // uniquely across prose/Markdown drafts when small models emit straight ASCII quotes.
+                    if index == 0 {
+                        firstChangedLine = typoMatch.startLine
+                    }
+                    let adjusted = reindentReplacement(newNorm, fromTemplate: oldNorm, toMatchedBlock: typoMatch.originalBlock)
+                    working = replaceLineRange(
+                        in: working,
+                        startLine: typoMatch.startLine,
+                        endLine: typoMatch.endLine,
+                        replacement: adjusted,
+                        preserveTrailingNewline: hadTrailingNewline
+                    )
+                    totalReplacements += 1
+                    matchedStrategies.insert("typographic")
                 } else {
                     let oldLineCount = WorkspaceDiff.splitLines(oldNorm).count
                     let largeHint = oldLineCount >= 8
@@ -1847,6 +1878,32 @@ struct WorkspaceScope: Sendable, Equatable {
                 )
                 totalReplacements += 1
                 matchedStrategies.insert("lines")
+
+            case .heading(let headingName):
+                let resolution = try EditRecovery.resolveHeading(
+                    headingName,
+                    in: working,
+                    pathExtension: url.pathExtension
+                )
+                let replacement = EditRecovery.formatHeadingReplacement(newText: newNorm, resolution: resolution)
+                let lines = WorkspaceDiff.splitLines(working)
+                let oldSlice = lines[(resolution.startLine - 1)..<resolution.endLine].joined(separator: "\n")
+                let cleanRep = replacement.hasSuffix("\n") ? String(replacement.dropLast()) : replacement
+                if oldSlice == cleanRep {
+                    throw RunError("\(label)Section '\(resolution.title)' is already identical to 'new_text'; no change to make.")
+                }
+                if index == 0 {
+                    firstChangedLine = resolution.startLine
+                }
+                working = replaceLineRange(
+                    in: working,
+                    startLine: resolution.startLine,
+                    endLine: resolution.endLine,
+                    replacement: replacement,
+                    preserveTrailingNewline: hadTrailingNewline
+                )
+                totalReplacements += 1
+                matchedStrategies.insert("heading")
             }
         }
 

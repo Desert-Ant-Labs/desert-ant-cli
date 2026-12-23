@@ -86,6 +86,7 @@ enum ChatStatusFile {
         var sessionId: String?
         var transcript: String?
         var dir: String?
+        var workspaceKind: String?
         var name: String?
         var server: String
         var state: State
@@ -259,6 +260,12 @@ enum ChatStatusFile {
                 return "Fetching \(host)"
             }
             return "Fetching web page"
+        case SpecialistDispatcher.toolName:
+            if let s = stringArg("specialist", "model", "id") {
+                let title = s.prefix(1).uppercased() + s.dropFirst()
+                return "Running \(title)"
+            }
+            return "Running specialist"
         default:
             if let specialistID = SpecialistToolRegistry.resolveSpecialistID(from: name) {
                 let title = specialistID.prefix(1).uppercased() + specialistID.dropFirst()
@@ -324,6 +331,7 @@ enum ChatStatusFile {
                 sessionId: nil,
                 transcript: nil,
                 dir: nil,
+                workspaceKind: nil,
                 name: nil,
                 server: "local",
                 state: .idle,
@@ -405,6 +413,7 @@ enum ChatStatusFile {
             sessionId: String? = nil,
             transcript: String? = nil,
             dir: String?? = nil,
+            workspaceKind: String?? = nil,
             name: String?? = nil,
             server: String? = nil,
             model: String? = nil,
@@ -429,6 +438,7 @@ enum ChatStatusFile {
                 if let sessionId { s.sessionId = sessionId }
                 if let transcript { s.transcript = transcript }
                 if let dir { s.dir = dir }
+                if let workspaceKind { s.workspaceKind = workspaceKind }
                 if let name { s.name = name }
                 if let server { s.server = server.isEmpty ? "local" : server }
                 if let model { s.model = model }

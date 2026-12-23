@@ -22947,11 +22947,11 @@ const BUILTIN_TOOLS = [
   },
 ];
 
-/** Loads local built-in tools plus Desert Ant specialist tools exposed by da serve. */
+/** Loads local built-in tools plus Desert Ant tools exposed by da serve (compact specialist dispatcher for smaller models). */
 export async function loadAvailableTools() {
   const list = [...BUILTIN_TOOLS];
   try {
-    const resp = await fetch("/v1/tools");
+    const resp = await fetch("/v1/tools?compact=1");
     if (resp.ok) {
       const data = await resp.json();
       if (Array.isArray(data.data)) {

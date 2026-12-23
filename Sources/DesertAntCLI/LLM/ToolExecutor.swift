@@ -7,6 +7,7 @@ import Foundation
 /// to it with no further work.
 struct ToolExecutor {
     let specialists: Bool
+    let compactSpecialists: Bool
     let workspace: WorkspaceScope?
     let web: Bool
     let permissions: ToolPermissions
@@ -16,6 +17,7 @@ struct ToolExecutor {
 
     init(
         specialists: Bool,
+        compactSpecialists: Bool = true,
         workspace: WorkspaceScope?,
         web: Bool,
         permissions: ToolPermissions,
@@ -24,6 +26,7 @@ struct ToolExecutor {
         allowedAttachmentPaths: Set<String> = []
     ) {
         self.specialists = specialists
+        self.compactSpecialists = compactSpecialists
         self.workspace = workspace
         self.web = web
         self.permissions = permissions
@@ -35,6 +38,8 @@ struct ToolExecutor {
     var isEmpty: Bool { !specialists && workspace == nil && !web }
 
     /// The tools offered to the model, in the order it sees them.
+    /// Uses progressive disclosure (`run_specialist`) by default so small local models see ~7 tools
+    /// instead of 26, while keeping direct `desertant_<id>` names accepted in `allowedToolNames()`.
     func definitions() -> [ServeToolDefinition] {
         var defs: [ServeToolDefinition] = []
         if let workspace { defs += WorkspaceScope.toolDefinitions(for: workspace) }
@@ -42,13 +47,27 @@ struct ToolExecutor {
             defs.append(WebSearchTool.definition())
             defs.append(WebFetchTool.definition())
         }
-        if specialists { defs += SpecialistToolRegistry.definitions() }
+        if specialists {
+            if compactSpecialists {
+                defs.append(SpecialistDispatcher.definition())
+            } else {
+                defs += SpecialistToolRegistry.definitions()
+            }
+        }
         return defs
     }
 
-    /// Names the parser accepts. Specialists also answer to their bare model id.
+    /// Names the parser accepts. Specialists also answer to `run_specialist`, `desertant_<id>`, and bare ids.
     func allowedToolNames() -> Set<String> {
-        Set(definitions().map(\.name) + (specialists ? Array(Runners.all.keys) : []))
+        var names = Set(definitions().map(\.name))
+        if specialists {
+            names.insert(SpecialistDispatcher.toolName)
+            for id in Runners.all.keys {
+                names.insert(SpecialistToolRegistry.toolName(for: id))
+                names.insert(id)
+            }
+        }
+        return names
     }
 
     /// What a call would do that needs a yes, or nil when it only reads.
@@ -148,15 +167,26 @@ struct ToolExecutor {
         if let workspace, WorkspaceScope.isWorkspaceTool(call.name) {
             return workspace.execute(call: call, locks: activeLocks, maxReadBytes: maxReadBytes)
         }
+        let specialistCall: ParsedToolCall
+        if call.name == SpecialistDispatcher.toolName {
+            switch SpecialistDispatcher.unwrap(call) {
+            case .call(let unwrapped):
+                specialistCall = unwrapped
+            case .failure(let errorResult):
+                return errorResult
+            }
+        } else {
+            specialistCall = call
+        }
         if let workspace {
             return await SpecialistToolRegistry.executeScoped(
-                call: call,
+                call: specialistCall,
                 workspace: workspace,
                 uploadsDir: ServeUI.uploadsDirectory(),
                 allowedFiles: allowedAttachmentPaths
             )
         }
-        return await SpecialistToolRegistry.execute(call: call, quiet: true)
+        return await SpecialistToolRegistry.execute(call: specialistCall, quiet: true)
     }
 
     private func refusal(

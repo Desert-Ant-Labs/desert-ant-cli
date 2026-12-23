@@ -4090,7 +4090,12 @@ struct Serve: AsyncParsableCommand {
                 let object: String
                 let data: [ToolEntry]
             }
-            var allDefs = SpecialistToolRegistry.definitions()
+            let queryItems = URLComponents(string: "http://localhost\(req.path)")?.queryItems ?? []
+            let compactVal = queryItems.first(where: { $0.name == "compact" })?.value
+            let compact = compactVal == "1" || compactVal == "true"
+            var allDefs = compact
+                ? [SpecialistDispatcher.definition()]
+                : SpecialistToolRegistry.definitions()
             if let ws = workspace {
                 allDefs = WorkspaceScope.toolDefinitions(for: ws) + allDefs
             }
@@ -4274,6 +4279,9 @@ struct Serve: AsyncParsableCommand {
                 let displayName: String?
                 let path: String?
                 let writable: Bool
+                let workspaceKind: String?
+                let isObsidianVault: Bool
+                let detectedCommands: [WorkspaceProfile.DetectedCommand]
                 let canConfigure: Bool
                 let defaultPath: String
                 let hasAgentsFile: Bool
@@ -4291,6 +4299,7 @@ struct Serve: AsyncParsableCommand {
             let listed = workspace.flatMap { try? $0.listFilesDetailed() }
             let files = listed?.entries ?? []
             let agents = workspace.flatMap { WorkspaceAgents.load(in: $0) }
+            let profile = workspace.map { WorkspaceProfile.inspect(workspace: $0) }
             let gitSummary = workspace.flatMap { WorkspaceGit.repoSummary(in: $0) }
             let lockSummaries = workspaceBox.planStore.locks.allUserLocks().prefix(20).map { item -> String in
                 let preview = item.anchorText.isEmpty ? "" : " (\"\(item.anchorText)\")"
@@ -4301,6 +4310,9 @@ struct Serve: AsyncParsableCommand {
                 displayName: workspace?.displayName,
                 path: workspace?.shortPath,
                 writable: workspace?.writable ?? false,
+                workspaceKind: profile?.kind.rawValue,
+                isObsidianVault: profile?.isObsidianVault ?? false,
+                detectedCommands: profile?.detectedCommands ?? [],
                 canConfigure: allowWorkspaceSwitch,
                 defaultPath: WorkspaceConfig.defaultDisplayPath,
                 hasAgentsFile: agents != nil,
@@ -4354,11 +4366,15 @@ struct Serve: AsyncParsableCommand {
                 let scope = try WorkspaceConfig.save(path: targetPath, writable: writable, createIfMissing: true)
                 workspaceBox.set(scope)
                 let agents = WorkspaceAgents.load(in: scope)
+                let profile = WorkspaceProfile.inspect(workspace: scope)
                 struct Resp: Encodable {
                     let active: Bool
                     let displayName: String
                     let path: String
                     let writable: Bool
+                    let workspaceKind: String
+                    let isObsidianVault: Bool
+                    let detectedCommands: [WorkspaceProfile.DetectedCommand]
                     let hasAgentsFile: Bool
                     let agentsPath: String?
                     let agentsWords: Int?
@@ -4371,6 +4387,9 @@ struct Serve: AsyncParsableCommand {
                     displayName: scope.displayName,
                     path: scope.shortPath,
                     writable: scope.writable,
+                    workspaceKind: profile.kind.rawValue,
+                    isObsidianVault: profile.isObsidianVault,
+                    detectedCommands: profile.detectedCommands,
                     hasAgentsFile: agents != nil,
                     agentsPath: agents?.relativePath,
                     agentsWords: agents?.wordCount,
@@ -6082,8 +6101,23 @@ struct Serve: AsyncParsableCommand {
         restrictPaths: Bool,
         log: ServeLog
     ) {
-        guard let resolved = SpecialistToolRegistry.resolveSpecialistID(from: specialistID) else {
-            let body = OpenAIFormat.encodeError(message: "Unknown specialist model: \(specialistID)", type: "not_found_error")
+        let args: ToolJSONValue = (try? JSONDecoder().decode(ToolJSONValue.self, from: req.body)) ?? .object([:])
+        var effectiveSpecialistID = specialistID
+        var effectiveArgs = args
+        if specialistID.lowercased() == SpecialistDispatcher.toolName {
+            let synthetic = ParsedToolCall(id: "http_\(UUID().uuidString.prefix(8))", name: SpecialistDispatcher.toolName, arguments: args)
+            switch SpecialistDispatcher.unwrap(synthetic) {
+            case .call(let unwrapped):
+                effectiveSpecialistID = unwrapped.name
+                effectiveArgs = unwrapped.arguments
+            case .failure(let err):
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: Data(err.jsonPayload.utf8))
+                log.logEvent(route: "POST /v1/specialists/\(specialistID)", status: 400, detail: err.summary)
+                return
+            }
+        }
+        guard let resolved = SpecialistToolRegistry.resolveSpecialistID(from: effectiveSpecialistID) else {
+            let body = OpenAIFormat.encodeError(message: "Unknown specialist model: \(effectiveSpecialistID)", type: "not_found_error")
             sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
             log.logEvent(route: "POST /v1/specialists/\(specialistID)", status: 404, detail: "unknown specialist")
             return
@@ -6093,8 +6127,7 @@ struct Serve: AsyncParsableCommand {
             sendResponse(fd: fd, status: "204 No Content", contentType: "text/plain", body: Data())
             return
         }
-        let args: ToolJSONValue = (try? JSONDecoder().decode(ToolJSONValue.self, from: req.body)) ?? .object([:])
-        var call = ParsedToolCall(id: "http_\(UUID().uuidString.prefix(8))", name: resolved, arguments: args)
+        var call = ParsedToolCall(id: "http_\(UUID().uuidString.prefix(8))", name: resolved, arguments: effectiveArgs)
         if restrictPaths {
             do {
                 call = try SpecialistToolRegistry.scoped(call: call, workspace: workspace, uploadsDir: ServeUI.uploadsDirectory())
