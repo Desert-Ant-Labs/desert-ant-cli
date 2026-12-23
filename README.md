@@ -206,11 +206,15 @@ pi --provider desert-ant --model qwen4-35b-a3b
 # Or write the desert-ant provider directly to ~/.pi/agent/models.json
 da serve qwen4-35b-a3b --configure-pi
 
+# Goose coding agent (writes desert-ant.json to Goose custom_providers)
+da serve qwen4-35b-a3b --configure-goose
+GOOSE_PROVIDER=desert-ant GOOSE_MODEL=qwen4-35b-a3b goose session
+
 # Claude Code (Anthropic Messages API)
-ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=local claude
+ANTHROPIC_BASE_URL=http://127.0.0.1:11437 ANTHROPIC_API_KEY=local claude
 
 # OpenAI-compatible SDKs (Chat Completions)
-OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=local
+OPENAI_BASE_URL=http://127.0.0.1:11437/v1 OPENAI_API_KEY=local
 ```
 
 `desertant skills claude` sets up Claude Code alone, and `--global` sets up the agent for all your projects. To have an agent install desertant and set itself up, paste this into it:

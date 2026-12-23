@@ -111,11 +111,24 @@ final class ScopeAndSafetyTests: XCTestCase {
         XCTAssertEqual(cmd.model, "inkling-2-mini")
         XCTAssertTrue(cmd.open)
         XCTAssertTrue(cmd.global.quiet)
-        XCTAssertEqual(cmd.host, "127.0.0.1")
-        XCTAssertEqual(cmd.port, 8080)
-        XCTAssertEqual(cmd.backend, .auto)
-        XCTAssertFalse(cmd.noUI || cmd.tailscale || cmd.tailscaleHTTPS || cmd.noDir || cmd.readOnly || cmd.configurePi)
+        XCTAssertNil(cmd.host)
+        XCTAssertNil(cmd.port)
+        XCTAssertNil(cmd.backend)
+        XCTAssertFalse(cmd.noUI || cmd.tailscale || cmd.tailscaleHTTPS || cmd.noDir || cmd.readOnly || cmd.configurePi || cmd.configureGoose)
         XCTAssertNil(cmd.dir)
         XCTAssertNil(cmd.context)
+
+        let missingConfig = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-scope-missing-\(UUID().uuidString).json")
+        let resolved = try ServeConfig.resolve(
+            cli: cmd.makeCLILayer(),
+            configURL: missingConfig,
+            envFilePath: nil,
+            processEnvironment: [:]
+        )
+        XCTAssertEqual(resolved.host, "127.0.0.1")
+        XCTAssertEqual(resolved.port, 11437)
+        XCTAssertFalse(resolved.portExplicit)
+        XCTAssertEqual(resolved.backend, .auto)
     }
 }

@@ -21,7 +21,8 @@ final class ServeConfigTests: XCTestCase {
         )
         XCTAssertNil(resolved.model)
         XCTAssertEqual(resolved.host, "127.0.0.1")
-        XCTAssertEqual(resolved.port, 8080)
+        XCTAssertEqual(resolved.port, 11437)
+        XCTAssertFalse(resolved.portExplicit)
         XCTAssertEqual(resolved.backend, .auto)
         XCTAssertFalse(resolved.tailscaleHTTPS)
         XCTAssertFalse(resolved.noOpen)
@@ -57,6 +58,7 @@ final class ServeConfigTests: XCTestCase {
         )
         XCTAssertEqual(resolved.model, "qwen4-35b-a3b")
         XCTAssertEqual(resolved.port, 9090)
+        XCTAssertTrue(resolved.portExplicit)
         XCTAssertEqual(resolved.context, .exact(32768))
         XCTAssertEqual(resolved.edition, .standard)
         XCTAssertEqual(resolved.backend, .metal)
@@ -111,6 +113,7 @@ final class ServeConfigTests: XCTestCase {
 
         XCTAssertEqual(resolved.model, "from-cli")
         XCTAssertEqual(resolved.port, 8083)
+        XCTAssertTrue(resolved.portExplicit)
         XCTAssertEqual(resolved.context, .exact(16384))
         XCTAssertFalse(resolved.tailscaleHTTPS)
         XCTAssertTrue(resolved.open)
@@ -186,5 +189,52 @@ final class ServeConfigTests: XCTestCase {
             processEnvironment: ["DESERTANT_CONTEXT": "1m"]
         )
         XCTAssertEqual(overrideAuto.context, .auto)
+    }
+
+    func testServeDirectRespectsConfigFileAndEnvironmentPrecedence() throws {
+        let dir = try makeTempDir()
+        let configURL = dir.appendingPathComponent("config.json")
+        try Data("""
+        {
+          "serve": {
+            "host": "127.0.0.2",
+            "port": 11501,
+            "backend": "cpu"
+          }
+        }
+        """.utf8).write(to: configURL)
+
+        let cmd = try Serve.direct(model: "qwen4-35b-a3b", open: true, global: GlobalOptions.parse([]))
+        XCTAssertNil(cmd.host)
+        XCTAssertNil(cmd.port)
+        XCTAssertNil(cmd.backend)
+
+        let fromConfig = try ServeConfig.resolve(
+            cli: cmd.makeCLILayer(),
+            configURL: configURL,
+            envFilePath: nil,
+            processEnvironment: [:]
+        )
+        XCTAssertEqual(fromConfig.model, "qwen4-35b-a3b")
+        XCTAssertEqual(fromConfig.host, "127.0.0.2")
+        XCTAssertEqual(fromConfig.port, 11501)
+        XCTAssertTrue(fromConfig.portExplicit)
+        XCTAssertEqual(fromConfig.backend, .cpu)
+        XCTAssertTrue(fromConfig.open)
+
+        let fromEnv = try ServeConfig.resolve(
+            cli: cmd.makeCLILayer(),
+            configURL: configURL,
+            envFilePath: nil,
+            processEnvironment: [
+                "DESERTANT_HOST": "localhost",
+                "DESERTANT_PORT": "11502",
+                "DESERTANT_BACKEND": "metal",
+            ]
+        )
+        XCTAssertEqual(fromEnv.host, "localhost")
+        XCTAssertEqual(fromEnv.port, 11502)
+        XCTAssertTrue(fromEnv.portExplicit)
+        XCTAssertEqual(fromEnv.backend, .metal)
     }
 }

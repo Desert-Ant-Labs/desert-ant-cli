@@ -5,12 +5,14 @@ import LLM
 /// Default configuration and environment variable resolution for `da serve`.
 ///
 /// Precedence from lowest to highest:
-/// 1. Built-in defaults (`127.0.0.1`, port `8080`, backend `auto`)
+/// 1. Built-in defaults (`127.0.0.1`, port `11437`, backend `auto`)
 /// 2. User config file (`~/.config/desertant/config.json`, under the `"serve"` object)
 /// 3. Explicit `--env-file <path>` (only when passed on the command line; never auto-loaded from cwd)
 /// 4. Process environment (`DESERTANT_*`)
 /// 5. Explicit CLI flags on `da serve`
 enum ServeConfig {
+    static let defaultPort: UInt16 = 11437
+
     struct Layer: Sendable, Equatable {
         var model: String?
         var host: String?
@@ -41,6 +43,7 @@ enum ServeConfig {
         var model: String?
         var host: String
         var port: UInt16
+        var portExplicit: Bool = false
         var context: LLMContextOption?
         var edition: LLMEditionPreference?
         var noSpec: Bool
@@ -281,7 +284,8 @@ enum ServeConfig {
         var merged = Resolved(
             model: nil,
             host: "127.0.0.1",
-            port: 8080,
+            port: defaultPort,
+            portExplicit: false,
             context: nil,
             edition: nil,
             noSpec: false,
@@ -363,7 +367,10 @@ enum ServeConfig {
     private static func apply(_ layer: Layer, onto target: inout Resolved) {
         if let v = layer.model { target.model = v }
         if let v = layer.host { target.host = v }
-        if let v = layer.port { target.port = v }
+        if let v = layer.port {
+            target.port = v
+            target.portExplicit = true
+        }
         if let v = layer.context { target.context = v }
 
         if let v = layer.edition {

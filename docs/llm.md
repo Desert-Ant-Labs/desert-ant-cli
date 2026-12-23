@@ -74,7 +74,7 @@ The model picker in the web chat lists the models you can download below the dow
 The server takes the same downloads at `POST /api/pull`, in Ollama's pull format, so an Ollama client can pull through it too:
 
 ```sh
-curl -N -X POST localhost:8080/api/pull -d '{"model":"gemma-4-e2b"}'
+curl -N -X POST localhost:11437/api/pull -d '{"model":"gemma-4-e2b"}'
 ```
 
 Each line of the reply is one JSON object. While the file downloads, a line reads `{"status":"pulling 3f1c...","digest":"sha256:...","total":N,"completed":M}`, and the last line is `{"status":"success"}`. A failure ends the stream with `{"error":"..."}`. Send `"stream":false` to get one reply when the download ends. A pull runs the same download as `da pull`: Desert Ant Silver unless the server runs Standard or the name ends in `:standard`, with the same memory and disk check.

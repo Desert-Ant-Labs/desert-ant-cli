@@ -115,7 +115,7 @@ enum SDKCodeGenerator {
             let code = """
             from openai import OpenAI
 
-            client = OpenAI(base_url="http://127.0.0.1:8080/v1", api_key="local")
+            client = OpenAI(base_url="http://127.0.0.1:\(ServeConfig.defaultPort)/v1", api_key="local")
             resp = client.chat.completions.create(
                 model="\(entry.id)",
                 messages=[
@@ -136,7 +136,7 @@ enum SDKCodeGenerator {
             let code = """
             import OpenAI from "openai";
 
-            const client = new OpenAI({ baseURL: "http://127.0.0.1:8080/v1", apiKey: "local" });
+            const client = new OpenAI({ baseURL: "http://127.0.0.1:\(ServeConfig.defaultPort)/v1", apiKey: "local" });
             const stream = await client.chat.completions.create({
               model: "\(entry.id)",
               messages: [
@@ -170,7 +170,7 @@ enum SDKCodeGenerator {
             let install = "# Start local server: da serve \(serveTarget)"
             let diffField = entry.isDiffusion ? ",\n    \"include_diffusion_steps\": true" : ""
             let code = """
-            curl http://127.0.0.1:8080/v1/chat/completions \\
+            curl http://127.0.0.1:\(ServeConfig.defaultPort)/v1/chat/completions \\
               -H "Content-Type: application/json" \\
               -d '{
                 "model": "\(entry.id)",
@@ -204,7 +204,7 @@ enum SDKCodeGenerator {
             import requests
 
             resp = requests.post(
-                "http://127.0.0.1:8080/v1/specialists/\(meta.id)",
+                "http://127.0.0.1:\(ServeConfig.defaultPort)/v1/specialists/\(meta.id)",
                 json=\(sampleArg)
             )
             print(resp.json())
@@ -212,7 +212,7 @@ enum SDKCodeGenerator {
             return GeneratedSDKSnippet(modelID: meta.id, language: language.rawValue, sdkVersion: sdkVer, install: "# Start local server: \(Invocation.name) serve", code: code)
         }
         let code = """
-        curl -X POST http://127.0.0.1:8080/v1/specialists/\(meta.id) \\
+        curl -X POST http://127.0.0.1:\(ServeConfig.defaultPort)/v1/specialists/\(meta.id) \\
           -H "Content-Type: application/json" \\
           -d '\(sampleArg)'
         """

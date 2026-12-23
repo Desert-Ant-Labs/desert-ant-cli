@@ -1,5 +1,13 @@
 import Foundation
 import LLM
+#if canImport(FoundationNetworking)
+import FoundationNetworking
+#endif
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
 
 // MARK: - Generic JSON Value for Tool Schemas & Arguments
 
@@ -2275,15 +2283,73 @@ struct ToolCallStreamGate {
     }
 }
 
-// MARK: - Coding-Agent Harness Configuration (Pi)
+// MARK: - Coding-Agent Harness Configuration (Pi & Goose)
 
 enum HarnessConfig {
+    #if os(Windows)
+    private static let defaultIsWindows = true
+    #else
+    private static let defaultIsWindows = false
+    #endif
+
     static func defaultPiModelsPath() -> String {
         // Pi resolves ~ from $HOME, as Node does.
         let home = userHomeDirectory()
         return ((home as NSString)
             .appendingPathComponent(".pi/agent") as NSString)
             .appendingPathComponent("models.json")
+    }
+
+    /// Resolves Goose's custom provider file path for `desert-ant.json`:
+    /// - `GOOSE_PATH_ROOT` (when absolute): `<root>/config/custom_providers/desert-ant.json`
+    /// - Windows: `%APPDATA%\Block\goose\config\custom_providers\desert-ant.json`
+    /// - macOS / Linux: `${XDG_CONFIG_HOME:-~/.config}/goose/custom_providers/desert-ant.json`
+    static func defaultGooseProviderPath(
+        env: [String: String] = ProcessInfo.processInfo.environment,
+        homeDirectory: String = userHomeDirectory(),
+        isWindows: Bool = defaultIsWindows
+    ) -> String {
+        let sep = isWindows ? "\\" : "/"
+        func join(_ base: String, _ parts: [String]) -> String {
+            var out = base
+            while out.count > 1 && (out.hasSuffix("/") || out.hasSuffix("\\")) {
+                out.removeLast()
+            }
+            for part in parts {
+                out += sep + part
+            }
+            return out
+        }
+        func isAbsolutePath(_ raw: String) -> Bool {
+            if isWindows {
+                if raw.hasPrefix("\\\\") { return true }
+                let chars = Array(raw)
+                return chars.count >= 3
+                    && chars[0].isASCII && chars[0].isLetter
+                    && chars[1] == ":"
+                    && (chars[2] == "\\" || chars[2] == "/")
+            }
+            return raw.hasPrefix("/")
+        }
+
+        if let root = env["GOOSE_PATH_ROOT"]?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !root.isEmpty,
+           isAbsolutePath(root) {
+            return join(root, ["config", "custom_providers", "desert-ant.json"])
+        }
+        if isWindows {
+            let appData = env["APPDATA"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+            let base = (appData?.isEmpty == false) ? appData! : join(homeDirectory, ["AppData", "Roaming"])
+            return join(base, ["Block", "goose", "config", "custom_providers", "desert-ant.json"])
+        }
+        let xdg = env["XDG_CONFIG_HOME"]?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let configBase: String
+        if let xdg, !xdg.isEmpty, isAbsolutePath(xdg) {
+            configBase = xdg
+        } else {
+            configBase = join(homeDirectory, [".config"])
+        }
+        return join(configBase, ["goose", "custom_providers", "desert-ant.json"])
     }
 
     /// Writes or updates the `"desert-ant"` custom OpenAI-compatible provider in `~/.pi/agent/models.json`
@@ -2297,10 +2363,10 @@ enum HarnessConfig {
         modelsFilePath: String = defaultPiModelsPath()
     ) throws -> String {
         let fm = FileManager.default
-        let url = URL(fileURLWithPath: modelsFilePath)
-        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let target = URL(fileURLWithPath: modelsFilePath).resolvingSymlinksInPath()
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-        var root = try JSONConfigFile.loadObject(at: modelsFilePath)
+        var root = try JSONConfigFile.loadObject(at: target.path)
         var providers = (root["providers"] as? [String: Any]) ?? [:]
 
         // List active model first plus all other cached curated models so Pi's model switcher sees them.
@@ -2336,7 +2402,7 @@ enum HarnessConfig {
             )
         }
 
-        let cleanBase = baseURL.hasSuffix("/") ? String(baseURL.dropLast()) : baseURL
+        let cleanBase = trimTrailingSlash(baseURL)
         providers["desert-ant"] = [
             "baseUrl": "\(cleanBase)/v1",
             "apiKey": "local",
@@ -2352,7 +2418,328 @@ enum HarnessConfig {
         root["providers"] = providers
 
         let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
-        try data.write(to: url, options: .atomic)
+        try WorkspaceScope.writeAtomically(data, to: target)
         return modelsFilePath
+    }
+
+    /// Writes or updates Goose's declarative custom provider file (`desert-ant.json`) in
+    /// `~/.config/goose/custom_providers/` (or `%APPDATA%\Block\goose\config\custom_providers\`
+    /// on Windows) without touching any other provider file.
+    @discardableResult
+    static func configureGoose(
+        baseURL: String,
+        activeModelID: String,
+        contextWindow: Int,
+        extraDir: String? = nil,
+        providerFilePath: String = defaultGooseProviderPath()
+    ) throws -> String {
+        let fm = FileManager.default
+        let target = URL(fileURLWithPath: providerFilePath).resolvingSymlinksInPath()
+        try fm.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+
+        var root = try JSONConfigFile.loadObject(at: target.path)
+
+        // List active model first plus cached curated models with context_limit so Goose has
+        // context windows ready immediately alongside dynamic /v1/models discovery.
+        var modelEntries: [[String: Any]] = []
+        var seen: Set<String> = []
+        func appendModel(id: String, ctx: Int) {
+            guard !seen.contains(id) else { return }
+            seen.insert(id)
+            var item: [String: Any] = ["name": id]
+            if ctx > 0 {
+                item["context_limit"] = ctx
+            }
+            modelEntries.append(item)
+        }
+
+        appendModel(id: activeModelID, ctx: contextWindow)
+        for (entry, _) in LLMCatalog.cachedModels(extraDir: extraDir) {
+            appendModel(id: entry.id, ctx: contextWindow)
+        }
+
+        let cleanBase = trimTrailingSlash(baseURL)
+        root["name"] = "desert-ant"
+        root["engine"] = "openai"
+        root["display_name"] = "Desert Ant"
+        root["description"] = "Local models running on device with Desert Ant CLI"
+        root["api_key_env"] = ""
+        root["base_url"] = "\(cleanBase)/v1/chat/completions"
+        root["requires_auth"] = false
+        root["dynamic_models"] = true
+        root["supports_streaming"] = true
+        root["skip_canonical_filtering"] = true
+        root["models"] = modelEntries
+
+        let data = try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        try writePrivateAtomically(data, to: target)
+        return providerFilePath
+    }
+
+    /// Returns true only for plain HTTP URLs whose host is strictly loopback (`127.x.y.z`,
+    /// `localhost`, or `::1`), rejecting LAN, Tailscale, and lookalike DNS hosts.
+    static func isLoopbackURL(_ rawURL: String) -> Bool {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let comps = URLComponents(string: trimmed),
+              comps.scheme?.lowercased() == "http",
+              var host = comps.host?.lowercased(),
+              !host.isEmpty else {
+            return false
+        }
+        if host.hasPrefix("[") && host.hasSuffix("]") {
+            host = String(host.dropFirst().dropLast())
+        }
+        if host == "localhost" || host == "::1" {
+            return true
+        }
+        let octets = host.split(separator: ".", omittingEmptySubsequences: false)
+        if octets.count == 4,
+           let first = UInt8(octets[0]), first == 127,
+           UInt8(octets[1]) != nil,
+           UInt8(octets[2]) != nil,
+           UInt8(octets[3]) != nil {
+            return true
+        }
+        return false
+    }
+
+    static func healthURL(forLoopbackURL rawURL: String) -> URL? {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isLoopbackURL(trimmed), var comps = URLComponents(string: trimmed) else {
+            return nil
+        }
+        comps.path = "/health"
+        comps.query = nil
+        comps.fragment = nil
+        return comps.url
+    }
+
+    static func isLoopbackDesertAntServerAlive(_ rawURL: String, timeout: TimeInterval = 0.25) -> Bool {
+        guard let url = healthURL(forLoopbackURL: rawURL) else { return false }
+        var request = URLRequest(url: url, timeoutInterval: timeout)
+        request.httpMethod = "GET"
+        request.setValue("application/json", forHTTPHeaderField: "Accept")
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+
+        final class ProbeBox: @unchecked Sendable {
+            var alive = false
+        }
+        let box = ProbeBox()
+        let sem = DispatchSemaphore(value: 0)
+        let task = session.dataTask(with: request) { _, response, _ in
+            if let http = response as? HTTPURLResponse,
+               http.statusCode == 200,
+               http.value(forHTTPHeaderField: "X-Desert-Ant-Server") == "1" {
+                box.alive = true
+            }
+            sem.signal()
+        }
+        task.resume()
+        if sem.wait(timeout: .now() + timeout + 0.05) == .timedOut {
+            task.cancel()
+            return false
+        }
+        return box.alive
+    }
+
+    /// Refreshes only the `baseUrl` / `base_url` field in already-existing local loopback
+    /// Desert Ant entries for Pi and Goose when `da serve` binds a loopback port.
+    /// Never creates missing files, never touches other providers, never hijacks a port
+    /// where a Desert Ant server is still answering `/health`, and never overwrites
+    /// custom LAN, Tailscale, or remote URLs.
+    @discardableResult
+    static func syncLoopbackConfigs(
+        baseURL: String,
+        syncPi: Bool = true,
+        syncGoose: Bool = true,
+        piModelsPath: String = defaultPiModelsPath(),
+        gooseProviderPath: String = defaultGooseProviderPath(),
+        isServerAlive: (String) -> Bool = { isLoopbackDesertAntServerAlive($0) }
+    ) -> [String] {
+        guard isLoopbackURL(baseURL) else { return [] }
+        let cleanBase = trimTrailingSlash(baseURL)
+        var probeCache: [String: Bool] = [:]
+        let cachedProbe: (String) -> Bool = { rawURL in
+            let key = healthURL(forLoopbackURL: rawURL)?.absoluteString ?? rawURL
+            if let cached = probeCache[key] { return cached }
+            let alive = isServerAlive(rawURL)
+            probeCache[key] = alive
+            return alive
+        }
+        var updated: [String] = []
+
+        if syncPi, syncPiLoopbackURL(
+            targetBaseURL: "\(cleanBase)/v1",
+            modelsFilePath: piModelsPath,
+            isServerAlive: cachedProbe
+        ) {
+            updated.append("Pi")
+        }
+        if syncGoose, syncGooseLoopbackURL(
+            targetBaseURL: "\(cleanBase)/v1/chat/completions",
+            providerFilePath: gooseProviderPath,
+            isServerAlive: cachedProbe
+        ) {
+            updated.append("Goose")
+        }
+        return updated
+    }
+
+    private static func syncPiLoopbackURL(
+        targetBaseURL: String,
+        modelsFilePath: String,
+        isServerAlive: (String) -> Bool
+    ) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: modelsFilePath) else { return false }
+        let target = URL(fileURLWithPath: modelsFilePath).resolvingSymlinksInPath()
+        guard fm.isWritableFile(atPath: target.path),
+              fm.isWritableFile(atPath: target.deletingLastPathComponent().path),
+              let data = fm.contents(atPath: target.path),
+              var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              var providers = root["providers"] as? [String: Any],
+              var desertAnt = providers["desert-ant"] as? [String: Any],
+              let currentURL = desertAnt["baseUrl"] as? String,
+              isLoopbackURL(currentURL),
+              currentURL != targetBaseURL else {
+            return false
+        }
+        if loopbackPort(currentURL) != loopbackPort(targetBaseURL), isServerAlive(currentURL) {
+            return false
+        }
+        desertAnt["baseUrl"] = targetBaseURL
+        providers["desert-ant"] = desertAnt
+        root["providers"] = providers
+        guard let encoded = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else {
+            return false
+        }
+        do {
+            try WorkspaceScope.writeAtomically(encoded, to: target)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func syncGooseLoopbackURL(
+        targetBaseURL: String,
+        providerFilePath: String,
+        isServerAlive: (String) -> Bool
+    ) -> Bool {
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: providerFilePath) else { return false }
+        let target = URL(fileURLWithPath: providerFilePath).resolvingSymlinksInPath()
+        guard fm.isWritableFile(atPath: target.path),
+              fm.isWritableFile(atPath: target.deletingLastPathComponent().path),
+              let data = fm.contents(atPath: target.path),
+              var root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let currentURL = root["base_url"] as? String,
+              isLoopbackURL(currentURL),
+              currentURL != targetBaseURL else {
+            return false
+        }
+        if loopbackPort(currentURL) != loopbackPort(targetBaseURL), isServerAlive(currentURL) {
+            return false
+        }
+        root["base_url"] = targetBaseURL
+        guard let encoded = try? JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]) else {
+            return false
+        }
+        do {
+            try writePrivateAtomically(encoded, to: target)
+            return true
+        } catch {
+            return false
+        }
+    }
+
+    private static func loopbackPort(_ rawURL: String) -> Int? {
+        let trimmed = rawURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard isLoopbackURL(trimmed), let comps = URLComponents(string: trimmed) else {
+            return nil
+        }
+        return comps.port ?? 80
+    }
+
+    private static func trimTrailingSlash(_ raw: String) -> String {
+        var out = raw
+        while out.hasSuffix("/") {
+            out.removeLast()
+        }
+        return out
+    }
+
+    /// Writes `data` atomically with `0o600` permissions from file creation onward (zero
+    /// world-readable window on POSIX) and resolves symlinks before writing so dotfile
+    /// manager links stay intact.
+    static func writePrivateAtomically(_ data: Data, to url: URL) throws {
+        let target = url.resolvingSymlinksInPath()
+        #if os(Windows)
+        try data.write(to: target, options: .atomic)
+        #else
+        let parentDir = target.deletingLastPathComponent()
+        let tmpName = ".\(target.lastPathComponent).tmp.\(UUID().uuidString)"
+        let tmpPath = parentDir.appendingPathComponent(tmpName).path
+        let targetPath = target.path
+
+        func posixError(_ code: Int32) -> NSError {
+            NSError(
+                domain: NSPOSIXErrorDomain,
+                code: Int(code),
+                userInfo: [NSLocalizedDescriptionKey: String(cString: strerror(code))]
+            )
+        }
+
+        let fd = open(tmpPath, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, mode_t(0o600))
+        guard fd >= 0 else {
+            throw posixError(errno)
+        }
+
+        var closed = false
+        var renamed = false
+        defer {
+            if !closed { _ = close(fd) }
+            if !renamed { _ = unlink(tmpPath) }
+        }
+
+        // Enforce 0o600 regardless of process umask.
+        _ = fchmod(fd, mode_t(0o600))
+
+        try data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress, raw.count > 0 else { return }
+            var written = 0
+            while written < raw.count {
+                #if canImport(Darwin)
+                let n = Darwin.write(fd, base.advanced(by: written), raw.count - written)
+                #else
+                let n = Glibc.write(fd, base.advanced(by: written), raw.count - written)
+                #endif
+                if n < 0 {
+                    let err = errno
+                    if err == EINTR { continue }
+                    throw posixError(err)
+                }
+                if n == 0 {
+                    throw posixError(EIO)
+                }
+                written += n
+            }
+        }
+
+        if close(fd) != 0 {
+            closed = true
+            throw posixError(errno)
+        }
+        closed = true
+
+        if rename(tmpPath, targetPath) != 0 {
+            throw posixError(errno)
+        }
+        renamed = true
+        #endif
     }
 }

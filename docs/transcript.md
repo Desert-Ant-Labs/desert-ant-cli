@@ -111,7 +111,7 @@ da chat --resume <session-id>
 da chat --continue
 
 # Share a running `da serve` (or let `da chat` auto-discover one on this machine)
-da chat qwen4-35b-a3b --dir ~/Notes --server http://127.0.0.1:8080
+da chat qwen4-35b-a3b --dir ~/Notes --server http://127.0.0.1:11437
 da chat qwen4-35b-a3b --dir ~/Notes --no-server
 ```
 
@@ -150,7 +150,7 @@ Every record includes three envelope fields:
 Written at startup before the first prompt, and as line 1 of every new file opened by `/new` or `/clear`.
 
 ```json
-{"cliVersion":"1.2.0","contextWindow":65536,"cwd":"/Users/you/Notes","displayName":"Qwen4 35B-A3B","edition":"silver","id":"r_0001_a1b2c3","model":"qwen4-35b-a3b","name":"Notes review","pid":48210,"serverURL":"http://127.0.0.1:8080","sessionId":"9f4c2a1b7d0e","systemPrompt":null,"thinkingLevel":"on","thinkingVisible":false,"timestamp":"2026-12-21T19:05:12.345Z","toolsEnabled":true,"type":"session","version":1,"webEnabled":false,"workspace":"/Users/you/Notes","workspaceMode":"rw"}
+{"cliVersion":"1.2.0","contextWindow":65536,"cwd":"/Users/you/Notes","displayName":"Qwen4 35B-A3B","edition":"silver","id":"r_0001_a1b2c3","model":"qwen4-35b-a3b","name":"Notes review","pid":48210,"serverURL":"http://127.0.0.1:11437","sessionId":"9f4c2a1b7d0e","systemPrompt":null,"thinkingLevel":"on","thinkingVisible":false,"timestamp":"2026-12-21T19:05:12.345Z","toolsEnabled":true,"type":"session","version":1,"webEnabled":false,"workspace":"/Users/you/Notes","workspaceMode":"rw"}
 ```
 
 ### `session_info`

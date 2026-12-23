@@ -9,7 +9,7 @@ da serve qwen3.5-4b --dir ./notes --read-only
 da serve qwen3.5-4b --no-ui
 ```
 
-By default the server binds to `127.0.0.1:8080` (falling back to the next open port if 8080 is busy) and makes zero external network requests.
+By default the server binds to `127.0.0.1:11437` and makes zero external network requests. If the default port is busy, `da serve` moves to the next open port and prints the port it bound. If you set the port explicitly with `--port`, `DESERTANT_PORT`, or `config.json` and that port is busy, `da serve` exits with an error instead of moving ports. When `da serve` binds a local loopback port (outside `da bench --ui` and one-off `--port` runs), it refreshes any stale loopback URL inside an existing local `desert-ant` provider entry for Pi (`~/.pi/agent/models.json`) and Goose (`~/.config/goose/custom_providers/desert-ant.json`) if the previous port is no longer answering, leaving running servers, custom LAN, Tailscale, and other provider entries untouched.
 
 ## Web Chat overview
 
@@ -94,7 +94,7 @@ To run `da serve` without repeating flags every time, store defaults in `~/.conf
   "serve": {
     "model": "qwen4-35b-a3b",
     "host": "127.0.0.1",
-    "port": 8080,
+    "port": 11437,
     "context": 32768,
     "edition": "silver",
     "tailscaleHttps": true,
@@ -106,7 +106,7 @@ To run `da serve` without repeating flags every time, store defaults in `~/.conf
 
 Settings resolve in order from lowest to highest priority:
 
-1. Built-in defaults (`127.0.0.1`, port `8080`, backend `auto`)
+1. Built-in defaults (`127.0.0.1`, port `11437`, backend `auto`)
 2. `~/.config/desertant/config.json` (`"serve"` object)
 3. An explicit `--env-file <path>` (only when passed; `.env` in the current directory is never auto-loaded)
 4. Process environment variables: `DESERTANT_MODEL`, `DESERTANT_HOST`, `DESERTANT_PORT`, `DESERTANT_CONTEXT`, `DESERTANT_EDITION`, `DESERTANT_BACKEND`, `DESERTANT_MODEL_PATH`, `DESERTANT_MODEL_DIR`, `DESERTANT_DIR`, `DESERTANT_NO_DIR`, `DESERTANT_READ_ONLY`, `DESERTANT_OPEN`, `DESERTANT_NO_OPEN`, `DESERTANT_NO_UI`, `DESERTANT_NO_SPEC`, `DESERTANT_TAILSCALE`, `DESERTANT_TAILSCALE_HTTPS`, `DESERTANT_PUBLIC`, `DESERTANT_KEEP_WARM`, and `DESERTANT_ALLOWED_HOSTS`
@@ -133,12 +133,17 @@ Settings resolve in order from lowest to highest priority:
 | `GET /v1/workspace/suggest`, `POST /v1/workspace/mentions`, `POST /v1/workspace/run/*` | `@file#Heading` mention resolution and sandboxed command runner |
 | `GET /v1/tools`, `GET /health` | Active tool schemas and server health |
 
-Connect Pi, Claude Code, or OpenAI clients:
+Connect Pi, Goose, Claude Code, or OpenAI clients:
 
 ```sh
 da serve qwen4-35b-a3b --configure-pi
 pi --provider desert-ant --model qwen4-35b-a3b
 
-ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=local claude
-OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=local
+da serve qwen4-35b-a3b --configure-goose
+GOOSE_PROVIDER=desert-ant GOOSE_MODEL=qwen4-35b-a3b goose session
+
+ANTHROPIC_BASE_URL=http://127.0.0.1:11437 ANTHROPIC_API_KEY=local claude
+OPENAI_BASE_URL=http://127.0.0.1:11437/v1 OPENAI_API_KEY=local
 ```
+
+`--configure-goose` writes a declarative OpenAI-compatible provider file to `~/.config/goose/custom_providers/desert-ant.json` on macOS and Linux (or `%APPDATA%\Block\goose\config\custom_providers\desert-ant.json` on Windows) with `engine: "openai"`, `base_url` ending in `/v1/chat/completions`, `requires_auth: false`, `dynamic_models: true`, `supports_streaming: true`, and `models` entries carrying each model's `context_limit`. Other files in `custom_providers` stay untouched.

@@ -461,6 +461,449 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertEqual(models.first?["maxTokens"] as? Int, 32752)
     }
 
+    func testHarnessDefaultGooseProviderPathsAcrossPlatforms() {
+        XCTAssertEqual(
+            HarnessConfig.defaultGooseProviderPath(env: [:], homeDirectory: "/Users/alice", isWindows: false),
+            "/Users/alice/.config/goose/custom_providers/desert-ant.json"
+        )
+        XCTAssertEqual(
+            HarnessConfig.defaultGooseProviderPath(
+                env: ["XDG_CONFIG_HOME": "/tmp/xdg-cfg"],
+                homeDirectory: "/home/alice",
+                isWindows: false
+            ),
+            "/tmp/xdg-cfg/goose/custom_providers/desert-ant.json"
+        )
+        XCTAssertEqual(
+            HarnessConfig.defaultGooseProviderPath(
+                env: ["GOOSE_PATH_ROOT": "/tmp/goose-root"],
+                homeDirectory: "/Users/alice",
+                isWindows: false
+            ),
+            "/tmp/goose-root/config/custom_providers/desert-ant.json"
+        )
+        XCTAssertEqual(
+            HarnessConfig.defaultGooseProviderPath(
+                env: ["APPDATA": #"C:\Users\alice\AppData\Roaming"#],
+                homeDirectory: #"C:\Users\alice"#,
+                isWindows: true
+            ),
+            #"C:\Users\alice\AppData\Roaming\Block\goose\config\custom_providers\desert-ant.json"#
+        )
+        XCTAssertEqual(
+            HarnessConfig.defaultGooseProviderPath(
+                env: [:],
+                homeDirectory: #"C:\Users\alice"#,
+                isWindows: true
+            ),
+            #"C:\Users\alice\AppData\Roaming\Block\goose\config\custom_providers\desert-ant.json"#
+        )
+    }
+
+    func testHarnessConfigureGooseSchemaPermissionsAndPreservesOtherProviders() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-goose-config-\(UUID().uuidString)")
+        let providersDir = tmp.appendingPathComponent("custom_providers", isDirectory: true)
+        try FileManager.default.createDirectory(at: providersDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let otherPath = providersDir.appendingPathComponent("other-provider.json")
+        let otherOriginal = #"{"name":"other","engine":"openai","base_url":"https://other.example/v1/chat/completions"}"#
+        try otherOriginal.write(to: otherPath, atomically: true, encoding: .utf8)
+
+        let goosePath = providersDir.appendingPathComponent("desert-ant.json").path
+        try #"{"timeout_seconds":300}"#.write(toFile: goosePath, atomically: true, encoding: .utf8)
+
+        let written = try HarnessConfig.configureGoose(
+            baseURL: "http://127.0.0.1:11437/",
+            activeModelID: "qwen4-35b-a3b",
+            contextWindow: 131_072,
+            providerFilePath: goosePath
+        )
+        XCTAssertEqual(written, goosePath)
+
+        // Sibling provider files must stay untouched.
+        XCTAssertEqual(try String(contentsOf: otherPath, encoding: .utf8), otherOriginal)
+
+        let data = try XCTUnwrap(FileManager.default.contents(atPath: goosePath))
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        XCTAssertEqual(root["name"] as? String, "desert-ant")
+        XCTAssertEqual(root["engine"] as? String, "openai")
+        XCTAssertEqual(root["display_name"] as? String, "Desert Ant")
+        XCTAssertEqual(root["api_key_env"] as? String, "")
+        XCTAssertEqual(root["base_url"] as? String, "http://127.0.0.1:11437/v1/chat/completions")
+        XCTAssertEqual(root["requires_auth"] as? Bool, false)
+        XCTAssertEqual(root["dynamic_models"] as? Bool, true)
+        XCTAssertEqual(root["supports_streaming"] as? Bool, true)
+        XCTAssertEqual(root["skip_canonical_filtering"] as? Bool, true)
+        XCTAssertEqual(root["timeout_seconds"] as? Int, 300, "Extra user fields in desert-ant.json should be preserved")
+
+        let models = try XCTUnwrap(root["models"] as? [[String: Any]])
+        XCTAssertEqual(models.first?["name"] as? String, "qwen4-35b-a3b")
+        XCTAssertEqual(models.first?["context_limit"] as? Int, 131_072)
+
+        #if !os(Windows)
+        let attrs = try FileManager.default.attributesOfItem(atPath: goosePath)
+        let mode = try XCTUnwrap(attrs[.posixPermissions] as? Int)
+        XCTAssertEqual(mode & 0o777, 0o600)
+        #endif
+    }
+
+    func testHarnessSyncLoopbackConfigsUpdatesOnlyLoopbackEntries() throws {
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-loopback-sync-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let piPath = tmp.appendingPathComponent("models.json").path
+        let goosePath = tmp.appendingPathComponent("desert-ant.json").path
+
+        // Missing files are never created by loopback sync.
+        XCTAssertEqual(
+            HarnessConfig.syncLoopbackConfigs(
+                baseURL: "http://127.0.0.1:11438",
+                piModelsPath: piPath,
+                gooseProviderPath: goosePath
+            ),
+            []
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: piPath))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: goosePath))
+
+        // Populate local loopback entries plus another Pi provider and custom Goose field.
+        let piInitial = """
+        {
+          "providers": {
+            "other-local": {
+              "baseUrl": "http://127.0.0.1:9999/v1",
+              "apiKey": "keep"
+            },
+            "desert-ant": {
+              "baseUrl": "http://127.0.0.1:11437/v1",
+              "apiKey": "local",
+              "api": "openai-completions",
+              "models": [{"id": "qwen4-35b-a3b", "contextWindow": 65536}]
+            }
+          }
+        }
+        """
+        let gooseInitial = """
+        {
+          "name": "desert-ant",
+          "engine": "openai",
+          "display_name": "Desert Ant",
+          "base_url": "http://localhost:11437/v1/chat/completions",
+          "requires_auth": false,
+          "dynamic_models": true,
+          "supports_streaming": true,
+          "timeout_seconds": 180,
+          "models": [{"name": "qwen4-35b-a3b", "context_limit": 65536}]
+        }
+        """
+        try piInitial.write(toFile: piPath, atomically: true, encoding: .utf8)
+        try gooseInitial.write(toFile: goosePath, atomically: true, encoding: .utf8)
+
+        let updated = HarnessConfig.syncLoopbackConfigs(
+            baseURL: "http://127.0.0.1:11438",
+            piModelsPath: piPath,
+            gooseProviderPath: goosePath,
+            isServerAlive: { _ in false }
+        )
+        XCTAssertEqual(updated, ["Pi", "Goose"])
+
+        let piRoot = try XCTUnwrap(JSONSerialization.jsonObject(with: try Data(contentsOf: URL(fileURLWithPath: piPath))) as? [String: Any])
+        let piProviders = try XCTUnwrap(piRoot["providers"] as? [String: Any])
+        XCTAssertEqual((piProviders["other-local"] as? [String: Any])?["baseUrl"] as? String, "http://127.0.0.1:9999/v1")
+        let piDA = try XCTUnwrap(piProviders["desert-ant"] as? [String: Any])
+        XCTAssertEqual(piDA["baseUrl"] as? String, "http://127.0.0.1:11438/v1")
+        XCTAssertEqual(((piDA["models"] as? [[String: Any]])?.first)?["id"] as? String, "qwen4-35b-a3b")
+
+        let gooseRoot = try XCTUnwrap(JSONSerialization.jsonObject(with: try Data(contentsOf: URL(fileURLWithPath: goosePath))) as? [String: Any])
+        XCTAssertEqual(gooseRoot["base_url"] as? String, "http://127.0.0.1:11438/v1/chat/completions")
+        XCTAssertEqual(gooseRoot["timeout_seconds"] as? Int, 180)
+        XCTAssertEqual(((gooseRoot["models"] as? [[String: Any]])?.first)?["context_limit"] as? Int, 65536)
+
+        // Running again on the same port is a no-op.
+        XCTAssertEqual(
+            HarnessConfig.syncLoopbackConfigs(
+                baseURL: "http://127.0.0.1:11438",
+                piModelsPath: piPath,
+                gooseProviderPath: goosePath
+            ),
+            []
+        )
+
+        // Custom LAN and Tailscale URLs must never be overwritten.
+        let piTailscale = """
+        {
+          "providers": {
+            "desert-ant": {
+              "baseUrl": "https://studio.tailnet.ts.net/v1",
+              "apiKey": "local"
+            }
+          }
+        }
+        """
+        let gooseLAN = """
+        {
+          "name": "desert-ant",
+          "engine": "openai",
+          "base_url": "http://192.168.1.42:11437/v1/chat/completions"
+        }
+        """
+        try piTailscale.write(toFile: piPath, atomically: true, encoding: .utf8)
+        try gooseLAN.write(toFile: goosePath, atomically: true, encoding: .utf8)
+
+        XCTAssertEqual(
+            HarnessConfig.syncLoopbackConfigs(
+                baseURL: "http://127.0.0.1:11439",
+                piModelsPath: piPath,
+                gooseProviderPath: goosePath
+            ),
+            []
+        )
+        let piAfter = try XCTUnwrap(JSONSerialization.jsonObject(with: try Data(contentsOf: URL(fileURLWithPath: piPath))) as? [String: Any])
+        XCTAssertEqual(((piAfter["providers"] as? [String: Any])?["desert-ant"] as? [String: Any])?["baseUrl"] as? String, "https://studio.tailnet.ts.net/v1")
+        let gooseAfter = try XCTUnwrap(JSONSerialization.jsonObject(with: try Data(contentsOf: URL(fileURLWithPath: goosePath))) as? [String: Any])
+        XCTAssertEqual(gooseAfter["base_url"] as? String, "http://192.168.1.42:11437/v1/chat/completions")
+
+        // Loopback URL validation rejects remote, HTTPS, and lookalike DNS hosts.
+        XCTAssertTrue(HarnessConfig.isLoopbackURL("http://127.0.0.1:11437"))
+        XCTAssertTrue(HarnessConfig.isLoopbackURL("http://localhost:11437/v1"))
+        XCTAssertTrue(HarnessConfig.isLoopbackURL("http://[::1]:11437/v1/chat/completions"))
+        XCTAssertFalse(HarnessConfig.isLoopbackURL("https://studio.tailnet.ts.net"))
+        XCTAssertFalse(HarnessConfig.isLoopbackURL("http://100.64.0.10:11437"))
+        XCTAssertFalse(HarnessConfig.isLoopbackURL("http://192.168.1.42:11437"))
+        XCTAssertFalse(HarnessConfig.isLoopbackURL("http://127.0.0.1.nip.io:11437"))
+        XCTAssertFalse(HarnessConfig.isLoopbackURL("http://localhost.evil.example:11437"))
+    }
+
+    func testHarnessSyncLoopbackGatesAndLiveServerProtection() throws {
+        // Auto-sync skips benchmark UI, explicit non-default ports without --configure-*, and non-loopback binds.
+        XCTAssertFalse(Serve.shouldAutoSyncLoopback(
+            bindHost: "127.0.0.1", tailscale: false, tailscaleHTTPS: false,
+            initialView: "benchmark", portExplicit: false, boundPort: 11438,
+            configurePi: false, configureGoose: false
+        ))
+        XCTAssertFalse(Serve.shouldAutoSyncLoopback(
+            bindHost: "127.0.0.1", tailscale: false, tailscaleHTTPS: false,
+            initialView: nil, portExplicit: true, boundPort: 11500,
+            configurePi: false, configureGoose: false
+        ))
+        XCTAssertTrue(Serve.shouldAutoSyncLoopback(
+            bindHost: "127.0.0.1", tailscale: false, tailscaleHTTPS: false,
+            initialView: nil, portExplicit: true, boundPort: 11500,
+            configurePi: true, configureGoose: false
+        ))
+        XCTAssertTrue(Serve.shouldAutoSyncLoopback(
+            bindHost: "127.0.0.1", tailscale: false, tailscaleHTTPS: false,
+            initialView: nil, portExplicit: true, boundPort: 11500,
+            configurePi: false, configureGoose: true
+        ))
+        XCTAssertTrue(Serve.shouldAutoSyncLoopback(
+            bindHost: "127.0.0.1", tailscale: false, tailscaleHTTPS: false,
+            initialView: nil, portExplicit: false, boundPort: 11438,
+            configurePi: false, configureGoose: false
+        ))
+        XCTAssertFalse(Serve.shouldAutoSyncLoopback(
+            bindHost: "127.0.0.1", tailscale: false, tailscaleHTTPS: true,
+            initialView: nil, portExplicit: false, boundPort: 11437,
+            configurePi: false, configureGoose: false
+        ))
+
+        let tmp = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-live-sync-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        let piPath = tmp.appendingPathComponent("models.json").path
+        let goosePath = tmp.appendingPathComponent("desert-ant.json").path
+
+        // Start a tiny local HTTP responder with X-Desert-Ant-Server: 1 on a free loopback port.
+        try ServeSocket.startup()
+        defer { ServeSocket.cleanup() }
+        var listenerFD: ServeSocket.Handle? = nil
+        var livePort: UInt16 = 0
+        for candidate in UInt16(49_400)...UInt16(49_500) {
+            if let fd = try? ServeSocket.openListening(host: "127.0.0.1", port: candidate) {
+                listenerFD = fd
+                livePort = candidate
+                break
+            }
+        }
+        let serverFD = try XCTUnwrap(listenerFD, "Expected a free loopback port for /health responder")
+        let responderDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global().async {
+            defer { responderDone.signal() }
+            if let clientFD = ServeSocket.acceptClient(serverFD) {
+                var reqBuf = [UInt8](repeating: 0, count: 1024)
+                _ = ServeSocket.recvBytes(clientFD, into: &reqBuf)
+                let reply = Data("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Desert-Ant-Server: 1\r\nContent-Length: 15\r\nConnection: close\r\n\r\n{\"status\":\"ok\"}".utf8)
+                reply.withUnsafeBytes { raw in
+                    if let base = raw.baseAddress {
+                        _ = ServeSocket.sendBytes(clientFD, base: base, count: raw.count)
+                    }
+                }
+                ServeSocket.close(clientFD)
+            }
+        }
+        var serverClosed = false
+        defer {
+            if !serverClosed {
+                ServeSocket.close(serverFD)
+                _ = responderDone.wait(timeout: .now() + 1.0)
+            }
+        }
+
+        let livePiURL = "http://127.0.0.1:\(livePort)/v1"
+        let liveGooseURL = "http://127.0.0.1:\(livePort)/v1/chat/completions"
+        try """
+        {"providers":{"desert-ant":{"baseUrl":"\(livePiURL)","apiKey":"local"}}}
+        """.write(toFile: piPath, atomically: true, encoding: .utf8)
+        try """
+        {"name":"desert-ant","engine":"openai","base_url":"\(liveGooseURL)"}
+        """.write(toFile: goosePath, atomically: true, encoding: .utf8)
+
+        // Because the previous Desert Ant server is still answering /health with X-Desert-Ant-Server: 1,
+        // syncLoopbackConfigs must NOT hijack Pi or Goose.
+        let skipped = HarnessConfig.syncLoopbackConfigs(
+            baseURL: "http://127.0.0.1:\(livePort + 1)",
+            piModelsPath: piPath,
+            gooseProviderPath: goosePath
+        )
+        XCTAssertEqual(skipped, [])
+
+        let piUnchanged = try XCTUnwrap(JSONSerialization.jsonObject(with: try Data(contentsOf: URL(fileURLWithPath: piPath))) as? [String: Any])
+        XCTAssertEqual(((piUnchanged["providers"] as? [String: Any])?["desert-ant"] as? [String: Any])?["baseUrl"] as? String, livePiURL)
+        let gooseUnchanged = try XCTUnwrap(JSONSerialization.jsonObject(with: try Data(contentsOf: URL(fileURLWithPath: goosePath))) as? [String: Any])
+        XCTAssertEqual(gooseUnchanged["base_url"] as? String, liveGooseURL)
+
+        // Once the previous server is dead, syncLoopbackConfigs refreshes both entries cleanly.
+        ServeSocket.close(serverFD)
+        serverClosed = true
+        _ = responderDone.wait(timeout: .now() + 1.0)
+        let refreshed = HarnessConfig.syncLoopbackConfigs(
+            baseURL: "http://127.0.0.1:\(livePort + 1)",
+            piModelsPath: piPath,
+            gooseProviderPath: goosePath
+        )
+        XCTAssertEqual(refreshed, ["Pi", "Goose"])
+    }
+
+    func testWritePrivateAtomicallyAndSyncPreserveSymlinksAndSkipReadOnlyTargets() throws {
+        #if !os(Windows)
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory
+            .appendingPathComponent("da-symlink-test-\(UUID().uuidString)")
+        let dotfilesDir = tmp.appendingPathComponent("dotfiles", isDirectory: true)
+        let configDir = tmp.appendingPathComponent("config", isDirectory: true)
+        try fm.createDirectory(at: dotfilesDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: configDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmp) }
+
+        let realTarget = dotfilesDir.appendingPathComponent("desert-ant.json")
+        try Data(#"{"name":"desert-ant","engine":"openai","base_url":"http://127.0.0.1:11437/v1/chat/completions"}"#.utf8)
+            .write(to: realTarget)
+        let symlinkURL = configDir.appendingPathComponent("desert-ant.json")
+        try fm.createSymbolicLink(at: symlinkURL, withDestinationURL: realTarget)
+
+        // Direct writePrivateAtomically must update the target with 0o600 and preserve the symlink.
+        let payload = Data(#"{"name":"desert-ant","engine":"openai","base_url":"http://127.0.0.1:11438/v1/chat/completions"}"#.utf8)
+        try HarnessConfig.writePrivateAtomically(payload, to: symlinkURL)
+
+        let linkDest = try fm.destinationOfSymbolicLink(atPath: symlinkURL.path)
+        XCTAssertEqual(URL(fileURLWithPath: linkDest).resolvingSymlinksInPath().path, realTarget.resolvingSymlinksInPath().path)
+        XCTAssertEqual(try Data(contentsOf: realTarget), payload)
+        let attrs = try fm.attributesOfItem(atPath: realTarget.path)
+        let perms = try XCTUnwrap(attrs[.posixPermissions] as? Int)
+        XCTAssertEqual(perms & 0o777, 0o600)
+
+        // Auto-sync via symlink must also preserve the symlink for both Pi and Goose.
+        let realPi = dotfilesDir.appendingPathComponent("models.json")
+        try Data(#"{"providers":{"desert-ant":{"baseUrl":"http://127.0.0.1:11438/v1","apiKey":"local"}}}"#.utf8)
+            .write(to: realPi)
+        let piLink = configDir.appendingPathComponent("models.json")
+        try fm.createSymbolicLink(at: piLink, withDestinationURL: realPi)
+
+        let synced = HarnessConfig.syncLoopbackConfigs(
+            baseURL: "http://127.0.0.1:11439",
+            piModelsPath: piLink.path,
+            gooseProviderPath: symlinkURL.path,
+            isServerAlive: { _ in false }
+        )
+        XCTAssertEqual(synced, ["Pi", "Goose"])
+        XCTAssertNoThrow(try fm.destinationOfSymbolicLink(atPath: piLink.path))
+        XCTAssertNoThrow(try fm.destinationOfSymbolicLink(atPath: symlinkURL.path))
+        let piAfter = try XCTUnwrap(JSONSerialization.jsonObject(with: try Data(contentsOf: realPi)) as? [String: Any])
+        XCTAssertEqual(((piAfter["providers"] as? [String: Any])?["desert-ant"] as? [String: Any])?["baseUrl"] as? String, "http://127.0.0.1:11439/v1")
+        let gooseAfter = try XCTUnwrap(JSONSerialization.jsonObject(with: try Data(contentsOf: realTarget)) as? [String: Any])
+        XCTAssertEqual(gooseAfter["base_url"] as? String, "http://127.0.0.1:11439/v1/chat/completions")
+
+        // Read-only resolved target (e.g. Nix store) must be skipped quietly during auto-sync.
+        try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: realTarget.path)
+        defer { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: realTarget.path) }
+        let roSynced = HarnessConfig.syncLoopbackConfigs(
+            baseURL: "http://127.0.0.1:11440",
+            syncPi: false,
+            syncGoose: true,
+            gooseProviderPath: symlinkURL.path,
+            isServerAlive: { _ in false }
+        )
+        XCTAssertEqual(roSynced, [])
+        let gooseStill = try XCTUnwrap(JSONSerialization.jsonObject(with: try Data(contentsOf: realTarget)) as? [String: Any])
+        XCTAssertEqual(gooseStill["base_url"] as? String, "http://127.0.0.1:11439/v1/chat/completions")
+        #endif
+    }
+
+    func testBindWithFallbackFailsClosedWhenExplicitPortIsBusy() throws {
+        try ServeSocket.startup()
+        defer { ServeSocket.cleanup() }
+
+        // Find two adjacent free loopback ports so the test does not depend on 11437 being free.
+        var occupiedFD: ServeSocket.Handle? = nil
+        var occupiedPort: UInt16 = 0
+        for candidate in UInt16(49_200)...UInt16(49_300) {
+            if let fd1 = try? ServeSocket.openListening(host: "127.0.0.1", port: candidate) {
+                if let fd2 = try? ServeSocket.openListening(host: "127.0.0.1", port: candidate + 1) {
+                    ServeSocket.close(fd2)
+                    occupiedFD = fd1
+                    occupiedPort = candidate
+                    break
+                }
+                ServeSocket.close(fd1)
+            }
+        }
+        let heldFD = try XCTUnwrap(occupiedFD, "Expected two adjacent free loopback test ports")
+        defer { ServeSocket.close(heldFD) }
+
+        let palette = Palette(enabled: false)
+        // Explicit --port (allowFallback: false) must fail closed instead of moving ports.
+        XCTAssertThrowsError(
+            try Serve.bindWithFallback(
+                host: "127.0.0.1",
+                preferredPort: occupiedPort,
+                allowFallback: false,
+                quiet: true,
+                palette: palette
+            )
+        ) { error in
+            let msg = "\(error)"
+            XCTAssertTrue(msg.contains("\(occupiedPort)"), msg)
+            XCTAssertTrue(msg.contains("pass another --port"), msg)
+        }
+
+        // Default port mode (allowFallback: true) moves cleanly to the next free port.
+        let (fallbackFD, boundPort) = try Serve.bindWithFallback(
+            host: "127.0.0.1",
+            preferredPort: occupiedPort,
+            allowFallback: true,
+            quiet: true,
+            palette: palette
+        )
+        defer { ServeSocket.close(fallbackFD) }
+        XCTAssertEqual(boundPort, occupiedPort + 1)
+    }
+
     func testInlineImageProtocolDetectionAndFormatting() {
         XCTAssertEqual(InlineImage.detectProtocol(env: ["TERM_PROGRAM": "ghostty"]), .kitty)
         XCTAssertEqual(InlineImage.detectProtocol(env: ["KITTY_WINDOW_ID": "1"]), .kitty)
@@ -531,11 +974,12 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertNil(chatCmd.maxTokens)
 
         let serveCmd = try XCTUnwrap(
-            try DesertAnt.parseAsRoot(["serve", "--no-ui", "--configure-pi"]) as? Serve
+            try DesertAnt.parseAsRoot(["serve", "--no-ui", "--configure-pi", "--configure-goose"]) as? Serve
         )
         XCTAssertNil(serveCmd.model)
         XCTAssertTrue(serveCmd.noUI)
         XCTAssertTrue(serveCmd.configurePi)
+        XCTAssertTrue(serveCmd.configureGoose)
 
         let pullCmd = try XCTUnwrap(
             try DesertAnt.parseAsRoot(["pull"]) as? Pull

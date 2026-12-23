@@ -2771,7 +2771,7 @@ struct Serve: AsyncParsableCommand {
     @Option(name: .long, help: "Bind address. Defaults to 127.0.0.1 (or DESERTANT_HOST / config.json).")
     var host: String?
 
-    @Option(name: .long, help: "Port number. Defaults to 8080 (or DESERTANT_PORT / config.json).")
+    @Option(name: .long, help: "Port number. Defaults to 11437 (or DESERTANT_PORT / config.json).")
     var port: UInt16?
 
     @Option(name: .long, help: ArgumentHelp(LLMContextOption.helpText))
@@ -2809,6 +2809,9 @@ struct Serve: AsyncParsableCommand {
 
     @Flag(name: .customLong("configure-pi"), help: "Write or update the local desert-ant provider in ~/.pi/agent/models.json for Pi.")
     var configurePi = false
+
+    @Flag(name: .customLong("configure-goose"), help: "Write or update the local desert-ant provider in ~/.config/goose/custom_providers/desert-ant.json for Goose.")
+    var configureGoose = false
 
     @Flag(name: .long, help: "Serve directly on your private Tailscale tailnet IP (never exposed to local LAN).")
     var tailscale = false
@@ -2849,11 +2852,14 @@ struct Serve: AsyncParsableCommand {
             tailscale: tailscale,
             tailscaleHTTPS: tailscaleHTTPS,
             global: global
-        ).run()
+        ).run(initialView: nil, allowDefaultPortFallback: nil)
     }
 
     /// The command `serve` runs for other commands. Parsing gives every option its default:
     /// an unparsed `Serve()` traps on the first option it reads.
+    /// Leave `host`, `port`, and `backend` as `nil` so `ServeConfig.resolve()` honors
+    /// `~/.config/desertant/config.json` and `DESERTANT_*` overrides before falling back
+    /// to built-in defaults (`127.0.0.1`, `11437`, `.auto`).
     static func direct(
         model: String?,
         open: Bool,
@@ -2863,14 +2869,62 @@ struct Serve: AsyncParsableCommand {
     ) throws -> Serve {
         var cmd = try Serve.parse([])
         cmd.model = model
-        cmd.host = "127.0.0.1"
-        cmd.port = 8080
-        cmd.backend = .auto
+        cmd.host = nil
+        cmd.port = nil
+        cmd.backend = nil
         cmd.open = open
         cmd.tailscale = tailscale
         cmd.tailscaleHTTPS = tailscaleHTTPS
         cmd.global = global
         return cmd
+    }
+
+    func makeCLILayer() -> ServeConfig.Layer {
+        ServeConfig.Layer(
+            model: model,
+            host: host,
+            port: port,
+            context: context,
+            edition: edition,
+            standard: standard ? true : nil,
+            noSpec: noSpec ? true : nil,
+            backend: backend,
+            noHardwareCheck: noHardwareCheck ? true : nil,
+            modelPath: modelPath,
+            modelDir: modelDir,
+            noUI: noUI ? true : nil,
+            open: open ? true : nil,
+            noOpen: noOpen ? true : nil,
+            tailscale: tailscale ? true : nil,
+            tailscaleHTTPS: tailscaleHTTPS ? true : nil,
+            publicAccess: publicAccess ? true : nil,
+            keepWarm: keepWarm ? true : nil,
+            dir: dir,
+            noDir: noDir ? true : nil,
+            readOnly: readOnly ? true : nil
+        )
+    }
+
+    static func shouldAutoSyncLoopback(
+        bindHost: String,
+        tailscale: Bool,
+        tailscaleHTTPS: Bool,
+        initialView: String?,
+        portExplicit: Bool,
+        boundPort: UInt16,
+        configurePi: Bool,
+        configureGoose: Bool
+    ) -> Bool {
+        guard ServeRequestGuard.isLoopbackBind(bindHost), !tailscale, !tailscaleHTTPS else {
+            return false
+        }
+        if initialView == "benchmark" {
+            return false
+        }
+        if portExplicit && boundPort != ServeConfig.defaultPort && !configurePi && !configureGoose {
+            return false
+        }
+        return true
     }
 
     static func runBenchmarkUI(
@@ -2894,14 +2948,14 @@ struct Serve: AsyncParsableCommand {
         cmd.backend = backend
         cmd.context = context
         cmd.noHardwareCheck = noHardwareCheck
-        try await cmd.run(initialView: "benchmark")
+        try await cmd.run(initialView: "benchmark", allowDefaultPortFallback: true)
     }
 
     func run() async throws {
-        try await run(initialView: nil)
+        try await run(initialView: nil, allowDefaultPortFallback: nil)
     }
 
-    private func run(initialView: String?) async throws {
+    private func run(initialView: String?, allowDefaultPortFallback: Bool?) async throws {
         if case .exact(let ctx) = context, ctx < LLMContextOption.minTokens {
             throw RunError("--context must be at least \(LLMContextOption.minTokens).")
         }
@@ -2912,29 +2966,7 @@ struct Serve: AsyncParsableCommand {
             throw RunError("Cannot combine --open with --no-open.")
         }
 
-        let cliLayer = ServeConfig.Layer(
-            model: model,
-            host: host,
-            port: port,
-            context: context,
-            edition: edition,
-            standard: standard ? true : nil,
-            noSpec: noSpec ? true : nil,
-            backend: backend,
-            noHardwareCheck: noHardwareCheck ? true : nil,
-            modelPath: modelPath,
-            modelDir: modelDir,
-            noUI: noUI ? true : nil,
-            open: open ? true : nil,
-            noOpen: noOpen ? true : nil,
-            tailscale: tailscale ? true : nil,
-            tailscaleHTTPS: tailscaleHTTPS ? true : nil,
-            publicAccess: publicAccess ? true : nil,
-            keepWarm: keepWarm ? true : nil,
-            dir: dir,
-            noDir: noDir ? true : nil,
-            readOnly: readOnly ? true : nil
-        )
+        let cliLayer = makeCLILayer()
         var cfg = try ServeConfig.resolve(cli: cliLayer, envFilePath: envFile)
 
         if case .exact(let ctx) = cfg.context, ctx < LLMContextOption.minTokens {
@@ -3058,7 +3090,14 @@ struct Serve: AsyncParsableCommand {
         try ServeSocket.startup()
         defer { ServeSocket.cleanup() }
 
-        let (serverFD, boundPort) = try Self.bindWithFallback(host: bindHost, preferredPort: cfg.port, quiet: out.options.quiet, palette: stderrPalette)
+        let allowFallback = allowDefaultPortFallback ?? (!cfg.portExplicit && cfg.port == ServeConfig.defaultPort)
+        let (serverFD, boundPort) = try Self.bindWithFallback(
+            host: bindHost,
+            preferredPort: cfg.port,
+            allowFallback: allowFallback,
+            quiet: out.options.quiet,
+            palette: stderrPalette
+        )
         var serverOwnedByStopBox = false
         defer { if !serverOwnedByStopBox { ServeSocket.close(serverFD) } }
 
@@ -3131,6 +3170,36 @@ struct Serve: AsyncParsableCommand {
             )
         }
 
+        var gooseConfigPath: String? = nil
+        if configureGoose {
+            gooseConfigPath = try HarnessConfig.configureGoose(
+                baseURL: baseURL,
+                activeModelID: loaded.modelID,
+                contextWindow: engine.session.contextLength,
+                extraDir: cfg.modelDir
+            )
+        }
+
+        let syncedHarnesses: [String]
+        if Self.shouldAutoSyncLoopback(
+            bindHost: bindHost,
+            tailscale: cfg.tailscale,
+            tailscaleHTTPS: cfg.tailscaleHTTPS,
+            initialView: initialView,
+            portExplicit: cfg.portExplicit,
+            boundPort: boundPort,
+            configurePi: configurePi,
+            configureGoose: configureGoose
+        ) {
+            syncedHarnesses = HarnessConfig.syncLoopbackConfigs(
+                baseURL: baseURL,
+                syncPi: !configurePi,
+                syncGoose: !configureGoose
+            )
+        } else {
+            syncedHarnesses = []
+        }
+
         let openDecision = ServeBrowserOpen.decide(
             open: cfg.open,
             noOpen: cfg.noOpen,
@@ -3168,6 +3237,8 @@ struct Serve: AsyncParsableCommand {
                 uiEnabled: !cfg.noUI,
                 autoOpened: openDecision == .auto,
                 piConfigPath: piConfigPath,
+                gooseConfigPath: gooseConfigPath,
+                syncedHarnesses: syncedHarnesses,
                 interactiveKeys: interactiveKeys,
                 palette: stderrPalette
             )
@@ -3298,9 +3369,10 @@ struct Serve: AsyncParsableCommand {
         #endif
     }
 
-    private static func bindWithFallback(
+    static func bindWithFallback(
         host: String,
         preferredPort: UInt16,
+        allowFallback: Bool = false,
         quiet: Bool,
         palette: Palette
     ) throws -> (ServeSocket.Handle, UInt16) {
@@ -3308,15 +3380,23 @@ struct Serve: AsyncParsableCommand {
             let fd = try ServeSocket.openListening(host: host, port: preferredPort)
             return (fd, preferredPort)
         } catch let firstError {
-            guard preferredPort == 8080 else {
+            guard allowFallback else {
+                let desc = String(describing: firstError)
+                if desc.contains("Could not bind") {
+                    throw RunError("Port \(preferredPort) is already in use on \(host). Stop the process using port \(preferredPort) or pass another --port.")
+                }
                 throw firstError
             }
-            for candidate in (preferredPort + 1)...(preferredPort + 10) {
-                if let fd = try? ServeSocket.openListening(host: host, port: candidate) {
-                    if !quiet {
-                        Terminal.writeError("  \(palette.warn("Port \(preferredPort) is in use. Serving on \(candidate) instead."))\n")
+            let maxCandidate = min(Int(UInt16.max), Int(preferredPort) + 10)
+            if Int(preferredPort) < maxCandidate {
+                for rawCandidate in (Int(preferredPort) + 1)...maxCandidate {
+                    let candidate = UInt16(rawCandidate)
+                    if let fd = try? ServeSocket.openListening(host: host, port: candidate) {
+                        if !quiet {
+                            Terminal.writeError("  \(palette.warn("Port \(preferredPort) is in use. Serving on \(candidate) instead."))\n")
+                        }
+                        return (fd, candidate)
                     }
-                    return (fd, candidate)
                 }
             }
             throw firstError
@@ -3377,6 +3457,8 @@ struct Serve: AsyncParsableCommand {
         uiEnabled: Bool,
         autoOpened: Bool,
         piConfigPath: String?,
+        gooseConfigPath: String? = nil,
+        syncedHarnesses: [String] = [],
         interactiveKeys: Bool = false,
         palette p: Palette
     ) {
@@ -3444,6 +3526,15 @@ struct Serve: AsyncParsableCommand {
             Terminal.writeError("  \(p.ok("✓")) \(p.dim("Pi ready"))    pi --provider desert-ant --model \(loaded.modelID)  \(p.faint("(\(piPath))"))\n")
         } else {
             Terminal.writeError("  \(p.faint("Pi            da serve \(loaded.modelID) --configure-pi"))\n")
+        }
+        if let goosePath = gooseConfigPath {
+            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Goose ready")) GOOSE_PROVIDER=desert-ant GOOSE_MODEL=\(loaded.modelID) goose session  \(p.faint("(\(goosePath))"))\n")
+        } else {
+            Terminal.writeError("  \(p.faint("Goose         da serve \(loaded.modelID) --configure-goose"))\n")
+        }
+        if !syncedHarnesses.isEmpty {
+            let names = syncedHarnesses.joined(separator: " and ")
+            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Synced"))      Updated local loopback URL for \(names).\n")
         }
         Terminal.writeError("  \(p.faint("Claude Code   ANTHROPIC_BASE_URL=\(baseURL) ANTHROPIC_API_KEY=local claude"))\n")
         Terminal.writeError("  \(p.faint("OpenAI apps   OPENAI_BASE_URL=\(baseURL)/v1 OPENAI_API_KEY=local"))\n")

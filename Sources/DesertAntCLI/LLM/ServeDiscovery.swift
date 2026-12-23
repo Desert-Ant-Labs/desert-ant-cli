@@ -170,7 +170,7 @@ enum ServeDiscovery {
         DownloadState.isProcessAlive(pid)
     }
 
-    /// Normalizes a user-supplied `--server` URL (`127.0.0.1:8080`, `https://host/v1`, etc.).
+    /// Normalizes a user-supplied `--server` URL (`127.0.0.1:11437`, `https://host/v1`, etc.).
     static func normalizeBaseURL(_ raw: String) -> String {
         var s = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         if !s.contains("://") {
@@ -254,7 +254,7 @@ enum ServeDiscovery {
         }
 
         if probeDefaultPort {
-            let fallback = "http://127.0.0.1:8080"
+            let fallback = "http://127.0.0.1:\(ServeConfig.defaultPort)"
             if probedURLs.insert(fallback).inserted,
                let health = await probeHealth(baseURL: fallback, timeout: 0.4, requireDesertAntHeader: true),
                matches(health) {
