@@ -2,12 +2,12 @@
 // templates/, and web/. Do not edit by hand.
 
 enum Embedded {
-    static let version = "1.2.0"
+    static let version = "1.2.1"
 
     static let manifest = ###"""
 {
   "schemaVersion": 1,
-  "sdkVersion": "7.1.0",
+  "sdkVersion": "7.1.1",
   "org": {
     "name": "Desert Ant Labs",
     "site": "https://desertant.com",
@@ -318,7 +318,7 @@ enum Embedded {
           "android"
         ],
         "pipelineTag": "audio-to-audio",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": null,
       "notices": [
@@ -854,7 +854,7 @@ enum Embedded {
           "core-ml"
         ],
         "pipelineTag": "image-feature-extraction",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": null,
       "demo": {
@@ -1186,6 +1186,8 @@ enum Embedded {
       "hub": {
         "tags": [
           "pii",
+          "pii-detection",
+          "privacy",
           "redaction",
           "token-classification",
           "on-device",
@@ -1801,7 +1803,6 @@ enum Embedded {
           "browser",
           "offline",
           "core-ml",
-          "onnx",
           "multilingual"
         ],
         "pipelineTag": "text-classification",
@@ -2180,11 +2181,10 @@ enum Embedded {
           "filler-detection",
           "disfluency",
           "on-device",
-          "core-ml",
-          "onnx"
+          "core-ml"
         ],
         "pipelineTag": "audio-classification",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": {
         "count": 5,
@@ -2279,6 +2279,8 @@ enum Embedded {
         "tags": [
           "speech",
           "speech-recognition",
+          "speech-to-text",
+          "asr",
           "transcription",
           "word-timestamps",
           "on-device",
@@ -2398,11 +2400,10 @@ enum Embedded {
           "diarization",
           "speech",
           "on-device",
-          "core-ml",
-          "onnx"
+          "core-ml"
         ],
         "pipelineTag": "voice-activity-detection",
-        "libraryName": null
+        "libraryName": "desert-ant"
       },
       "languages": null,
       "notices": [
