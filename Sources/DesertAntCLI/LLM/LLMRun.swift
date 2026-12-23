@@ -707,7 +707,7 @@ enum LLMRun {
                 let lockedItems = locks.allUserLocks()
                 if !lockedItems.isEmpty {
                     let list = lockedItems.prefix(20).map { "\($0.relativePath): \($0.shortRangeLabel)" }.joined(separator: "; ")
-                    extraSys += "\nLocked lines (never edit without explicit user approval): \(list)"
+                    extraSys += "\nContent locks (keep locked text verbatim; you may write around it so it shifts lines): \(list)"
                 }
             }
             if let firstIdx = messages.firstIndex(where: { $0.role == .system }) {

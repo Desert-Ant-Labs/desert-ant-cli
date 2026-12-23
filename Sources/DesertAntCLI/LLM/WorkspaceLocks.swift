@@ -18,6 +18,7 @@ struct WorkspaceLock: Codable, Equatable, Sendable {
     var endLine: Int
     var label: String?
     var anchorText: String
+    var lockedText: String? = nil
     let source: Source
     let createdAt: Date
 
@@ -85,6 +86,7 @@ final class WorkspaceLockStore: @unchecked Sendable {
         let clampedEnd = lines.isEmpty ? e : min(e, max(1, lines.count))
         let clampedStart = min(s, clampedEnd)
         let anchor = Self.previewAnchor(lines: lines, startLine: clampedStart, endLine: clampedEnd)
+        let exactText = Self.extractBlockText(lines: lines, startLine: clampedStart, endLine: clampedEnd)
         let trimmedLabel = label?.trimmingCharacters(in: .whitespacesAndNewlines)
         let cleanLabel = (trimmedLabel?.isEmpty == false) ? trimmedLabel : nil
 
@@ -95,6 +97,7 @@ final class WorkspaceLockStore: @unchecked Sendable {
             endLine: clampedEnd,
             label: cleanLabel,
             anchorText: anchor,
+            lockedText: exactText,
             source: .user,
             createdAt: Date()
         )
@@ -121,6 +124,9 @@ final class WorkspaceLockStore: @unchecked Sendable {
             let finalAnchor = lines.isEmpty
                 ? created.anchorText
                 : Self.previewAnchor(lines: lines, startLine: mergedStart, endLine: mergedEnd)
+            let finalLockedText = lines.isEmpty
+                ? created.lockedText
+                : Self.extractBlockText(lines: lines, startLine: mergedStart, endLine: mergedEnd)
             let finalLock = WorkspaceLock(
                 id: created.id,
                 relativePath: relativePath,
@@ -128,6 +134,7 @@ final class WorkspaceLockStore: @unchecked Sendable {
                 endLine: mergedEnd,
                 label: mergedLabel,
                 anchorText: finalAnchor,
+                lockedText: finalLockedText,
                 source: .user,
                 createdAt: created.createdAt
             )
@@ -176,9 +183,11 @@ final class WorkspaceLockStore: @unchecked Sendable {
         }
     }
 
-    /// Returns any locks on `relativePath` whose protected lines are modified, deleted, or
-    /// split by an insertion between `beforeText` and `afterText`.
-    /// Clean insertions *before* `startLine` or *after* `endLine` do not conflict.
+    /// Returns any locks on `relativePath` whose protected **content** is modified, deleted,
+    /// or split by an insertion inside the locked block between `beforeText` and `afterText`.
+    /// Writing around locked content (adding, editing, or reorganizing text before or after it
+    /// so the locked block shifts to new line numbers) does NOT conflict as long as the exact
+    /// locked lines remain preserved verbatim.
     func overlappingLocks(
         relativePath: String,
         beforeText: String,
@@ -189,22 +198,32 @@ final class WorkspaceLockStore: @unchecked Sendable {
         let spans = WorkspaceDiff.changedSpans(before: beforeText, after: afterText)
         guard !spans.isEmpty else { return [] }
 
+        let beforeLines = WorkspaceDiff.splitLines(beforeText)
+        let afterLines = WorkspaceDiff.splitLines(afterText)
+
         return active.filter { item in
-            spans.contains { span in
+            let expectedLines = Self.expectedLines(for: item, in: beforeLines)
+            if !expectedLines.isEmpty {
+                let beforeCount = Self.exactBlockOccurrences(of: expectedLines, in: beforeLines).count
+                let afterCount = Self.exactBlockOccurrences(of: expectedLines, in: afterLines).count
+                if beforeCount > 0 && afterCount >= beforeCount {
+                    // Exact locked content is preserved verbatim in the edited document (it may have shifted lines).
+                    return false
+                }
+                return true
+            }
+            return spans.contains { span in
                 if span.oldCount > 0 {
-                    // Modified or deleted lines [span.oldStart ... span.oldEnd] intersect lock.
                     return span.oldStart <= item.endLine && span.oldEnd >= item.startLine
                 } else {
-                    // Pure insertion immediately before line `span.oldStart`.
-                    // Only conflicts when inserting strictly *inside* the locked range.
                     return span.oldStart > item.startLine && span.oldStart <= item.endLine
                 }
             }
         }
     }
 
-    /// Shifts user locks automatically after an edit is applied so locked paragraphs and
-    /// sections stay anchored to the exact same text as lines are added or removed above them.
+    /// Shifts and re-anchors user locks automatically after an edit is applied so locked
+    /// paragraphs and sections follow their exact content wherever it moves in the document.
     func adjustLocksAfterEdit(
         relativePath: String,
         beforeText: String,
@@ -212,6 +231,7 @@ final class WorkspaceLockStore: @unchecked Sendable {
     ) {
         let spans = WorkspaceDiff.changedSpans(before: beforeText, after: afterText)
         guard !spans.isEmpty else { return }
+        let beforeLines = WorkspaceDiff.splitLines(beforeText)
         let newLines = WorkspaceDiff.splitLines(afterText)
 
         let targetKey = WorkspaceScope.normalizedPathKey(relativePath)
@@ -223,6 +243,7 @@ final class WorkspaceLockStore: @unchecked Sendable {
                     updated.append(item)
                     continue
                 }
+                let expectedLines = Self.expectedLines(for: item, in: beforeLines)
                 var newStart = item.startLine
                 var newEnd = item.endLine
                 var deletedCompletely = false
@@ -265,15 +286,40 @@ final class WorkspaceLockStore: @unchecked Sendable {
                     }
                 }
 
+                // Content-anchored relocation: if the exact locked block still exists in `newLines`
+                // (even if the model rewrote surrounding lines or moved it elsewhere), snap the lock
+                // directly to the closest matching occurrence so content is never pinned to old lines.
+                if !expectedLines.isEmpty {
+                    let hits = Self.exactBlockOccurrences(of: expectedLines, in: newLines)
+                    if !hits.isEmpty {
+                        let hint = max(1, newStart)
+                        if let bestStart = hits.min(by: { abs($0 - hint) < abs($1 - hint) }) {
+                            let bestEnd = bestStart + expectedLines.count - 1
+                            let blockText = expectedLines.joined(separator: "\n")
+                            if bestStart != item.startLine || bestEnd != item.endLine || item.lockedText != blockText {
+                                item.startLine = bestStart
+                                item.endLine = bestEnd
+                                item.lockedText = blockText
+                                item.anchorText = Self.previewAnchor(lines: newLines, startLine: bestStart, endLine: bestEnd)
+                                changed = true
+                            }
+                            updated.append(item)
+                            continue
+                        }
+                    }
+                }
+
                 if deletedCompletely || newLines.isEmpty || newEnd < newStart {
                     changed = true
                     continue
                 }
                 let clampedStart = max(1, min(newStart, newLines.count))
                 let clampedEnd = max(clampedStart, min(newEnd, newLines.count))
-                if clampedStart != item.startLine || clampedEnd != item.endLine {
+                let updatedText = Self.extractBlockText(lines: newLines, startLine: clampedStart, endLine: clampedEnd)
+                if clampedStart != item.startLine || clampedEnd != item.endLine || item.lockedText != updatedText {
                     item.startLine = clampedStart
                     item.endLine = clampedEnd
+                    item.lockedText = updatedText
                     item.anchorText = Self.previewAnchor(lines: newLines, startLine: clampedStart, endLine: clampedEnd)
                     changed = true
                 }
@@ -284,6 +330,46 @@ final class WorkspaceLockStore: @unchecked Sendable {
                 saveLocked()
             }
         }
+    }
+
+    private static func extractBlockText(lines: [String], startLine: Int, endLine: Int) -> String? {
+        guard !lines.isEmpty, startLine >= 1, endLine >= startLine, endLine <= lines.count else {
+            return nil
+        }
+        return lines[(startLine - 1)..<endLine].joined(separator: "\n")
+    }
+
+    private static func expectedLines(for item: WorkspaceLock, in beforeLines: [String]) -> [String] {
+        if item.startLine >= 1, item.endLine >= item.startLine, item.endLine <= beforeLines.count {
+            return Array(beforeLines[(item.startLine - 1)..<item.endLine])
+        }
+        if let stored = item.lockedText, !stored.isEmpty {
+            return WorkspaceDiff.splitLines(stored)
+        }
+        return []
+    }
+
+    /// Finds all 1-based start line numbers where `blockLines` appears verbatim in `docLines`.
+    static func exactBlockOccurrences(of blockLines: [String], in docLines: [String]) -> [Int] {
+        let m = blockLines.count
+        let n = docLines.count
+        guard m > 0, n >= m else { return [] }
+        var hits: [Int] = []
+        let first = blockLines[0]
+        for i in 0...(n - m) {
+            if docLines[i] != first { continue }
+            var match = true
+            if m > 1 {
+                for j in 1..<m where docLines[i + j] != blockLines[j] {
+                    match = false
+                    break
+                }
+            }
+            if match {
+                hits.append(i + 1)
+            }
+        }
+        return hits
     }
 
     // MARK: - Inline Marker Detection

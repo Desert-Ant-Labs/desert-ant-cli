@@ -790,7 +790,7 @@ struct WorkspaceScope: Sendable, Equatable {
                         LockedRangeBrief(startLine: $0.startLine, endLine: $0.endLine, label: $0.label, preview: $0.anchorText)
                     }
                     let lockNote: String? = fileLocks.isEmpty ? nil :
-                        "Protected lines: \(fileLocks.map(\.rangeLabel).joined(separator: ", ")). Leave locked lines unchanged unless the user explicitly asks to edit them."
+                        "Protected content locks at \(fileLocks.map(\.rangeLabel).joined(separator: ", ")). Keep the locked text verbatim; you may freely write or edit around it and let it shift to new line numbers."
                     struct OutlinePayload: Encodable {
                         let path: String
                         let bytes: Int
@@ -837,7 +837,7 @@ struct WorkspaceScope: Sendable, Equatable {
                     LockedRangeBrief(startLine: $0.startLine, endLine: $0.endLine, label: $0.label, preview: $0.anchorText)
                 }
                 let lockNote: String? = fileLocks.isEmpty ? nil :
-                    "Protected lines: \(fileLocks.map(\.rangeLabel).joined(separator: ", ")). Do not edit locked lines unless the user explicitly asks you to."
+                    "Protected content locks at \(fileLocks.map(\.rangeLabel).joined(separator: ", ")). Keep the locked text verbatim; you may freely write or edit around it and let it shift to new line numbers."
                 let stats = WorkspaceOutline.documentStats(for: result.content)
                 let nextOffset: Int? = result.endLine < result.totalLines ? (result.endLine + 1) : nil
                 let approxPrefix = result.estimatedTotalLines ? "~" : ""

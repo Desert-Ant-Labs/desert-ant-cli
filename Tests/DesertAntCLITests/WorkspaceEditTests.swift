@@ -717,4 +717,105 @@ final class WorkspaceEditTests: XCTestCase {
         let overflowRead = try ws.readFile(path: "lines.txt", offset: 2, limit: Int.max)
         XCTAssertEqual(overflowRead.startLine, 2)
     }
+
+    func testContentLockAllowsWritingAroundAndRelocatingContent() throws {
+        let (dir, ws) = try makeWorkspace()
+        defer { try? FileManager.default.removeItem(at: dir.deletingLastPathComponent()) }
+
+        let initial = """
+        # Launch Post
+
+        Keep this exact headline sentence.
+        And keep this second locked line.
+
+        Closing paragraph.
+        """ + "\n"
+        try initial.write(to: dir.appendingPathComponent("post.md"), atomically: true, encoding: .utf8)
+
+        let locks = WorkspaceLockStore(storageDirectory: ws.stateDirectory)
+        let locked = locks.addLock(
+            relativePath: "post.md",
+            startLine: 3,
+            endLine: 4,
+            label: "Core claim",
+            fileContent: initial
+        )
+        XCTAssertEqual(locked.startLine, 3)
+        XCTAssertEqual(locked.endLine, 4)
+
+        // 1. Writing around the locked block (adding text before AND after it in one edit) must NOT trigger a lock conflict!
+        let wrapPlan = try ws.planEdit(
+            path: "post.md",
+            hunks: [
+                .init(
+                    oldText: "Keep this exact headline sentence.\nAnd keep this second locked line.",
+                    newText: "New intro paragraph.\n\nKeep this exact headline sentence.\nAnd keep this second locked line.\n\nNew follow-up note."
+                ),
+            ],
+            locks: locks
+        )
+        XCTAssertTrue(wrapPlan.touchedLocks.isEmpty, "Writing around locked content must be allowed")
+        XCTAssertFalse(wrapPlan.action.forcePrompt)
+        _ = try ws.applyPlannedEdit(wrapPlan, locks: locks)
+
+        // The lock must automatically shift from lines 3-4 to lines 5-6!
+        let shifted = locks.locks(for: "post.md")
+        XCTAssertEqual(shifted.count, 1)
+        XCTAssertEqual(shifted[0].startLine, 5)
+        XCTAssertEqual(shifted[0].endLine, 6)
+
+        // 2. Reorganizing the document so the locked block moves even further down must also succeed and track it!
+        let movePlan = try ws.planWrite(
+            path: "post.md",
+            content: """
+            # Launch Post
+
+            Section A
+            Line A1
+            Line A2
+
+            Section B
+            Keep this exact headline sentence.
+            And keep this second locked line.
+
+            Closing paragraph.
+            """ + "\n",
+            locks: locks
+        )
+        XCTAssertTrue(movePlan.touchedLocks.isEmpty, "Moving locked content verbatim must be allowed")
+        XCTAssertFalse(movePlan.action.forcePrompt)
+        _ = try ws.applyPlannedWrite(movePlan, locks: locks)
+
+        let relocated = locks.locks(for: "post.md")
+        XCTAssertEqual(relocated.count, 1)
+        XCTAssertEqual(relocated[0].startLine, 8)
+        XCTAssertEqual(relocated[0].endLine, 9)
+
+        // 3. Modifying a single word inside the locked block or inserting a line strictly inside it MUST still force confirmation!
+        let modifyPlan = try ws.planEdit(
+            path: "post.md",
+            hunks: [
+                .init(
+                    oldText: "Keep this exact headline sentence.",
+                    newText: "Change this exact headline sentence."
+                ),
+            ],
+            locks: locks
+        )
+        XCTAssertEqual(modifyPlan.touchedLocks.count, 1)
+        XCTAssertTrue(modifyPlan.action.forcePrompt)
+
+        let splitPlan = try ws.planEdit(
+            path: "post.md",
+            hunks: [
+                .init(
+                    oldText: "Keep this exact headline sentence.\nAnd keep this second locked line.",
+                    newText: "Keep this exact headline sentence.\nInserted inside lock.\nAnd keep this second locked line."
+                ),
+            ],
+            locks: locks
+        )
+        XCTAssertEqual(splitPlan.touchedLocks.count, 1)
+        XCTAssertTrue(splitPlan.action.forcePrompt)
+    }
 }
