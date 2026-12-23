@@ -49,6 +49,7 @@
     },
     "sessionId": { "type": ["string", "null"] },
     "transcript": { "type": ["string", "null"] },
+    "transcriptPath": { "type": ["string", "null"] },
     "dir": { "type": ["string", "null"] },
     "workspaceKind": {
       "type": ["string", "null"],
@@ -99,6 +100,8 @@
       "description": "Active context wire setting (\"auto\", \"max\", or an integer token count string such as \"65536\")."
     },
     "contextNote": { "type": ["string", "null"] },
+    "thinking": { "type": ["boolean", "null"] },
+    "hasSystemPrompt": { "type": ["boolean", "null"] },
     "webEnabled": { "type": ["boolean", "null"] },
     "toolsEnabled": { "type": ["boolean", "null"] },
     "maxTokens": { "type": ["integer", "null"], "minimum": 1 },

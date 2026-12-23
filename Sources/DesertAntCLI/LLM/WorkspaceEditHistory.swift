@@ -3,7 +3,7 @@ import Foundation
 /// Computes a deterministic, private per-workspace state directory outside the user's folder
 /// so backups and line locks never pollute `git status`, Obsidian vaults, or static builds.
 enum WorkspaceStateDirectory {
-    static func url(for workspaceRoot: URL) -> URL {
+    static func rootDirectory() -> URL {
         let base: URL
         #if os(macOS)
         base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
@@ -22,7 +22,12 @@ enum WorkspaceStateDirectory {
             base = home.appendingPathComponent(".local/state", isDirectory: true)
         }
         #endif
+        return base
+            .appendingPathComponent("desertant", isDirectory: true)
+            .appendingPathComponent("workspaces", isDirectory: true)
+    }
 
+    static func url(for workspaceRoot: URL) -> URL {
         let canonical = WorkspaceScope.normalizedPathKey(workspaceRoot.resolvingSymlinksInPath().standardizedFileURL.path)
         let rawSlug = workspaceRoot.lastPathComponent.isEmpty ? "workspace" : workspaceRoot.lastPathComponent
         let slug = rawSlug.unicodeScalars.map { scalar -> Character in
@@ -31,10 +36,7 @@ enum WorkspaceStateDirectory {
         let cleanSlug = String(slug).trimmingCharacters(in: CharacterSet(charactersIn: "-"))
         let hash = fnv64Hex(canonical)
         let folderName = (cleanSlug.isEmpty ? "workspace" : cleanSlug) + "-" + hash
-        return base
-            .appendingPathComponent("desertant", isDirectory: true)
-            .appendingPathComponent("workspaces", isDirectory: true)
-            .appendingPathComponent(folderName, isDirectory: true)
+        return rootDirectory().appendingPathComponent(folderName, isDirectory: true)
     }
 
     private static func fnv64Hex(_ s: String) -> String {
@@ -205,14 +207,16 @@ final class WorkspaceEditHistory: @unchecked Sendable {
         lock.withLock {
             writeBlobsLocked(for: entry)
             records.append(entry)
+            var evictedIDs: Set<String> = []
             if records.count > maxRecords {
                 let evicted = Array(records.prefix(records.count - maxRecords))
                 records.removeFirst(records.count - maxRecords)
                 for old in evicted {
+                    evictedIDs.insert(old.id)
                     removeBlobsLocked(id: old.id)
                 }
             }
-            saveIndexLocked()
+            saveIndexLocked(removedIDs: evictedIDs)
         }
         return entry
     }
@@ -256,7 +260,7 @@ final class WorkspaceEditHistory: @unchecked Sendable {
             if deleteDiskBackups {
                 for r in records { removeBlobsLocked(id: r.id) }
                 records.removeAll()
-                saveIndexLocked()
+                saveIndexLocked(replaceAll: true)
             } else if historyDir == nil {
                 records.removeAll()
             }
@@ -303,7 +307,7 @@ final class WorkspaceEditHistory: @unchecked Sendable {
             if let idx = records.lastIndex(where: { $0.id == target.id }) {
                 let removed = records.remove(at: idx)
                 removeBlobsLocked(id: removed.id)
-                saveIndexLocked()
+                saveIndexLocked(removedIDs: [removed.id])
             }
         }
 
@@ -467,16 +471,10 @@ final class WorkspaceEditHistory: @unchecked Sendable {
         #endif
         if let before = entry.beforeBytes {
             let beforeURL = bDir.appendingPathComponent("\(entry.id).before")
-            try? before.write(to: beforeURL, options: .atomic)
-            #if !os(Windows)
-            try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: beforeURL.path)
-            #endif
+            try? IntegrationFileIO.writePrivateAtomic(before, to: beforeURL)
         }
         let afterURL = bDir.appendingPathComponent("\(entry.id).after")
-        try? entry.afterBytes.write(to: afterURL, options: .atomic)
-        #if !os(Windows)
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: afterURL.path)
-        #endif
+        try? IntegrationFileIO.writePrivateAtomic(entry.afterBytes, to: afterURL)
     }
 
     private func removeBlobsLocked(id: String) {
@@ -485,7 +483,7 @@ final class WorkspaceEditHistory: @unchecked Sendable {
         try? FileManager.default.removeItem(at: bDir.appendingPathComponent("\(id).after"))
     }
 
-    private func saveIndexLocked() {
+    private func saveIndexLocked(removedIDs: Set<String> = [], replaceAll: Bool = false) {
         guard let idx = indexFile, let hDir = historyDir else { return }
         try? FileManager.default.createDirectory(at: hDir, withIntermediateDirectories: true)
         let stored = records.map { r in
@@ -502,14 +500,70 @@ final class WorkspaceEditHistory: @unchecked Sendable {
                 timestamp: r.timestamp
             )
         }
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        enc.dateEncodingStrategy = .iso8601
-        guard let data = try? enc.encode(stored) else { return }
-        try? data.write(to: idx, options: .atomic)
-        #if !os(Windows)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: idx.path)
-        #endif
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        iso.timeZone = TimeZone(secondsFromGMT: 0)
+        _ = try? IntegrationFileIO.withFileLock(for: idx) {
+            var root = IntegrationFileIO.readJSONObject(from: idx)
+            let rawExisting = (root["entries"] as? [[String: Any]]) ?? []
+            var existingByID: [String: [String: Any]] = [:]
+            for dict in rawExisting {
+                if let id = dict["id"] as? String {
+                    existingByID[id] = dict
+                }
+            }
+            var storedByID: [String: StoredEntry] = [:]
+            for item in stored {
+                storedByID[item.id] = item
+            }
+
+            func encodeEntry(_ item: StoredEntry) -> [String: Any] {
+                var dict = existingByID[item.id] ?? [:]
+                dict["id"] = item.id
+                dict["relativePath"] = item.relativePath
+                dict["toolName"] = item.toolName
+                dict["summary"] = item.summary
+                dict["existedBefore"] = item.existedBefore
+                dict["addedLines"] = item.addedLines
+                dict["removedLines"] = item.removedLines
+                dict["beforeBytesCount"] = item.beforeBytesCount
+                dict["afterBytesCount"] = item.afterBytesCount
+                dict["timestamp"] = iso.string(from: item.timestamp)
+                return dict
+            }
+
+            var mergedEntries: [[String: Any]] = []
+            var emittedIDs: Set<String> = []
+            if !replaceAll {
+                for dict in rawExisting {
+                    guard let id = dict["id"] as? String else {
+                        mergedEntries.append(dict)
+                        continue
+                    }
+                    if removedIDs.contains(id) { continue }
+                    if let local = storedByID[id] {
+                        mergedEntries.append(encodeEntry(local))
+                    } else {
+                        // Preserve entries appended by another process (for example client_restore).
+                        mergedEntries.append(dict)
+                    }
+                    emittedIDs.insert(id)
+                }
+            }
+            for item in stored where !emittedIDs.contains(item.id) {
+                mergedEntries.append(encodeEntry(item))
+                emittedIDs.insert(item.id)
+            }
+
+            root["schemaVersion"] = 1
+            root["entries"] = mergedEntries
+            try IntegrationFileIO.writeJSONObject(root, to: idx)
+        }
+    }
+
+    private struct HistoryIndexEnvelope: Codable {
+        let schemaVersion: Int
+        let entries: [StoredEntry]
     }
 
     private static func loadFromDisk(
@@ -520,7 +574,14 @@ final class WorkspaceEditHistory: @unchecked Sendable {
         guard let data = try? Data(contentsOf: indexFile) else { return [] }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
-        guard let stored = try? dec.decode([StoredEntry].self, from: data) else { return [] }
+        let stored: [StoredEntry]
+        if let env = try? dec.decode(HistoryIndexEnvelope.self, from: data) {
+            stored = env.entries
+        } else if let legacy = try? dec.decode([StoredEntry].self, from: data) {
+            stored = legacy
+        } else {
+            return []
+        }
         var loaded: [Record] = []
         loaded.reserveCapacity(stored.count)
         for item in stored {

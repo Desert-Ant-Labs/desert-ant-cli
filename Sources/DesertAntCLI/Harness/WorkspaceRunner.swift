@@ -40,10 +40,14 @@ enum WorkspaceRunner {
         /// Full tokenized command used for strict allowlist matching (`run:swift test --filter Foo`).
         let matchTokens: [String]
         let forcePrompt: Bool
+        let isReadOnlySafe: Bool
         let warningLines: [String]
         let workspaceName: String
 
-        var action: ToolAction {
+        var action: ToolAction? {
+            if isReadOnlySafe && !forcePrompt {
+                return nil
+            }
             let title: String = {
                 if let purpose, !purpose.isEmpty {
                     return "Run \(purpose): `\(command)` in \(workspaceName)"
@@ -333,6 +337,69 @@ enum WorkspaceRunner {
         return (false, nil)
     }
 
+    /// Returns true for strictly shell-free, direct-exec read-only inspection commands
+    /// (such as `git status`, `git diff`, `git log`, `ls`, `wc`, `pwd`, `swift --version`)
+    /// with no path traversal outside the workspace, so users are never nagged to approve
+    /// harmless read-only checks.
+    static func isReadOnlySafeCommand(_ tokens: [String]) -> Bool {
+        guard let rawFirst = tokens.first, !rawFirst.isEmpty else { return false }
+        let bin = normalizeBinaryName(rawFirst)
+        // Reject any argument referencing parent traversal (`..`) or absolute paths outside the workspace.
+        for arg in tokens.dropFirst() {
+            if arg.hasPrefix("/") || arg.hasPrefix("~") || arg.hasPrefix("\\") {
+                return false
+            }
+            if arg.split(separator: "/").contains("..") || arg.split(separator: "\\").contains("..") {
+                return false
+            }
+        }
+        // Version probes (`swift --version`, `go version`, `node --version`, etc.)
+        if tokens.count == 2 {
+            let arg = tokens[1].lowercased()
+            let versionBins: Set<String> = [
+                "swift", "python", "python3", "node", "npm", "pnpm", "yarn", "bun",
+                "cargo", "rustc", "go", "git", "zig", "dart", "flutter", "ruby",
+                "java", "javac", "dotnet", "cmake", "xcodebuild",
+            ]
+            if versionBins.contains(bin) && (arg == "--version" || arg == "-version" || arg == "-v" || arg == "version") {
+                return true
+            }
+        }
+        // Pure read-only Git queries
+        if bin == "git", tokens.count >= 2 {
+            if hasDangerousGitFlags(tokens) { return false }
+            let sub = tokens[1].lowercased()
+            switch sub {
+            case "status", "diff", "log", "show", "blame", "rev-parse", "describe":
+                return true
+            case "branch":
+                // Only allow listing branches (reject -d/-D/-m/-M/-c/-C/-f/--delete/--move/--copy or creating a branch)
+                let mutating = tokens.dropFirst(2).contains { tok in
+                    let l = tok.lowercased()
+                    if l.hasPrefix("-") {
+                        return l.contains("d") || l.contains("m") || l.contains("c") || l.contains("f")
+                            || l.hasPrefix("--set-upstream") || l.hasPrefix("--unset")
+                            || l.hasPrefix("--edit") || l.hasPrefix("--delete")
+                            || l.hasPrefix("--move") || l.hasPrefix("--copy")
+                    }
+                    return true // positional arg creates a branch
+                }
+                return !mutating
+            case "tag":
+                let listOnly = tokens.dropFirst(2).allSatisfy { $0 == "-l" || $0 == "--list" }
+                return listOnly
+            default:
+                return false
+            }
+        }
+        // Pure read-only local directory/line inspection commands (workspace-scoped args only)
+        let readOnlyBins: Set<String> = ["ls", "pwd", "wc", "head", "tail", "stat", "file", "which"]
+        if readOnlyBins.contains(bin) {
+            return true
+        }
+        return false
+    }
+
     static func plan(call: ParsedToolCall, in workspace: WorkspaceScope) throws -> PlannedCommand {
         guard workspace.writable else {
             throw RunError("Working folder '\(workspace.displayName)' is read-only. Reconnect it writable to run commands.")
@@ -374,6 +441,7 @@ enum WorkspaceRunner {
         let safety = isDangerousCommand(command)
         let strictArgv = parseStrictDirectArgv(command)
         let useShell = (strictArgv == nil) || safety.dangerous
+        let readOnlySafe = !useShell && strictArgv.map(isReadOnlySafeCommand) == true
         let scope = canonicalScopePrefix(for: command)
         let matchTokens = (!safety.dangerous ? (strictArgv ?? []) : [])
         let warnings = safety.reason.map { [$0] } ?? []
@@ -387,6 +455,7 @@ enum WorkspaceRunner {
             scopePrefix: scope,
             matchTokens: matchTokens,
             forcePrompt: safety.dangerous,
+            isReadOnlySafe: readOnlySafe,
             warningLines: warnings,
             workspaceName: workspace.displayName
         )

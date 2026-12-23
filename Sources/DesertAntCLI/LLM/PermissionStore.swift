@@ -23,16 +23,30 @@ enum PermissionStore {
     }
 
     struct GlobalSettings: Codable, Equatable, Sendable {
+        var schemaVersion: Int
         var version: Int
         var alwaysAllowWeb: Bool
 
-        init(version: Int = 1, alwaysAllowWeb: Bool = false) {
+        init(schemaVersion: Int = 1, version: Int = 1, alwaysAllowWeb: Bool = false) {
+            self.schemaVersion = schemaVersion
             self.version = version
             self.alwaysAllowWeb = alwaysAllowWeb
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case schemaVersion, version, alwaysAllowWeb
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+            self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+            self.alwaysAllowWeb = try c.decodeIfPresent(Bool.self, forKey: .alwaysAllowWeb) ?? false
         }
     }
 
     struct ProjectSettings: Codable, Equatable, Sendable {
+        var schemaVersion: Int
         var version: Int
         var autoEdit: Bool
         var allowWeb: Bool
@@ -40,12 +54,14 @@ enum PermissionStore {
         var protectedPaths: [String]
 
         init(
+            schemaVersion: Int = 1,
             version: Int = 1,
             autoEdit: Bool = false,
             allowWeb: Bool = false,
             rules: [Rule] = [],
             protectedPaths: [String] = []
         ) {
+            self.schemaVersion = schemaVersion
             self.version = version
             self.autoEdit = autoEdit
             self.allowWeb = allowWeb
@@ -54,11 +70,12 @@ enum PermissionStore {
         }
 
         enum CodingKeys: String, CodingKey {
-            case version, autoEdit, allowWeb, rules, protectedPaths
+            case schemaVersion, version, autoEdit, allowWeb, rules, protectedPaths
         }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
             self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
             self.autoEdit = try c.decodeIfPresent(Bool.self, forKey: .autoEdit) ?? false
             self.allowWeb = try c.decodeIfPresent(Bool.self, forKey: .allowWeb) ?? false
@@ -70,7 +87,7 @@ enum PermissionStore {
     /// Plain-language warning shown whenever auto-edit is turned on.
     static func autoEditWarning(folderName: String?) -> String {
         let target = (folderName?.isEmpty == false) ? folderName! : "the working folder"
-        return "Auto-edit is on for \(target). The model edits unlocked files without asking. Locked lines and Git actions still ask, and every edit saves a backup (/revert or /history)."
+        return "Auto-edit is on for \(target). Unlocked edits and safe build or test commands run without asking. Protected paths, locked lines, destructive Git actions, and shell commands still ask. Backups save to /history."
     }
 
     /// Plain-language summary shown when web browsing is set to always allow.
@@ -99,7 +116,14 @@ enum PermissionStore {
     }
 
     static func saveGlobal(_ settings: GlobalSettings, to url: URL = globalFile) throws {
-        try writePrivateJSON(settings, to: url)
+        try IntegrationFileIO.withFileLock(for: url) {
+            var root = IntegrationFileIO.readJSONObject(from: url)
+            root["schemaVersion"] = 1
+            root["version"] = 1
+            root["alwaysAllowWeb"] = settings.alwaysAllowWeb
+            root.removeValue(forKey: "autoEdit")
+            try IntegrationFileIO.writeJSONObject(root, to: url)
+        }
     }
 
     static func loadProject(in workspace: WorkspaceScope) -> ProjectSettings {
@@ -108,10 +132,33 @@ enum PermissionStore {
 
     static func loadProject(from url: URL) -> ProjectSettings {
         guard let data = try? Data(contentsOf: url),
-              let decoded = try? JSONDecoder().decode(ProjectSettings.self, from: data) else {
+              var decoded = try? JSONDecoder().decode(ProjectSettings.self, from: data) else {
             return ProjectSettings()
         }
+        // Sanitize rules even when written directly to disk by an external client so forbidden
+        // patterns (`git:commit`, `run:*`, dangerous shell patterns, or `..`) can never bypass prompts.
+        decoded.rules = decoded.rules.compactMap(sanitizeLoadedRule)
+        decoded.protectedPaths = decoded.protectedPaths
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
         return decoded
+    }
+
+    /// Validates a deserialized rule against the same safety constraints as `parseRule`.
+    static func sanitizeLoadedRule(_ rule: Rule) -> Rule? {
+        switch rule.kind {
+        case .write:
+            let lower = rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if lower.hasPrefix("git:") {
+                return try? parseRule(rule.pattern)
+            }
+            return try? parseRule("edit:\(rule.pattern)")
+        case .network:
+            return try? parseRule("web:\(rule.pattern)")
+        case .command:
+            let raw = rule.pattern.lowercased().hasPrefix("run:") ? rule.pattern : "run:\(rule.pattern)"
+            return try? parseRule(raw)
+        }
     }
 
     static func saveProject(_ settings: ProjectSettings, in workspace: WorkspaceScope) throws {
@@ -119,23 +166,32 @@ enum PermissionStore {
     }
 
     static func saveProject(_ settings: ProjectSettings, to url: URL) throws {
-        try writePrivateJSON(settings, to: url)
-    }
-
-    private static func writePrivateJSON<T: Encodable>(_ value: T, to url: URL) throws {
-        let fm = FileManager.default
-        let dir = url.deletingLastPathComponent()
-        try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        #if !os(Windows)
-        try? fm.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-        #endif
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try enc.encode(value)
-        try data.write(to: url, options: .atomic)
-        #if !os(Windows)
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        #endif
+        try IntegrationFileIO.withFileLock(for: url) {
+            var root = IntegrationFileIO.readJSONObject(from: url)
+            var existingRulesByKey: [String: [String: Any]] = [:]
+            if let rawRules = root["rules"] as? [[String: Any]] {
+                for dict in rawRules {
+                    if let k = dict["kind"] as? String, let p = dict["pattern"] as? String {
+                        existingRulesByKey["\(k)|\(p)"] = dict
+                    }
+                }
+            }
+            let sanitizedRules = settings.rules.compactMap(sanitizeLoadedRule)
+            let serializedRules: [[String: Any]] = sanitizedRules.map { rule in
+                var dict = existingRulesByKey["\(rule.kind.rawValue)|\(rule.pattern)"] ?? [:]
+                dict["kind"] = rule.kind.rawValue
+                dict["pattern"] = rule.pattern
+                return dict
+            }
+            root["schemaVersion"] = 1
+            root["version"] = 1
+            root["autoEdit"] = settings.autoEdit
+            root["allowWeb"] = settings.allowWeb
+            root["rules"] = serializedRules
+            root["protectedPaths"] = settings.protectedPaths
+            root.removeValue(forKey: "alwaysAllowWeb")
+            try IntegrationFileIO.writeJSONObject(root, to: url)
+        }
     }
 
     // MARK: - Rule Parsing
@@ -330,10 +386,18 @@ enum PermissionStore {
         }
     }
 
-    /// True when `action` is an unlocked workspace file edit/write eligible for auto-edit mode.
+    /// True when `action` is an unlocked workspace file edit/write or a safe direct-exec
+    /// build/test/lint command eligible for auto-edit mode. Protected paths, locked lines,
+    /// destructive Git actions, web requests, and unsafe shell commands stay ineligible.
     static func isAutoEditEligible(_ action: ToolAction) -> Bool {
-        guard !action.forcePrompt, action.kind == .write else { return false }
-        return action.tool == "workspace_edit_file" || action.tool == "workspace_write_file"
+        guard !action.forcePrompt else { return false }
+        if action.kind == .write {
+            return action.tool == "workspace_edit_file" || action.tool == "workspace_write_file"
+        }
+        if action.kind == .command {
+            return action.tool == WorkspaceRunner.toolName
+        }
+        return false
     }
 
     /// Glob matcher supporting `*`, `?`, and `**` (including `dir/**/*.md` matching `dir/a.md`

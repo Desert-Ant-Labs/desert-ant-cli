@@ -7,9 +7,21 @@ enum WorkspaceConfig {
         let writable: Bool
     }
 
+    struct RecentFolder: Codable, Sendable, Equatable {
+        let displayName: String
+        let path: String
+        let isCurrent: Bool
+    }
+
     static var file: URL {
         APIKey.file.deletingLastPathComponent().appendingPathComponent("workspace.json")
     }
+
+    static var recentFile: URL {
+        APIKey.file.deletingLastPathComponent().appendingPathComponent("recent-workspaces.json")
+    }
+
+    private static let maxRecentFolders = 8
 
     static var defaultFolderURL: URL {
         URL(fileURLWithPath: userHomeDirectory(), isDirectory: true).appendingPathComponent("DesertAnt", isDirectory: true)
@@ -68,7 +80,77 @@ enum WorkspaceConfig {
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try enc.encode(saved)
         try data.write(to: url, options: .atomic)
+        let recentURL = url.deletingLastPathComponent().appendingPathComponent("recent-workspaces.json")
+        recordRecent(path: scope.rootURL.path, to: recentURL)
         return scope
+    }
+
+    static func recordRecent(path rawPath: String, to url: URL = recentFile) {
+        let canonical = URL(fileURLWithPath: expandPath(rawPath), isDirectory: true)
+            .resolvingSymlinksInPath().standardizedFileURL.path
+        guard !canonical.isEmpty else { return }
+        var list = loadRecentPaths(from: url)
+        let key = WorkspaceScope.normalizedPathKey(canonical)
+        list.removeAll { WorkspaceScope.normalizedPathKey($0) == key }
+        list.insert(canonical, at: 0)
+        if list.count > maxRecentFolders {
+            list = Array(list.prefix(maxRecentFolders))
+        }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let data = try? JSONEncoder().encode(list) {
+            try? data.write(to: url, options: .atomic)
+        }
+    }
+
+    static func loadRecentPaths(from url: URL = recentFile) -> [String] {
+        guard let data = try? Data(contentsOf: url),
+              let paths = try? JSONDecoder().decode([String].self, from: data) else {
+            return []
+        }
+        return paths.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// Returns existing recent working folders (deduplicated, newest first) for quick switching.
+    static func recentFolders(
+        current: WorkspaceScope? = nil,
+        extraPaths: [String] = [],
+        recentURL: URL = recentFile,
+        limit: Int = 6
+    ) -> [RecentFolder] {
+        let fm = FileManager.default
+        let currentKey = current.map { WorkspaceScope.normalizedPathKey($0.rootURL.path) }
+        var seen: Set<String> = []
+        var candidates: [String] = []
+        if let current {
+            candidates.append(current.rootURL.path)
+        }
+        candidates.append(contentsOf: loadRecentPaths(from: recentURL))
+        candidates.append(contentsOf: extraPaths)
+        if fm.fileExists(atPath: defaultFolderURL.path) {
+            candidates.append(defaultFolderURL.path)
+        }
+
+        var result: [RecentFolder] = []
+        for raw in candidates {
+            let expanded = expandPath(raw)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: expanded, isDirectory: &isDir), isDir.boolValue else {
+                continue
+            }
+            let canonical = URL(fileURLWithPath: expanded, isDirectory: true).resolvingSymlinksInPath().standardizedFileURL
+            let key = WorkspaceScope.normalizedPathKey(canonical.path)
+            guard !seen.contains(key) else { continue }
+            seen.insert(key)
+            let name = canonical.lastPathComponent.isEmpty ? canonical.path : canonical.lastPathComponent
+            result.append(RecentFolder(
+                displayName: name,
+                path: NativeFilePicker.formatDisplayPath(canonical.path),
+                isCurrent: currentKey == key
+            ))
+            if result.count >= limit { break }
+        }
+        return result
     }
 
     static func clear(at url: URL = file) {
@@ -2197,16 +2279,22 @@ struct WorkspaceScope: Sendable, Equatable {
     }
 
     static func classifyKind(ext: String) -> String {
-        switch ext {
-        case "png", "jpg", "jpeg", "webp", "gif", "heic":
+        switch ext.lowercased() {
+        case "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "avif", "bmp", "tiff":
             return "image"
-        case "wav", "mp3", "m4a", "flac", "ogg", "aac", "aiff":
+        case "wav", "mp3", "m4a", "flac", "ogg", "aac", "aiff", "opus":
             return "audio"
-        case "mp4", "mov", "mkv", "webm", "m4v":
+        case "mp4", "mov", "mkv", "webm", "m4v", "avi":
             return "video"
-        case "txt", "md", "markdown", "swift", "py", "ts", "tsx", "js", "jsx", "mjs",
-             "json", "yaml", "yml", "toml", "csv", "html", "css", "sql", "sh", "zsh",
-             "rs", "go", "kt", "java", "c", "h", "cpp", "hpp", "xml", "log":
+        case "txt", "md", "markdown", "mdx", "rst", "org", "adoc", "tex",
+             "swift", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs",
+             "json", "jsonl", "ndjson", "yaml", "yml", "toml", "ini", "cfg", "conf",
+             "csv", "tsv", "html", "css", "scss", "less", "svg", "sql",
+             "sh", "zsh", "bash", "fish", "ps1", "bat",
+             "rs", "go", "kt", "kts", "java", "scala", "dart", "rb", "php", "lua", "zig", "ex", "exs",
+             "c", "h", "cpp", "cc", "cxx", "hpp", "hh", "m", "mm", "cs", "r", "jl",
+             "graphql", "proto", "prisma", "vue", "svelte", "astro",
+             "xml", "log", "diff", "patch", "lock", "cmake", "gradle":
             return "text"
         default:
             return "file"

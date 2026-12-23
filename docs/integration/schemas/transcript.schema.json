@@ -21,6 +21,7 @@
     { "$ref": "#/$defs/toolResultRecord" },
     { "$ref": "#/$defs/turnEndRecord" },
     { "$ref": "#/$defs/contextCompactionRecord" },
+    { "$ref": "#/$defs/contextCompactionRollbackRecord" },
     { "$ref": "#/$defs/historyRewindRecord" }
   ],
   "$defs": {
@@ -117,7 +118,8 @@
         "cliVersion": { "type": "string" },
         "pid": { "type": "integer", "minimum": 0 },
         "systemPrompt": { "type": ["string", "null"] },
-        "serverURL": { "type": ["string", "null"] }
+        "serverURL": { "type": ["string", "null"] },
+        "forkedFrom": { "type": ["string", "null"] }
       }
     },
     "sessionInfoRecord": {
@@ -234,7 +236,8 @@
         "itemId": { "type": ["string", "null"] },
         "timestamp": { "type": "string", "format": "date-time" },
         "turnId": { "type": ["string", "null"] },
-        "text": { "type": "string" }
+        "text": { "type": "string" },
+        "role": { "type": ["string", "null"], "enum": ["remark", null] }
       }
     },
     "toolCallRecord": {
@@ -295,7 +298,7 @@
         "approvalId": { "type": "string", "minLength": 1 },
         "callId": { "type": ["string", "null"] },
         "tool": { "type": "string" },
-        "decision": { "type": "string", "enum": ["once", "always", "project", "always_web", "no", "unanswered"] },
+        "decision": { "type": "string", "enum": ["once", "always", "project", "auto_edit", "always_web", "no", "unanswered"] },
         "key": { "type": ["string", "null"] }
       }
     },
@@ -340,7 +343,9 @@
         "id": { "type": "string", "minLength": 1 },
         "timestamp": { "type": "string", "format": "date-time" },
         "turnId": { "type": ["string", "null"] },
-        "stopReason": { "type": "string", "enum": ["done", "stopped", "error", "length"] },
+        "stopReason": { "type": "string", "enum": ["done", "stopped", "repetition", "error", "length"] },
+        "phase": { "type": ["string", "null"], "enum": ["thinking", "output", null] },
+        "kept": { "type": ["boolean", "null"] },
         "error": { "type": ["string", "null"] },
         "usage": {
           "type": "object",
@@ -387,6 +392,19 @@
         "keptTurns": { "type": ["integer", "null"], "minimum": 0 }
       }
     },
+    "contextCompactionRollbackRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "reason", "restoredTurns"],
+      "properties": {
+        "type": { "const": "context_compaction_rollback" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "reason": { "type": "string", "minLength": 1 },
+        "restoredTurns": { "type": "integer", "minimum": 0 }
+      }
+    },
     "historyRewindRecord": {
       "type": "object",
       "additionalProperties": true,
@@ -397,7 +415,8 @@
         "timestamp": { "type": "string", "format": "date-time" },
         "reason": { "type": "string", "enum": ["undo", "retry"] },
         "removedTurns": { "type": "integer", "minimum": 0 },
-        "remainingTurns": { "type": "integer", "minimum": 0 }
+        "remainingTurns": { "type": "integer", "minimum": 0 },
+        "replacedTurnId": { "type": ["string", "null"] }
       }
     }
   },

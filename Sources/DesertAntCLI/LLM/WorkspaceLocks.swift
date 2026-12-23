@@ -47,12 +47,13 @@ final class WorkspaceLockStore: @unchecked Sendable {
         }
     }
 
-    /// Returns all active locks for `relativePath`, combining persisted user locks with any
-    /// inline `da:lock` markers discovered in `content`.
+    /// Returns all active locks for `relativePath`, combining persisted user locks (re-read
+    /// from disk so external client edits apply immediately) with inline `da:lock` markers.
     func locks(for relativePath: String, content: String? = nil) -> [WorkspaceLock] {
         let key = WorkspaceScope.normalizedPathKey(relativePath)
         let userLocks = lock.withLock {
-            entries.filter { WorkspaceScope.normalizedPathKey($0.relativePath) == key }
+            reloadFromDiskLocked()
+            return entries.filter { WorkspaceScope.normalizedPathKey($0.relativePath) == key }
         }
         let inlineLocks = content.map { Self.extractInlineLocks(relativePath: relativePath, content: $0) } ?? []
         return (userLocks + inlineLocks).sorted {
@@ -63,11 +64,18 @@ final class WorkspaceLockStore: @unchecked Sendable {
 
     func allUserLocks() -> [WorkspaceLock] {
         return lock.withLock {
-            entries.sorted {
+            reloadFromDiskLocked()
+            return entries.sorted {
                 if $0.relativePath != $1.relativePath { return $0.relativePath < $1.relativePath }
                 return $0.startLine < $1.startLine
             }
         }
+    }
+
+    /// Forces an immediate reload from disk (used by file watchers).
+    @discardableResult
+    func reload() -> [WorkspaceLock] {
+        allUserLocks()
     }
 
     /// Locks `startLine...endLine` (1-based inclusive) in `relativePath`, merging with any
@@ -103,63 +111,67 @@ final class WorkspaceLockStore: @unchecked Sendable {
         )
 
         return lock.withLock {
-            // Merge overlapping user locks on the same file so ranges stay clean and unambiguous.
-            var mergedStart = created.startLine
-            var mergedEnd = created.endLine
-            var mergedLabel = created.label
-            var kept: [WorkspaceLock] = []
-            let targetKey = WorkspaceScope.normalizedPathKey(relativePath)
-            for existing in entries {
-                if WorkspaceScope.normalizedPathKey(existing.relativePath) == targetKey
-                    && existing.source == .user
-                    && existing.startLine <= mergedEnd
-                    && existing.endLine >= mergedStart {
-                    mergedStart = min(mergedStart, existing.startLine)
-                    mergedEnd = max(mergedEnd, existing.endLine)
-                    if mergedLabel == nil { mergedLabel = existing.label }
-                } else {
-                    kept.append(existing)
+            withDiskLockAndReloadLocked {
+                // Merge overlapping user locks on the same file so ranges stay clean and unambiguous.
+                var mergedStart = created.startLine
+                var mergedEnd = created.endLine
+                var mergedLabel = created.label
+                var kept: [WorkspaceLock] = []
+                let targetKey = WorkspaceScope.normalizedPathKey(relativePath)
+                for existing in entries {
+                    if WorkspaceScope.normalizedPathKey(existing.relativePath) == targetKey
+                        && existing.source == .user
+                        && existing.startLine <= mergedEnd
+                        && existing.endLine >= mergedStart {
+                        mergedStart = min(mergedStart, existing.startLine)
+                        mergedEnd = max(mergedEnd, existing.endLine)
+                        if mergedLabel == nil { mergedLabel = existing.label }
+                    } else {
+                        kept.append(existing)
+                    }
                 }
+                let finalAnchor = lines.isEmpty
+                    ? created.anchorText
+                    : Self.previewAnchor(lines: lines, startLine: mergedStart, endLine: mergedEnd)
+                let finalLockedText = lines.isEmpty
+                    ? created.lockedText
+                    : Self.extractBlockText(lines: lines, startLine: mergedStart, endLine: mergedEnd)
+                let finalLock = WorkspaceLock(
+                    id: created.id,
+                    relativePath: relativePath,
+                    startLine: mergedStart,
+                    endLine: mergedEnd,
+                    label: mergedLabel,
+                    anchorText: finalAnchor,
+                    lockedText: finalLockedText,
+                    source: .user,
+                    createdAt: created.createdAt
+                )
+                kept.append(finalLock)
+                entries = kept
+                savePreservingUnknownLocked()
+                return finalLock
             }
-            let finalAnchor = lines.isEmpty
-                ? created.anchorText
-                : Self.previewAnchor(lines: lines, startLine: mergedStart, endLine: mergedEnd)
-            let finalLockedText = lines.isEmpty
-                ? created.lockedText
-                : Self.extractBlockText(lines: lines, startLine: mergedStart, endLine: mergedEnd)
-            let finalLock = WorkspaceLock(
-                id: created.id,
-                relativePath: relativePath,
-                startLine: mergedStart,
-                endLine: mergedEnd,
-                label: mergedLabel,
-                anchorText: finalAnchor,
-                lockedText: finalLockedText,
-                source: .user,
-                createdAt: created.createdAt
-            )
-            kept.append(finalLock)
-            entries = kept
-            saveLocked()
-            return finalLock
         }
     }
 
     @discardableResult
     func removeLock(id: String, relativePath: String? = nil) -> Bool {
         return lock.withLock {
-            let before = entries.count
-            if let rel = relativePath {
-                let key = WorkspaceScope.normalizedPathKey(rel)
-                entries.removeAll { $0.id == id && WorkspaceScope.normalizedPathKey($0.relativePath) == key }
-            } else {
-                entries.removeAll { $0.id == id }
+            withDiskLockAndReloadLocked {
+                let before = entries.count
+                if let rel = relativePath {
+                    let key = WorkspaceScope.normalizedPathKey(rel)
+                    entries.removeAll { $0.id == id && WorkspaceScope.normalizedPathKey($0.relativePath) == key }
+                } else {
+                    entries.removeAll { $0.id == id }
+                }
+                if entries.count != before {
+                    savePreservingUnknownLocked()
+                    return true
+                }
+                return false
             }
-            if entries.count != before {
-                saveLocked()
-                return true
-            }
-            return false
         }
     }
 
@@ -167,19 +179,21 @@ final class WorkspaceLockStore: @unchecked Sendable {
     func unlock(relativePath: String, startLine: Int? = nil, endLine: Int? = nil) -> Int {
         let key = WorkspaceScope.normalizedPathKey(relativePath)
         return lock.withLock {
-            let before = entries.count
-            if let s = startLine {
-                let lo = min(s, endLine ?? s)
-                let hi = max(s, endLine ?? s)
-                entries.removeAll {
-                    WorkspaceScope.normalizedPathKey($0.relativePath) == key && $0.startLine <= hi && $0.endLine >= lo
+            withDiskLockAndReloadLocked {
+                let before = entries.count
+                if let s = startLine {
+                    let lo = min(s, endLine ?? s)
+                    let hi = max(s, endLine ?? s)
+                    entries.removeAll {
+                        WorkspaceScope.normalizedPathKey($0.relativePath) == key && $0.startLine <= hi && $0.endLine >= lo
+                    }
+                } else {
+                    entries.removeAll { WorkspaceScope.normalizedPathKey($0.relativePath) == key }
                 }
-            } else {
-                entries.removeAll { WorkspaceScope.normalizedPathKey($0.relativePath) == key }
+                let removed = before - entries.count
+                if removed > 0 { savePreservingUnknownLocked() }
+                return removed
             }
-            let removed = before - entries.count
-            if removed > 0 { saveLocked() }
-            return removed
         }
     }
 
@@ -236,98 +250,100 @@ final class WorkspaceLockStore: @unchecked Sendable {
 
         let targetKey = WorkspaceScope.normalizedPathKey(relativePath)
         lock.withLock {
-            var changed = false
-            var updated: [WorkspaceLock] = []
-            for var item in entries {
-                guard WorkspaceScope.normalizedPathKey(item.relativePath) == targetKey, item.source == .user else {
-                    updated.append(item)
-                    continue
-                }
-                let expectedLines = Self.expectedLines(for: item, in: beforeLines)
-                var newStart = item.startLine
-                var newEnd = item.endLine
-                var deletedCompletely = false
+            withDiskLockAndReloadLocked {
+                var changed = false
+                var updated: [WorkspaceLock] = []
+                for var item in entries {
+                    guard WorkspaceScope.normalizedPathKey(item.relativePath) == targetKey, item.source == .user else {
+                        updated.append(item)
+                        continue
+                    }
+                    let expectedLines = Self.expectedLines(for: item, in: beforeLines)
+                    var newStart = item.startLine
+                    var newEnd = item.endLine
+                    var deletedCompletely = false
 
-                for span in spans {
-                    if span.oldCount == 0 {
-                        // Pure insertion before span.oldStart (in original coordinates).
-                        if span.oldStart <= item.startLine {
-                            newStart += span.delta
-                            newEnd += span.delta
-                        } else if span.oldStart <= item.endLine {
-                            newEnd += span.delta
-                        }
-                    } else {
-                        if span.oldEnd < item.startLine {
-                            // Strictly above lock.
-                            newStart += span.delta
-                            newEnd += span.delta
-                        } else if span.oldStart > item.endLine {
-                            // Strictly below lock.
-                            continue
-                        } else if span.oldStart <= item.startLine && span.oldEnd >= item.endLine && span.newCount == 0 {
-                            // User explicitly overrode lock and deleted the entire locked span.
-                            deletedCompletely = true
-                            break
-                        } else if span.oldStart < item.startLine {
-                            // Edit started above the lock and overlapped into its top lines.
-                            let deletedBeforeStart = item.startLine - span.oldStart
-                            let overlapIntoLock = min(span.oldEnd, item.endLine) - item.startLine + 1
-                            newStart += span.newCount - deletedBeforeStart
-                            newEnd += span.newCount - deletedBeforeStart - overlapIntoLock + min(span.newCount, overlapIntoLock)
-                            if span.newCount == 0 {
-                                newStart = span.newStart
-                                newEnd = item.endLine + span.delta
+                    for span in spans {
+                        if span.oldCount == 0 {
+                            // Pure insertion before span.oldStart (in original coordinates).
+                            if span.oldStart <= item.startLine {
+                                newStart += span.delta
+                                newEnd += span.delta
+                            } else if span.oldStart <= item.endLine {
+                                newEnd += span.delta
                             }
                         } else {
-                            // Overlap starting inside the lock: adjust end by delta.
-                            newEnd += span.delta
-                        }
-                    }
-                }
-
-                // Content-anchored relocation: if the exact locked block still exists in `newLines`
-                // (even if the model rewrote surrounding lines or moved it elsewhere), snap the lock
-                // directly to the closest matching occurrence so content is never pinned to old lines.
-                if !expectedLines.isEmpty {
-                    let hits = Self.exactBlockOccurrences(of: expectedLines, in: newLines)
-                    if !hits.isEmpty {
-                        let hint = max(1, newStart)
-                        if let bestStart = hits.min(by: { abs($0 - hint) < abs($1 - hint) }) {
-                            let bestEnd = bestStart + expectedLines.count - 1
-                            let blockText = expectedLines.joined(separator: "\n")
-                            if bestStart != item.startLine || bestEnd != item.endLine || item.lockedText != blockText {
-                                item.startLine = bestStart
-                                item.endLine = bestEnd
-                                item.lockedText = blockText
-                                item.anchorText = Self.previewAnchor(lines: newLines, startLine: bestStart, endLine: bestEnd)
-                                changed = true
+                            if span.oldEnd < item.startLine {
+                                // Strictly above lock.
+                                newStart += span.delta
+                                newEnd += span.delta
+                            } else if span.oldStart > item.endLine {
+                                // Strictly below lock.
+                                continue
+                            } else if span.oldStart <= item.startLine && span.oldEnd >= item.endLine && span.newCount == 0 {
+                                // User explicitly overrode lock and deleted the entire locked span.
+                                deletedCompletely = true
+                                break
+                            } else if span.oldStart < item.startLine {
+                                // Edit started above the lock and overlapped into its top lines.
+                                let deletedBeforeStart = item.startLine - span.oldStart
+                                let overlapIntoLock = min(span.oldEnd, item.endLine) - item.startLine + 1
+                                newStart += span.newCount - deletedBeforeStart
+                                newEnd += span.newCount - deletedBeforeStart - overlapIntoLock + min(span.newCount, overlapIntoLock)
+                                if span.newCount == 0 {
+                                    newStart = span.newStart
+                                    newEnd = item.endLine + span.delta
+                                }
+                            } else {
+                                // Overlap starting inside the lock: adjust end by delta.
+                                newEnd += span.delta
                             }
-                            updated.append(item)
-                            continue
                         }
                     }
-                }
 
-                if deletedCompletely || newLines.isEmpty || newEnd < newStart {
-                    changed = true
-                    continue
+                    // Content-anchored relocation: if the exact locked block still exists in `newLines`
+                    // (even if the model rewrote surrounding lines or moved it elsewhere), snap the lock
+                    // directly to the closest matching occurrence so content is never pinned to old lines.
+                    if !expectedLines.isEmpty {
+                        let hits = Self.exactBlockOccurrences(of: expectedLines, in: newLines)
+                        if !hits.isEmpty {
+                            let hint = max(1, newStart)
+                            if let bestStart = hits.min(by: { abs($0 - hint) < abs($1 - hint) }) {
+                                let bestEnd = bestStart + expectedLines.count - 1
+                                let blockText = expectedLines.joined(separator: "\n")
+                                if bestStart != item.startLine || bestEnd != item.endLine || item.lockedText != blockText {
+                                    item.startLine = bestStart
+                                    item.endLine = bestEnd
+                                    item.lockedText = blockText
+                                    item.anchorText = Self.previewAnchor(lines: newLines, startLine: bestStart, endLine: bestEnd)
+                                    changed = true
+                                }
+                                updated.append(item)
+                                continue
+                            }
+                        }
+                    }
+
+                    if deletedCompletely || newLines.isEmpty || newEnd < newStart {
+                        changed = true
+                        continue
+                    }
+                    let clampedStart = max(1, min(newStart, newLines.count))
+                    let clampedEnd = max(clampedStart, min(newEnd, newLines.count))
+                    let updatedText = Self.extractBlockText(lines: newLines, startLine: clampedStart, endLine: clampedEnd)
+                    if clampedStart != item.startLine || clampedEnd != item.endLine || item.lockedText != updatedText {
+                        item.startLine = clampedStart
+                        item.endLine = clampedEnd
+                        item.lockedText = updatedText
+                        item.anchorText = Self.previewAnchor(lines: newLines, startLine: clampedStart, endLine: clampedEnd)
+                        changed = true
+                    }
+                    updated.append(item)
                 }
-                let clampedStart = max(1, min(newStart, newLines.count))
-                let clampedEnd = max(clampedStart, min(newEnd, newLines.count))
-                let updatedText = Self.extractBlockText(lines: newLines, startLine: clampedStart, endLine: clampedEnd)
-                if clampedStart != item.startLine || clampedEnd != item.endLine || item.lockedText != updatedText {
-                    item.startLine = clampedStart
-                    item.endLine = clampedEnd
-                    item.lockedText = updatedText
-                    item.anchorText = Self.previewAnchor(lines: newLines, startLine: clampedStart, endLine: clampedEnd)
-                    changed = true
+                if changed {
+                    entries = updated
+                    savePreservingUnknownLocked()
                 }
-                updated.append(item)
-            }
-            if changed {
-                entries = updated
-                saveLocked()
             }
         }
     }
@@ -339,12 +355,14 @@ final class WorkspaceLockStore: @unchecked Sendable {
         return lines[(startLine - 1)..<endLine].joined(separator: "\n")
     }
 
+    /// Prefers persisted `lockedText` over slicing `beforeLines[startLine-1..<endLine]` so
+    /// external edits that shifted lines above a lock still match the locked content accurately.
     private static func expectedLines(for item: WorkspaceLock, in beforeLines: [String]) -> [String] {
-        if item.startLine >= 1, item.endLine >= item.startLine, item.endLine <= beforeLines.count {
-            return Array(beforeLines[(item.startLine - 1)..<item.endLine])
-        }
         if let stored = item.lockedText, !stored.isEmpty {
             return WorkspaceDiff.splitLines(stored)
+        }
+        if item.startLine >= 1, item.endLine >= item.startLine, item.endLine <= beforeLines.count {
+            return Array(beforeLines[(item.startLine - 1)..<item.endLine])
         }
         return []
     }
@@ -480,27 +498,94 @@ final class WorkspaceLockStore: @unchecked Sendable {
 
     // MARK: - Persistence
 
+    private struct LocksEnvelope: Codable {
+        let schemaVersion: Int
+        let locks: [WorkspaceLock]
+    }
+
     private static func load(from url: URL) -> [WorkspaceLock] {
         guard let data = try? Data(contentsOf: url) else { return [] }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
-        return (try? dec.decode([WorkspaceLock].self, from: data)) ?? []
+        if let env = try? dec.decode(LocksEnvelope.self, from: data) {
+            return env.locks
+        }
+        if let legacy = try? dec.decode([WorkspaceLock].self, from: data) {
+            return legacy
+        }
+        return []
     }
 
-    private func saveLocked() {
+    private func reloadFromDiskLocked() {
         guard let url = storageFile else { return }
-        let dir = url.deletingLastPathComponent()
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        #if !os(Windows)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o700], ofItemAtPath: dir.path)
-        #endif
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        enc.dateEncodingStrategy = .iso8601
-        guard let data = try? enc.encode(entries) else { return }
-        try? data.write(to: url, options: .atomic)
-        #if !os(Windows)
-        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        #endif
+        if FileManager.default.fileExists(atPath: url.path) {
+            entries = Self.load(from: url)
+        } else {
+            entries = []
+        }
+    }
+
+    private var holdingDiskLock = false
+
+    private func withDiskLockAndReloadLocked<T>(_ body: () -> T) -> T {
+        guard let url = storageFile else {
+            return body()
+        }
+        if let result = try? IntegrationFileIO.withFileLock(for: url, body: {
+            self.holdingDiskLock = true
+            defer { self.holdingDiskLock = false }
+            self.reloadFromDiskLocked()
+            return body()
+        }) {
+            return result
+        }
+        // Fail closed on disk persistence when the lock cannot be acquired;
+        // reload the latest on-disk view without writing unlocked.
+        reloadFromDiskLocked()
+        return body()
+    }
+
+    /// Writes `{ "schemaVersion": 1, "locks": [...] }` atomically with `0600` permissions while
+    /// preserving any unknown top-level keys and unknown per-lock keys written by external clients.
+    private func savePreservingUnknownLocked() {
+        guard let url = storageFile, holdingDiskLock else { return }
+        var root = IntegrationFileIO.readJSONObject(from: url)
+        var existingByID: [String: [String: Any]] = [:]
+        if let rawLocks = root["locks"] as? [[String: Any]] {
+            for dict in rawLocks {
+                if let id = dict["id"] as? String {
+                    existingByID[id] = dict
+                }
+            }
+        }
+        let iso = ISO8601DateFormatter()
+        iso.formatOptions = [.withInternetDateTime]
+        iso.timeZone = TimeZone(secondsFromGMT: 0)
+
+        let serializedLocks: [[String: Any]] = entries.map { item in
+            var dict = existingByID[item.id] ?? [:]
+            dict["id"] = item.id
+            dict["relativePath"] = item.relativePath
+            dict["startLine"] = item.startLine
+            dict["endLine"] = item.endLine
+            if let label = item.label {
+                dict["label"] = label
+            } else {
+                dict["label"] = NSNull()
+            }
+            dict["anchorText"] = item.anchorText
+            if let lockedText = item.lockedText {
+                dict["lockedText"] = lockedText
+            } else {
+                dict["lockedText"] = NSNull()
+            }
+            dict["source"] = item.source.rawValue
+            dict["createdAt"] = iso.string(from: item.createdAt)
+            return dict
+        }
+
+        root["schemaVersion"] = 1
+        root["locks"] = serializedLocks
+        try? IntegrationFileIO.writeJSONObject(root, to: url)
     }
 }

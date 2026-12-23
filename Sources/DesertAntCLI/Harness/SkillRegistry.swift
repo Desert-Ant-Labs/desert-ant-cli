@@ -20,6 +20,7 @@ enum SkillRegistry {
     }
 
     struct Skill: Codable, Equatable, Sendable {
+        var schemaVersion: Int = 1
         /// Slash name without leading `/` (lowercase, letters/digits/`-`/`_`), for example `"proofread"`.
         let name: String
         let description: String
@@ -33,6 +34,45 @@ enum SkillRegistry {
         let promptTemplate: String
 
         var slashName: String { "/\(name)" }
+
+        enum CodingKeys: String, CodingKey {
+            case schemaVersion, name, description, argumentsHint, category, preferredMode, source, filePath, promptTemplate
+        }
+
+        init(
+            schemaVersion: Int = 1,
+            name: String,
+            description: String,
+            argumentsHint: String?,
+            category: String,
+            preferredMode: String?,
+            source: Source,
+            filePath: String?,
+            promptTemplate: String
+        ) {
+            self.schemaVersion = schemaVersion
+            self.name = name
+            self.description = description
+            self.argumentsHint = argumentsHint
+            self.category = category
+            self.preferredMode = preferredMode
+            self.source = source
+            self.filePath = filePath
+            self.promptTemplate = promptTemplate
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+            self.name = try c.decode(String.self, forKey: .name)
+            self.description = try c.decode(String.self, forKey: .description)
+            self.argumentsHint = try c.decodeIfPresent(String.self, forKey: .argumentsHint)
+            self.category = try c.decode(String.self, forKey: .category)
+            self.preferredMode = try c.decodeIfPresent(String.self, forKey: .preferredMode)
+            self.source = try c.decode(Source.self, forKey: .source)
+            self.filePath = try c.decodeIfPresent(String.self, forKey: .filePath)
+            self.promptTemplate = try c.decode(String.self, forKey: .promptTemplate)
+        }
     }
 
     struct SkillSummary: Codable, Equatable, Sendable {

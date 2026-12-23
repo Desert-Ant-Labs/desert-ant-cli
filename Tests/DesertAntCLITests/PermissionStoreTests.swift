@@ -228,4 +228,59 @@ final class PermissionStoreTests: XCTestCase {
         XCTAssertNil(writer.currentSnapshot().maxTokens)
         writer.remove()
     }
+
+    func testOneKeyAutoEditSessionAndReadOnlyZeroPromptCommands() throws {
+        var enabledSessionAutoEdit = 0
+        var askCount = 0
+        let perms = ToolPermissions(autoEdit: false) { _ in
+            askCount += 1
+            return .autoEditSession
+        }
+        perms.setPersistenceHooks(
+            onSaveProjectRule: nil,
+            onEnableAlwaysWeb: nil,
+            onEnableAutoEditSession: { enabledSessionAutoEdit += 1 }
+        )
+
+        // First unlocked edit prompts; user presses 'e' once -> enables auto-edit for the session.
+        let edit1 = ToolAction(kind: .write, tool: "workspace_edit_file", summary: "Edit a.swift", scope: "Sources/a.swift")
+        let edit2 = ToolAction(kind: .write, tool: "workspace_edit_file", summary: "Edit b.swift", scope: "Sources/b.swift")
+        let safeTest = ToolAction(
+            kind: .command,
+            tool: WorkspaceRunner.toolName,
+            summary: "Run swift test",
+            scope: "run:swift test",
+            matchTarget: "run:swift test --filter Foo"
+        )
+        let unsafeShell = ToolAction(
+            kind: .command,
+            tool: WorkspaceRunner.toolName,
+            summary: "Run rm -rf build",
+            scope: "run:rm",
+            forcePrompt: true
+        )
+
+        XCTAssertEqual(perms.authorize(edit1), .allowed)
+        XCTAssertEqual(enabledSessionAutoEdit, 1)
+        XCTAssertTrue(perms.isAutoEditEnabled)
+
+        // Subsequent unlocked edits AND safe build/test commands run without prompting.
+        XCTAssertEqual(perms.authorize(edit2), .allowed)
+        XCTAssertEqual(perms.authorize(safeTest), .allowed)
+        XCTAssertEqual(askCount, 1)
+
+        // Unsafe shell commands STILL force a prompt even with auto-edit on.
+        XCTAssertEqual(perms.authorize(unsafeShell), .allowed)
+        XCTAssertEqual(askCount, 2)
+
+        // Pure read-only inspection commands need zero prompt at all (action == nil).
+        XCTAssertTrue(WorkspaceRunner.isReadOnlySafeCommand(["git", "status"]))
+        XCTAssertTrue(WorkspaceRunner.isReadOnlySafeCommand(["git", "diff", "--stat"]))
+        XCTAssertTrue(WorkspaceRunner.isReadOnlySafeCommand(["ls", "Sources"]))
+        XCTAssertTrue(WorkspaceRunner.isReadOnlySafeCommand(["swift", "--version"]))
+        XCTAssertFalse(WorkspaceRunner.isReadOnlySafeCommand(["ls", "/etc"]))
+        XCTAssertFalse(WorkspaceRunner.isReadOnlySafeCommand(["head", "../secret.txt"]))
+        XCTAssertFalse(WorkspaceRunner.isReadOnlySafeCommand(["git", "branch", "-D", "old"]))
+        XCTAssertFalse(WorkspaceRunner.isReadOnlySafeCommand(["swift", "test"]))
+    }
 }

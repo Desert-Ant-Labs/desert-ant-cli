@@ -62,9 +62,10 @@ final class WorkspaceRunnerTests: XCTestCase {
         )
         XCTAssertFalse(plan.useShell)
         XCTAssertEqual(plan.directArgv, ["swift", "test", "--filter", "MyTest"])
-        XCTAssertTrue(PermissionStore.matches(rule2, action: plan.action))
-        XCTAssertTrue(PermissionStore.matches(rule4, action: plan.action))
-        XCTAssertFalse(PermissionStore.isAutoEditEligible(plan.action))
+        let planAction = try XCTUnwrap(plan.action)
+        XCTAssertTrue(PermissionStore.matches(rule2, action: planAction))
+        XCTAssertTrue(PermissionStore.matches(rule4, action: planAction))
+        XCTAssertTrue(PermissionStore.isAutoEditEligible(planAction))
 
         let otherPlan = try WorkspaceRunner.plan(
             call: ParsedToolCall(id: "c2", name: WorkspaceRunner.toolName, arguments: .object([
@@ -72,7 +73,18 @@ final class WorkspaceRunnerTests: XCTestCase {
             ])),
             in: ws
         )
-        XCTAssertFalse(PermissionStore.matches(rule2, action: otherPlan.action))
+        let otherAction = try XCTUnwrap(otherPlan.action)
+        XCTAssertFalse(PermissionStore.matches(rule2, action: otherAction))
+
+        let dangerousPlan = try WorkspaceRunner.plan(
+            call: ParsedToolCall(id: "c3", name: WorkspaceRunner.toolName, arguments: .object([
+                "command": .string("rm -rf .build"),
+            ])),
+            in: ws
+        )
+        let dangerousAction = try XCTUnwrap(dangerousPlan.action)
+        XCTAssertTrue(dangerousAction.forcePrompt)
+        XCTAssertFalse(PermissionStore.isAutoEditEligible(dangerousAction))
 
         // Dangerous, bare-runner, or wildcard rules must be rejected at parse time.
         XCTAssertThrowsError(try PermissionStore.parseRule("run:*"))

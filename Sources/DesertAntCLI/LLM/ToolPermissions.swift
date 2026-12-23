@@ -94,6 +94,7 @@ enum ToolApproval: Sendable, Equatable {
     case once
     case session
     case project
+    case autoEditSession
     case alwaysWeb
     case deny
 }
@@ -108,6 +109,7 @@ struct ToolApprovalOutcome: Sendable, Equatable {
         case .once: return "once"
         case .session: return "always"
         case .project: return "project"
+        case .autoEditSession: return "auto_edit"
         case .alwaysWeb: return "always_web"
         case .deny: return "no"
         }
@@ -191,6 +193,7 @@ final class ToolPermissions: @unchecked Sendable {
     private var projectSaveEnabled: Bool
     private var onSaveProjectRule: ((PermissionStore.Rule) -> Void)?
     private var onEnableAlwaysWeb: (() -> Void)?
+    private var onEnableAutoEditSession: (() -> Void)?
     private let askDetailed: DetailedAsker
     private var observer: ToolApprovalObserver?
 
@@ -300,11 +303,13 @@ final class ToolPermissions: @unchecked Sendable {
 
     func setPersistenceHooks(
         onSaveProjectRule: ((PermissionStore.Rule) -> Void)?,
-        onEnableAlwaysWeb: (() -> Void)?
+        onEnableAlwaysWeb: (() -> Void)?,
+        onEnableAutoEditSession: (() -> Void)? = nil
     ) {
         lock.withLock {
             self.onSaveProjectRule = onSaveProjectRule
             self.onEnableAlwaysWeb = onEnableAlwaysWeb
+            self.onEnableAutoEditSession = onEnableAutoEditSession
         }
     }
 
@@ -340,11 +345,13 @@ final class ToolPermissions: @unchecked Sendable {
             guard Terminal.isTTY(STDIN_FILENO), Terminal.isTTY(STDERR_FILENO) else { return nil }
             let allowProject = ref.value?.lock.withLock { ref.value?.projectSaveEnabled ?? false } ?? canSaveProjectRule
             let allowAlwaysWeb = action.kind == .network && !(ref.value?.isAlwaysAllowWebEnabled ?? alwaysAllowWeb)
+            let allowAutoEdit = PermissionStore.isAutoEditEligible(action) && !(ref.value?.isAutoEditEnabled ?? autoEdit)
             return TerminalApprovalPrompt.askDetailed(
                 action,
                 palette: palette,
                 allowProject: allowProject,
-                allowAlwaysWeb: allowAlwaysWeb
+                allowAlwaysWeb: allowAlwaysWeb,
+                allowAutoEdit: allowAutoEdit
             )
         }
         ref.value = perms
@@ -357,8 +364,13 @@ final class ToolPermissions: @unchecked Sendable {
             return .allowed
         }
 
-        let (currentObserver, allowProject, allowAlwaysWeb) = lock.withLock {
-            (observer, projectSaveEnabled && !action.forcePrompt, action.kind == .network && !action.forcePrompt && !alwaysAllowWebEnabled)
+        let (currentObserver, allowProject, allowAlwaysWeb, allowAutoEdit) = lock.withLock {
+            (
+                observer,
+                projectSaveEnabled && !action.forcePrompt,
+                action.kind == .network && !action.forcePrompt && !alwaysAllowWebEnabled,
+                PermissionStore.isAutoEditEligible(action) && !autoEditEnabled
+            )
         }
         let approvalId = "apr_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(8).lowercased())"
         let promptText = TerminalApprovalPrompt.promptLine(for: action)
@@ -366,7 +378,8 @@ final class ToolPermissions: @unchecked Sendable {
             for: action,
             canExpand: action.fullPreviewLines.count > action.previewLines.count,
             allowProject: allowProject,
-            allowAlwaysWeb: allowAlwaysWeb
+            allowAlwaysWeb: allowAlwaysWeb,
+            allowAutoEdit: allowAutoEdit
         )
 
         currentObserver?.beforePrompt()
@@ -380,7 +393,7 @@ final class ToolPermissions: @unchecked Sendable {
         }
 
         let effectiveApproval: ToolApproval = {
-            if action.forcePrompt && (outcome.approval == .session || outcome.approval == .project || outcome.approval == .alwaysWeb) {
+            if action.forcePrompt && (outcome.approval == .session || outcome.approval == .project || outcome.approval == .alwaysWeb || outcome.approval == .autoEditSession) {
                 return .once
             }
             if outcome.approval == .project && !allowProject {
@@ -389,12 +402,16 @@ final class ToolPermissions: @unchecked Sendable {
             if outcome.approval == .alwaysWeb && action.kind != .network {
                 return .once
             }
+            if outcome.approval == .autoEditSession && !PermissionStore.isAutoEditEligible(action) {
+                return .once
+            }
             return outcome.approval
         }()
 
         let effectiveDecision: String
         var savedRule: PermissionStore.Rule? = nil
         var enabledAlwaysWeb = false
+        var enabledAutoEdit = false
         switch effectiveApproval {
         case .once:
             effectiveDecision = "once"
@@ -414,6 +431,15 @@ final class ToolPermissions: @unchecked Sendable {
                     }
                 }
                 savedRule = rule
+            }
+        case .autoEditSession:
+            effectiveDecision = "auto_edit"
+            if PermissionStore.isAutoEditEligible(action) {
+                lock.withLock {
+                    autoEditEnabled = true
+                    _ = grants.insert(grant)
+                }
+                enabledAutoEdit = true
             }
         case .alwaysWeb:
             effectiveDecision = "always_web"
@@ -436,11 +462,15 @@ final class ToolPermissions: @unchecked Sendable {
             let hook = lock.withLock { onEnableAlwaysWeb }
             hook?()
         }
+        if enabledAutoEdit {
+            let hook = lock.withLock { onEnableAutoEditSession }
+            hook?()
+        }
 
         currentObserver?.onResponse(approvalId, callId, action, effectiveDecision, outcome.key)
 
         switch effectiveApproval {
-        case .once, .session, .project, .alwaysWeb:
+        case .once, .session, .project, .autoEditSession, .alwaysWeb:
             return .allowed
         case .deny:
             return .declined(action)
@@ -492,7 +522,8 @@ enum TerminalApprovalPrompt {
         for action: ToolAction,
         canExpand: Bool,
         allowProject: Bool = false,
-        allowAlwaysWeb: Bool = false
+        allowAlwaysWeb: Bool = false,
+        allowAutoEdit: Bool = false
     ) -> [ChatTranscript.ApprovalChoice] {
         let safeScope = sanitize(action.scope, allowNewlines: false)
         var list: [ChatTranscript.ApprovalChoice] = []
@@ -517,12 +548,16 @@ enum TerminalApprovalPrompt {
             list.append(.init(key: "n", label: noLabel, action: "no"))
         } else {
             list.append(.init(key: "y", label: "yes", action: "once"))
-            list.append(.init(key: "a", label: "yes to \(safeScope) for this session", action: "always"))
+            let compactScope = safeScope.count > 26 ? String(safeScope.prefix(23)) + "..." : safeScope
+            list.append(.init(key: "a", label: "allow \(compactScope)", action: "always"))
+            if allowAutoEdit && PermissionStore.isAutoEditEligible(action) {
+                list.append(.init(key: "e", label: "auto-edit", action: "auto_edit"))
+            }
             if allowProject {
-                list.append(.init(key: "p", label: "always allow in project", action: "project"))
+                list.append(.init(key: "p", label: "allow in project", action: "project"))
             }
             if allowAlwaysWeb && action.kind == .network {
-                list.append(.init(key: "w", label: "always allow web", action: "always_web"))
+                list.append(.init(key: "w", label: "always web", action: "always_web"))
             }
             if canExpand {
                 list.append(.init(key: "d", label: "full diff", action: "expand"))
@@ -536,6 +571,54 @@ enum TerminalApprovalPrompt {
         choices.map { "\($0.key) \($0.label)" }.joined(separator: "  ·  ")
     }
 
+    /// Formats single-key choices with subtle keycap emphasis and width-aware line wrapping
+    /// so approval options never split mid-label on narrow terminals.
+    static func formatStyledChoiceLines(
+        _ choices: [ChatTranscript.ApprovalChoice],
+        maxWidth: Int = ChatChrome.cardWidth(),
+        palette p: Palette
+    ) -> [String] {
+        let sepPlain = "  ·  "
+        let sepStyled = p.paint(.hairline, "  ·  ")
+        let budget = max(28, maxWidth - 6)
+
+        func styledItem(_ c: ChatTranscript.ApprovalChoice) -> (plain: String, styled: String) {
+            let plain = "\(c.key) \(c.label)"
+            guard p.enabled else { return (plain, plain) }
+            let keyStyled: String = switch c.key {
+            case "y": p.ok(c.key)
+            case "n": p.dim(c.key)
+            case "e": p.warn(c.key)
+            default: p.ink(c.key)
+            }
+            return (plain, "\(keyStyled) \(p.faint(c.label))")
+        }
+
+        var lines: [String] = []
+        var curPlainLen = 0
+        var curStyled = ""
+        for choice in choices {
+            let item = styledItem(choice)
+            let addLen = curPlainLen == 0 ? item.plain.count : sepPlain.count + item.plain.count
+            if curPlainLen > 0 && curPlainLen + addLen > budget {
+                lines.append(curStyled)
+                curPlainLen = item.plain.count
+                curStyled = item.styled
+            } else {
+                if curPlainLen > 0 {
+                    curStyled += sepStyled
+                    curPlainLen += sepPlain.count
+                }
+                curStyled += item.styled
+                curPlainLen += item.plain.count
+            }
+        }
+        if !curStyled.isEmpty {
+            lines.append(curStyled)
+        }
+        return lines
+    }
+
     static func ask(_ action: ToolAction, palette p: Palette) -> ToolApproval {
         askDetailed(action, palette: p).approval
     }
@@ -544,7 +627,8 @@ enum TerminalApprovalPrompt {
         _ action: ToolAction,
         palette p: Palette,
         allowProject: Bool = false,
-        allowAlwaysWeb: Bool = false
+        allowAlwaysWeb: Bool = false,
+        allowAutoEdit: Bool = false
     ) -> ToolApprovalOutcome {
         let safeSummary = sanitize(action.summary, allowNewlines: false)
         // Starts with `? ` at column 0 so both terminal readers and Swarm recognize every approval uniformly.
@@ -566,16 +650,25 @@ enum TerminalApprovalPrompt {
 
         let effectiveAllowProject = allowProject && !action.forcePrompt
         let effectiveAllowAlwaysWeb = allowAlwaysWeb && !action.forcePrompt && action.kind == .network
+        let effectiveAllowAutoEdit = allowAutoEdit && PermissionStore.isAutoEditEligible(action)
         var canExpand = action.fullPreviewLines.count > action.previewLines.count
         while true {
             let currentChoices = choices(
                 for: action,
                 canExpand: canExpand,
                 allowProject: effectiveAllowProject,
-                allowAlwaysWeb: effectiveAllowAlwaysWeb
+                allowAlwaysWeb: effectiveAllowAlwaysWeb,
+                allowAutoEdit: effectiveAllowAutoEdit
             )
-            let choicesText = formatChoicesLine(currentChoices)
-            Terminal.writeError("  \(p.faint(choicesText))  \(p.model("›")) ")
+            let choiceLines = formatStyledChoiceLines(currentChoices, palette: p)
+            if choiceLines.count <= 1 {
+                Terminal.writeError("  \(choiceLines.first ?? "")  \(p.model("›")) ")
+            } else {
+                for line in choiceLines.dropLast() {
+                    Terminal.writeError("  \(line)\n")
+                }
+                Terminal.writeError("  \(choiceLines.last ?? "")  \(p.model("›")) ")
+            }
 
             #if !os(Windows)
             if Terminal.isTTY(STDIN_FILENO),
@@ -583,6 +676,7 @@ enum TerminalApprovalPrompt {
                    allowAlways: !action.forcePrompt,
                    allowProject: effectiveAllowProject,
                    allowAlwaysWeb: effectiveAllowAlwaysWeb,
+                   allowAutoEdit: effectiveAllowAutoEdit,
                    allowExpand: canExpand
                ) {
                 switch keyOutcome {
@@ -616,13 +710,16 @@ enum TerminalApprovalPrompt {
                 continue
             }
             let parsed = parse(answer)
-            if action.forcePrompt && (parsed == .session || parsed == .project || parsed == .alwaysWeb) {
+            if action.forcePrompt && (parsed == .session || parsed == .project || parsed == .alwaysWeb || parsed == .autoEditSession) {
                 return ToolApprovalOutcome(approval: .once, key: "y")
             }
             if parsed == .project && !effectiveAllowProject {
                 return ToolApprovalOutcome(approval: .session, key: "a")
             }
             if parsed == .alwaysWeb && !effectiveAllowAlwaysWeb {
+                return ToolApprovalOutcome(approval: .once, key: "y")
+            }
+            if parsed == .autoEditSession && !effectiveAllowAutoEdit {
                 return ToolApprovalOutcome(approval: .once, key: "y")
             }
             let key: String? = norm.isEmpty ? "enter" : String(norm.prefix(1))
@@ -642,6 +739,7 @@ enum TerminalApprovalPrompt {
         allowAlways: Bool,
         allowProject: Bool = false,
         allowAlwaysWeb: Bool = false,
+        allowAutoEdit: Bool = false,
         allowExpand: Bool,
         isBareEscape: Bool = true
     ) -> SingleKeyEvent? {
@@ -651,6 +749,9 @@ enum TerminalApprovalPrompt {
         case UInt8(ascii: "a"), UInt8(ascii: "A"):
             guard allowAlways else { return nil }
             return .answer(ToolApprovalOutcome(approval: .session, key: "a"))
+        case UInt8(ascii: "e"), UInt8(ascii: "E"):
+            guard allowAutoEdit else { return nil }
+            return .answer(ToolApprovalOutcome(approval: .autoEditSession, key: "e"))
         case UInt8(ascii: "p"), UInt8(ascii: "P"):
             guard allowProject else { return nil }
             return .answer(ToolApprovalOutcome(approval: .project, key: "p"))
@@ -681,6 +782,7 @@ enum TerminalApprovalPrompt {
         allowAlways: Bool,
         allowProject: Bool,
         allowAlwaysWeb: Bool,
+        allowAutoEdit: Bool,
         allowExpand: Bool
     ) -> SingleKeyEvent? {
         var original = termios()
@@ -729,6 +831,7 @@ enum TerminalApprovalPrompt {
                 allowAlways: allowAlways,
                 allowProject: allowProject,
                 allowAlwaysWeb: allowAlwaysWeb,
+                allowAutoEdit: allowAutoEdit,
                 allowExpand: allowExpand,
                 isBareEscape: isBareEscape
             ) {
@@ -865,6 +968,7 @@ enum TerminalApprovalPrompt {
         switch answer?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
         case "y", "yes": return .once
         case "a", "always": return .session
+        case "e", "auto", "auto-edit", "autoedit": return .autoEditSession
         case "p", "project": return .project
         case "w", "web": return .alwaysWeb
         default: return .deny

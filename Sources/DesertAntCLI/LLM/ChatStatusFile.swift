@@ -80,11 +80,44 @@ enum ChatStatusFile {
         let diff: [DiffLine]?
     }
 
+    struct StatusLock: Codable, Equatable, Sendable {
+        let id: String
+        let relativePath: String
+        let startLine: Int
+        let endLine: Int
+        let label: String?
+        let anchorText: String
+        let lockedText: String?
+        let source: String
+        let createdAt: String?
+
+        static func from(_ lock: WorkspaceLock) -> StatusLock {
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions = [.withInternetDateTime]
+            iso.timeZone = TimeZone(secondsFromGMT: 0)
+            return StatusLock(
+                id: lock.id,
+                relativePath: lock.relativePath,
+                startLine: lock.startLine,
+                endLine: lock.endLine,
+                label: lock.label,
+                anchorText: lock.anchorText,
+                lockedText: lock.lockedText,
+                source: lock.source.rawValue,
+                createdAt: iso.string(from: lock.createdAt)
+            )
+        }
+    }
+
     struct Snapshot: Codable, Equatable, Sendable {
+        let schemaVersion: Int
         let schema: Int
+        let cliVersion: String
+        let capabilities: [String]
         let pid: Int32
         var sessionId: String?
         var transcript: String?
+        var transcriptPath: String?
         var dir: String?
         var workspaceKind: String?
         var name: String?
@@ -107,6 +140,8 @@ enum ChatStatusFile {
         var maxContextWindow: Int?
         var contextMode: String?
         var contextNote: String?
+        var thinking: Bool?
+        var hasSystemPrompt: Bool?
         var webEnabled: Bool?
         var toolsEnabled: Bool?
         var maxTokens: Int?
@@ -118,11 +153,179 @@ enum ChatStatusFile {
         var projectAllowCount: Int?
         var projectAllowRules: [String]?
         var protectedPaths: [String]?
+        var locks: [StatusLock]?
         var skills: [SkillRegistry.SkillSummary]?
         var queued: [String]
         var tool: ActiveTool?
         var prompt: ActivePrompt?
         var notice: String?
+
+        enum CodingKeys: String, CodingKey {
+            case schemaVersion, schema, cliVersion, capabilities, pid, sessionId, transcript, transcriptPath
+            case dir, workspaceKind, name, server, state, working, label, detail, progress, tokens
+            case turnStartedAt, phaseStartedAt, lastProgressAt, updatedAt, model, displayName, edition
+            case contextUsed, contextWindow, maxContextWindow, contextMode, contextNote
+            case thinking, hasSystemPrompt, webEnabled, toolsEnabled, maxTokens, temperature
+            case autoEdit, autoEditScope, mode, webAlwaysAllow, projectAllowCount, projectAllowRules
+            case protectedPaths, locks, skills, queued, tool, prompt, notice
+        }
+
+        init(
+            schemaVersion: Int = ChatStatusFile.schemaVersion,
+            schema: Int = ChatStatusFile.schemaVersion,
+            cliVersion: String = Version.cli,
+            capabilities: [String] = ChatSlashCommands.integrationCapabilities,
+            pid: Int32,
+            sessionId: String?,
+            transcript: String?,
+            transcriptPath: String? = nil,
+            dir: String?,
+            workspaceKind: String?,
+            name: String?,
+            server: String,
+            state: State,
+            working: Bool,
+            label: String?,
+            detail: String?,
+            progress: Double?,
+            tokens: Int,
+            turnStartedAt: Int64?,
+            phaseStartedAt: Int64?,
+            lastProgressAt: Int64?,
+            updatedAt: Int64,
+            model: String?,
+            displayName: String?,
+            edition: String?,
+            contextUsed: Int?,
+            contextWindow: Int?,
+            maxContextWindow: Int?,
+            contextMode: String?,
+            contextNote: String?,
+            thinking: Bool? = nil,
+            hasSystemPrompt: Bool? = nil,
+            webEnabled: Bool?,
+            toolsEnabled: Bool?,
+            maxTokens: Int?,
+            temperature: Double?,
+            autoEdit: Bool?,
+            autoEditScope: String?,
+            mode: String?,
+            webAlwaysAllow: Bool?,
+            projectAllowCount: Int?,
+            projectAllowRules: [String]?,
+            protectedPaths: [String]?,
+            locks: [StatusLock]? = nil,
+            skills: [SkillRegistry.SkillSummary]?,
+            queued: [String],
+            tool: ActiveTool?,
+            prompt: ActivePrompt?,
+            notice: String?
+        ) {
+            self.schemaVersion = schemaVersion
+            self.schema = schema
+            self.cliVersion = cliVersion
+            self.capabilities = capabilities
+            self.pid = pid
+            self.sessionId = sessionId
+            self.transcript = transcript
+            self.transcriptPath = transcriptPath ?? transcript
+            self.dir = dir
+            self.workspaceKind = workspaceKind
+            self.name = name
+            self.server = server
+            self.state = state
+            self.working = working
+            self.label = label
+            self.detail = detail
+            self.progress = progress
+            self.tokens = tokens
+            self.turnStartedAt = turnStartedAt
+            self.phaseStartedAt = phaseStartedAt
+            self.lastProgressAt = lastProgressAt
+            self.updatedAt = updatedAt
+            self.model = model
+            self.displayName = displayName
+            self.edition = edition
+            self.contextUsed = contextUsed
+            self.contextWindow = contextWindow
+            self.maxContextWindow = maxContextWindow
+            self.contextMode = contextMode
+            self.contextNote = contextNote
+            self.thinking = thinking
+            self.hasSystemPrompt = hasSystemPrompt
+            self.webEnabled = webEnabled
+            self.toolsEnabled = toolsEnabled
+            self.maxTokens = maxTokens
+            self.temperature = temperature
+            self.autoEdit = autoEdit
+            self.autoEditScope = autoEditScope
+            self.mode = mode
+            self.webAlwaysAllow = webAlwaysAllow
+            self.projectAllowCount = projectAllowCount
+            self.projectAllowRules = projectAllowRules
+            self.protectedPaths = protectedPaths
+            self.locks = locks
+            self.skills = skills
+            self.queued = queued
+            self.tool = tool
+            self.prompt = prompt
+            self.notice = notice
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.schema = try c.decodeIfPresent(Int.self, forKey: .schema) ?? ChatStatusFile.schemaVersion
+            self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? self.schema
+            self.cliVersion = try c.decodeIfPresent(String.self, forKey: .cliVersion) ?? Version.cli
+            self.capabilities = try c.decodeIfPresent([String].self, forKey: .capabilities) ?? []
+            self.pid = try c.decode(Int32.self, forKey: .pid)
+            self.sessionId = try c.decodeIfPresent(String.self, forKey: .sessionId)
+            let legacyT = try c.decodeIfPresent(String.self, forKey: .transcript)
+            let canonicalT = try c.decodeIfPresent(String.self, forKey: .transcriptPath)
+            self.transcript = legacyT ?? canonicalT
+            self.transcriptPath = canonicalT ?? legacyT
+            self.dir = try c.decodeIfPresent(String.self, forKey: .dir)
+            self.workspaceKind = try c.decodeIfPresent(String.self, forKey: .workspaceKind)
+            self.name = try c.decodeIfPresent(String.self, forKey: .name)
+            self.server = try c.decode(String.self, forKey: .server)
+            self.state = try c.decode(State.self, forKey: .state)
+            self.working = try c.decode(Bool.self, forKey: .working)
+            self.label = try c.decodeIfPresent(String.self, forKey: .label)
+            self.detail = try c.decodeIfPresent(String.self, forKey: .detail)
+            self.progress = try c.decodeIfPresent(Double.self, forKey: .progress)
+            self.tokens = try c.decode(Int.self, forKey: .tokens)
+            self.turnStartedAt = try c.decodeIfPresent(Int64.self, forKey: .turnStartedAt)
+            self.phaseStartedAt = try c.decodeIfPresent(Int64.self, forKey: .phaseStartedAt)
+            self.lastProgressAt = try c.decodeIfPresent(Int64.self, forKey: .lastProgressAt)
+            self.updatedAt = try c.decode(Int64.self, forKey: .updatedAt)
+            self.model = try c.decodeIfPresent(String.self, forKey: .model)
+            self.displayName = try c.decodeIfPresent(String.self, forKey: .displayName)
+            self.edition = try c.decodeIfPresent(String.self, forKey: .edition)
+            self.contextUsed = try c.decodeIfPresent(Int.self, forKey: .contextUsed)
+            self.contextWindow = try c.decodeIfPresent(Int.self, forKey: .contextWindow)
+            self.maxContextWindow = try c.decodeIfPresent(Int.self, forKey: .maxContextWindow)
+            self.contextMode = try c.decodeIfPresent(String.self, forKey: .contextMode)
+            self.contextNote = try c.decodeIfPresent(String.self, forKey: .contextNote)
+            self.thinking = try c.decodeIfPresent(Bool.self, forKey: .thinking)
+            self.hasSystemPrompt = try c.decodeIfPresent(Bool.self, forKey: .hasSystemPrompt)
+            self.webEnabled = try c.decodeIfPresent(Bool.self, forKey: .webEnabled)
+            self.toolsEnabled = try c.decodeIfPresent(Bool.self, forKey: .toolsEnabled)
+            self.maxTokens = try c.decodeIfPresent(Int.self, forKey: .maxTokens)
+            self.temperature = try c.decodeIfPresent(Double.self, forKey: .temperature)
+            self.autoEdit = try c.decodeIfPresent(Bool.self, forKey: .autoEdit)
+            self.autoEditScope = try c.decodeIfPresent(String.self, forKey: .autoEditScope)
+            self.mode = try c.decodeIfPresent(String.self, forKey: .mode)
+            self.webAlwaysAllow = try c.decodeIfPresent(Bool.self, forKey: .webAlwaysAllow)
+            self.projectAllowCount = try c.decodeIfPresent(Int.self, forKey: .projectAllowCount)
+            self.projectAllowRules = try c.decodeIfPresent([String].self, forKey: .projectAllowRules)
+            self.protectedPaths = try c.decodeIfPresent([String].self, forKey: .protectedPaths)
+            self.locks = try c.decodeIfPresent([StatusLock].self, forKey: .locks)
+            self.skills = try c.decodeIfPresent([SkillRegistry.SkillSummary].self, forKey: .skills)
+            self.queued = try c.decodeIfPresent([String].self, forKey: .queued) ?? []
+            self.tool = try c.decodeIfPresent(ActiveTool.self, forKey: .tool)
+            self.prompt = try c.decodeIfPresent(ActivePrompt.self, forKey: .prompt)
+            self.notice = try c.decodeIfPresent(String.self, forKey: .notice)
+        }
     }
 
     static func defaultDirectory(env: [String: String] = ProcessInfo.processInfo.environment) -> String {
@@ -435,6 +638,8 @@ enum ChatStatusFile {
             maxContextWindow: Int?? = nil,
             contextMode: String? = nil,
             contextNote: String?? = nil,
+            thinking: Bool? = nil,
+            hasSystemPrompt: Bool? = nil,
             webEnabled: Bool? = nil,
             toolsEnabled: Bool? = nil,
             maxTokens: Int?? = nil,
@@ -446,11 +651,15 @@ enum ChatStatusFile {
             projectAllowCount: Int? = nil,
             projectAllowRules: [String]? = nil,
             protectedPaths: [String]? = nil,
+            locks: [StatusLock]? = nil,
             skills: [SkillRegistry.SkillSummary]? = nil
         ) {
             mutate(immediate: true) { s, _ in
                 if let sessionId { s.sessionId = sessionId }
-                if let transcript { s.transcript = transcript }
+                if let transcript {
+                    s.transcript = transcript
+                    s.transcriptPath = transcript
+                }
                 if let dir { s.dir = dir }
                 if let workspaceKind { s.workspaceKind = workspaceKind }
                 if let name { s.name = name }
@@ -463,6 +672,8 @@ enum ChatStatusFile {
                 if let maxContextWindow { s.maxContextWindow = maxContextWindow }
                 if let contextMode { s.contextMode = contextMode }
                 if let contextNote { s.contextNote = contextNote }
+                if let thinking { s.thinking = thinking }
+                if let hasSystemPrompt { s.hasSystemPrompt = hasSystemPrompt }
                 if let webEnabled { s.webEnabled = webEnabled }
                 if let toolsEnabled { s.toolsEnabled = toolsEnabled }
                 if let maxTokens { s.maxTokens = maxTokens }
@@ -474,6 +685,7 @@ enum ChatStatusFile {
                 if let projectAllowCount { s.projectAllowCount = projectAllowCount }
                 if let projectAllowRules { s.projectAllowRules = projectAllowRules }
                 if let protectedPaths { s.protectedPaths = protectedPaths }
+                if let locks { s.locks = locks }
                 if let skills { s.skills = skills }
             }
         }
@@ -813,28 +1025,10 @@ enum ChatStatusFile {
         private func writeAtomically(_ snap: Snapshot) {
             fileLock.withLock {
                 if lock.withLock({ closed }) { return }
-                let fm = FileManager.default
-                try? fm.createDirectory(atPath: directory, withIntermediateDirectories: true)
                 let enc = JSONEncoder()
                 enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
                 guard let data = try? enc.encode(snap) else { return }
-                let tmpPath = "\(path).tmp.\(UUID().uuidString.prefix(8))"
-                let tmpURL = URL(fileURLWithPath: tmpPath)
-                do {
-                    try data.write(to: tmpURL)
-                    #if !os(Windows)
-                    _ = chmod(tmpPath, 0o600)
-                    if rename(tmpPath, path) != 0 {
-                        try? fm.removeItem(atPath: path)
-                        try fm.moveItem(atPath: tmpPath, toPath: path)
-                    }
-                    #else
-                    try? fm.removeItem(atPath: path)
-                    try fm.moveItem(atPath: tmpPath, toPath: path)
-                    #endif
-                } catch {
-                    try? fm.removeItem(atPath: tmpPath)
-                }
+                try? IntegrationFileIO.writePrivateAtomic(data, to: URL(fileURLWithPath: path))
             }
         }
     }
