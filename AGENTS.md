@@ -76,4 +76,5 @@ Follow the Desert Ant Labs voice guide, [VOICE.md](https://github.com/Desert-Ant
 - `DESERT_ANT_CORE=/path/to/desert-ant-core Tools/check` (or `mise run check`) is what CI runs: verifies `Embedded.swift` is up to date, builds, runs all unit tests, checks `manifest.json` against sibling core, and enforces zero dashes in copy.
 - `node --check web/js/*.js` validates browser JS modules quickly.
 - Never push, open a pull request, or tag a release on public `Desert-Ant-Labs/desert-ant-cli` without explicit approval from the repo owner.
+- Before tagging a release (`Tools/release`), push the branch or `main` and wait for the `ci` workflow to pass on all targets (`darwin-arm64`, `linux-x86_64`, `linux-arm64`, `windows-x86_64`, and `npm`), since local checks on macOS do not compile `#if os(Windows)` or Linux blocks.
 - Never judge speed from a debug build. `swift build` and `swift run` are `-Onone`, and core's DSP, tokenizers, and SHA-256 verification run 50-100x slower there. Time things with `swift build -c release` or `Tools/install`. The first load of a model on a machine also specializes it for the Neural Engine; the second run is the real number.
