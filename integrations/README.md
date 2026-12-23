@@ -26,6 +26,17 @@ pi -e ./integrations/pi
 
 The Pi package bundles both the `desert-ant` local LLM provider extension (auto-discovering or auto-starting `da serve`, reading models and context windows from `/v1/models`, and coexisting cleanly with `da serve --configure-pi`) and the `desertant` CLI skill.
 
+## Goose
+
+Write the local `desert-ant` provider into Goose's `custom_providers` directory and start a session:
+
+```bash
+da serve qwen4-35b-a3b --configure-goose
+GOOSE_PROVIDER=desert-ant GOOSE_MODEL=qwen4-35b-a3b goose session
+```
+
+`--configure-goose` writes `~/.config/goose/custom_providers/desert-ant.json` on macOS and Linux (`%APPDATA%\Block\goose\config\custom_providers\desert-ant.json` on Windows) without touching other providers.
+
 ## Any other agent
 
 The CLI needs no custom adapter: `--json` output, stdin input, stable exit codes (0 success, 1 runtime error, 64 usage error), `da schema --json` as an introspectable catalog, and `da mcp` for stdio MCP access.

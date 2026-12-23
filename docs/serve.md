@@ -124,7 +124,7 @@ Settings resolve in order from lowest to highest priority:
 | `POST /v1/specialists/<id>` | Direct specialist model execution |
 | `GET /v1/models` | Loaded and cached model listing (`context_window`, `max_model_len`, `meta.n_ctx`) |
 | `GET /api/tags` | Ollama-compatible cached model listing |
-| `POST /api/pull` | Ollama-compatible model download stream (loopback only) |
+| `POST /api/pull` | Ollama-compatible model download stream (host and owner Tailscale only) |
 | `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (host and owner Tailscale only) |
 | `GET/POST /v1/permissions` | Auto-edit, protected paths, always-allow web, and project allowlist settings (host and owner Tailscale only) |
 | `GET/POST /v1/sessions`, `GET /v1/sessions/<id>`, `POST /v1/sessions/turn` | Unified JSONL session history shared with `da chat --resume` (host and owner Tailscale only) |

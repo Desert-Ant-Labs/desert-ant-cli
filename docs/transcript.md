@@ -2,7 +2,7 @@
 
 `da chat` writes a live JSONL transcript as each turn runs, uses single-key terminal approvals, and can share a running `da serve` instance so multiple sessions share one loaded model in memory.
 
-External harnesses and local tools can tail the transcript file for structured history while reading the terminal screen for transient state (working indicator, approval buttons, and the composer status line).
+External harnesses and local tools can tail the transcript file for structured history while reading the terminal screen for transient state (working indicator, approval buttons, and the composer status line). For the formal Draft 2020-12 JSON Schemas, atomic write rules, and conformance fixtures covering every file `da` reads and writes, see [docs/integration/README.md](integration/README.md).
 
 ## Discovery
 

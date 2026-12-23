@@ -3441,6 +3441,7 @@ Start with `desertant schema --json`: it lists every runnable model, its input, 
 
 - [Open-weight LLMs](docs/llm.md): the nine language models, Silver and Standard editions, workspace editing with locks and AGENTS.md, the commands that run them, and backends.
 - [Chat transcripts and harness integration](docs/transcript.md): live JSONL transcripts, `--resume`, `-n/--name`, single-key `? ` approvals, narrow status line, Esc stop and queued input, shared `da serve` mode, and `--capabilities` / `--list-commands`.
+- [File-integration spec and JSON schemas](docs/integration/README.md): atomic file contracts, Draft 2020-12 JSON Schemas, and conformance fixtures for clients reading and writing CLI state directly.
 - [Scheduled local tasks (cron)](docs/cron.md): `da cron`, `/cron` in `da chat`, Web Chat Cron UI and `/v1/cron` routes, human shorthands and 5-field cron, OS scheduler sync, live cancellation, and JSONL transcript integration.
 - [Writing, targeted editing, locks, and AGENTS.md](docs/editing.md): single-folder jail, outline-first targeted edits, Plan/Ask/Auto-edit modes, `@file#Heading` mentions, sandboxed `workspace_run`, protected paths, reusable slash skills, paragraph and line locks, durable backup history and restore, and workspace AGENTS.md instructions.
 - [Local server, Web Chat, and web browsing](docs/serve.md): da serve, config.json and DESERTANT_* defaults, split-pane Document and Diff Canvas, opt-in Tavily web_search (free without an account + da web login/key), web_fetch permissions and SSRF rules, browser isolation, Tailscale HTTPS, and OpenAI/Anthropic API routes.
@@ -3480,7 +3481,7 @@ Every specialized model and curated open-weight LLM in the CLI also ships as an 
         (name: "agents", markdown: ###"""
 # Using desertant from an agent
 
-desertant is a command-line tool a coding agent runs through its shell. There is no server and no session: each call is one process that reads its input, runs a model on this machine, and writes one result.
+desertant is a command-line tool a coding agent runs through its shell. Specialist commands run as single-shot processes with no background daemon: each call reads its input, runs a model on this machine, and writes one result. For language models and tool integration, `da serve` runs a local OpenAI- and Anthropic-compatible server on `127.0.0.1:11437`, `da chat` writes live JSONL session transcripts, and `da mcp` serves every local tool over stdio MCP.
 
 The user only needs an API key when they use our models in production. Save the key with `desertant auth login`, or set `DAL_API_KEY`.
 
@@ -3504,7 +3505,7 @@ The catalog of every shipping model: its id, whether it runs on this machine, wh
 
 ## Workspace editing, locks, and `AGENTS.md`
 
-When `da chat`, `da run`, or `da serve` connects a working folder (`--dir <folder>`), it automatically loads `AGENTS.md` from the folder root into the system prompt. File edits go through `workspace_edit_file` (outline-first reads, line ranges, atomic multi-hunk edits), save immutable on-disk backups before writing, and respect locked line ranges (`/lock`, Web Chat paragraph locks, or inline `<!-- da:lock -->` / `// da:lock` markers).
+When `da chat`, `da run`, or `da serve` connects a working folder (`--dir <folder>`), it automatically loads `AGENTS.md` from the folder root into the system prompt. File edits go through `workspace_edit_file` (outline-first reads, line ranges, atomic multi-hunk edits), save immutable on-disk backups before writing, and enforce verbatim passage locks (`/lock`, Web Chat paragraph locks, or inline `<!-- da:lock -->` / `// da:lock` markers) and protected paths (`/protect`).
 
 The docs are inside the binary. `desertant docs --json` lists the pages; `desertant docs json --json` returns a page as `{name, title, markdown}`. Read `docs json` for the exact shape of each result before parsing one.
 
@@ -3830,9 +3831,9 @@ For code files, use `// da:lock` / `// da:unlock` or `# da:lock` / `# da:unlock`
 
 ### How locks behave
 
-- Active locks are injected into the system prompt on every turn so the model knows which lines are off-limits before it writes an edit.
-- When lines are added or removed above a lock, stored lock ranges shift automatically to stay on the same text.
-- If a model still proposes an edit that overlaps any locked line, approval is **forced** with a clear locked-line warning, even if you previously allowed that file for the session.
+- Locks anchor to the verbatim locked passage (`lockedText`) rather than fixed line numbers. The model can add, remove, or rewrite lines above or below a locked passage, and the lock tracks the passage to its new line range automatically.
+- Active locks are injected into the system prompt on every turn so the model knows which passages are off-limits before writing an edit.
+- If a model proposes an edit that modifies or deletes locked text, approval is **forced** with a locked-text warning, even when Auto-edit is on or you previously allowed edits to that file.
 
 ## Durable backups, diffs, and restore
 
@@ -4850,7 +4851,7 @@ curl -N -X POST localhost:11437/api/pull -d '{"model":"gemma-4-e2b"}'
 
 Each line of the reply is one JSON object. While the file downloads, a line reads `{"status":"pulling 3f1c...","digest":"sha256:...","total":N,"completed":M}`, and the last line is `{"status":"success"}`. A failure ends the stream with `{"error":"..."}`. Send `"stream":false` to get one reply when the download ends. A pull runs the same download as `da pull`: Desert Ant Silver unless the server runs Standard or the name ends in `:standard`, with the same memory and disk check.
 
-Downloads work only while the server listens on this machine, at 127.0.0.1 by default. With `--tailscale`, `--tailscale-https`, or a `--host` other than loopback, the picker hides Download and `/api/pull` answers 403. A page from another website can't start a download in your browser. A second pull of a model that is still downloading gets a 409. If the client disconnects, the download still finishes in the server.
+Downloads work while the server listens on this machine (127.0.0.1 by default) and from your other devices signed into your own Tailscale account over `--tailscale-https`. With `--tailscale` (plain HTTP), `--tailscale-https --public`, or a `--host` other than loopback, the picker hides Download and `/api/pull` answers 403. A page from another website can't start a download in your browser. A second pull of a model that is still downloading gets a 409. If the client disconnects, the download still finishes in the server.
 
 ## SDK
 
@@ -5065,7 +5066,7 @@ Settings resolve in order from lowest to highest priority:
 | `POST /v1/specialists/<id>` | Direct specialist model execution |
 | `GET /v1/models` | Loaded and cached model listing (`context_window`, `max_model_len`, `meta.n_ctx`) |
 | `GET /api/tags` | Ollama-compatible cached model listing |
-| `POST /api/pull` | Ollama-compatible model download stream (loopback only) |
+| `POST /api/pull` | Ollama-compatible model download stream (host and owner Tailscale only) |
 | `GET/POST /v1/cron`, `POST /v1/cron/<id>/run\|cancel\|toggle\|delete` | Scheduled local tasks API (host and owner Tailscale only) |
 | `GET/POST /v1/permissions` | Auto-edit, protected paths, always-allow web, and project allowlist settings (host and owner Tailscale only) |
 | `GET/POST /v1/sessions`, `GET /v1/sessions/<id>`, `POST /v1/sessions/turn` | Unified JSONL session history shared with `da chat --resume` (host and owner Tailscale only) |
@@ -5094,7 +5095,7 @@ OPENAI_BASE_URL=http://127.0.0.1:11437/v1 OPENAI_API_KEY=local
 
 `da chat` writes a live JSONL transcript as each turn runs, uses single-key terminal approvals, and can share a running `da serve` instance so multiple sessions share one loaded model in memory.
 
-External harnesses and local tools can tail the transcript file for structured history while reading the terminal screen for transient state (working indicator, approval buttons, and the composer status line).
+External harnesses and local tools can tail the transcript file for structured history while reading the terminal screen for transient state (working indicator, approval buttons, and the composer status line). For the formal Draft 2020-12 JSON Schemas, atomic write rules, and conformance fixtures covering every file `da` reads and writes, see [docs/integration/README.md](integration/README.md).
 
 ## Discovery
 
@@ -5699,10 +5700,14 @@ Transcribe once and reuse the transcript rather than letting another command tra
 
 A command that writes a file never replaces one: a taken name steps aside to `name-2.ext`, and the output is never the input. Read the paths from the JSON result instead of predicting them. Pass `--force` only when the user asks to overwrite.
 
-## Local MCP server and workspace chat
+## Local LLMs, server, cron, and MCP
 
-- Run `desertant mcp` (or register it with `desertant skills --mcp`) to expose every local specialist, local LLM, and offline doc page over stdio MCP. Pass `--workspace <dir> --read-only --no-download` to confine access.
-- `desertant chat <model> --dir <folder>` and `desertant serve <model> --dir <folder>` load a folder's `AGENTS.md` automatically, edit files through `workspace_edit_file` with on-disk backups before every write, and enforce locked line ranges.
+- `desertant serve <model>` starts an OpenAI- and Anthropic-compatible local server on `127.0.0.1:11437` (`POST /v1/chat/completions`, `POST /v1/messages`, `GET /v1/models`, `POST /v1/specialists/<id>`, `POST /v1/audio/transcriptions`) and opens offline Web Chat unless `--no-open` or `--no-ui` is passed. Pass `--configure-pi` or `--configure-goose` to register the `desert-ant` provider, `--dir <folder>` to mount a scoped workspace, `--context 128k` (or `32k`, `1m`, `max`, `auto`) to set the context window, and `--standard` for the Standard 4-bit edition.
+- `desertant chat <model>` starts interactive terminal chat with live JSONL transcripts (`--continue`, `--resume <id>`), shared `da serve` discovery, `--dir <folder>` (loads root `AGENTS.md`, saves on-disk backups before edits, enforces verbatim passage locks and protected paths), `--tools` for specialist models, `--web` (or `--allow-web`) for opt-in Tavily search and public page fetching, and `--auto-edit` / `--allow <pattern>` for scoped edit rules.
+- `desertant run <model> "<prompt>"` prints one reply. Attach files with `-f <path>`, mount a folder with `--dir <folder>`, or enforce structured JSON with `--json-schema <file>`.
+- `desertant web [status|login|key|logout]` manages optional Tavily sign-in for web search.
+- `desertant cron` schedules recurring or one-shot local prompts (`add`, `list`, `run`, `pause`, `resume`, `cancel`, `rm`, `logs`).
+- `desertant mcp` (or register with `desertant skills --mcp`) exposes every local specialist, local LLM, and offline doc page over stdio MCP. Pass `--workspace <dir> --read-only --no-download` to confine access.
 
 ## Build with Desert Ant models in your own app
 
@@ -5722,7 +5727,7 @@ These commands show what is available here.
 - `desertant schema --json` is the tool catalog: every model, whether it runs here, its input, and its options, plus `flowSteps`, every step a flow file can use. Read it once instead of guessing flags.
 - `desertant models --json` lists the models that run on this machine, and `--all` the full catalog.
 - `desertant flow templates --json` lists ready-made flows.
-- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `transcript`, `cron`, `diffusion`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `performance`.
+- `desertant docs <page>` prints a page offline: `llm`, `editing`, `serve`, `transcript`, `cron`, `diffusion`, `agents`, `json` (the shape of every result), `flows`, `clips`, `voz`, `who`, `eye`, `pipelines`, `files`, `performance`.
 
 To run a model, call its command. Every command takes `--json` and reads stdin when given no argument. The exit code is 0 on success, 1 on a runtime error, and 64 on a usage error, with the message on stderr. Weights download on first use with progress on stderr; stdout stays clean JSON. When `tongue`, `toxic`, or `redact` returns `notes`, the text fell outside what the model reads best, such as a language it does not list; weigh the result less and tell the user why.
 
@@ -5763,7 +5768,7 @@ A command that writes a file never replaces one: a taken name steps aside to `na
 
 The uniform form is `desertant run <id> --input "<text>"` or `--file <path>`.
 
-`desertant mcp` exposes the same local models and offline docs over stdio MCP (register with `desertant skills --mcp`). `desertant chat <model> --dir <folder>` and `desertant serve <model> --dir <folder>` load a folder's root `AGENTS.md` automatically, save on-disk backups before every edit, and enforce locked lines.
+`desertant mcp` exposes the same local models and offline docs over stdio MCP (register with `desertant skills --mcp`). `desertant serve <model>` runs an OpenAI- and Anthropic-compatible local server on `127.0.0.1:11437` (`--configure-pi`, `--configure-goose`, `--dir <folder>`, `--no-ui`). `desertant chat <model> --dir <folder>` and `desertant serve <model> --dir <folder>` load a folder's root `AGENTS.md` automatically, save on-disk backups before every edit, and enforce verbatim passage locks and protected paths (`--auto-edit`, `--allow`, `--web`, `--allow-web`). `desertant cron` schedules recurring or one-shot local prompts, and `desertant web` manages optional Tavily sign-in.
 
 Every specialized model and curated open-weight LLM in the CLI also ships as an on-device SDK (`desert-ant-core`) for Swift, Kotlin, TypeScript/JavaScript, and Python/C++. Run `desertant code <model> --lang swift|kotlin|ts|python|curl` to generate integration code, or see `https://desertant.com/docs`.
 

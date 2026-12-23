@@ -1,6 +1,6 @@
 # Using desertant from an agent
 
-desertant is a command-line tool a coding agent runs through its shell. There is no server and no session: each call is one process that reads its input, runs a model on this machine, and writes one result.
+desertant is a command-line tool a coding agent runs through its shell. Specialist commands run as single-shot processes with no background daemon: each call reads its input, runs a model on this machine, and writes one result. For language models and tool integration, `da serve` runs a local OpenAI- and Anthropic-compatible server on `127.0.0.1:11437`, `da chat` writes live JSONL session transcripts, and `da mcp` serves every local tool over stdio MCP.
 
 The user only needs an API key when they use our models in production. Save the key with `desertant auth login`, or set `DAL_API_KEY`.
 
@@ -24,7 +24,7 @@ The catalog of every shipping model: its id, whether it runs on this machine, wh
 
 ## Workspace editing, locks, and `AGENTS.md`
 
-When `da chat`, `da run`, or `da serve` connects a working folder (`--dir <folder>`), it automatically loads `AGENTS.md` from the folder root into the system prompt. File edits go through `workspace_edit_file` (outline-first reads, line ranges, atomic multi-hunk edits), save immutable on-disk backups before writing, and respect locked line ranges (`/lock`, Web Chat paragraph locks, or inline `<!-- da:lock -->` / `// da:lock` markers).
+When `da chat`, `da run`, or `da serve` connects a working folder (`--dir <folder>`), it automatically loads `AGENTS.md` from the folder root into the system prompt. File edits go through `workspace_edit_file` (outline-first reads, line ranges, atomic multi-hunk edits), save immutable on-disk backups before writing, and enforce verbatim passage locks (`/lock`, Web Chat paragraph locks, or inline `<!-- da:lock -->` / `// da:lock` markers) and protected paths (`/protect`).
 
 The docs are inside the binary. `desertant docs --json` lists the pages; `desertant docs json --json` returns a page as `{name, title, markdown}`. Read `docs json` for the exact shape of each result before parsing one.
 

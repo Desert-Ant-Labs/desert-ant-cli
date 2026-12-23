@@ -118,10 +118,14 @@ Transcribe once and reuse the transcript rather than letting another command tra
 
 A command that writes a file never replaces one: a taken name steps aside to `name-2.ext`, and the output is never the input. Read the paths from the JSON result instead of predicting them. Pass `--force` only when the user asks to overwrite.
 
-## Local MCP server and workspace chat
+## Local LLMs, server, cron, and MCP
 
-- Run `desertant mcp` (or register it with `desertant skills --mcp`) to expose every local specialist, local LLM, and offline doc page over stdio MCP. Pass `--workspace <dir> --read-only --no-download` to confine access.
-- `desertant chat <model> --dir <folder>` and `desertant serve <model> --dir <folder>` load a folder's `AGENTS.md` automatically, edit files through `workspace_edit_file` with on-disk backups before every write, and enforce locked line ranges.
+- `desertant serve <model>` starts an OpenAI- and Anthropic-compatible local server on `127.0.0.1:11437` (`POST /v1/chat/completions`, `POST /v1/messages`, `GET /v1/models`, `POST /v1/specialists/<id>`, `POST /v1/audio/transcriptions`) and opens offline Web Chat unless `--no-open` or `--no-ui` is passed. Pass `--configure-pi` or `--configure-goose` to register the `desert-ant` provider, `--dir <folder>` to mount a scoped workspace, `--context 128k` (or `32k`, `1m`, `max`, `auto`) to set the context window, and `--standard` for the Standard 4-bit edition.
+- `desertant chat <model>` starts interactive terminal chat with live JSONL transcripts (`--continue`, `--resume <id>`), shared `da serve` discovery, `--dir <folder>` (loads root `AGENTS.md`, saves on-disk backups before edits, enforces verbatim passage locks and protected paths), `--tools` for specialist models, `--web` (or `--allow-web`) for opt-in Tavily search and public page fetching, and `--auto-edit` / `--allow <pattern>` for scoped edit rules.
+- `desertant run <model> "<prompt>"` prints one reply. Attach files with `-f <path>`, mount a folder with `--dir <folder>`, or enforce structured JSON with `--json-schema <file>`.
+- `desertant web [status|login|key|logout]` manages optional Tavily sign-in for web search.
+- `desertant cron` schedules recurring or one-shot local prompts (`add`, `list`, `run`, `pause`, `resume`, `cancel`, `rm`, `logs`).
+- `desertant mcp` (or register with `desertant skills --mcp`) exposes every local specialist, local LLM, and offline doc page over stdio MCP. Pass `--workspace <dir> --read-only --no-download` to confine access.
 
 ## Build with Desert Ant models in your own app
 

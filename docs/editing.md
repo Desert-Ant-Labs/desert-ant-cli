@@ -85,9 +85,9 @@ For code files, use `// da:lock` / `// da:unlock` or `# da:lock` / `# da:unlock`
 
 ### How locks behave
 
-- Active locks are injected into the system prompt on every turn so the model knows which lines are off-limits before it writes an edit.
-- When lines are added or removed above a lock, stored lock ranges shift automatically to stay on the same text.
-- If a model still proposes an edit that overlaps any locked line, approval is **forced** with a clear locked-line warning, even if you previously allowed that file for the session.
+- Locks anchor to the verbatim locked passage (`lockedText`) rather than fixed line numbers. The model can add, remove, or rewrite lines above or below a locked passage, and the lock tracks the passage to its new line range automatically.
+- Active locks are injected into the system prompt on every turn so the model knows which passages are off-limits before writing an edit.
+- If a model proposes an edit that modifies or deletes locked text, approval is **forced** with a locked-text warning, even when Auto-edit is on or you previously allowed edits to that file.
 
 ## Durable backups, diffs, and restore
 
