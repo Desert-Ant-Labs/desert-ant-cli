@@ -13,7 +13,7 @@ let core = localCorePath.map {
         .standardizedFileURL.lastPathComponent
 } ?? "desert-ant-core"
 let coreDependency: Package.Dependency = localCorePath.map { .package(path: $0) }
-    ?? .package(url: "https://github.com/desert-ant-labs/desert-ant-core.git", exact: "7.0.3")
+    ?? .package(url: "https://github.com/desert-ant-labs/desert-ant-core.git", exact: "7.1.0")
 
 let package = Package(
     name: "desert-ant-cli",

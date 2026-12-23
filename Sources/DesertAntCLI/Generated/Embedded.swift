@@ -2,12 +2,12 @@
 // templates/, and web/. Do not edit by hand.
 
 enum Embedded {
-    static let version = "1.1.8"
+    static let version = "1.2.0"
 
     static let manifest = ###"""
 {
   "schemaVersion": 1,
-  "sdkVersion": "7.0.3",
+  "sdkVersion": "7.1.0",
   "org": {
     "name": "Desert Ant Labs",
     "site": "https://desertant.com",
@@ -358,7 +358,11 @@ enum Embedded {
           ]
         },
         "kotlin": {
-          "status": "planned"
+          "status": "live",
+          "package": "ai.desertant:clips",
+          "platforms": [
+            "android"
+          ]
         },
         "js": {
           "status": "none"
@@ -2474,6 +2478,9 @@ enum Embedded {
       "tagline": "26B block-diffusion model with parallel token decoding.",
       "summary": "Converted .antk weights for Google DeepMind's DiffusionGemma-26B-A4B-it, packaged for the Desert Ant SDK.",
       "family": "diffusionGemma",
+      "modalities": [
+        "text"
+      ],
       "origin": "converted",
       "lifecycle": "beta",
       "visibility": "public",
@@ -2565,6 +2572,9 @@ enum Embedded {
       "tagline": "Compact 2B-effective edge model for instant local replies.",
       "summary": "Converted .antk weights for Google DeepMind's Gemma 4 E2B-it, packaged for the Desert Ant SDK.",
       "family": "gemma4",
+      "modalities": [
+        "text"
+      ],
       "origin": "converted",
       "lifecycle": "beta",
       "visibility": "public",
@@ -2681,6 +2691,9 @@ enum Embedded {
       "tagline": "Compact 4B-effective model for daily local chat.",
       "summary": "Converted .antk weights for Google DeepMind's Gemma 4 E4B-it, packaged for the Desert Ant SDK.",
       "family": "gemma4",
+      "modalities": [
+        "text"
+      ],
       "origin": "converted",
       "lifecycle": "beta",
       "visibility": "public",
@@ -2797,6 +2810,10 @@ enum Embedded {
       "tagline": "Mixture-of-experts model built for local code and math.",
       "summary": "Converted .antk weights for Thinking Machines Lab's Inkling-2-Mini, packaged for the Desert Ant SDK.",
       "family": "inkling",
+      "modalities": [
+        "text",
+        "image"
+      ],
       "origin": "converted",
       "lifecycle": "beta",
       "visibility": "public",
@@ -2828,9 +2845,9 @@ enum Embedded {
         "source": "hub",
         "repo": "desert-ant-labs/inkling-2-mini",
         "url": "https://huggingface.co/desert-ant-labs/inkling-2-mini",
-        "revision": "v0.2.2",
+        "revision": "v0.2.4",
         "file": "ant/inkling2-mini-nv4-nl4.antk",
-        "sha256": "d11a6e57a735b7d268609a51cb6b0b239fefb6908198f3650ebf11e87bf40f5f",
+        "sha256": "6f868a50343d9dd132cb064dd3fe4d0e933551898e5a737bd81512344a5c8ed9",
         "license": "Apache-2.0"
       },
       "hub": {
@@ -2839,6 +2856,9 @@ enum Embedded {
           "on-device",
           "llm",
           "text-generation",
+          "image-text-to-text",
+          "vision",
+          "multimodal",
           "conversational",
           "quantized",
           "apple-silicon",
@@ -2853,7 +2873,7 @@ enum Embedded {
           "en",
           "multilingual"
         ],
-        "pipelineTag": "text-generation",
+        "pipelineTag": "image-text-to-text",
         "libraryName": "desert-ant"
       },
       "notices": [
@@ -2863,7 +2883,7 @@ enum Embedded {
           "by": "Thinking Machines Lab",
           "license": "Apache-2.0",
           "source": "https://huggingface.co/thinkingmachines/Inkling-2-Mini",
-          "note": "Converted from commit 5703cc202c340ac1bfcaa761345d5fd4cfc1d21c into Standard 4-bit (NVFP4 and NL4) and Desert Ant Silver (3-bit routed MoE experts with embedded native DSpark MTP) .antk weights. No additional training or fine-tuning was performed."
+          "note": "Converted from commit 5703cc202c340ac1bfcaa761345d5fd4cfc1d21c into Standard 4-bit (NVFP4 and NL4) and Desert Ant Silver (3-bit routed MoE experts) .antk weights, each with the native DSpark MTP head and Q8 vision encoder embedded. No additional training or fine-tuning was performed."
         }
       ],
       "runtime": [
@@ -2875,9 +2895,9 @@ enum Embedded {
           "descriptorId": "inkling-2-mini-silver",
           "default": false,
           "file": "ant/inkling-2-mini-silver.antk",
-          "sha256": "99c2506ea8e389ca64d4c41ad6bbe629ba5dff963945c4d62c0d1a274f6597f1",
-          "note": "Desert Ant Silver edition (12.37GB).",
-          "revision": "v0.2.3"
+          "sha256": "ee7b89473642cdaa2341e70913def8140df2053a84304654d2c2c7f46106c657",
+          "note": "Desert Ant Silver edition (12.72GB).",
+          "revision": "v0.2.4"
         }
       ]
     },
@@ -2887,6 +2907,9 @@ enum Embedded {
       "tagline": "Fast 3B language model running natively on device.",
       "summary": "Converted .antk weights for Mistral AI's Ministral 3 3B Instruct, packaged for the Desert Ant SDK.",
       "family": "dense",
+      "modalities": [
+        "text"
+      ],
       "origin": "converted",
       "lifecycle": "beta",
       "visibility": "public",
@@ -2998,6 +3021,9 @@ enum Embedded {
       "tagline": "30B NVFP4 model with 1M context and DFlash-2 drafting.",
       "summary": "Converted .antk weights for Meta's Muse Glimmer 1.5 30B, packaged for the Desert Ant SDK.",
       "family": "museGlimmer",
+      "modalities": [
+        "text"
+      ],
       "origin": "converted",
       "lifecycle": "beta",
       "visibility": "public",
@@ -3096,6 +3122,10 @@ enum Embedded {
       "tagline": "Compact 4B hybrid model for fast local answers and code.",
       "summary": "Converted .antk weights for Qwen3.5-4B, packaged for the Desert Ant SDK.",
       "family": "qwen35",
+      "modalities": [
+        "text",
+        "image"
+      ],
       "origin": "converted",
       "lifecycle": "beta",
       "visibility": "public",
@@ -3131,9 +3161,9 @@ enum Embedded {
         "source": "hub",
         "repo": "desert-ant-labs/qwen35-4b",
         "url": "https://huggingface.co/desert-ant-labs/qwen35-4b",
-        "revision": "v0.2.1",
+        "revision": "v0.2.3",
         "file": "ant/qwen35-4b-nl4.antk",
-        "sha256": "4bc92f1f78b456abd12b7245a626ff33b7152aac1c646e0c5a9d2a3972f436bf",
+        "sha256": "3616efe13f325b7ae02ef931900c723606826b0f6ced7ba16f460bdea49e8df9",
         "license": "Apache-2.0"
       },
       "hub": {
@@ -3142,6 +3172,9 @@ enum Embedded {
           "on-device",
           "llm",
           "text-generation",
+          "image-text-to-text",
+          "vision",
+          "multimodal",
           "conversational",
           "quantized",
           "apple-silicon",
@@ -3156,7 +3189,7 @@ enum Embedded {
           "en",
           "multilingual"
         ],
-        "pipelineTag": "text-generation",
+        "pipelineTag": "image-text-to-text",
         "libraryName": "desert-ant"
       },
       "notices": [
@@ -3166,7 +3199,7 @@ enum Embedded {
           "by": "Qwen Team, Alibaba Cloud",
           "license": "Apache-2.0",
           "source": "https://huggingface.co/Qwen/Qwen3.5-4B",
-          "note": "Converted from commit 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a into Standard 4-bit (NL4) and Desert Ant Silver (mixed 3-bit and 4-bit with embedded native MTP) .antk weights. No additional training or fine-tuning was performed."
+          "note": "Converted from commit 851bf6e806efd8d0a36b00ddf55e13ccb7b8cd0a into Standard 4-bit (NL4) and Desert Ant Silver (mixed 3-bit and 4-bit with embedded native MTP) .antk weights, each with the Q8 vision encoder embedded. No additional training or fine-tuning was performed."
         }
       ],
       "runtime": [
@@ -3178,9 +3211,9 @@ enum Embedded {
           "descriptorId": "qwen35-4b-silver",
           "default": false,
           "file": "ant/qwen35-4b-silver.antk",
-          "sha256": "496a9e96ae188fe7a685705cf412ba3c8882544026493832ed76774fb4783112",
-          "note": "Desert Ant Silver edition (2.30GB).",
-          "revision": "v0.2.2"
+          "sha256": "51f17be44e4caa90bac726d44f345cababb68e18c78d0253b954b2852c2aa571",
+          "note": "Desert Ant Silver edition (2.66GB).",
+          "revision": "v0.2.3"
         }
       ]
     },
@@ -3190,6 +3223,10 @@ enum Embedded {
       "tagline": "All-purpose 9B model for local writing and code.",
       "summary": "Converted .antk weights for Qwen3.5-9B, packaged for the Desert Ant SDK.",
       "family": "qwen35",
+      "modalities": [
+        "text",
+        "image"
+      ],
       "origin": "converted",
       "lifecycle": "beta",
       "visibility": "public",
@@ -3225,9 +3262,9 @@ enum Embedded {
         "source": "hub",
         "repo": "desert-ant-labs/qwen35-9b",
         "url": "https://huggingface.co/desert-ant-labs/qwen35-9b",
-        "revision": "v0.2.2",
+        "revision": "v0.2.3",
         "file": "ant/qwen35-9b-silver.antk",
-        "sha256": "aa3a0e1410efda7fbb618b90bbceac3ddea9bd19dd5dd60a546adc9b1d38065d",
+        "sha256": "685e071cf449facb70b206a4db4f1776ee20c2d3244a1f377f81d726cd7e8c06",
         "license": "Apache-2.0"
       },
       "hub": {
@@ -3236,6 +3273,9 @@ enum Embedded {
           "on-device",
           "llm",
           "text-generation",
+          "image-text-to-text",
+          "vision",
+          "multimodal",
           "conversational",
           "quantized",
           "apple-silicon",
@@ -3250,7 +3290,7 @@ enum Embedded {
           "en",
           "multilingual"
         ],
-        "pipelineTag": "text-generation",
+        "pipelineTag": "image-text-to-text",
         "libraryName": "desert-ant"
       },
       "notices": [
@@ -3260,7 +3300,7 @@ enum Embedded {
           "by": "Qwen Team, Alibaba Cloud",
           "license": "Apache-2.0",
           "source": "https://huggingface.co/Qwen/Qwen3.5-9B",
-          "note": "Converted from commit c202236235762e1c871ad0ccb60c8ee5ba337b9a into Desert Ant Silver (mixed 3-bit and 4-bit with embedded native MTP) .antk weights. No additional training or fine-tuning was performed."
+          "note": "Converted from commit c202236235762e1c871ad0ccb60c8ee5ba337b9a into Standard 4-bit (NL4) and Desert Ant Silver (mixed 3-bit and 4-bit) .antk weights, each with the native MTP head and Q8 vision encoder embedded. No additional training or fine-tuning was performed."
         }
       ],
       "runtime": [
@@ -3272,9 +3312,9 @@ enum Embedded {
           "descriptorId": "qwen35-9b-nl4",
           "default": false,
           "file": "ant/qwen35-9b-nl4.antk",
-          "sha256": "4abdb3faf22db93ac7d40a46d26a545200e9f69464928b7c01e7183b7ebcb8a5",
-          "note": "Standard 4-bit edition (5.19GB).",
-          "revision": "v0.2.1"
+          "sha256": "9aba819043cd6fbba20174c973a5913acaef4116427bfc3a2acd7f74100ed683",
+          "note": "Standard 4-bit edition (5.68GB).",
+          "revision": "v0.2.3"
         }
       ]
     },
@@ -3284,6 +3324,10 @@ enum Embedded {
       "tagline": "Flagship 35B MoE model with 3B active parameters.",
       "summary": "Converted .antk weights for Qwen4-35B-A3B, packaged for the Desert Ant SDK.",
       "family": "hybrid",
+      "modalities": [
+        "text",
+        "image"
+      ],
       "origin": "converted",
       "lifecycle": "beta",
       "visibility": "public",
@@ -3315,9 +3359,9 @@ enum Embedded {
         "source": "hub",
         "repo": "desert-ant-labs/qwen4-35b-a3b",
         "url": "https://huggingface.co/desert-ant-labs/qwen4-35b-a3b",
-        "revision": "v0.2.2",
+        "revision": "v0.2.4",
         "file": "ant/qwen4-m3.antk",
-        "sha256": "e97348a1f18eda254a35d5d82643e89691f4a997e901ccc152ccf9383dda0abc",
+        "sha256": "6b24dcdbdaf5ba5fe42dfbb768e47a4456e9a0d260326b19c37ec96cca5f3054",
         "license": "Apache-2.0"
       },
       "hub": {
@@ -3326,6 +3370,9 @@ enum Embedded {
           "on-device",
           "llm",
           "text-generation",
+          "image-text-to-text",
+          "vision",
+          "multimodal",
           "conversational",
           "quantized",
           "apple-silicon",
@@ -3340,7 +3387,7 @@ enum Embedded {
         "language": [
           "en"
         ],
-        "pipelineTag": "text-generation",
+        "pipelineTag": "image-text-to-text",
         "libraryName": "desert-ant"
       },
       "notices": [
@@ -3350,7 +3397,7 @@ enum Embedded {
           "by": "Qwen Team, Alibaba Cloud",
           "license": "Apache-2.0",
           "source": "https://huggingface.co/Qwen/Qwen4-35B-A3B",
-          "note": "Converted from commit c93e56b88723044caa5fb44d752795e41f7a0cc8 into Standard MXFP4/NL4 and compact 32GB Mac .antk profiles. No additional training or fine-tuning was performed."
+          "note": "Converted from commit c93e56b88723044caa5fb44d752795e41f7a0cc8 into Desert Ant Silver (mixed 3-bit and 4-bit routed MoE experts with embedded native MTP and Q8 vision encoder) and Standard 4-bit (MXFP4/NL4 with embedded Q8 vision encoder) .antk files. No additional training or fine-tuning was performed."
         }
       ],
       "runtime": [
@@ -3362,23 +3409,16 @@ enum Embedded {
           "descriptorId": "qwen4-35b-a3b-silver",
           "default": false,
           "file": "ant/qwen4-35b-a3b-silver.antk",
-          "sha256": "3cf56eeaf96cfc53ff36f4a0b2b5a45a2aeb14d918a85b10ceb172ca7f9d3d49",
-          "note": "Desert Ant Silver edition (24.24GB).",
-          "revision": "v0.2.3"
+          "sha256": "923d3fd62e2c641a6269444acbae2a5637c0284eec6735983850dfef0a33ddcd",
+          "note": "Desert Ant Silver edition (24.72GB).",
+          "revision": "v0.2.4"
         },
         {
           "id": "m3",
           "default": true,
           "file": "ant/qwen4-m3.antk",
-          "sha256": "e97348a1f18eda254a35d5d82643e89691f4a997e901ccc152ccf9383dda0abc",
-          "note": "Default MXFP4/NL4 mixed-precision profile (27.40GB)."
-        },
-        {
-          "id": "x",
-          "default": false,
-          "file": "ant/qwen4-x.antk",
-          "sha256": "fd3a638e31823c60eec1e001fbcaff6a70c8932fa039b4ef79127f3a6aad57e2",
-          "note": "Compact 32 GB Mac profile (23 GiB)."
+          "sha256": "6b24dcdbdaf5ba5fe42dfbb768e47a4456e9a0d260326b19c37ec96cca5f3054",
+          "note": "Default MXFP4/NL4 mixed-precision profile (27.89GB)."
         }
       ]
     }
@@ -8977,8 +9017,8 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   margin: 0 auto;
   box-sizing: border-box;
   background: var(--chat-composer-bg);
-  backdrop-filter: blur(26px) saturate(195%);
-  -webkit-backdrop-filter: blur(26px) saturate(195%);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
   border: 0;
   border-radius: var(--chat-radius-composer);
   corner-shape: round;
@@ -9939,8 +9979,8 @@ html[data-theme="dark"] .tools-popover-item[aria-checked="true"] .tools-popover-
 dialog.app-modal,
 dialog.lightbox {
   background: var(--chat-glass-bg-strong);
-  backdrop-filter: blur(32px) saturate(190%);
-  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
   color: var(--chat-ink);
   border: 0;
   border-radius: var(--chat-radius-modal);
@@ -14591,13 +14631,21 @@ function initVisualViewportSync() {
   const vv = window.visualViewport;
   if (!vv) return;
   let raf = 0;
+  let lastH = -1;
+  let lastTop = -1;
   const sync = () => {
     raf = 0;
     const root = document.documentElement;
     const h = Math.max(200, Math.round(vv.height));
     const top = Math.max(0, Math.round(vv.offsetTop));
-    root.style.setProperty("--vvh", `${h}px`);
-    root.style.setProperty("--vvt", `${top}px`);
+    if (h !== lastH) {
+      lastH = h;
+      root.style.setProperty("--vvh", `${h}px`);
+    }
+    if (top !== lastTop) {
+      lastTop = top;
+      root.style.setProperty("--vvt", `${top}px`);
+    }
     if (window.scrollY !== 0 || window.scrollX !== 0) {
       window.scrollTo(0, 0);
     }
@@ -16209,7 +16257,7 @@ function buildSessionSystemPrompt(activeTools, effectiveMode = state.mode) {
     if (wsTools.length > 0) {
       const toolNames = wsTools.map((t) => t.function.name).join(", ");
       const editHint = ws.writable
-        ? " When the user asks to edit, tighten, rewrite, fix, or suggest a change to a file, call workspace_edit_file directly instead of pasting a diff block in chat and asking whether to apply it. Calling workspace_edit_file does not write to disk immediately; it opens an interactive diff preview where the user clicks Apply or Reject. Prefer small focused hunks (one paragraph or section at a time, or start_line/end_line) rather than pasting an entire file into old_text; for full-document rewrites you may use workspace_write_file. On long documents or code files call workspace_read_file with outline: true first, then read line ranges with offset and limit. Keep untouched paragraphs and author voice intact. Never edit locked lines unless the user explicitly asks you to."
+        ? " When the user asks to edit, tighten, rewrite, fix, or suggest a change to a file, call workspace_edit_file directly instead of pasting a diff block in chat and asking whether to apply it. Calling workspace_edit_file does not write to disk immediately; it opens an interactive diff preview where the user clicks Apply or Reject. Prefer small focused hunks (one paragraph or section at a time, or start_line/end_line) rather than pasting an entire file into old_text; for full-document rewrites you may use workspace_write_file. On long documents or code files call workspace_read_file with outline: true first, then read line ranges with offset and limit. Keep untouched paragraphs and author voice intact. Content locks protect the locked text verbatim, not fixed line numbers: you may freely write or edit around locked content and let it shift to new line numbers."
         : "";
       capabilityNote =
         `Local session capabilities: Working folder "${folderLabel}" is connected (${accessLabel}) with ${toolNames}.${editHint} ` +
@@ -16236,7 +16284,7 @@ function buildSessionSystemPrompt(activeTools, effectiveMode = state.mode) {
   if (capabilityNote) parts.push(capabilityNote);
   parts.push(webNote);
   if (ws?.active && Array.isArray(ws.locksSummary) && ws.locksSummary.length > 0) {
-    parts.push(`Active user locks (do not edit these lines unless the user explicitly asks):\n${ws.locksSummary.map((s) => `- ${s}`).join("\n")}`);
+    parts.push(`Active content locks (keep the locked text verbatim; you may freely add, edit, or reorganize text before or after it so it shifts to new line numbers):\n${ws.locksSummary.map((s) => `- ${s}`).join("\n")}`);
   }
   if (ws?.active && ws.agentsContent && ws.agentsContent.trim()) {
     parts.push(`Workspace instructions from ${ws.agentsPath || "AGENTS.md"}:\n${ws.agentsContent.trim()}`);
@@ -16695,8 +16743,16 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
     `</button>` +
     `<div class="think-body md"></div>`;
   thinkEl.querySelector(".think-toggle").addEventListener("click", () => {
-    thinkEl.dataset.open = thinkEl.dataset.open === "true" ? "false" : "true";
+    const nextOpen = thinkEl.dataset.open !== "true";
+    thinkEl.dataset.open = nextOpen ? "true" : "false";
     thinkEl.dataset.userToggled = "true";
+    if (nextOpen && thinkEl._rawThinking && !thinkEl._thinkingRendered) {
+      const bodyEl = thinkEl.querySelector(".think-body");
+      if (bodyEl) {
+        bodyEl.innerHTML = renderMarkdown(thinkEl._rawThinking);
+        thinkEl._thinkingRendered = true;
+      }
+    }
     syncLiveStatus();
   });
   stack.appendChild(thinkEl);
@@ -17040,8 +17096,13 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       }
       if (bodyEl && thinkEl.dataset.open === "true" && now - lastThinkBodyRenderAt >= 180) {
         lastThinkBodyRenderAt = now;
-        bodyEl.innerHTML = renderMarkdown(fullThinkingText);
+        thinkEl._rawThinking = fullThinkingText;
+        bodyEl.innerHTML = renderMarkdown(fullThinkingText, null, { streaming: true });
+        thinkEl._thinkingRendered = false;
         bodyEl.scrollTop = bodyEl.scrollHeight;
+      } else {
+        thinkEl._rawThinking = fullThinkingText;
+        thinkEl._thinkingRendered = false;
       }
       syncLiveStatus();
     } else {
@@ -17062,8 +17123,14 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       if (statusEl) statusEl.hidden = true;
       if (tokEl) tokEl.hidden = true;
       currentRoundThinkingLen = 0;
-      if (bodyEl) bodyEl.innerHTML = renderMarkdown(roundThinkingText);
       if (!thinkEl.dataset.userToggled) thinkEl.dataset.open = "false";
+      thinkEl._rawThinking = fullThinkingText;
+      if (bodyEl && thinkEl.dataset.open === "true") {
+        bodyEl.innerHTML = renderMarkdown(fullThinkingText);
+        thinkEl._thinkingRendered = true;
+      } else {
+        thinkEl._thinkingRendered = false;
+      }
       syncLiveStatus();
     }
   };
@@ -17249,6 +17316,10 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       const toolCallsByIndex = new Map();
 
       let renderPending = false;
+      let renderTimer = null;
+      let lastRenderAt = 0;
+      let lastRenderedAnswer = "";
+      let lastStreamedAnswerLen = 0;
       let streamDone = false;
 
       const getRoundParts = () => {
@@ -17272,33 +17343,58 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         };
       };
 
-      const scheduleRender = () => {
-        if (renderPending || streamDone) return;
-        renderPending = true;
-        requestAnimationFrame(() => {
-          renderPending = false;
-          if (streamDone) return;
-          const parts = getRoundParts();
-          if (parts.thinking) {
-            if (!thinkStart) thinkStart = performance.now();
-            if (!roundThinkStart && parts.thinkingOpen) roundThinkStart = performance.now();
-            thinkEl.hidden = false;
-            if (parts.thinkingOpen) {
-              setPhase("Thinking");
-              finalizeThinkDisplay(parts.thinking, true);
-            } else if (thinkEl.dataset.streaming === "true") {
-              const combinedThinking = finalThinking ? `${finalThinking}\n\n---\n\n${parts.thinking}` : parts.thinking;
-              finalizeThinkDisplay(combinedThinking, false);
-            }
+      const flushFrameRender = () => {
+        renderPending = false;
+        renderTimer = null;
+        if (streamDone) return;
+        lastRenderAt = performance.now();
+        const parts = getRoundParts();
+        if (parts.thinking) {
+          if (!thinkStart) thinkStart = lastRenderAt;
+          if (!roundThinkStart && parts.thinkingOpen) roundThinkStart = lastRenderAt;
+          thinkEl.hidden = false;
+          if (parts.thinkingOpen) {
+            setPhase("Thinking");
+            finalizeThinkDisplay(parts.thinking, true);
+          } else if (thinkEl.dataset.streaming === "true") {
+            const combinedThinking = finalThinking ? `${finalThinking}\n\n---\n\n${parts.thinking}` : parts.thinking;
+            finalizeThinkDisplay(combinedThinking, false);
           }
-          if (parts.answer) {
+        }
+        if (parts.answer) {
+          partialAnswer = parts.answer;
+          if (parts.answer.length > lastStreamedAnswerLen) {
+            streamEvents.push({
+              t: lastRenderAt - statusStart,
+              kind: "answer",
+              text: parts.answer.slice(lastStreamedAnswerLen),
+            });
+            lastStreamedAnswerLen = parts.answer.length;
+          }
+          if (parts.answer !== lastRenderedAnswer) {
             setPhase("Writing reply");
             diffEl.hidden = true;
             proseEl.classList.add("is-streaming");
-            proseEl.innerHTML = renderMarkdown(parts.answer);
+            proseEl.innerHTML = renderMarkdown(parts.answer, null, { streaming: true });
+            lastRenderedAnswer = parts.answer;
           }
-          scrollToBottom();
-        });
+        }
+        scrollToBottom();
+      };
+
+      const scheduleRender = () => {
+        if (renderPending || streamDone) return;
+        renderPending = true;
+        const elapsed = performance.now() - lastRenderAt;
+        if (elapsed >= 60) {
+          requestAnimationFrame(flushFrameRender);
+        } else {
+          renderTimer = setTimeout(() => {
+            renderTimer = null;
+            if (!streamDone) requestAnimationFrame(flushFrameRender);
+            else renderPending = false;
+          }, 60 - elapsed);
+        }
       };
 
       while (true) {
@@ -17386,17 +17482,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
             }
             roundChunkCount += 1;
             roundCharCount += delta.content.length;
-            const prevParts = getRoundParts();
             roundRaw += delta.content;
-            const nextParts = getRoundParts();
-            partialAnswer = nextParts.answer;
-            if (nextParts.answer.length > prevParts.answer.length) {
-              streamEvents.push({
-                t: now - statusStart,
-                kind: "answer",
-                text: nextParts.answer.slice(prevParts.answer.length),
-              });
-            }
             scheduleRender();
           }
 
@@ -17435,6 +17521,10 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       }
 
       streamDone = true;
+      if (renderTimer) {
+        clearTimeout(renderTimer);
+        renderTimer = null;
+      }
       proseEl.classList.remove("is-streaming");
       const roundEstTok = roundCharCount > 0
         ? Math.max(roundChunkCount, Math.round(roundCharCount / 3.8))
@@ -17593,9 +17683,20 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
 
       // No tool calls, so this round holds the final answer.
       finalMarkdown = parts.answer;
+      if (finalMarkdown.length > lastStreamedAnswerLen) {
+        streamEvents.push({
+          t: performance.now() - statusStart,
+          kind: "answer",
+          text: finalMarkdown.slice(lastStreamedAnswerLen),
+        });
+        lastStreamedAnswerLen = finalMarkdown.length;
+      }
       proseEl.classList.remove("is-streaming");
       if (finalMarkdown) {
-        proseEl.innerHTML = renderMarkdown(finalMarkdown);
+        const hasCodeFence = finalMarkdown.includes("```") || finalMarkdown.includes("~~~");
+        if (hasCodeFence || finalMarkdown !== lastRenderedAnswer) {
+          proseEl.innerHTML = renderMarkdown(finalMarkdown);
+        }
         state.messages.push({ role: "assistant", content: finalMarkdown });
         if (lastFinishReason === "length") {
           const note = document.createElement("p");
@@ -17680,14 +17781,16 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
     if (turnSnapshot) {
       state.turns.push(turnSnapshot);
       const savedUserText = (transcriptUserText || state.lastUserDisplayText || promptText || "").trim();
-      void persistUnifiedSessionTurn({
-        sessionSeq: turnSessionSeq,
-        userText: savedUserText,
-        assistantText: finalMarkdown,
-        modelMeta: activeModelMeta,
-        usage: lastUsage,
-        replaceLastTurn: Boolean(replaceLastTurn),
-      });
+      setTimeout(() => {
+        void persistUnifiedSessionTurn({
+          sessionSeq: turnSessionSeq,
+          userText: savedUserText,
+          assistantText: finalMarkdown,
+          modelMeta: activeModelMeta,
+          usage: lastUsage,
+          replaceLastTurn: Boolean(replaceLastTurn),
+        });
+      }, 150);
       if (!state.chatTitleUpgraded && BOOT.titleSpecialistReady) {
         void maybeUpgradeChatTitle(promptText, finalMarkdown, state.chatSessionSeq);
       }
@@ -23241,7 +23344,7 @@ function leadingSpaces(line) {
 /** Renders a (possibly nested) list starting at lines[start]. Items own every following
  *  line indented deeper than their marker, so nested lists and indented code fences
  *  inside list items render as children instead of flattening. */
-function renderList(lines, start, refLinks = null) {
+function renderList(lines, start, refLinks = null, options = {}) {
   const first = lines[start].match(LIST_ITEM_RE);
   const baseIndent = first[1].length;
   const ordered = /\d/.test(first[2]);
@@ -23290,7 +23393,7 @@ function renderList(lines, start, refLinks = null) {
   const html = items.map((body) => {
     const task = body[0].match(/^\[( |x|X)\]\s+(.*)$/);
     if (task) body = [task[2], ...body.slice(1)];
-    let inner = renderMarkdown(body.join("\n"), refLinks);
+    let inner = renderMarkdown(body.join("\n"), refLinks, options);
     if (!loose || !inner.includes("\n")) inner = inner.replace(/^<p>([\s\S]*?)<\/p>/, "$1");
     if (task) {
       const checked = task[1].toLowerCase() === "x" ? " checked" : "";
@@ -23304,8 +23407,10 @@ function renderList(lines, start, refLinks = null) {
   return { html: `<${tag}${startAttr}>${html}</${tag}>`, next: i };
 }
 
-/** Renders a full Markdown document to safe HTML. */
-export function renderMarkdown(source, inheritedRefs = null) {
+/** Renders a full Markdown document to safe HTML. Pass `{ streaming: true }` while
+ *  tokens are arriving to skip regex syntax highlighting until the turn settles. */
+export function renderMarkdown(source, inheritedRefs = null, options = {}) {
+  const isStreaming = Boolean(options?.streaming);
   const rawLines = String(source || "").replace(/\r\n/g, "\n").split("\n");
   const refLinks = new Map(inheritedRefs || []);
   const lines = [];
@@ -23363,7 +23468,7 @@ export function renderMarkdown(source, inheritedRefs = null) {
         continue;
       }
       const rawCode = codeLines.join("\n");
-      const highlightedCode = highlightCode(rawCode, lang);
+      const highlightedCode = isStreaming ? escapeHTML(rawCode) : highlightCode(rawCode, lang);
       out.push(
         `<div class="md-code" data-tap-copy="code">` +
           `<div class="md-code-head">` +
@@ -23443,17 +23548,17 @@ export function renderMarkdown(source, inheritedRefs = null) {
         out.push(
           `<div class="md-callout md-callout--${kind}">` +
             `<div class="md-callout-title">${escapeHTML(title)}</div>` +
-            `<div class="md-callout-body">${renderMarkdown(restLines.join("\n"), refLinks)}</div>` +
+            `<div class="md-callout-body">${renderMarkdown(restLines.join("\n"), refLinks, options)}</div>` +
           `</div>`
         );
       } else {
-        out.push(`<blockquote data-tap-copy="quote">${renderMarkdown(quoteLines.join("\n"), refLinks)}</blockquote>`);
+        out.push(`<blockquote data-tap-copy="quote">${renderMarkdown(quoteLines.join("\n"), refLinks, options)}</blockquote>`);
       }
       continue;
     }
 
     if (LIST_ITEM_RE.test(line)) {
-      const list = renderList(lines, i, refLinks);
+      const list = renderList(lines, i, refLinks, options);
       out.push(list.html);
       i = list.next;
       continue;
