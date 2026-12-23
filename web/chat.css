@@ -2123,8 +2123,8 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   margin: 0 auto;
   box-sizing: border-box;
   background: var(--chat-composer-bg);
-  backdrop-filter: blur(26px) saturate(195%);
-  -webkit-backdrop-filter: blur(26px) saturate(195%);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
   border: 0;
   border-radius: var(--chat-radius-composer);
   corner-shape: round;
@@ -3085,8 +3085,8 @@ html[data-theme="dark"] .tools-popover-item[aria-checked="true"] .tools-popover-
 dialog.app-modal,
 dialog.lightbox {
   background: var(--chat-glass-bg-strong);
-  backdrop-filter: blur(32px) saturate(190%);
-  -webkit-backdrop-filter: blur(32px) saturate(190%);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
   color: var(--chat-ink);
   border: 0;
   border-radius: var(--chat-radius-modal);

@@ -2042,6 +2042,11 @@ final class ServeEngine: @unchecked Sendable {
     private func markGenerationCompleted() {
         let now = Date()
         snapshotLock.withLock {
+            // Once a live generation finishes, active weights are already paged in.
+            // Stop any leftover background file warm-up so it never wakes up after a reply
+            // to saturate disk and unified memory bandwidth on laptops.
+            warmGeneration &+= 1
+            warming = nil
             warmed = true
             lastActivityAt = now
         }

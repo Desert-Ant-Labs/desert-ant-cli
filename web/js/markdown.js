@@ -516,7 +516,7 @@ function leadingSpaces(line) {
 /** Renders a (possibly nested) list starting at lines[start]. Items own every following
  *  line indented deeper than their marker, so nested lists and indented code fences
  *  inside list items render as children instead of flattening. */
-function renderList(lines, start, refLinks = null) {
+function renderList(lines, start, refLinks = null, options = {}) {
   const first = lines[start].match(LIST_ITEM_RE);
   const baseIndent = first[1].length;
   const ordered = /\d/.test(first[2]);
@@ -565,7 +565,7 @@ function renderList(lines, start, refLinks = null) {
   const html = items.map((body) => {
     const task = body[0].match(/^\[( |x|X)\]\s+(.*)$/);
     if (task) body = [task[2], ...body.slice(1)];
-    let inner = renderMarkdown(body.join("\n"), refLinks);
+    let inner = renderMarkdown(body.join("\n"), refLinks, options);
     if (!loose || !inner.includes("\n")) inner = inner.replace(/^<p>([\s\S]*?)<\/p>/, "$1");
     if (task) {
       const checked = task[1].toLowerCase() === "x" ? " checked" : "";
@@ -579,8 +579,10 @@ function renderList(lines, start, refLinks = null) {
   return { html: `<${tag}${startAttr}>${html}</${tag}>`, next: i };
 }
 
-/** Renders a full Markdown document to safe HTML. */
-export function renderMarkdown(source, inheritedRefs = null) {
+/** Renders a full Markdown document to safe HTML. Pass `{ streaming: true }` while
+ *  tokens are arriving to skip regex syntax highlighting until the turn settles. */
+export function renderMarkdown(source, inheritedRefs = null, options = {}) {
+  const isStreaming = Boolean(options?.streaming);
   const rawLines = String(source || "").replace(/\r\n/g, "\n").split("\n");
   const refLinks = new Map(inheritedRefs || []);
   const lines = [];
@@ -638,7 +640,7 @@ export function renderMarkdown(source, inheritedRefs = null) {
         continue;
       }
       const rawCode = codeLines.join("\n");
-      const highlightedCode = highlightCode(rawCode, lang);
+      const highlightedCode = isStreaming ? escapeHTML(rawCode) : highlightCode(rawCode, lang);
       out.push(
         `<div class="md-code" data-tap-copy="code">` +
           `<div class="md-code-head">` +
@@ -718,17 +720,17 @@ export function renderMarkdown(source, inheritedRefs = null) {
         out.push(
           `<div class="md-callout md-callout--${kind}">` +
             `<div class="md-callout-title">${escapeHTML(title)}</div>` +
-            `<div class="md-callout-body">${renderMarkdown(restLines.join("\n"), refLinks)}</div>` +
+            `<div class="md-callout-body">${renderMarkdown(restLines.join("\n"), refLinks, options)}</div>` +
           `</div>`
         );
       } else {
-        out.push(`<blockquote data-tap-copy="quote">${renderMarkdown(quoteLines.join("\n"), refLinks)}</blockquote>`);
+        out.push(`<blockquote data-tap-copy="quote">${renderMarkdown(quoteLines.join("\n"), refLinks, options)}</blockquote>`);
       }
       continue;
     }
 
     if (LIST_ITEM_RE.test(line)) {
-      const list = renderList(lines, i, refLinks);
+      const list = renderList(lines, i, refLinks, options);
       out.push(list.html);
       i = list.next;
       continue;

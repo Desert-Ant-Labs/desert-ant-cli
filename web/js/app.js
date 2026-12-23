@@ -530,13 +530,21 @@ function initVisualViewportSync() {
   const vv = window.visualViewport;
   if (!vv) return;
   let raf = 0;
+  let lastH = -1;
+  let lastTop = -1;
   const sync = () => {
     raf = 0;
     const root = document.documentElement;
     const h = Math.max(200, Math.round(vv.height));
     const top = Math.max(0, Math.round(vv.offsetTop));
-    root.style.setProperty("--vvh", `${h}px`);
-    root.style.setProperty("--vvt", `${top}px`);
+    if (h !== lastH) {
+      lastH = h;
+      root.style.setProperty("--vvh", `${h}px`);
+    }
+    if (top !== lastTop) {
+      lastTop = top;
+      root.style.setProperty("--vvt", `${top}px`);
+    }
     if (window.scrollY !== 0 || window.scrollX !== 0) {
       window.scrollTo(0, 0);
     }
@@ -2148,7 +2156,7 @@ function buildSessionSystemPrompt(activeTools, effectiveMode = state.mode) {
     if (wsTools.length > 0) {
       const toolNames = wsTools.map((t) => t.function.name).join(", ");
       const editHint = ws.writable
-        ? " When the user asks to edit, tighten, rewrite, fix, or suggest a change to a file, call workspace_edit_file directly instead of pasting a diff block in chat and asking whether to apply it. Calling workspace_edit_file does not write to disk immediately; it opens an interactive diff preview where the user clicks Apply or Reject. Prefer small focused hunks (one paragraph or section at a time, or start_line/end_line) rather than pasting an entire file into old_text; for full-document rewrites you may use workspace_write_file. On long documents or code files call workspace_read_file with outline: true first, then read line ranges with offset and limit. Keep untouched paragraphs and author voice intact. Never edit locked lines unless the user explicitly asks you to."
+        ? " When the user asks to edit, tighten, rewrite, fix, or suggest a change to a file, call workspace_edit_file directly instead of pasting a diff block in chat and asking whether to apply it. Calling workspace_edit_file does not write to disk immediately; it opens an interactive diff preview where the user clicks Apply or Reject. Prefer small focused hunks (one paragraph or section at a time, or start_line/end_line) rather than pasting an entire file into old_text; for full-document rewrites you may use workspace_write_file. On long documents or code files call workspace_read_file with outline: true first, then read line ranges with offset and limit. Keep untouched paragraphs and author voice intact. Content locks protect the locked text verbatim, not fixed line numbers: you may freely write or edit around locked content and let it shift to new line numbers."
         : "";
       capabilityNote =
         `Local session capabilities: Working folder "${folderLabel}" is connected (${accessLabel}) with ${toolNames}.${editHint} ` +
@@ -2175,7 +2183,7 @@ function buildSessionSystemPrompt(activeTools, effectiveMode = state.mode) {
   if (capabilityNote) parts.push(capabilityNote);
   parts.push(webNote);
   if (ws?.active && Array.isArray(ws.locksSummary) && ws.locksSummary.length > 0) {
-    parts.push(`Active user locks (do not edit these lines unless the user explicitly asks):\n${ws.locksSummary.map((s) => `- ${s}`).join("\n")}`);
+    parts.push(`Active content locks (keep the locked text verbatim; you may freely add, edit, or reorganize text before or after it so it shifts to new line numbers):\n${ws.locksSummary.map((s) => `- ${s}`).join("\n")}`);
   }
   if (ws?.active && ws.agentsContent && ws.agentsContent.trim()) {
     parts.push(`Workspace instructions from ${ws.agentsPath || "AGENTS.md"}:\n${ws.agentsContent.trim()}`);
@@ -2634,8 +2642,16 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
     `</button>` +
     `<div class="think-body md"></div>`;
   thinkEl.querySelector(".think-toggle").addEventListener("click", () => {
-    thinkEl.dataset.open = thinkEl.dataset.open === "true" ? "false" : "true";
+    const nextOpen = thinkEl.dataset.open !== "true";
+    thinkEl.dataset.open = nextOpen ? "true" : "false";
     thinkEl.dataset.userToggled = "true";
+    if (nextOpen && thinkEl._rawThinking && !thinkEl._thinkingRendered) {
+      const bodyEl = thinkEl.querySelector(".think-body");
+      if (bodyEl) {
+        bodyEl.innerHTML = renderMarkdown(thinkEl._rawThinking);
+        thinkEl._thinkingRendered = true;
+      }
+    }
     syncLiveStatus();
   });
   stack.appendChild(thinkEl);
@@ -2979,8 +2995,13 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       }
       if (bodyEl && thinkEl.dataset.open === "true" && now - lastThinkBodyRenderAt >= 180) {
         lastThinkBodyRenderAt = now;
-        bodyEl.innerHTML = renderMarkdown(fullThinkingText);
+        thinkEl._rawThinking = fullThinkingText;
+        bodyEl.innerHTML = renderMarkdown(fullThinkingText, null, { streaming: true });
+        thinkEl._thinkingRendered = false;
         bodyEl.scrollTop = bodyEl.scrollHeight;
+      } else {
+        thinkEl._rawThinking = fullThinkingText;
+        thinkEl._thinkingRendered = false;
       }
       syncLiveStatus();
     } else {
@@ -3001,8 +3022,14 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       if (statusEl) statusEl.hidden = true;
       if (tokEl) tokEl.hidden = true;
       currentRoundThinkingLen = 0;
-      if (bodyEl) bodyEl.innerHTML = renderMarkdown(roundThinkingText);
       if (!thinkEl.dataset.userToggled) thinkEl.dataset.open = "false";
+      thinkEl._rawThinking = fullThinkingText;
+      if (bodyEl && thinkEl.dataset.open === "true") {
+        bodyEl.innerHTML = renderMarkdown(fullThinkingText);
+        thinkEl._thinkingRendered = true;
+      } else {
+        thinkEl._thinkingRendered = false;
+      }
       syncLiveStatus();
     }
   };
@@ -3188,6 +3215,10 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       const toolCallsByIndex = new Map();
 
       let renderPending = false;
+      let renderTimer = null;
+      let lastRenderAt = 0;
+      let lastRenderedAnswer = "";
+      let lastStreamedAnswerLen = 0;
       let streamDone = false;
 
       const getRoundParts = () => {
@@ -3211,33 +3242,58 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         };
       };
 
-      const scheduleRender = () => {
-        if (renderPending || streamDone) return;
-        renderPending = true;
-        requestAnimationFrame(() => {
-          renderPending = false;
-          if (streamDone) return;
-          const parts = getRoundParts();
-          if (parts.thinking) {
-            if (!thinkStart) thinkStart = performance.now();
-            if (!roundThinkStart && parts.thinkingOpen) roundThinkStart = performance.now();
-            thinkEl.hidden = false;
-            if (parts.thinkingOpen) {
-              setPhase("Thinking");
-              finalizeThinkDisplay(parts.thinking, true);
-            } else if (thinkEl.dataset.streaming === "true") {
-              const combinedThinking = finalThinking ? `${finalThinking}\n\n---\n\n${parts.thinking}` : parts.thinking;
-              finalizeThinkDisplay(combinedThinking, false);
-            }
+      const flushFrameRender = () => {
+        renderPending = false;
+        renderTimer = null;
+        if (streamDone) return;
+        lastRenderAt = performance.now();
+        const parts = getRoundParts();
+        if (parts.thinking) {
+          if (!thinkStart) thinkStart = lastRenderAt;
+          if (!roundThinkStart && parts.thinkingOpen) roundThinkStart = lastRenderAt;
+          thinkEl.hidden = false;
+          if (parts.thinkingOpen) {
+            setPhase("Thinking");
+            finalizeThinkDisplay(parts.thinking, true);
+          } else if (thinkEl.dataset.streaming === "true") {
+            const combinedThinking = finalThinking ? `${finalThinking}\n\n---\n\n${parts.thinking}` : parts.thinking;
+            finalizeThinkDisplay(combinedThinking, false);
           }
-          if (parts.answer) {
+        }
+        if (parts.answer) {
+          partialAnswer = parts.answer;
+          if (parts.answer.length > lastStreamedAnswerLen) {
+            streamEvents.push({
+              t: lastRenderAt - statusStart,
+              kind: "answer",
+              text: parts.answer.slice(lastStreamedAnswerLen),
+            });
+            lastStreamedAnswerLen = parts.answer.length;
+          }
+          if (parts.answer !== lastRenderedAnswer) {
             setPhase("Writing reply");
             diffEl.hidden = true;
             proseEl.classList.add("is-streaming");
-            proseEl.innerHTML = renderMarkdown(parts.answer);
+            proseEl.innerHTML = renderMarkdown(parts.answer, null, { streaming: true });
+            lastRenderedAnswer = parts.answer;
           }
-          scrollToBottom();
-        });
+        }
+        scrollToBottom();
+      };
+
+      const scheduleRender = () => {
+        if (renderPending || streamDone) return;
+        renderPending = true;
+        const elapsed = performance.now() - lastRenderAt;
+        if (elapsed >= 60) {
+          requestAnimationFrame(flushFrameRender);
+        } else {
+          renderTimer = setTimeout(() => {
+            renderTimer = null;
+            if (!streamDone) requestAnimationFrame(flushFrameRender);
+            else renderPending = false;
+          }, 60 - elapsed);
+        }
       };
 
       while (true) {
@@ -3325,17 +3381,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
             }
             roundChunkCount += 1;
             roundCharCount += delta.content.length;
-            const prevParts = getRoundParts();
             roundRaw += delta.content;
-            const nextParts = getRoundParts();
-            partialAnswer = nextParts.answer;
-            if (nextParts.answer.length > prevParts.answer.length) {
-              streamEvents.push({
-                t: now - statusStart,
-                kind: "answer",
-                text: nextParts.answer.slice(prevParts.answer.length),
-              });
-            }
             scheduleRender();
           }
 
@@ -3374,6 +3420,10 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       }
 
       streamDone = true;
+      if (renderTimer) {
+        clearTimeout(renderTimer);
+        renderTimer = null;
+      }
       proseEl.classList.remove("is-streaming");
       const roundEstTok = roundCharCount > 0
         ? Math.max(roundChunkCount, Math.round(roundCharCount / 3.8))
@@ -3532,9 +3582,20 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
 
       // No tool calls, so this round holds the final answer.
       finalMarkdown = parts.answer;
+      if (finalMarkdown.length > lastStreamedAnswerLen) {
+        streamEvents.push({
+          t: performance.now() - statusStart,
+          kind: "answer",
+          text: finalMarkdown.slice(lastStreamedAnswerLen),
+        });
+        lastStreamedAnswerLen = finalMarkdown.length;
+      }
       proseEl.classList.remove("is-streaming");
       if (finalMarkdown) {
-        proseEl.innerHTML = renderMarkdown(finalMarkdown);
+        const hasCodeFence = finalMarkdown.includes("```") || finalMarkdown.includes("~~~");
+        if (hasCodeFence || finalMarkdown !== lastRenderedAnswer) {
+          proseEl.innerHTML = renderMarkdown(finalMarkdown);
+        }
         state.messages.push({ role: "assistant", content: finalMarkdown });
         if (lastFinishReason === "length") {
           const note = document.createElement("p");
@@ -3619,14 +3680,16 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
     if (turnSnapshot) {
       state.turns.push(turnSnapshot);
       const savedUserText = (transcriptUserText || state.lastUserDisplayText || promptText || "").trim();
-      void persistUnifiedSessionTurn({
-        sessionSeq: turnSessionSeq,
-        userText: savedUserText,
-        assistantText: finalMarkdown,
-        modelMeta: activeModelMeta,
-        usage: lastUsage,
-        replaceLastTurn: Boolean(replaceLastTurn),
-      });
+      setTimeout(() => {
+        void persistUnifiedSessionTurn({
+          sessionSeq: turnSessionSeq,
+          userText: savedUserText,
+          assistantText: finalMarkdown,
+          modelMeta: activeModelMeta,
+          usage: lastUsage,
+          replaceLastTurn: Boolean(replaceLastTurn),
+        });
+      }, 150);
       if (!state.chatTitleUpgraded && BOOT.titleSpecialistReady) {
         void maybeUpgradeChatTitle(promptText, finalMarkdown, state.chatSessionSeq);
       }

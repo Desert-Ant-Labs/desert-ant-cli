@@ -84,6 +84,13 @@ enum WeightWarmer {
 
         #if canImport(Darwin)
         _ = fcntl(fd, F_RDAHEAD, 1)
+        let prevIOPolicy = getiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD)
+        _ = setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, IOPOL_THROTTLE)
+        defer {
+            if prevIOPolicy >= 0 {
+                _ = setiopolicy_np(IOPOL_TYPE_DISK, IOPOL_SCOPE_THREAD, prevIOPolicy)
+            }
+        }
         #elseif canImport(Glibc)
         _ = posix_fadvise(fd, 0, off_t(clamping: target), POSIX_FADV_SEQUENTIAL)
         #endif
