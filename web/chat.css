@@ -6212,6 +6212,28 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   opacity: 1;
 }
 
+.composer-mode-btn.is-plan {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-info) 55%, transparent);
+  color: var(--chat-info);
+}
+
+.composer-mode-btn.is-plan .composer-pill-dot {
+  display: inline-block;
+  background: var(--chat-info);
+  opacity: 1;
+}
+
+.composer-mode-btn.is-auto {
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-warn) 55%, transparent);
+  color: var(--chat-warn);
+}
+
+.composer-mode-btn.is-auto .composer-pill-dot {
+  display: inline-block;
+  background: var(--chat-warn);
+  opacity: 1;
+}
+
 .tool-web-auth-cta {
   padding: 10px 12px;
   border-top: 1px solid var(--chat-border);

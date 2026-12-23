@@ -8,6 +8,7 @@ import Foundation
 struct ToolExecutor {
     let specialists: Bool
     let compactSpecialists: Bool
+    let mode: HarnessMode
     let workspace: WorkspaceScope?
     let web: Bool
     let permissions: ToolPermissions
@@ -18,6 +19,7 @@ struct ToolExecutor {
     init(
         specialists: Bool,
         compactSpecialists: Bool = true,
+        mode: HarnessMode = .ask,
         workspace: WorkspaceScope?,
         web: Bool,
         permissions: ToolPermissions,
@@ -27,6 +29,7 @@ struct ToolExecutor {
     ) {
         self.specialists = specialists
         self.compactSpecialists = compactSpecialists
+        self.mode = mode
         self.workspace = workspace
         self.web = web
         self.permissions = permissions
@@ -43,9 +46,14 @@ struct ToolExecutor {
     func definitions() -> [ServeToolDefinition] {
         var defs: [ServeToolDefinition] = []
         if let workspace {
-            defs += WorkspaceScope.toolDefinitions(for: workspace)
-            if workspace.writable {
-                defs.append(WorkspaceRunner.definition(for: workspace))
+            let wsDefs = WorkspaceScope.toolDefinitions(for: workspace)
+            if mode == .plan {
+                defs += wsDefs.filter { !WorkspaceScope.isMutatingWorkspaceTool($0.name) }
+            } else {
+                defs += wsDefs
+                if workspace.writable {
+                    defs.append(WorkspaceRunner.definition(for: workspace))
+                }
             }
         }
         if web {
@@ -106,6 +114,12 @@ struct ToolExecutor {
         willRun: () -> Void = {},
         didRun: () -> Void = {}
     ) async -> ToolExecutionResult {
+        // Fail-closed Plan mode enforcement runs first so even if a model attempts a muted tool
+        // during Plan mode, it gets a clear explanation to finish planning first.
+        if mode == .plan, let blocked = HarnessMode.blockedReasonInPlanMode(for: call) {
+            return refusal(call, blocked, summary: "paused in Plan mode", declined: true)
+        }
+
         guard allowedToolNames().contains(call.name) else {
             return refusal(call, "The tool \(call.name) is not available in this session.")
         }
@@ -200,23 +214,20 @@ struct ToolExecutor {
         } else {
             specialistCall = call
         }
-        // Require explicit approval if a specialist call asks to write output files inside the workspace.
-        if let workspace, case .object(let sObj) = specialistCall.arguments {
-            for key in ["output", "output-dir", "out", "out-dir"] {
-                if case .string(let rawOut) = sObj[key], !rawOut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    let action = ToolAction(
-                        kind: .write,
-                        tool: specialistCall.name,
-                        summary: "Write specialist output to \(rawOut) in \(workspace.displayName)",
-                        scope: rawOut,
-                        forcePrompt: true,
-                        warningLines: ["Specialist tool requested writing output file '\(rawOut)'."]
-                    )
-                    let decision = permissions.authorize(action, callId: call.id)
-                    if let message = decision.modelMessage {
-                        return refusal(call, message, summary: decision.summary ?? message, declined: decision.isDeclined)
-                    }
-                }
+        // Require explicit approval if a specialist call asks to write output files inside the workspace
+        // (case-insensitive key matching mirrors `SpecialistToolRegistry.scoped`).
+        if let workspace, let rawOut = HarnessMode.specialistWritePath(in: specialistCall.arguments) {
+            let action = ToolAction(
+                kind: .write,
+                tool: specialistCall.name,
+                summary: "Write specialist output to \(rawOut) in \(workspace.displayName)",
+                scope: rawOut,
+                forcePrompt: true,
+                warningLines: ["Specialist tool requested writing output file '\(rawOut)'."]
+            )
+            let decision = permissions.authorize(action, callId: call.id)
+            if let message = decision.modelMessage {
+                return refusal(call, message, summary: decision.summary ?? message, declined: decision.isDeclined)
             }
         }
         if let workspace {

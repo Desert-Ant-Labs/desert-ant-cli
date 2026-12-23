@@ -183,6 +183,15 @@ const state = {
   slashOpen: false,
   slashIndex: 0,
   slashItems: [],
+  mentionOpen: false,
+  mentionIndex: 0,
+  mentionItems: [],
+  mentionRange: null,
+  mentionReqSeq: 0,
+  mentionTimer: null,
+  mentionAbort: null,
+  mode: "ask", // "ask" | "plan" | "auto-edit"
+  modeUserSet: false,
   workspace: {
     active: Boolean(BOOT.workspace),
     displayName: BOOT.workspace || null,
@@ -353,7 +362,9 @@ function init() {
   });
   el("empty-title").textContent = BOOT.displayName;
   el("empty-sub").textContent = `Running locally on ${BOOT.hardware}. Everything stays on this machine.`;
-  el("input").placeholder = `Message ${BOOT.displayName}...`;
+  el("input").placeholder = state.workspace.active
+    ? `Message ${BOOT.displayName}, @ for files, or / for commands...`
+    : `Message ${BOOT.displayName}, or / for commands...`;
 
   const startersEl = el("starters");
   renderStarters();
@@ -482,6 +493,9 @@ function bindEvents() {
     if (state.slashOpen && !e.target.closest("#composer")) {
       closeSlashPopover();
     }
+    if (state.mentionOpen && !e.target.closest("#composer")) {
+      closeMentionPopover();
+    }
   });
 
   el("new-chat-btn").addEventListener("click", clearChat);
@@ -537,10 +551,6 @@ function bindEvents() {
     );
   });
 
-  el("autoedit-badge-btn")?.addEventListener("click", () => {
-    openSettingsModal();
-    setTimeout(() => el("set-auto-edit")?.focus(), 60);
-  });
   el("set-web-always")?.addEventListener("change", (e) => {
     void updatePermissions({ alwaysAllowWeb: Boolean(e.target.checked) });
   });
@@ -653,8 +663,41 @@ function bindEvents() {
   input.addEventListener("input", () => {
     autoGrowInput();
     updateSlashPopover();
+    updateMentionPopover();
+  });
+  el("mode-toggle-btn")?.addEventListener("click", () => {
+    void cycleWebMode();
   });
   input.addEventListener("keydown", (e) => {
+    if (e.key === "Tab" && e.shiftKey && !e.isComposing) {
+      e.preventDefault();
+      void cycleWebMode();
+      return;
+    }
+    if (state.mentionOpen && state.mentionItems.length > 0) {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        state.mentionIndex = (state.mentionIndex + 1) % state.mentionItems.length;
+        renderMentionPopover();
+        return;
+      }
+      if (e.key === "ArrowUp") {
+        e.preventDefault();
+        state.mentionIndex = (state.mentionIndex - 1 + state.mentionItems.length) % state.mentionItems.length;
+        renderMentionPopover();
+        return;
+      }
+      if (e.key === "Tab" || (e.key === "Enter" && !e.shiftKey && !e.isComposing)) {
+        e.preventDefault();
+        applyMentionSuggestion(state.mentionItems[state.mentionIndex]);
+        return;
+      }
+      if (e.key === "Escape") {
+        e.preventDefault();
+        closeMentionPopover();
+        return;
+      }
+    }
     if (state.slashOpen && state.slashItems.length > 0) {
       if (e.key === "ArrowDown") {
         e.preventDefault();
@@ -711,6 +754,13 @@ function bindEvents() {
     autoGrowInput();
     runSlashCommand(chosen.cmd || chosen.name, chosen.runArg || "");
     input.focus();
+  });
+  el("mention-popover")?.addEventListener("mousedown", (e) => {
+    const row = e.target.closest("[data-mention-idx]");
+    if (!row) return;
+    e.preventDefault();
+    const chosen = state.mentionItems[Number(row.dataset.mentionIdx)];
+    if (chosen) applyMentionSuggestion(chosen);
   });
   input.addEventListener("paste", (e) => {
     const items = e.clipboardData?.items;
@@ -865,7 +915,10 @@ function bindEvents() {
       e.preventDefault();
       clearChat();
     } else if (e.key === "Escape") {
-      if (state.slashOpen) {
+      if (state.mentionOpen) {
+        e.preventDefault();
+        closeMentionPopover();
+      } else if (state.slashOpen) {
         e.preventDefault();
         closeSlashPopover();
       } else if (state.toolsPopoverOpen) {
@@ -1318,7 +1371,9 @@ function selectModel(id, editionKey = state.activeEdition) {
   }
   el("model-label").textContent = displayName;
   el("edition-badge").textContent = edLabel;
-  el("input").placeholder = `Message ${displayName}...`;
+  el("input").placeholder = state.workspace.active
+    ? `Message ${displayName}, @ for files, or / for commands...`
+    : `Message ${displayName}, or / for commands...`;
   renderModelOptions();
   syncDiffusionBar();
   applyPageTitle();
@@ -1536,10 +1591,13 @@ function activeLocalToolCount() {
 
 function activeToolDefinitions() {
   const defs = [];
+  const mutatingInPlan = new Set(["workspace_edit_file", "workspace_write_file", "workspace_run"]);
   if (state.settings.tools) {
     const disabledSet = getDisabledToolsSet();
     for (const t of state.tools) {
-      if (!disabledSet.has(t.function?.name || t.name)) {
+      const tName = t.function?.name || t.name;
+      if (state.mode === "plan" && mutatingInPlan.has(tName)) continue;
+      if (!disabledSet.has(tName)) {
         defs.push({ type: "function", function: t.function });
       }
     }
@@ -1558,6 +1616,9 @@ function updateWorkspacePill(ws) {
     displayName: ws?.displayName || null,
     path: ws?.path || ws?.displayName || null,
     writable: Boolean(ws?.writable),
+    workspaceKind: ws?.workspaceKind || state.workspace?.workspaceKind || null,
+    isObsidianVault: Boolean(ws?.isObsidianVault),
+    detectedCommands: Array.isArray(ws?.detectedCommands) ? ws.detectedCommands : (state.workspace?.detectedCommands || []),
     defaultPath: ws?.defaultPath || state.workspace?.defaultPath || BOOT.defaultWorkspacePath || "~/DesertAnt",
     files: Array.isArray(ws?.files) ? ws.files : (state.workspace?.files || []),
     hasAgentsFile: Boolean(ws?.hasAgentsFile),
@@ -1978,7 +2039,166 @@ function buildSessionSystemPrompt(activeTools) {
   if (ws?.active && ws.agentsContent && ws.agentsContent.trim()) {
     parts.push(`Workspace instructions from ${ws.agentsPath || "AGENTS.md"}:\n${ws.agentsContent.trim()}`);
   }
+  if (state.mode === "plan") {
+    const noun = ws?.workspaceKind === "writing" ? "drafts or notes" : "files";
+    parts.push(
+      `Active mode: PLAN FIRST (read-only). Do not edit ${noun}, write files, or run commands yet. ` +
+      `Inspect the relevant ${noun} with read-only tools and present a clear numbered plan before making changes.`
+    );
+  }
   return parts.join("\n\n");
+}
+
+function syncModePill() {
+  const btn = el("mode-toggle-btn");
+  const lbl = el("mode-toggle-label");
+  if (!btn || !lbl) return;
+  btn.classList.remove("is-plan", "is-auto");
+  if (state.mode === "plan") {
+    lbl.textContent = "Plan";
+    btn.classList.add("is-plan");
+  } else if (state.mode === "auto-edit") {
+    lbl.textContent = "Auto-edit";
+    btn.classList.add("is-auto");
+  } else {
+    lbl.textContent = "Ask";
+  }
+}
+
+function setWebMode(nextMode) {
+  if (nextMode === "auto-edit" && (!state.workspace.active || !state.workspace.writable)) {
+    nextMode = "plan";
+  }
+  if (nextMode === "auto-edit" && state.mode !== "auto-edit") {
+    const ok = window.confirm(
+      `Turn on Auto-edit for ${state.workspace.displayName || "this folder"}? Unlocked files will edit without asking in this chat. Locked lines, protected files, Git actions, and commands still ask, and every edit saves a backup.`
+    );
+    if (!ok) return;
+  }
+  state.mode = nextMode;
+  state.modeUserSet = true;
+  syncModePill();
+  const label = nextMode === "plan" ? "Plan first (read-only)" : (nextMode === "auto-edit" ? "Auto-edit" : "Ask before editing");
+  showToast(`Mode: ${label}`);
+}
+
+function cycleWebMode() {
+  const order = (state.workspace.active && state.workspace.writable)
+    ? ["ask", "plan", "auto-edit"]
+    : ["ask", "plan"];
+  const idx = order.indexOf(state.mode);
+  const next = order[(idx + 1) % order.length];
+  setWebMode(next);
+}
+
+function closeMentionPopover() {
+  state.mentionReqSeq++;
+  if (state.mentionTimer) {
+    clearTimeout(state.mentionTimer);
+    state.mentionTimer = null;
+  }
+  if (state.mentionAbort) {
+    state.mentionAbort.abort();
+    state.mentionAbort = null;
+  }
+  state.mentionOpen = false;
+  state.mentionItems = [];
+  state.mentionRange = null;
+  const pop = el("mention-popover");
+  if (pop) pop.hidden = true;
+}
+
+function getActiveMentionAtCursor() {
+  const input = el("input");
+  if (!input || !state.workspace.active || state.slashOpen) return null;
+  const pos = input.selectionStart ?? input.value.length;
+  const before = input.value.slice(0, pos);
+  // Support quoted `@"path with spaces#Heading"` as well as unquoted `@path`.
+  const quoted = before.match(/(^|[\s([,])@"([^"\n]*)$/);
+  if (quoted) {
+    const atStart = pos - quoted[2].length - 2;
+    return { start: atStart, end: pos, query: quoted[2] };
+  }
+  const match = before.match(/(^|[\s([,])@([^\s\n]*)$/);
+  if (!match) return null;
+  const atStart = pos - match[2].length - 1;
+  return { start: atStart, end: pos, query: match[2] };
+}
+
+function renderMentionPopover() {
+  const pop = el("mention-popover");
+  if (!pop) return;
+  if (!state.mentionOpen || !state.mentionItems.length) {
+    pop.hidden = true;
+    return;
+  }
+  const rows = state.mentionItems.map((item, idx) => {
+    const active = idx === state.mentionIndex ? " is-active" : "";
+    const label = item.kind === "heading" && item.heading
+      ? `@${item.path}#${item.heading}`
+      : `@${item.insertText}`;
+    return (
+      `<button class="slash-item${active}" type="button" role="option" aria-selected="${idx === state.mentionIndex}" data-mention-idx="${idx}">` +
+        `<span class="slash-item-name">${escapeHTML(label)}</span>` +
+        `<span class="slash-item-desc">${escapeHTML(item.detail || "")}</span>` +
+      `</button>`
+    );
+  }).join("");
+  pop.innerHTML = `<div class="slash-popover-list">${rows}</div>`;
+  pop.hidden = false;
+  pop.querySelector(".is-active")?.scrollIntoView({ block: "nearest" });
+}
+
+function applyMentionSuggestion(item) {
+  const input = el("input");
+  if (!input || !item || !state.mentionRange) return;
+  const { start, end } = state.mentionRange;
+  const insert = `@${item.insertText} `;
+  input.value = input.value.slice(0, start) + insert + input.value.slice(end);
+  const nextPos = start + insert.length;
+  input.setSelectionRange(nextPos, nextPos);
+  closeMentionPopover();
+  autoGrowInput();
+  input.focus();
+}
+
+function updateMentionPopover() {
+  const active = getActiveMentionAtCursor();
+  if (!active) {
+    closeMentionPopover();
+    return;
+  }
+  if (state.mentionTimer) clearTimeout(state.mentionTimer);
+  const reqId = ++state.mentionReqSeq;
+  state.mentionTimer = setTimeout(async () => {
+    state.mentionTimer = null;
+    if (state.mentionAbort) state.mentionAbort.abort();
+    const ctrl = new AbortController();
+    state.mentionAbort = ctrl;
+    try {
+      const resp = await fetch(`/v1/workspace/suggest?q=${encodeURIComponent(active.query)}&limit=8`, { signal: ctrl.signal });
+      if (!resp.ok || reqId !== state.mentionReqSeq) return;
+      const data = await resp.json();
+      if (reqId !== state.mentionReqSeq) return;
+      const liveActive = getActiveMentionAtCursor();
+      if (!liveActive) {
+        closeMentionPopover();
+        return;
+      }
+      const items = Array.isArray(data.suggestions) ? data.suggestions : [];
+      if (!items.length) {
+        closeMentionPopover();
+        return;
+      }
+      state.mentionItems = items;
+      state.mentionIndex = 0;
+      state.mentionRange = liveActive;
+      state.mentionOpen = true;
+      renderMentionPopover();
+    } catch {
+      if (reqId === state.mentionReqSeq) closeMentionPopover();
+    }
+  }, 90);
 }
 
 function syncToolsPill() {
@@ -2139,6 +2359,7 @@ async function submitPrompt(overrideText = null, overrideAttachments = null) {
 
   if (overrideText === null) {
     closeSlashPopover();
+    closeMentionPopover();
     input.value = "";
     autoGrowInput();
     state.attachments = [];
@@ -2164,6 +2385,23 @@ async function submitPrompt(overrideText = null, overrideAttachments = null) {
     }
   }
   if (text) sections.push(text);
+  if (text && state.workspace.active && text.includes("@")) {
+    setBusy(true);
+    try {
+      const mResp = await fetch("/v1/workspace/mentions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ text }),
+      });
+      if (mResp.ok) {
+        const mData = await mResp.json();
+        if (mData?.contextBlock) {
+          sections.push(mData.contextBlock);
+        }
+      }
+    } catch {}
+    setBusy(false);
+  }
   const promptForModel = sections.join("\n\n");
 
   state.messages.push({ role: "user", content: promptForModel });
@@ -3518,6 +3756,35 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
     args = {};
   }
 
+  // Fail-closed Plan mode enforcement in Web Chat.
+  if (state.mode === "plan") {
+    const readOnlyGit = new Set(["status", "diff", "log", "show", "blame", "branch", "stash_list"]);
+    const isBlockedGit = name === "workspace_git" && !readOnlyGit.has(String(args.action || args.operation || "").trim().toLowerCase());
+    const hasSpecialistWrite = (() => {
+      const writeKeys = new Set(["output", "output-dir", "out", "out-dir"]);
+      for (const [k, v] of Object.entries(args || {})) {
+        if (writeKeys.has(k.toLowerCase()) && typeof v === "string" && v.trim()) return true;
+      }
+      if (args?.options && typeof args.options === "object") {
+        for (const [k, v] of Object.entries(args.options)) {
+          if (writeKeys.has(k.toLowerCase()) && typeof v === "string" && v.trim()) return true;
+        }
+      }
+      return false;
+    })();
+    if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_run" || isBlockedGit || hasSpecialistWrite) {
+      return {
+        ok: false,
+        declined: true,
+        badgeText: "paused in Plan mode",
+        content: JSON.stringify({
+          error: "Blocked in Plan mode: file edits and commands are paused while planning. Present your plan clearly and let the user switch to Ask or Auto-edit mode (Shift+Tab) to apply.",
+        }),
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+    }
+  }
+
   // Opt-in web_search asks explicit user approval before querying Tavily.
   if (name === "web_search") {
     if (!state.webEnabled) {
@@ -3900,8 +4167,11 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
       }
       const plan = JSON.parse(planText);
 
-      // Locked lines ALWAYS require explicit user confirmation even when auto-edit or a rule matches.
-      let decision = (!plan.forcePrompt && (plan.autoApproved || workspacePane.hasFileGrant(plan.path))) ? "apply" : null;
+      // Locked lines and protected paths ALWAYS require explicit confirmation.
+      // Honor session auto-edit only when in Auto-edit mode; honor project rules in Ask/Auto-edit mode.
+      const allowAutoByEdit = state.mode === "auto-edit";
+      const allowAutoByRule = Boolean(plan.autoApprovedByRule ?? (plan.autoApproved && !state.permissions.autoEdit));
+      let decision = (!plan.forcePrompt && (allowAutoByEdit || allowAutoByRule || workspacePane.hasFileGrant(plan.path))) ? "apply" : null;
       if (!decision) {
         card.querySelector(".tool-time").textContent = plan.forcePrompt ? "locked lines · awaiting approval" : "awaiting approval";
         card.classList.add("is-awaiting-approval");
@@ -4642,10 +4912,13 @@ function setPermissionsFeedback(message, kind = "") {
 
 function renderPermissionsUI() {
   const p = state.permissions || {};
-  const badge = el("autoedit-badge-btn");
-  if (badge) {
-    badge.hidden = !(p.workspaceActive && p.workspaceWritable && p.autoEdit);
+  const isAuto = Boolean(p.workspaceActive && p.workspaceWritable && p.autoEdit);
+  if (!state.modeUserSet) {
+    state.mode = isAuto ? "auto-edit" : "ask";
+  } else if (!p.workspaceWritable && state.mode === "auto-edit") {
+    state.mode = "ask";
   }
+  syncModePill();
   const webAlwaysCb = el("set-web-always");
   if (webAlwaysCb) {
     webAlwaysCb.checked = Boolean(p.alwaysAllowWeb);
@@ -5437,6 +5710,7 @@ const SLASH_COMMANDS = [
   { name: "/compact", args: "[focus]", desc: "Summarize older turns to free context" },
   { name: "/new", args: "", desc: "Start a fresh conversation" },
   { name: "/clear", args: "", desc: "Clear conversation" },
+  { name: "/mode", args: "[plan|ask|auto-edit]", desc: "Switch between Plan first, Ask, and Auto-edit (Shift+Tab)" },
   { name: "/files", args: "", desc: "Toggle the file pane" },
   { name: "/cron", args: "", desc: "Manage scheduled local tasks" },
   { name: "/git", args: "[status|diff|log|branch]", desc: "Inspect Git status, diff, or log" },
@@ -5460,6 +5734,7 @@ const SLASH_ALIASES = {
   "/benchmark": "/bench",
   "/workspace": "/folder",
   "/dir": "/folder",
+  "/plan": "/mode",
   "/schedule": "/cron",
 };
 
@@ -5716,6 +5991,15 @@ function runSlashCommand(cmd, arg) {
     case "/help":
       appendSlashHelpCard();
       return;
+
+    case "/mode": {
+      const t = (arg || "plan").trim().toLowerCase();
+      if (t === "plan") setWebMode("plan");
+      else if (t === "ask") setWebMode("ask");
+      else if (t === "auto" || t === "auto-edit" || t === "autoedit") setWebMode("auto-edit");
+      else showToast("Use /mode plan, /mode ask, or /mode auto-edit");
+      return;
+    }
 
     case "/new":
     case "/clear":

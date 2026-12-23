@@ -8,18 +8,45 @@ import Glibc
 /// Interactive terminal line editor with arrow-key cursor editing, persistent history,
 /// bracketed paste (so pasted multi-line code stays in one message), and `\` / `"""` multi-line input.
 final class LineEditor {
+    struct MentionChoice: Sendable {
+        let insert: String
+        let detail: String
+    }
+
     struct ComposerChrome: Sendable {
         let topRule: String
         let bottomRule: String
         let statusLine: String
         let placeholder: String
         let slashCommands: [(name: String, hint: String)]
+        let mentionProvider: (@Sendable (String) -> [MentionChoice])?
         let submittedPrefix: String
         let maxWidth: Int
+
+        init(
+            topRule: String,
+            bottomRule: String,
+            statusLine: String,
+            placeholder: String,
+            slashCommands: [(name: String, hint: String)],
+            mentionProvider: (@Sendable (String) -> [MentionChoice])? = nil,
+            submittedPrefix: String,
+            maxWidth: Int
+        ) {
+            self.topRule = topRule
+            self.bottomRule = bottomRule
+            self.statusLine = statusLine
+            self.placeholder = placeholder
+            self.slashCommands = slashCommands
+            self.mentionProvider = mentionProvider
+            self.submittedPrefix = submittedPrefix
+            self.maxWidth = maxWidth
+        }
     }
 
     enum Result: Equatable {
         case line(String)
+        case cycleMode(draft: String) // Shift+Tab cycles Plan / Ask / Auto-edit while keeping draft text
         case interrupted(wasEmpty: Bool) // Ctrl-C on current prompt line
         case eof         // Ctrl-D on empty line or closed stdin
     }
@@ -137,18 +164,25 @@ final class LineEditor {
         switch readSingleRawLine(prompt: prompt, chrome: chrome, initialText: initialText) {
         case .eof:
             return .eof
+        case .cycleMode(let draft):
+            return .cycleMode(draft: draft)
         case .interrupted(let wasEmpty):
             return .interrupted(wasEmpty: wasEmpty)
         case .line(var text):
             if text.trimmingCharacters(in: .whitespaces) == "\"\"\"" {
                 var blocks: [String] = []
+                var contDraft = ""
                 while true {
-                    switch readSingleRawLine(prompt: continuationPrompt, chrome: nil) {
+                    switch readSingleRawLine(prompt: continuationPrompt, chrome: nil, initialText: contDraft) {
                     case .eof:
                         return .line(blocks.joined(separator: "\n"))
+                    case .cycleMode(let draft):
+                        contDraft = draft
+                        continue
                     case .interrupted:
                         return .interrupted(wasEmpty: false)
                     case .line(let next):
+                        contDraft = ""
                         if next.trimmingCharacters(in: .whitespaces) == "\"\"\"" {
                             return .line(blocks.joined(separator: "\n"))
                         }
@@ -158,13 +192,20 @@ final class LineEditor {
             }
             while text.hasSuffix("\\") {
                 text.removeLast()
-                switch readSingleRawLine(prompt: continuationPrompt, chrome: nil) {
-                case .eof:
-                    return .line(text)
-                case .interrupted:
-                    return .interrupted(wasEmpty: false)
-                case .line(let next):
-                    text += "\n" + next
+                var contDraft = ""
+                contLoop: while true {
+                    switch readSingleRawLine(prompt: continuationPrompt, chrome: nil, initialText: contDraft) {
+                    case .eof:
+                        return .line(text)
+                    case .cycleMode(let draft):
+                        contDraft = draft
+                        continue contLoop
+                    case .interrupted:
+                        return .interrupted(wasEmpty: false)
+                    case .line(let next):
+                        text += "\n" + next
+                        break contLoop
+                    }
                 }
             }
             return .line(text)
@@ -202,6 +243,8 @@ final class LineEditor {
         var inPaste = false
         var pasteLastByteWasCR = false
         var previousBelowCount = 0
+        var lastMentionQuery: String? = nil
+        var lastMentionItems: [MentionChoice] = []
 
         let promptVisibleCols = ChatChrome.visibleLength(prompt)
         if let chrome {
@@ -228,6 +271,67 @@ final class LineEditor {
             guard !text.contains(" "), !text.contains("\n") else { return [] }
             let lower = text.lowercased()
             return Array(chrome.slashCommands.filter { $0.name.hasPrefix(lower) }.prefix(5))
+        }
+
+        /// Returns `(atIndex, query)` when the cursor is actively editing an `@file`, `@file#Heading`,
+        /// or quoted `@"path with spaces#Heading"` mention.
+        func activeMentionQuery() -> (atIndex: Int, query: String)? {
+            guard chrome?.mentionProvider != nil, cursor > 0, cursor <= chars.count else { return nil }
+            // Check for an open quoted mention `@"..."` before cursor.
+            var qScan = cursor - 1
+            while qScan >= 1 {
+                let c = chars[qScan]
+                if c == "\n" { break }
+                if c == "\"" && chars[qScan - 1] == "@" {
+                    let atIdx = qScan - 1
+                    let prevOK = atIdx == 0 || chars[atIdx - 1].isWhitespace || chars[atIdx - 1] == "(" || chars[atIdx - 1] == "["
+                    if prevOK {
+                        let inner = String(chars[(qScan + 1)..<cursor])
+                        if !inner.contains("\"") {
+                            return (atIdx, inner)
+                        }
+                    }
+                    break
+                }
+                if c == "\"" { break }
+                qScan -= 1
+            }
+
+            var i = cursor - 1
+            while i >= 0 {
+                let c = chars[i]
+                if c == "@" {
+                    if i == 0 || chars[i - 1].isWhitespace || chars[i - 1] == "(" || chars[i - 1] == "[" {
+                        let q = String(chars[(i + 1)..<cursor])
+                        if !q.contains("\n") {
+                            return (i, q)
+                        }
+                    }
+                    return nil
+                }
+                if c.isWhitespace { return nil }
+                if i == 0 { break }
+                i -= 1
+            }
+            return nil
+        }
+
+        func matchingMentions() -> (atIndex: Int, items: [MentionChoice])? {
+            guard let provider = chrome?.mentionProvider, let active = activeMentionQuery() else {
+                lastMentionQuery = nil
+                lastMentionItems = []
+                return nil
+            }
+            let hits: [MentionChoice]
+            if lastMentionQuery == active.query {
+                hits = lastMentionItems
+            } else {
+                hits = Array(provider(active.query).prefix(5))
+                lastMentionQuery = active.query
+                lastMentionItems = hits
+            }
+            if hits.isEmpty { return nil }
+            return (atIndex: active.atIndex, items: hits)
         }
 
         func clearChrome(submittedText: String?) {
@@ -288,6 +392,25 @@ final class LineEditor {
                 for item in slashMatches {
                     let padded = item.name.padding(toLength: 13, withPad: " ", startingAt: 0)
                     belowLines.append("  \u{1B}[36m\(padded)\u{1B}[0m\u{1B}[2m\(item.hint)\u{1B}[0m")
+                }
+            } else if let mentionMatches = matchingMentions() {
+                let rowCap = max(20, Terminal.columns - 2)
+                for item in mentionMatches.items {
+                    let safeInsert = TerminalApprovalPrompt.sanitize(item.insert, allowNewlines: false)
+                    let safeDetail = TerminalApprovalPrompt.sanitize(item.detail, allowNewlines: false)
+                    let label = "@\(safeInsert)"
+                    let maxLabel = max(12, min(38, rowCap - 14))
+                    let clipped = label.count > maxLabel ? String(label.prefix(maxLabel - 3)) + "..." : label
+                    let detailBudget = max(0, rowCap - clipped.count - 4)
+                    let clippedDetail = detailBudget > 3 && safeDetail.count > detailBudget
+                        ? String(safeDetail.prefix(detailBudget - 3)) + "..."
+                        : String(safeDetail.prefix(detailBudget))
+                    if clippedDetail.isEmpty {
+                        belowLines.append("  \u{1B}[36m\(clipped)\u{1B}[0m")
+                    } else {
+                        let padded = clipped.padding(toLength: min(maxLabel + 2, rowCap - clippedDetail.count - 2), withPad: " ", startingAt: 0)
+                        belowLines.append("  \u{1B}[36m\(padded)\u{1B}[0m\u{1B}[2m\(clippedDetail)\u{1B}[0m")
+                    }
                 }
             } else {
                 belowLines.append(chrome.statusLine)
@@ -351,7 +474,7 @@ final class LineEditor {
             }
 
             switch byte {
-            case 0x09: // Tab completes top matching slash command
+            case 0x09: // Tab completes top matching slash command or @mention
                 if let match = matchingSlashCommands().first {
                     let completed = match.name == "/help" || match.name == "/clear" || match.name == "/exit"
                         || match.name == "/diff" || match.name == "/locks" || match.name == "/retry" || match.name == "/undo"
@@ -359,6 +482,11 @@ final class LineEditor {
                         : match.name + " "
                     chars = Array(completed)
                     cursor = chars.count
+                    redraw()
+                } else if let mention = matchingMentions(), let top = mention.items.first {
+                    let inserted = Array("@\(top.insert) ")
+                    chars.replaceSubrange(mention.atIndex..<cursor, with: inserted)
+                    cursor = mention.atIndex + inserted.count
                     redraw()
                 }
 
@@ -438,6 +566,10 @@ final class LineEditor {
             case 0x1B: // Escape sequence
                 guard let seq = readEscapeSequence() else { continue }
                 switch seq {
+                case "[Z": // Shift+Tab cycles interaction mode (Plan / Ask / Auto-edit)
+                    let draft = String(chars)
+                    clearChrome(submittedText: nil)
+                    return .cycleMode(draft: draft)
                 case "[200~":
                     inPaste = true
                 case "[A", "OA": // Up (older history)

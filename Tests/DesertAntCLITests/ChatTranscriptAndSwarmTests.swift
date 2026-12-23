@@ -691,7 +691,7 @@ final class ChatTranscriptAndSwarmTests: XCTestCase {
             palette: plain
         )
         XCTAssertTrue(wideLine.contains("notes (rw)"))
-        XCTAssertTrue(wideLine.contains("/help · /model · /edition"))
+        XCTAssertTrue(wideLine.contains("/help"))
     }
 
     // MARK: - 6. Typing While Working: Esc Stop & Queued Input

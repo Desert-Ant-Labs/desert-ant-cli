@@ -48,6 +48,8 @@ enum ChatSlashCommands {
         let webAlwaysAllow: Bool
         let workspaceRun: Bool
         let protectedPaths: Bool
+        let planMode: Bool
+        let atMentions: Bool
     }
 
     struct CapabilitiesPayload: Encodable, Equatable, Sendable {
@@ -76,6 +78,7 @@ enum ChatSlashCommands {
         Command(name: "/clear", arguments: nil, description: "Reset conversation, context, and start a new transcript", aliases: nil, category: "session"),
         Command(name: "/tools", arguments: "[on|off]", description: "Toggle local Desert Ant specialist tools", aliases: nil, category: "tools"),
         Command(name: "/web", arguments: "[on|off|always|ask|status|login|key|logout]", description: "Toggle web search & fetch, approvals, or Tavily sign-in", aliases: nil, category: "tools"),
+        Command(name: "/mode", arguments: "[plan|ask|auto-edit]", description: "Switch between Plan first, Ask before editing, and Auto-edit (Shift+Tab)", aliases: ["/plan"], category: "workspace"),
         Command(name: "/auto-edit", arguments: "[on|off|save]", description: "Auto-approve file edits in the working folder (locked lines and Git still ask)", aliases: ["/autoedit"], category: "workspace"),
         Command(name: "/allow", arguments: "[list|add <pattern>|rm <n|pattern>|clear]", description: "Manage project allowlist rules and approval settings", aliases: ["/permissions"], category: "workspace"),
         Command(name: "/protect", arguments: "[list|add <pattern>|rm <n|pattern>|clear]", description: "Manage files and folders that always ask for confirmation", aliases: ["/warn-list"], category: "workspace"),
@@ -187,7 +190,9 @@ enum ChatSlashCommands {
                 projectAllowList: true,
                 webAlwaysAllow: true,
                 workspaceRun: true,
-                protectedPaths: true
+                protectedPaths: true,
+                planMode: true,
+                atMentions: true
             )
         )
     }

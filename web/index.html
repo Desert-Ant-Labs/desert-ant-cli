@@ -276,8 +276,9 @@
     <form class="chat-composer" id="composer-form">
       <div id="composer">
         <div class="slash-popover" id="slash-popover" role="listbox" aria-label="Slash commands" hidden></div>
+        <div class="slash-popover" id="mention-popover" role="listbox" aria-label="Mention files or headings" hidden></div>
         <div class="composer-attachments" id="composer-attachments"></div>
-        <textarea class="composer-input" id="input" rows="1" placeholder="Message, or / for commands..."></textarea>
+        <textarea class="composer-input" id="input" rows="1" placeholder="Message, @ for files, or / for commands..."></textarea>
         <input id="file-input" type="file" accept="image/*,audio/*,video/*,.txt,.md,.swift,.py,.ts,.tsx,.js,.jsx,.json,.yaml,.yml,.toml,.csv,.html,.css,.sql,.sh,.rs,.go,.kt,.java,.c,.h,.cpp,.xml,.log" multiple hidden>
         <div class="composer-bar">
           <div class="composer-bar-left">
@@ -307,9 +308,9 @@
               <span id="workspace-btn-icon"></span>
               <span id="workspace-btn-label">Add folder</span>
             </button>
-            <button class="composer-pill composer-autoedit-btn" id="autoedit-badge-btn" type="button" title="Auto-edit is on: unlocked files edit without asking. Click to configure." hidden>
+            <button class="composer-pill composer-mode-btn" id="mode-toggle-btn" type="button" title="Switch mode: Ask before editing, Plan first, or Auto-edit (Shift+Tab)">
               <span class="composer-pill-dot" aria-hidden="true"></span>
-              <span>Auto-edit</span>
+              <span id="mode-toggle-label">Ask</span>
             </button>
             <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Search the web and read public pages. You approve each request.">
               <span class="composer-pill-dot" aria-hidden="true"></span>

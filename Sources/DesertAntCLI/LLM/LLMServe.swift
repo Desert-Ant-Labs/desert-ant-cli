@@ -5500,6 +5500,43 @@ struct Serve: AsyncParsableCommand {
             return
         }
 
+        if req.method == "GET", path == "/v1/workspace/suggest", uiEnabled {
+            guard let ws = workspace else {
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: Data(#"{"suggestions":[]}"#.utf8), allowCrossOrigin: false)
+                return
+            }
+            let queryItems = URLComponents(string: "http://localhost\(req.path)")?.queryItems ?? []
+            let q = queryItems.first(where: { $0.name == "q" })?.value ?? ""
+            let lim = queryItems.first(where: { $0.name == "limit" })?.value.flatMap(Int.init) ?? 12
+            let suggestions = MentionResolver.suggest(query: q, in: ws, limit: lim)
+            struct SuggestResp: Encodable { let suggestions: [MentionResolver.Suggestion] }
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(SuggestResp(suggestions: suggestions)), allowCrossOrigin: false)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/mentions", uiEnabled {
+            guard let ws = workspace else {
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: Data(#"{"mentions":[],"contextBlock":null}"#.utf8), allowCrossOrigin: false)
+                return
+            }
+            guard req.body.count <= MentionResolver.maxInputPromptBytes + 4096 else {
+                sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Prompt text exceeds mention scan limit."), allowCrossOrigin: false)
+                return
+            }
+            struct MentionReq: Decodable { let text: String }
+            guard let mReq = try? JSONDecoder().decode(MentionReq.self, from: req.body) else {
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Invalid JSON body."), allowCrossOrigin: false)
+                return
+            }
+            let res = MentionResolver.resolveMentions(in: mReq.text, workspace: ws)
+            struct MentionResp: Encodable {
+                let mentions: [MentionResolver.ResolvedMention]
+                let contextBlock: String?
+            }
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(MentionResp(mentions: res.mentions, contextBlock: res.contextBlock)), allowCrossOrigin: false)
+            return
+        }
+
         if req.method == "POST", path == "/v1/workspace/run/plan", uiEnabled {
             guard allowWorkspaceSwitch else {
                 let body = OpenAIFormat.encodeError(
@@ -5684,6 +5721,8 @@ struct Serve: AsyncParsableCommand {
                     let matchedBy: String?
                     let forcePrompt: Bool
                     let autoApproved: Bool
+                    let autoApprovedByAutoEdit: Bool
+                    let autoApprovedByRule: Bool
                     let touchedLocks: [WorkspaceLock]
                     let warningLines: [String]
                     let lockDeclineMessage: String?
@@ -5736,10 +5775,9 @@ struct Serve: AsyncParsableCommand {
                     return DiffLineDTO(kind: k, lineNumber: line.lineNumber, text: line.text)
                 }
                 let projectPerms = PermissionStore.loadProject(in: ws)
-                let autoApproved = !mutation.action.forcePrompt && (
-                    (ws.writable && projectPerms.autoEdit && PermissionStore.isAutoEditEligible(mutation.action))
-                        || projectPerms.rules.contains(where: { PermissionStore.matches($0, action: mutation.action) })
-                )
+                let autoByEdit = !mutation.action.forcePrompt && ws.writable && projectPerms.autoEdit && PermissionStore.isAutoEditEligible(mutation.action)
+                let autoByRule = !mutation.action.forcePrompt && projectPerms.rules.contains(where: { PermissionStore.matches($0, action: mutation.action) })
+                let autoApproved = autoByEdit || autoByRule
                 let resp = PlanResp(
                     planId: entry.id,
                     tool: planReq.tool,
@@ -5756,6 +5794,8 @@ struct Serve: AsyncParsableCommand {
                     matchedBy: matchedBy,
                     forcePrompt: mutation.action.forcePrompt,
                     autoApproved: autoApproved,
+                    autoApprovedByAutoEdit: autoByEdit,
+                    autoApprovedByRule: autoByRule,
                     touchedLocks: mutation.touchedLocks,
                     warningLines: mutation.action.warningLines,
                     lockDeclineMessage: mutation.action.customDeclineMessage,

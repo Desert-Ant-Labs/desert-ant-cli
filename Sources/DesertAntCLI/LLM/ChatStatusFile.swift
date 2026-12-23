@@ -113,6 +113,7 @@ enum ChatStatusFile {
         var temperature: Double?
         var autoEdit: Bool?
         var autoEditScope: String?
+        var mode: String?
         var webAlwaysAllow: Bool?
         var projectAllowCount: Int?
         var projectAllowRules: [String]?
@@ -364,6 +365,7 @@ enum ChatStatusFile {
                 temperature: nil,
                 autoEdit: nil,
                 autoEditScope: nil,
+                mode: nil,
                 webAlwaysAllow: nil,
                 projectAllowCount: nil,
                 projectAllowRules: nil,
@@ -437,6 +439,7 @@ enum ChatStatusFile {
             temperature: Double? = nil,
             autoEdit: Bool? = nil,
             autoEditScope: String? = nil,
+            mode: String? = nil,
             webAlwaysAllow: Bool? = nil,
             projectAllowCount: Int? = nil,
             projectAllowRules: [String]? = nil,
@@ -463,6 +466,7 @@ enum ChatStatusFile {
                 if let temperature { s.temperature = temperature }
                 if let autoEdit { s.autoEdit = autoEdit }
                 if let autoEditScope { s.autoEditScope = autoEditScope }
+                if let mode { s.mode = mode }
                 if let webAlwaysAllow { s.webAlwaysAllow = webAlwaysAllow }
                 if let projectAllowCount { s.projectAllowCount = projectAllowCount }
                 if let projectAllowRules { s.projectAllowRules = projectAllowRules }

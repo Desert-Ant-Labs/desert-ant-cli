@@ -671,6 +671,7 @@ enum ChatChrome {
         workspaceLabel: String?,
         webEnabled: Bool,
         autoEdit: Bool = false,
+        mode: HarnessMode = .ask,
         webAlwaysAllow: Bool = false,
         position: Int,
         contextLength: Int,
@@ -681,12 +682,16 @@ enum ChatChrome {
         let ctxK = formatCompactCount(contextLength)
         let ctxPart = "\(posK)/\(ctxK) ctx"
         let modelWithEdition = "\(displayName) (\(editionLabel))"
-        let rightRaw = "/help · /model · /edition"
+        let rightRaw = "Shift+Tab mode · /help"
         let webTag = webAlwaysAllow ? "web auto" : "web"
 
         var fullParts = [modelWithEdition]
         if let ws = workspaceLabel, !ws.isEmpty { fullParts.append(ws) }
-        if autoEdit { fullParts.append("auto-edit") }
+        if mode == .plan {
+            fullParts.append("plan")
+        } else if autoEdit || mode == .autoEdit {
+            fullParts.append("auto-edit")
+        }
         if webEnabled { fullParts.append(webTag) }
         fullParts.append(ctxPart)
         let fullLeft = fullParts.joined(separator: " · ")
@@ -702,8 +707,8 @@ enum ChatChrome {
             return "  \(p.faint(fullLeft))"
         }
 
-        // 3. Drop `web` / `auto-edit` tags if present
-        if webEnabled || autoEdit {
+        // 3. Drop `web` / `auto-edit` / `plan` tags if present
+        if webEnabled || autoEdit || mode == .plan || mode == .autoEdit {
             var withoutTags = [modelWithEdition]
             if let ws = workspaceLabel, !ws.isEmpty { withoutTags.append(ws) }
             withoutTags.append(ctxPart)
@@ -761,6 +766,7 @@ enum ChatChrome {
         workspace: WorkspaceScope?,
         webEnabled: Bool,
         autoEdit: Bool = false,
+        mode: HarnessMode = .ask,
         webAlwaysAllow: Bool = false,
         palette p: Palette
     ) -> LineEditor.ComposerChrome? {
@@ -781,19 +787,37 @@ enum ChatChrome {
             workspaceLabel: wsLabel,
             webEnabled: webEnabled,
             autoEdit: autoEdit,
+            mode: mode,
             webAlwaysAllow: webAlwaysAllow,
             position: position,
             contextLength: contextLength,
             width: width,
             palette: p
         )
+        let placeholderText = workspace != nil
+            ? "Message \(displayName), @ for files, or / for commands..."
+            : "Message \(displayName), or / for commands..."
+        let mentionClosure: (@Sendable (String) -> [LineEditor.MentionChoice])?
+        if let ws = workspace {
+            // Snapshot workspace file list once per composer prompt so typing `@` filters
+            // purely in memory without spawning git subprocesses on every keystroke.
+            let cachedFiles = (try? ws.listFilesDetailed(limit: 400))?.entries ?? []
+            mentionClosure = { query in
+                MentionResolver.suggest(query: query, in: ws, cachedFiles: cachedFiles, limit: 5).map {
+                    LineEditor.MentionChoice(insert: $0.insertText, detail: $0.detail)
+                }
+            }
+        } else {
+            mentionClosure = nil
+        }
 
         return LineEditor.ComposerChrome(
             topRule: rule,
             bottomRule: rule,
             statusLine: statusLine,
-            placeholder: p.faint("Message \(displayName), or / for commands..."),
+            placeholder: p.faint(placeholderText),
             slashCommands: ChatSlashCommands.composerItems(),
+            mentionProvider: mentionClosure,
             submittedPrefix: "  \(p.dim("❯")) ",
             maxWidth: width
         )
