@@ -205,7 +205,7 @@ pi --provider desert-ant --model qwen4-35b-a3b
 # Claude Code (Anthropic Messages API)
 ANTHROPIC_BASE_URL=http://127.0.0.1:8080 ANTHROPIC_API_KEY=local claude
 
-# Codex, K2, or OpenAI SDK
+# OpenAI SDK or any Chat Completions client
 OPENAI_BASE_URL=http://127.0.0.1:8080/v1 OPENAI_API_KEY=local
 ```
 
