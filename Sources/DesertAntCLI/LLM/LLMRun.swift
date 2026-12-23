@@ -315,6 +315,7 @@ enum LLMRun {
         let allowRules: [PermissionStore.Rule]
         let resumeSession: Bool
         let resumedSession: ChatTranscript.LoadedSession?
+        let forkSession: Bool
         let sessionName: String?
         let explicitSessionId: String?
         let connectedServer: ServeDiscovery.LiveServer?
@@ -355,6 +356,7 @@ enum LLMRun {
             allowRules: [PermissionStore.Rule] = [],
             resumeSession: Bool = false,
             resumedSession: ChatTranscript.LoadedSession? = nil,
+            forkSession: Bool = false,
             sessionName: String? = nil,
             explicitSessionId: String? = nil,
             connectedServer: ServeDiscovery.LiveServer? = nil,
@@ -393,6 +395,7 @@ enum LLMRun {
             self.allowRules = allowRules
             self.resumeSession = resumeSession
             self.resumedSession = resumedSession
+            self.forkSession = forkSession
             self.sessionName = sessionName
             self.explicitSessionId = explicitSessionId
             self.connectedServer = connectedServer
@@ -824,7 +827,11 @@ enum LLMRun {
             var lastTurn: LLMStreamResult?
             for step in 0...maxToolRounds {
                 let isSynthesisRound = step == maxToolRounds
-                var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: !isSynthesisRound)
+                var gate = ToolCallStreamGate(
+                    normalizeThinkingTags: true,
+                    enableToolHoldback: !isSynthesisRound,
+                    allowedToolNames: allowedToolNames ?? []
+                )
                 var deltaSplitter = OpenAIFormat.ReasoningStreamSplitter()
                 let stepLoopDetector = GenerationLoopDetector()
                 var filter = ThinkStreamFilter(
@@ -890,7 +897,8 @@ enum LLMRun {
                             stepStreamedAny = true
                             writeStdout(tailRendered)
                             lastPrintedChar = tailRendered.last
-                        } else if !stepStreamedAny, !parsed.content.isEmpty {
+                        } else if !stepStreamedAny, !parsed.content.isEmpty,
+                                  !ServeToolCodec.isBareToolNameReply(parsed.content, allowedToolNames: allowedToolNames ?? []) {
                             var fallbackMD = MarkdownStreamRenderer(enabled: stdoutIsTTY, palette: out.palette)
                             let rendered = fallbackMD.push(parsed.content) + fallbackMD.finish()
                             if !rendered.isEmpty {

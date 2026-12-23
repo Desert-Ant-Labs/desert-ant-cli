@@ -104,6 +104,9 @@ struct Chat: AsyncParsableCommand {
     @Option(name: .long, help: "Resume a specific saved chat session by id or name.")
     var resume: String?
 
+    @Flag(name: .long, help: "Open a forked copy of a resumed session instead of appending to the original transcript.")
+    var fork = false
+
     @Option(name: [.short, .long], help: "Title for this chat session, written to the transcript header.")
     var name: String?
 
@@ -197,11 +200,24 @@ struct Chat: AsyncParsableCommand {
         var resumedSession: ChatTranscript.LoadedSession? = nil
         if let resumeQuery = resume {
             guard let found = ChatSessionStore.find(idOrName: resumeQuery) else {
-                throw RunError("No saved chat session matching '\(resumeQuery)'. Run `\(Invocation.name) chat` and `/sessions` to see available chats.")
+                throw RunError("No saved chat session matching '\(resumeQuery)'. Run `\(Invocation.name) sessions list` to see available chats.")
             }
             resumedSession = found
         } else if continueLatest {
             resumedSession = ChatSessionStore.latestLoaded(forModel: model)
+        }
+
+        if let found = resumedSession, !found.isLegacyJSON, !fork {
+            if let openPid = ChatSessionLock.holderPID(
+                forSessionId: found.id,
+                filePath: found.filePath,
+                excludingPID: ProcessInfo.processInfo.processIdentifier
+            ) {
+                throw RunError(
+                    "Session '\(found.id)' is already open in process \(openPid). " +
+                    "Close that session first or pass --fork to open an independent copy."
+                )
+            }
         }
 
         var resolvedModel = model ?? resumedSession?.modelID
@@ -304,6 +320,7 @@ struct Chat: AsyncParsableCommand {
                 allowRules: try allow.map { try PermissionStore.parseRule($0) },
                 resumeSession: continueLatest || resume != nil,
                 resumedSession: resumedSession,
+                forkSession: fork,
                 sessionName: name,
                 explicitSessionId: sessionId.flatMap(ChatTranscript.sanitizeSessionID),
                 connectedServer: discoveredServer,

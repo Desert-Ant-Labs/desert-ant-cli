@@ -198,10 +198,52 @@ struct LLMPreflightResult: Sendable, Equatable {
     let warnings: [String]
 }
 
+/// Thread-safe handle allowing an input monitor (Esc/Ctrl-C) or client disconnect to cancel
+/// the currently active `Task` running `LLMRuntime.streamTurn(...)` even while prompt prefill
+/// is still in progress.
+final class TurnCancellationBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var cancelled = false
+    private var activeCancel: (() -> Void)? = nil
+
+    func register(_ cancel: @escaping () -> Void) {
+        let shouldCancelImmediately: Bool = lock.withLock {
+            if cancelled {
+                return true
+            }
+            activeCancel = cancel
+            return false
+        }
+        if shouldCancelImmediately {
+            cancel()
+        }
+    }
+
+    func clear() {
+        lock.withLock {
+            activeCancel = nil
+        }
+    }
+
+    func cancel() {
+        let fn: (() -> Void)? = lock.withLock {
+            cancelled = true
+            let current = activeCancel
+            activeCancel = nil
+            return current
+        }
+        fn?()
+    }
+
+    var isCancelled: Bool {
+        lock.withLock { cancelled }
+    }
+}
+
 /// Tracks cached KV prefix tokens and an optional hybrid-engine system prefix snapshot across
 /// sequential tool rounds and chat turns so `LLMRuntime.streamTurn` reuses the KV cache instead
 /// of resetting and re-prefilling the entire conversation on every step.
-final class SessionPrefixCache {
+final class SessionPrefixCache: @unchecked Sendable {
     var cachedTokens: [Int] = []
     var systemSnapshot: (tokens: [Int], snapshot: LLMSession.PrefixSnapshot)? = nil
     private(set) var lastReusedPrefixTokens: Int = 0
@@ -979,6 +1021,24 @@ enum LLMRuntime {
             throw RunError("Model has no tokenizer loaded.")
         }
 
+        // Multimodal vision path: when any message contains decoded `LLMImage` parts,
+        // dispatch through `LLMSession.stream(_ messages:)` so the native vision encoder runs.
+        if messages.contains(where: { $0.hasMultimodalParts }) {
+            return try streamMultimodalTurn(
+                session: session,
+                llm: llm,
+                messages: messages,
+                options: options,
+                speculative: speculative,
+                noThink: noThink,
+                tools: tools,
+                toolChoice: toolChoice,
+                prefixCache: prefixCache,
+                onDiffusionStep: onDiffusionStep,
+                onChunk: onChunk
+            )
+        }
+
         let effectiveThinking: Bool? = noThink ? false : options.thinking
         let usesNativeTools = ServeToolCodec.usesNativeToolTemplate(for: llm.chatFormat)
         let renderFull: ([LLMMessage]) throws -> String = { msgs in
@@ -1245,11 +1305,22 @@ enum LLMRuntime {
             return true
         }
 
+        let preCallPosition = session.position
         let gen = try {
             do {
                 return useSend
                     ? try session.send(tokens: runTokens, options: clampedOptions, onDiffusionStep: onDiffusionStep, onToken: callback)
                     : try session.generate(prompt: runTokens, options: clampedOptions, onDiffusionStep: onDiffusionStep, onToken: callback)
+            } catch is CancellationError {
+                // Keep the warm KV prefix cache when core rolled back to preCallPosition cleanly.
+                if let cache = prefixCache {
+                    if preCallPosition > 0 && session.position == preCallPosition {
+                        cache.truncate(to: preCallPosition)
+                    } else {
+                        cache.reset()
+                    }
+                }
+                throw CancellationError()
             } catch {
                 prefixCache?.reset()
                 throw formatError(error)
@@ -1308,6 +1379,202 @@ enum LLMRuntime {
         )
 
         return LLMStreamResult(text: fullText, metrics: metrics)
+    }
+
+    private final class MultimodalStreamResultBox: @unchecked Sendable {
+        var text = ""
+        var firstTokenSeconds: Double? = nil
+        var chunkCount = 0
+        var error: Error? = nil
+        var stoppedByCaller = false
+    }
+
+    /// Runs a multimodal (`LLMImage`) turn through `LLMSession.stream(_ messages:)` so the model's
+    /// native vision encoder encodes every attached image and caches visual embeddings across turns.
+    private static func streamMultimodalTurn(
+        session: LLMSession,
+        llm: LLM,
+        messages: [LLMMessage],
+        options: LLMOptions,
+        speculative: Bool,
+        noThink: Bool,
+        tools: [ServeToolDefinition],
+        toolChoice: String?,
+        prefixCache: SessionPrefixCache?,
+        onDiffusionStep: ((LLMDiffusionEvent) -> Bool)?,
+        onChunk: @escaping (String) -> Bool
+    ) throws -> LLMStreamResult {
+        prefixCache?.reset()
+
+        var activeMessages = messages
+        if !tools.isEmpty {
+            activeMessages = ServeToolCodec.injectTools(into: activeMessages, tools: tools, toolChoice: toolChoice)
+        }
+
+        var mmOpts = options
+        let ctxLimit = max(256, session.contextLength)
+        mmOpts.maxTokens = min(max(1, options.maxTokens), ctxLimit)
+        mmOpts.allowToolCalls = !tools.isEmpty
+        if noThink {
+            mmOpts.thinking = false
+        }
+
+        let start = Date().timeIntervalSinceReferenceDate
+        let box = MultimodalStreamResultBox()
+        let sem = DispatchSemaphore(value: 0)
+        let cbBox = UncheckedStreamCallbacks(
+            session: session,
+            llm: llm,
+            onCompaction: nil,
+            onDiffusionStep: onDiffusionStep,
+            onChunk: onChunk
+        )
+        let sendableDiff: (@Sendable (LLMDiffusionEvent) -> Bool)? = onDiffusionStep != nil
+            ? { @Sendable ev in cbBox.onDiffusionStep?(ev) ?? true }
+            : nil
+        let streamTask = Task.detached(priority: .userInitiated) {
+            defer { sem.signal() }
+            do {
+                for try await piece in cbBox.session.stream(activeMessages, options: mmOpts, onDiffusionStep: sendableDiff) {
+                    if Task.isCancelled {
+                        box.stoppedByCaller = true
+                        break
+                    }
+                    if !piece.isEmpty {
+                        if box.firstTokenSeconds == nil {
+                            box.firstTokenSeconds = Date().timeIntervalSinceReferenceDate - start
+                        }
+                        box.chunkCount += 1
+                        box.text += piece
+                        if !cbBox.onChunk(piece) {
+                            box.stoppedByCaller = true
+                            break
+                        }
+                    }
+                }
+            } catch {
+                box.error = error
+            }
+        }
+
+        while sem.wait(timeout: .now() + .milliseconds(25)) == .timedOut {
+            if Task.isCancelled {
+                streamTask.cancel()
+                // Wait unconditionally until the stream task exits so LLMSession is never
+                // accessed concurrently by the next turn or session.reset().
+                sem.wait()
+                throw CancellationError()
+            }
+        }
+        if let err = box.error {
+            if err is CancellationError { throw CancellationError() }
+            throw formatError(err)
+        }
+
+        let totalSec = max(0.0001, Date().timeIntervalSinceReferenceDate - start)
+        let ttftSec = box.firstTokenSeconds ?? totalSec
+        let decodeSec = max(0.0001, totalSec - ttftSec)
+        let generatedTokens: Int = {
+            if let tokenizer = llm.tokenizer, !box.text.isEmpty {
+                return max(1, tokenizer.encode(box.text).count)
+            }
+            return max(box.chunkCount, box.text.count / 4)
+        }()
+        let promptTokens = max(0, session.position - generatedTokens)
+        let memSnap = LLMMemory.currentMemorySnapshot()
+        let genStats = session.lastGenerationStats
+        let metrics = LLMGenerationMetrics(
+            promptTokens: promptTokens,
+            generatedTokens: generatedTokens,
+            prefillSeconds: ttftSec,
+            decodeSeconds: decodeSec,
+            ttftMs: ttftSec * 1000.0,
+            promptTokPerSec: (ttftSec >= 0.0001 && promptTokens >= 4) ? Double(promptTokens) / ttftSec : 0,
+            decodeTokPerSec: generatedTokens > 0 ? Double(generatedTokens) / decodeSec : 0,
+            dirtyMemoryBytes: memSnap.dirtyBytes,
+            rssMemoryBytes: memSnap.rssBytes,
+            cachedPromptTokens: 0,
+            draftedTokens: genStats?.draftedTokens ?? 0,
+            acceptedDraftTokens: genStats?.acceptedDraftTokens ?? 0,
+            stopped: !box.stoppedByCaller,
+            speculative: genStats?.usedSpeculation ?? speculative,
+            backend: session.backend.displayName
+        )
+        return LLMStreamResult(text: box.text, metrics: metrics)
+    }
+
+    private struct UncheckedStreamCallbacks: @unchecked Sendable {
+        let session: LLMSession
+        let llm: LLM
+        let onCompaction: ((_ tokensBefore: Int, _ tokensAfter: Int, _ droppedMessages: Int, _ contextWindow: Int) -> Void)?
+        let onDiffusionStep: ((LLMDiffusionEvent) -> Bool)?
+        let onChunk: (String) -> Bool
+    }
+
+    /// Runs `streamTurn` inside a cancellable `Task` wired to `cancellationBox`, so pressing Esc
+    /// or disconnecting cancels the Swift Task immediately even while the model is still reading
+    /// the prompt (prefill chunk cancellation in desert-ant-core).
+    static func streamTurnCancellable(
+        session: LLMSession,
+        llm: LLM,
+        messages: [LLMMessage],
+        options: LLMOptions,
+        speculative: Bool,
+        noThink: Bool = false,
+        isFollowUp: Bool = false,
+        followUpUserText: String? = nil,
+        tools: [ServeToolDefinition] = [],
+        toolChoice: String? = nil,
+        reasoningEffort: String? = nil,
+        ignoreEOS: Bool = false,
+        minTokens: Int = 0,
+        nativeStopTokens: Set<Int> = [],
+        prefixCache: SessionPrefixCache? = nil,
+        cancellationBox: TurnCancellationBox? = nil,
+        onCompaction: ((_ tokensBefore: Int, _ tokensAfter: Int, _ droppedMessages: Int, _ contextWindow: Int) -> Void)? = nil,
+        onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = nil,
+        onChunk: @escaping (String) -> Bool
+    ) async throws -> LLMStreamResult {
+        if cancellationBox?.isCancelled == true {
+            throw CancellationError()
+        }
+        let box = UncheckedStreamCallbacks(
+            session: session,
+            llm: llm,
+            onCompaction: onCompaction,
+            onDiffusionStep: onDiffusionStep,
+            onChunk: onChunk
+        )
+        let task = Task.detached(priority: .userInitiated) { () throws -> LLMStreamResult in
+            try Task.checkCancellation()
+            return try streamTurn(
+                session: box.session,
+                llm: box.llm,
+                messages: messages,
+                options: options,
+                speculative: speculative,
+                noThink: noThink,
+                isFollowUp: isFollowUp,
+                followUpUserText: followUpUserText,
+                tools: tools,
+                toolChoice: toolChoice,
+                reasoningEffort: reasoningEffort,
+                ignoreEOS: ignoreEOS,
+                minTokens: minTokens,
+                nativeStopTokens: nativeStopTokens,
+                prefixCache: prefixCache,
+                onCompaction: box.onCompaction,
+                onDiffusionStep: box.onDiffusionStep,
+                onChunk: box.onChunk
+            )
+        }
+        cancellationBox?.register { task.cancel() }
+        defer { cancellationBox?.clear() }
+        return try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
     }
 
     static func formatTelemetryLine(_ m: LLMGenerationMetrics, edition: LLMEdition, compact: Bool = false) -> String {

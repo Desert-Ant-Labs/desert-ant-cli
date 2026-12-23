@@ -12,6 +12,7 @@ import Glibc
 /// (loopback, LAN, or Tailscale) so multiple `da chat` sessions can share one loaded model.
 enum ServeDiscovery {
     struct ServerRecord: Codable, Equatable, Sendable {
+        var schemaVersion: Int = 1
         let pid: Int
         let url: String
         let directURL: String
@@ -21,6 +22,48 @@ enum ServeDiscovery {
         let edition: String
         let contextWindow: Int
         let startedAt: String
+
+        enum CodingKeys: String, CodingKey {
+            case schemaVersion, pid, url, directURL, bindHost, port, model, edition, contextWindow, startedAt
+        }
+
+        init(
+            schemaVersion: Int = 1,
+            pid: Int,
+            url: String,
+            directURL: String,
+            bindHost: String,
+            port: UInt16,
+            model: String,
+            edition: String,
+            contextWindow: Int,
+            startedAt: String
+        ) {
+            self.schemaVersion = schemaVersion
+            self.pid = pid
+            self.url = url
+            self.directURL = directURL
+            self.bindHost = bindHost
+            self.port = port
+            self.model = model
+            self.edition = edition
+            self.contextWindow = contextWindow
+            self.startedAt = startedAt
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? 1
+            self.pid = try c.decode(Int.self, forKey: .pid)
+            self.url = try c.decode(String.self, forKey: .url)
+            self.directURL = try c.decode(String.self, forKey: .directURL)
+            self.bindHost = try c.decode(String.self, forKey: .bindHost)
+            self.port = try c.decode(UInt16.self, forKey: .port)
+            self.model = try c.decode(String.self, forKey: .model)
+            self.edition = try c.decode(String.self, forKey: .edition)
+            self.contextWindow = try c.decode(Int.self, forKey: .contextWindow)
+            self.startedAt = try c.decode(String.self, forKey: .startedAt)
+        }
     }
 
     struct HealthResponse: Decodable, Equatable, Sendable {
@@ -122,16 +165,11 @@ enum ServeDiscovery {
         _ record: ServerRecord,
         directory: String = defaultRegistryDirectory()
     ) {
-        let fm = FileManager.default
-        try? fm.createDirectory(atPath: directory, withIntermediateDirectories: true)
         let path = (directory as NSString).appendingPathComponent("\(record.pid).json")
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
         guard let data = try? enc.encode(record) else { return }
-        try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
-        #if !os(Windows)
-        _ = chmod(path, 0o600)
-        #endif
+        try? IntegrationFileIO.writePrivateAtomic(data, to: URL(fileURLWithPath: path))
     }
 
     static func unregister(

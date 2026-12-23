@@ -24,8 +24,10 @@ enum ChatREPL {
     private struct ChatTurnRecord {
         let userText: String
         let assistantText: String
+        var userImages: [LLMImage] = []
         var transcriptMessages: [LLMMessage] = []
         let preTurnPosition: Int
+        var turnId: String? = nil
         var rawRetryText: String? = nil
         var retryAttachmentSource: String? = nil
         var retryDisplayText: String? = nil
@@ -45,6 +47,7 @@ enum ChatREPL {
         let attachmentSource: String?
         let displayText: String?
         let forcePlanMode: Bool
+        var turnId: String? = nil
     }
 
     /// Thread-safe holder for the active turn's spinner and input monitor so the approval
@@ -426,7 +429,10 @@ enum ChatREPL {
         }
 
         func activeSupportsVision() -> Bool {
-            LLMCatalog.resolve(activeModelID())?.supportsVision ?? false
+            if case .local(let loaded, _) = backend, loaded.llm.info.supportsVision {
+                return true
+            }
+            return LLMCatalog.resolve(activeModelID())?.supportsVision ?? false
         }
 
         func activeCwd() -> String {
@@ -509,8 +515,28 @@ enum ChatREPL {
             return nil
         }()
 
+        var forkedFromSource: ChatTranscript.LoadedSession? = nil
         if let prev = previousSession {
-            sessionID = prev.id
+            if req.forkSession {
+                forkedFromSource = prev
+                sessionID = req.explicitSessionId ?? ChatTranscript.newSessionID()
+            } else {
+                if !prev.isLegacyJSON,
+                   let openPid = ChatSessionLock.holderPID(
+                       forSessionId: prev.id,
+                       filePath: prev.filePath,
+                       excludingPID: ProcessInfo.processInfo.processIdentifier
+                   ) {
+                    throw RunError(
+                        "Session '\(prev.id)' is already open in process \(openPid). " +
+                        "Close that session first or pass --fork to open an independent copy."
+                    )
+                }
+                sessionID = prev.id
+                if !prev.isLegacyJSON {
+                    existingTranscriptPath = prev.filePath
+                }
+            }
             if sessionName == nil { sessionName = prev.name }
             if systemPrompt == nil { systemPrompt = prev.systemPrompt }
             turns = prev.turns.map {
@@ -525,9 +551,6 @@ enum ChatREPL {
             compactionReadFiles = prev.compactionReadFiles
             compactionModifiedFiles = prev.compactionModifiedFiles
             resumedTurns = turns.count
-            if !prev.isLegacyJSON {
-                existingTranscriptPath = prev.filePath
-            }
             replayHistoryIntoSession()
         }
 
@@ -536,13 +559,41 @@ enum ChatREPL {
             cwd: activeCwd(),
             existingFilePath: existingTranscriptPath
         )
+        defer { transcript.releaseLock() }
+        var artifactStore = ContextArtifactStore(sessionId: sessionID)
+        var lastContextStage: LocalContextEngine.Stage = .none
+        var lastContextSavedTokens: Int = 0
+        var lastContextCompactionMs: Double = 0
+        var lastPromptTokensSeen: Int = 0
 
         func editionSlug(_ ed: LLMEdition) -> String {
             ed == .desertAntSilver ? "silver" : "standard"
         }
 
-        func writeFreshSessionHeader() {
+        func writeFreshSessionHeader(forkedFrom: String? = nil) {
             transcript.writeSessionHeader(
+                name: sessionName,
+                cwd: activeCwd(),
+                workspace: activeWorkspace?.rootURL.path,
+                workspaceMode: activeWorkspace?.modeLabel,
+                model: activeModelID(),
+                displayName: activeDisplayName(),
+                edition: editionSlug(activeEdition()),
+                thinkingLevel: thinkingLevelLabel(),
+                thinkingVisible: !hideThink,
+                contextWindow: activeContextLength(),
+                toolsEnabled: toolsEnabled,
+                webEnabled: webEnabled,
+                systemPrompt: systemPrompt,
+                serverURL: activeServerURL(),
+                forkedFrom: forkedFrom
+            )
+        }
+
+        if let source = forkedFromSource {
+            ChatTranscript.writeForkedHistory(
+                from: source,
+                into: transcript,
                 name: sessionName,
                 cwd: activeCwd(),
                 workspace: activeWorkspace?.rootURL.path,
@@ -558,9 +609,7 @@ enum ChatREPL {
                 systemPrompt: systemPrompt,
                 serverURL: activeServerURL()
             )
-        }
-
-        if existingTranscriptPath != nil {
+        } else if existingTranscriptPath != nil {
             // Re-attaching to an existing JSONL transcript: record the new process PID and any updated metadata.
             transcript.writeSessionInfo(
                 name: sessionName,
@@ -645,6 +694,8 @@ enum ChatREPL {
         func syncStatusMetadata() {
             let rules = toolPermissions.currentProjectRules.map(\.displayString)
             let scopeLabel = autoEditEnabled ? (projectPerms.autoEdit ? "project" : "session") : "off"
+            let hasSys = !(systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
+            let statusLocks = lockStore.allUserLocks().map(ChatStatusFile.StatusLock.from)
             status.updateMetadata(
                 sessionId: sessionID,
                 transcript: transcript.filePath,
@@ -660,6 +711,8 @@ enum ChatREPL {
                 maxContextWindow: .some(activeMaxContextWindow()),
                 contextMode: (activeContextOption ?? .auto).wireString,
                 contextNote: .some(activeContextNote()),
+                thinking: !noThink,
+                hasSystemPrompt: hasSys,
                 webEnabled: webEnabled,
                 toolsEnabled: toolsEnabled,
                 maxTokens: .some(maxTokensOverride),
@@ -671,8 +724,35 @@ enum ChatREPL {
                 projectAllowCount: rules.count,
                 projectAllowRules: rules,
                 protectedPaths: projectPerms.protectedPaths,
+                locks: statusLocks,
                 skills: SkillRegistry.summaries(for: cachedSkills)
             )
+        }
+        let integrationCoordinator = LiveIntegrationCoordinator(
+            workspace: activeWorkspace,
+            lockStore: lockStore,
+            toolPermissions: toolPermissions,
+            statusWriter: status,
+            initialGlobalPerms: globalPerms,
+            initialProjectPerms: projectPerms,
+            initialSkills: cachedSkills
+        )
+        defer { integrationCoordinator.stop() }
+
+        func syncExternalIntegrationChanges() {
+            let state = integrationCoordinator.syncNow()
+            globalPerms = state.globalPerms
+            projectPerms = state.projectPerms
+            cachedSkills = state.skills
+            webAlwaysAllow = state.globalPerms.alwaysAllowWeb || state.projectPerms.allowWeb
+            if state.diskAutoEditChanged, let ws = activeWorkspace, ws.writable {
+                autoEditEnabled = state.diskAutoEditValue
+                if state.diskAutoEditValue {
+                    if activeMode != .plan { activeMode = .autoEdit }
+                } else if activeMode == .autoEdit {
+                    activeMode = .ask
+                }
+            }
         }
         toolPermissions.setPersistenceHooks(
             onSaveProjectRule: { rule in
@@ -688,6 +768,18 @@ enum ChatREPL {
                 globalPerms.alwaysAllowWeb = true
                 try? PermissionStore.saveGlobal(globalPerms)
                 syncStatusMetadata()
+            },
+            onEnableAutoEditSession: {
+                if let ws = activeWorkspace, ws.writable {
+                    autoEditEnabled = true
+                    if activeMode != .plan {
+                        activeMode = .autoEdit
+                    }
+                    syncStatusMetadata()
+                    if !out.options.quiet {
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Auto-edit on for \(ws.displayName) (session). Safe edits and tests run automatically."))\n")
+                    }
+                }
             }
         )
         syncStatusMetadata()
@@ -766,6 +858,11 @@ enum ChatREPL {
             editHistory.clear()
             totalGenerated = 0
             lastMetrics = nil
+            artifactStore = ContextArtifactStore(sessionId: sessionID)
+            lastContextStage = .none
+            lastContextSavedTokens = 0
+            lastContextCompactionMs = 0
+            lastPromptTokensSeen = 0
             transcript.rotate(newSessionId: sessionID, cwd: activeCwd())
             writeFreshSessionHeader()
             syncStatusMetadata()
@@ -884,6 +981,28 @@ enum ChatREPL {
         }
 
         func changeContext(_ option: LLMContextOption) async {
+            let currentOpt = activeContextOption ?? .auto
+            let currentWin = activeContextLength()
+            let currentMax = activeMaxContextWindow()
+            let resolvedTarget = option.resolve(maxPositions: (currentMax ?? 0) > 0 ? currentMax : nil)
+            let isAlreadyActive: Bool = {
+                if option == currentOpt {
+                    return true
+                }
+                if let target = resolvedTarget {
+                    let expected = (currentMax ?? 0) > 0 ? min(target, currentMax!) : target
+                    return currentWin == expected
+                }
+                return false
+            }()
+            if isAlreadyActive {
+                activeContextOption = option
+                syncStatusMetadata()
+                let activeStr = LLMContextOption.formatTokens(currentWin)
+                Terminal.writeError("  \(p.dim("Context window is already \(activeStr) (\(option.displayLabel))."))\n\n")
+                return
+            }
+
             switch backend {
             case .remote(var r):
                 let progress = Progress(palette: p, quiet: out.options.quiet) { frac, label in
@@ -997,7 +1116,12 @@ enum ChatREPL {
                     do {
                         try session.rewind(to: last.preTurnPosition)
                         chatPrefixCache.truncate(to: last.preTurnPosition)
-                        transcript.writeHistoryRewind(reason: reason, removedTurns: 1, remainingTurns: turns.count)
+                        transcript.writeHistoryRewind(
+                            reason: reason,
+                            removedTurns: 1,
+                            remainingTurns: turns.count,
+                            replacedTurnId: last.turnId
+                        )
                         return last
                     } catch {}
                 }
@@ -1005,7 +1129,12 @@ enum ChatREPL {
             case .remote:
                 replayHistoryIntoSession()
             }
-            transcript.writeHistoryRewind(reason: reason, removedTurns: 1, remainingTurns: turns.count)
+            transcript.writeHistoryRewind(
+                reason: reason,
+                removedTurns: 1,
+                remainingTurns: turns.count,
+                replacedTurnId: last.turnId
+            )
             return last
         }
 
@@ -1072,7 +1201,11 @@ enum ChatREPL {
                         }
                     }
                 } else {
-                    convo.append(.user(t.userText))
+                    if t.userImages.isEmpty {
+                        convo.append(.user(t.userText))
+                    } else {
+                        convo.append(.user(t.userText, images: t.userImages))
+                    }
                     convo.append(.assistant(t.assistantText))
                 }
             }
@@ -1101,6 +1234,7 @@ enum ChatREPL {
 
         func runSummarizationModelCall(
             messages: [LLMMessage],
+            cancellationBox: TurnCancellationBox? = nil,
             isCancelled: @escaping @Sendable () -> Bool = { false }
         ) async throws -> String {
             let ctxWin = activeContextLength()
@@ -1140,13 +1274,14 @@ enum ChatREPL {
                     diffusion: nil,
                     thinking: false
                 )
-                let res = try LLMRuntime.streamTurn(
+                let res = try await LLMRuntime.streamTurnCancellable(
                     session: session,
                     llm: loaded.llm,
                     messages: messages,
                     options: opts,
                     speculative: false,
-                    noThink: true
+                    noThink: true,
+                    cancellationBox: cancellationBox
                 ) { _ in !isCancelled() }
                 session.reset()
                 chatPrefixCache.reset()
@@ -1157,7 +1292,94 @@ enum ChatREPL {
         func performTurnCompaction(
             reason: ChatCompaction.Reason,
             customInstructions: String? = nil,
-            knownTokensBefore: Int? = nil
+            knownTokensBefore: Int? = nil,
+            fastOnly: Bool = false,
+            cancellationBox: TurnCancellationBox? = nil,
+            isCancelled: @escaping @Sendable () -> Bool = { false }
+        ) async -> Bool {
+            let ctxWin = activeContextLength()
+            let spot = LocalContextEngine.SweetSpot.forModel(modelID: activeModelID(), contextWindow: ctxWin)
+            let useDeterministicFast = fastOnly || (reason == .threshold && customInstructions == nil && spot.prefersDeterministicRollup)
+
+            if useDeterministicFast {
+                var fullConvo: [LLMMessage] = []
+                if let sys = systemPrompt, !sys.isEmpty { fullConvo.append(.system(sys)) }
+                appendPriorTurns(into: &fullConvo)
+                let outcome = LocalContextEngine.compactDeterministic(
+                    messages: &fullConvo,
+                    modelID: activeModelID(),
+                    contextWindow: ctxWin,
+                    mode: .fast,
+                    previousSummary: compactionSummary,
+                    previousReadFiles: compactionReadFiles,
+                    previousModifiedFiles: compactionModifiedFiles,
+                    artifactStore: artifactStore,
+                    force: reason == .manual || fastOnly
+                )
+                guard outcome.didCompact, let summaryText = outcome.summaryMarkdown else {
+                    if fastOnly { return false }
+                    // Fall through to semantic summarization when deterministic pass had nothing to fold.
+                    return await performSemanticTurnCompaction(
+                        reason: reason,
+                        customInstructions: customInstructions,
+                        knownTokensBefore: knownTokensBefore,
+                        cancellationBox: cancellationBox,
+                        isCancelled: isCancelled
+                    )
+                }
+
+                let keptTurnCount = min(turns.count, max(1, turns.count - outcome.foldedTurns))
+                turns = keptTurnCount > 0 ? Array(turns.suffix(keptTurnCount)) : []
+                compactionSummary = summaryText
+                if let ledger = outcome.ledger {
+                    compactionReadFiles = ledger.filesRead
+                    compactionModifiedFiles = ledger.filesModified
+                }
+                lastContextStage = outcome.stage
+                lastContextSavedTokens = outcome.tokensSaved
+                lastContextCompactionMs = outcome.elapsedMs
+
+                replayHistoryIntoSession()
+                if case .remote(var r) = backend {
+                    r.estimatedPosition = outcome.tokensAfter
+                    backend = .remote(r)
+                }
+
+                transcript.writeContextCompaction(
+                    tokensBefore: outcome.tokensBefore,
+                    tokensAfter: outcome.tokensAfter,
+                    droppedMessages: max(1, outcome.foldedTurns * 2),
+                    contextWindow: ctxWin,
+                    reason: reason.rawValue,
+                    summary: summaryText,
+                    readFiles: compactionReadFiles,
+                    modifiedFiles: compactionModifiedFiles,
+                    keptTurns: turns.count
+                )
+                if !out.options.quiet {
+                    let beforeStr = ChatChrome.formatCompactCount(outcome.tokensBefore)
+                    let afterStr = ChatChrome.formatCompactCount(outcome.tokensAfter)
+                    let msStr = String(format: "%.0fms", outcome.elapsedMs)
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Folded context ledger in \(msStr) (\(beforeStr) -> \(afterStr) tokens, \(outcome.foldedTurns) earlier \(outcome.foldedTurns == 1 ? "turn" : "turns") indexed)."))\n\n")
+                }
+                return true
+            }
+
+            return await performSemanticTurnCompaction(
+                reason: reason,
+                customInstructions: customInstructions,
+                knownTokensBefore: knownTokensBefore,
+                cancellationBox: cancellationBox,
+                isCancelled: isCancelled
+            )
+        }
+
+        func performSemanticTurnCompaction(
+            reason: ChatCompaction.Reason,
+            customInstructions: String? = nil,
+            knownTokensBefore: Int? = nil,
+            cancellationBox: TurnCancellationBox? = nil,
+            isCancelled: @escaping @Sendable () -> Bool = { false }
         ) async -> Bool {
             let ctxWin = activeContextLength()
             let turnInputs: [ChatCompaction.TurnInput] = turns.map { t in
@@ -1183,6 +1405,7 @@ enum ChatREPL {
                 palette: p,
                 quiet: out.options.quiet
             )
+            let started = Date().timeIntervalSinceReferenceDate
             compactSpinner.start()
             status.setPhase(.compacting, label: "Compacting context")
             let rawOutput: String
@@ -1193,8 +1416,16 @@ enum ChatREPL {
                     customInstructions: customInstructions,
                     contextWindow: ctxWin
                 )
-                rawOutput = try await runSummarizationModelCall(messages: sumMessages)
+                rawOutput = try await runSummarizationModelCall(
+                    messages: sumMessages,
+                    cancellationBox: cancellationBox,
+                    isCancelled: isCancelled
+                )
                 compactSpinner.stop()
+            } catch is CancellationError {
+                compactSpinner.stop()
+                status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
+                return false
             } catch {
                 compactSpinner.stop()
                 status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
@@ -1203,6 +1434,7 @@ enum ChatREPL {
                 }
                 return false
             }
+            guard !isCancelled() else { return false }
 
             let finalized = ChatCompaction.finalizeSummary(
                 rawModelOutput: rawOutput,
@@ -1219,6 +1451,9 @@ enum ChatREPL {
             if let sys = systemPrompt, !sys.isEmpty { rebuilt.append(.system(sys)) }
             appendPriorTurns(into: &rebuilt)
             let tokensAfter = ChatCompaction.estimateTokens(for: rebuilt)
+            lastContextStage = .semantic
+            lastContextSavedTokens = max(0, plan.tokensBefore - tokensAfter)
+            lastContextCompactionMs = (Date().timeIntervalSinceReferenceDate - started) * 1000.0
 
             replayHistoryIntoSession()
             if case .remote(var r) = backend {
@@ -1256,7 +1491,11 @@ enum ChatREPL {
             )
         }
 
-        func rollbackTurnState(to snapshot: TurnCompactionSnapshot) {
+        func rollbackTurnState(
+            to snapshot: TurnCompactionSnapshot,
+            recordCompactionRollbackReason reason: String? = nil,
+            turnId: String? = nil
+        ) {
             turns = snapshot.turns
             compactionSummary = snapshot.compactionSummary
             compactionReadFiles = snapshot.compactionReadFiles
@@ -1268,6 +1507,13 @@ enum ChatREPL {
                 r.estimatedPosition = snapshot.estimatedPosition
                 backend = .remote(r)
             }
+            if let reason {
+                transcript.writeContextCompactionRollback(
+                    turnId: turnId,
+                    reason: reason,
+                    restoredTurns: snapshot.turns.count
+                )
+            }
         }
 
         func compactActiveConversationIfNeeded(
@@ -1277,9 +1523,11 @@ enum ChatREPL {
             promptOverhead: Int = 0,
             activeUserRequest: String? = nil,
             force: Bool = false,
+            cancellationBox: TurnCancellationBox? = nil,
             isCancelled: @escaping @Sendable () -> Bool = { false }
-        ) async -> (didShrink: Bool, newTurnStartIndex: Int?, didLLMSummarize: Bool) {
+        ) async -> (didShrink: Bool, newTurnStartIndex: Int?, didMutateHistory: Bool) {
             let ctxWin = activeContextLength()
+            let spot = LocalContextEngine.SweetSpot.forModel(modelID: activeModelID(), contextWindow: ctxWin)
             let estConvo = ChatCompaction.estimateTokens(for: convo)
             // Keep overhead strictly bounded to prompt-side schema/framing overhead (never discarded thinking tokens).
             let overhead = min(max(0, promptOverhead), max(4096, ctxWin / 4))
@@ -1288,34 +1536,77 @@ enum ChatREPL {
             let est = knownTokens > 0
                 ? max(knownTokens, estConvo + overhead)
                 : max(activePosition(), estConvo + overhead)
-            guard force || ChatCompaction.shouldCompact(contextTokens: est, contextWindow: ctxWin) else {
+            guard force || est > spot.sweetSpotTokens || ChatCompaction.shouldCompact(contextTokens: est, contextWindow: ctxWin) else {
                 return (false, nil, false)
             }
 
             var didShrink = false
-            // Stage 1: Zero-latency micro-compaction (deduplicate superseded reads and mask stale tool outputs)
-            // before paying for an LLM summarization pass.
-            if let micro = ChatCompaction.microCompact(
-                in: &convo,
+            var didMutateHistory = false
+            var ledgerTurnStartIndex: Int? = nil
+            // Stage 1 + Stage 2: Deterministic artifact archive + micro-fold (+ Ledger Rollup on small/medium models)
+            // in < 5ms with zero LLM calls before ever paying for semantic summarization.
+            let detMode: LocalContextEngine.CompactMode = (spot.prefersDeterministicRollup || force) ? .fast : .micro
+            let detOutcome = LocalContextEngine.compactDeterministic(
+                messages: &convo,
+                modelID: activeModelID(),
                 contextWindow: ctxWin,
-                keepRecentToolRounds: force ? 1 : 2,
+                mode: detMode,
+                previousSummary: compactionSummary,
+                previousReadFiles: compactionReadFiles,
+                previousModifiedFiles: compactionModifiedFiles,
+                activeRequest: activeUserRequest,
+                artifactStore: artifactStore,
                 overheadTokens: overhead,
                 force: force
-            ) {
+            )
+            if detOutcome.didCompact {
                 didShrink = true
+                lastContextStage = detOutcome.stage
+                lastContextSavedTokens = detOutcome.tokensSaved
+                lastContextCompactionMs = detOutcome.elapsedMs
                 if case .local(_, let session) = backend {
                     session.reset()
                     chatPrefixCache.reset()
                 } else if case .remote(var r) = backend {
-                    r.estimatedPosition = micro.tokensAfter
+                    r.estimatedPosition = detOutcome.tokensAfter
                     backend = .remote(r)
                 }
-                if !force && !ChatCompaction.shouldCompact(contextTokens: micro.tokensAfter, contextWindow: ctxWin) {
+                if detOutcome.stage == .ledger, let summaryText = detOutcome.summaryMarkdown {
+                    didMutateHistory = true
+                    compactionSummary = summaryText
+                    if let ledger = detOutcome.ledger {
+                        compactionReadFiles = ledger.filesRead
+                        compactionModifiedFiles = ledger.filesModified
+                    }
+                    turns.removeAll()
+                    transcript.writeContextCompaction(
+                        tokensBefore: detOutcome.tokensBefore,
+                        tokensAfter: detOutcome.tokensAfter,
+                        droppedMessages: max(1, detOutcome.foldedTurns * 2),
+                        contextWindow: ctxWin,
+                        reason: reason.rawValue,
+                        summary: summaryText,
+                        readFiles: compactionReadFiles,
+                        modifiedFiles: compactionModifiedFiles,
+                        keptTurns: 0
+                    )
+                    let newStart = min(detOutcome.keptStartIndex ?? (convo.first?.role == .system ? 3 : 2), convo.count)
+                    ledgerTurnStartIndex = newStart
                     if !out.options.quiet {
-                        let beforeStr = ChatChrome.formatCompactCount(micro.tokensBefore)
-                        let afterStr = ChatChrome.formatCompactCount(micro.tokensAfter)
-                        let noun = micro.clearedCount == 1 ? "result" : "results"
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Cleared \(micro.clearedCount) earlier tool \(noun) (\(beforeStr) -> \(afterStr) tokens)."))\n")
+                        let beforeStr = ChatChrome.formatCompactCount(detOutcome.tokensBefore)
+                        let afterStr = ChatChrome.formatCompactCount(detOutcome.tokensAfter)
+                        let msStr = String(format: "%.0fms", detOutcome.elapsedMs)
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Folded context ledger in \(msStr) (\(beforeStr) -> \(afterStr) tokens)."))\n")
+                    }
+                    if !ChatCompaction.shouldCompact(contextTokens: detOutcome.tokensAfter, contextWindow: ctxWin) {
+                        return (true, newStart, true)
+                    }
+                } else if !force && detOutcome.tokensAfter <= spot.sweetSpotTokens && !ChatCompaction.shouldCompact(contextTokens: detOutcome.tokensAfter, contextWindow: ctxWin) {
+                    if !out.options.quiet && detOutcome.foldedToolResults > 0 {
+                        let beforeStr = ChatChrome.formatCompactCount(detOutcome.tokensBefore)
+                        let afterStr = ChatChrome.formatCompactCount(detOutcome.tokensAfter)
+                        let noun = detOutcome.foldedToolResults == 1 ? "result" : "results"
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Archived \(detOutcome.foldedToolResults) earlier tool \(noun) (\(beforeStr) -> \(afterStr) tokens)."))\n")
                     }
                     return (true, nil, false)
                 }
@@ -1323,7 +1614,7 @@ enum ChatREPL {
 
             let estAfterMicro = ChatCompaction.estimateTokens(for: convo) + overhead
             if !force && !ChatCompaction.shouldCompact(contextTokens: estAfterMicro, contextWindow: ctxWin) {
-                return (didShrink, nil, false)
+                return (didShrink, ledgerTurnStartIndex, didMutateHistory)
             }
 
             func applyToolTrimFallback(in messages: inout [LLMMessage], tightOverflow: Bool = false) -> Bool {
@@ -1363,7 +1654,7 @@ enum ChatREPL {
                 knownTokensBefore: estAfterMicro
             ), ChatCompaction.estimateTokens(for: plan.messagesToSummarize) >= 512 else {
                 if applyToolTrimFallback(in: &convo, tightOverflow: force) { didShrink = true }
-                return (didShrink, nil, false)
+                return (didShrink, ledgerTurnStartIndex, didMutateHistory)
             }
 
             let compactSpinner = ChatSpinner(
@@ -1389,14 +1680,21 @@ enum ChatREPL {
                     contextWindow: ctxWin,
                     activeUserRequest: activeUserRequest
                 )
-                rawOutput = try await runSummarizationModelCall(messages: sumMessages, isCancelled: isCancelled)
+                rawOutput = try await runSummarizationModelCall(
+                    messages: sumMessages,
+                    cancellationBox: cancellationBox,
+                    isCancelled: isCancelled
+                )
                 compactSpinner.stop()
+            } catch is CancellationError {
+                compactSpinner.stop()
+                return (didShrink, ledgerTurnStartIndex, didMutateHistory)
             } catch {
                 compactSpinner.stop()
                 if applyToolTrimFallback(in: &convo) { didShrink = true }
-                return (didShrink, nil, false)
+                return (didShrink, ledgerTurnStartIndex, didMutateHistory)
             }
-            guard !isCancelled() else { return (didShrink, nil, false) }
+            guard !isCancelled() else { return (didShrink, ledgerTurnStartIndex, didMutateHistory) }
 
             let finalized = ChatCompaction.finalizeSummary(
                 rawModelOutput: rawOutput,
@@ -1471,6 +1769,7 @@ enum ChatREPL {
             displayTranscriptText: String? = nil,
             forcePlanMode: Bool = false
         ) async {
+            syncExternalIntegrationChanges()
             let turnMode: HarnessMode = forcePlanMode ? .plan : activeMode
             // Only extract local image paths and @mentions from text the user actually typed
             // (never from untrusted project skill template bodies).
@@ -1509,6 +1808,19 @@ enum ChatREPL {
                 Terminal.writeError("  \(p.faint("@")) \(p.dim("Attached \(summary)"))\n")
             }
 
+            if !turnImages.isEmpty && !out.options.quiet {
+                let labels = turnImages.map { img -> String in
+                    let name = URL(fileURLWithPath: img.displayPath).lastPathComponent
+                    let sz = img.byteCount > 0 ? " · \(LLMMemory.formatBytes(UInt64(img.byteCount)))" : ""
+                    return "\(name)\(sz)"
+                }.joined(separator: ", ")
+                let noun = turnImages.count == 1 ? "image" : "images"
+                Terminal.writeError("  \(p.ok("◐")) \(p.dim("Attached \(turnImages.count) \(noun) (\(labels))"))\n")
+                if !activeSupportsVision() {
+                    Terminal.writeError("  \(p.faint("This model is text-only; specialist tools can inspect attached images, or switch to a vision model with /model."))\n")
+                }
+            }
+
             let turnAttachments = pendingFiles.map(ChatTranscript.attachment(from:))
                 + turnImages.map(\.transcriptAttachment)
             var composedUserText: String
@@ -1523,25 +1835,9 @@ enum ChatREPL {
             }
             let userText = composedUserText
 
-            // Proactive Pi-style auto-compaction before recording/sending the next turn
-            // so the compaction checkpoint sits cleanly before the new user turn in the transcript.
-            if !turns.isEmpty {
-                var probeMessages: [LLMMessage] = []
-                if let sys = systemPrompt, !sys.isEmpty { probeMessages.append(.system(sys)) }
-                appendPriorTurns(into: &probeMessages)
-                probeMessages.append(.user(userText))
-                let estContext = max(activePosition() + ChatCompaction.estimateTokens(for: [.user(userText)]), ChatCompaction.estimateTokens(for: probeMessages))
-                if ChatCompaction.shouldCompact(contextTokens: estContext, contextWindow: activeContextLength()) {
-                    _ = await performTurnCompaction(reason: .threshold, knownTokensBefore: estContext)
-                }
-            }
-
-            // Record the user message immediately so tailing clients see it before prefill finishes.
-            transcript.writeUser(text: displayTranscriptText ?? rawUserText, attachments: turnAttachments)
-
             let width = ChatChrome.cardWidth()
-            let preTurnPosition = activePosition()
-            let preTurnSnapshot = captureTurnSnapshot()
+            var preTurnPosition = activePosition()
+            var preTurnSnapshot = captureTurnSnapshot()
             var midTurnLLMSummarized = false
             var turnIdleNotice: String? = nil
             lastAbortedRetry = nil
@@ -1552,6 +1848,7 @@ enum ChatREPL {
             var turnEndedWithError = false
             status.setQueued(pendingQueuedInputs.map(TavilyAuth.redactSlashInput))
 
+            let activeCancelBox = TurnCancellationBox()
             let existingPendingQueue = pendingQueuedInputs
             let inputMonitor = TurnInputMonitor(
                 onQueued: { queuedText, count in
@@ -1561,12 +1858,16 @@ enum ChatREPL {
                     turnHooks.notifyQueued(preview: clipped, count: count, palette: p)
                     let cur = turnHooks.monitor?.snapshotQueued() ?? [queuedText]
                     status.setQueued((existingPendingQueue + cur).map(TavilyAuth.redactSlashInput))
+                },
+                onCancel: {
+                    activeCancelBox.cancel()
                 }
             )
             turnHooks.monitor = inputMonitor
             turnHooks.isStreamingStdout = false
             inputMonitor.start()
             defer {
+                activeCancelBox.cancel()
                 turnHooks.spinner?.stop()
                 turnHooks.spinner = nil
                 turnHooks.monitor = nil
@@ -1590,6 +1891,43 @@ enum ChatREPL {
                 }
             }
 
+            // Proactive auto-compaction before recording/sending the next turn
+            // so the compaction checkpoint sits cleanly before the new user turn in the transcript.
+            // Runs inside the turn's inputMonitor so Esc cancels compaction immediately and never starts a reply.
+            if !turns.isEmpty {
+                var probeMessages: [LLMMessage] = []
+                if let sys = systemPrompt, !sys.isEmpty { probeMessages.append(.system(sys)) }
+                appendPriorTurns(into: &probeMessages)
+                probeMessages.append(.user(userText))
+                let estContext = max(activePosition() + ChatCompaction.estimateTokens(for: [.user(userText)]), ChatCompaction.estimateTokens(for: probeMessages))
+                let spot = LocalContextEngine.SweetSpot.forModel(modelID: activeModelID(), contextWindow: activeContextLength())
+                if estContext > spot.sweetSpotTokens || ChatCompaction.shouldCompact(contextTokens: estContext, contextWindow: activeContextLength()) {
+                    _ = await performTurnCompaction(
+                        reason: .threshold,
+                        knownTokensBefore: estContext,
+                        cancellationBox: activeCancelBox,
+                        isCancelled: { inputMonitor.isCancelled }
+                    )
+                    if inputMonitor.isCancelled {
+                        _ = inputMonitor.clearQueue()
+                        Terminal.writeError("  \(p.dim("Stopped."))\n\n")
+                        return
+                    }
+                    // Refresh pre-turn rollback baseline after proactive compaction so /undo, /retry,
+                    // and mid-turn rollback never restore stale pre-compaction state.
+                    preTurnPosition = activePosition()
+                    preTurnSnapshot = captureTurnSnapshot()
+                }
+            }
+
+            // Record the user message immediately so tailing clients see it before prefill finishes.
+            let userRecord = transcript.writeUser(
+                text: displayTranscriptText ?? rawUserText,
+                attachments: turnAttachments,
+                mentions: mentionResolution.mentions
+            )
+            let currentTurnId = userRecord.turnId
+
             let executor = ToolExecutor(
                 specialists: toolsEnabled,
                 mode: turnMode,
@@ -1598,6 +1936,7 @@ enum ChatREPL {
                 permissions: toolPermissions,
                 editHistory: editHistory,
                 lockStore: lockStore,
+                artifactStore: artifactStore,
                 allowedAttachmentPaths: allowedAttachmentPaths
             )
 
@@ -2037,9 +2376,10 @@ enum ChatREPL {
                                     promptOverhead: promptSchemaOverhead,
                                     activeUserRequest: userText,
                                     force: true,
+                                    cancellationBox: activeCancelBox,
                                     isCancelled: { inputMonitor.isCancelled }
                                 )
-                                if compactOutcome.didLLMSummarize {
+                                if compactOutcome.didMutateHistory {
                                     midTurnLLMSummarized = true
                                 }
                                 if compactOutcome.didShrink {
@@ -2057,25 +2397,32 @@ enum ChatREPL {
                                     }
                                 }
                             }
+                            let filteredRemoteContent = ServeToolCodec.isBareToolNameReply(cleanContent, allowedToolNames: executor.allowedToolNames())
+                                ? ""
+                                : cleanContent
                             liveEmitter.finishStep(
                                 finalThinking: trimmedReasoning.isEmpty ? nil : trimmedReasoning,
-                                finalAssistant: cleanContent.isEmpty ? nil : cleanContent,
+                                finalAssistant: filteredRemoteContent.isEmpty ? nil : filteredRemoteContent,
                                 thinkingElapsedMs: stepElapsedSecs * 1000.0
                             )
-                            finalReply = cleanContent
+                            finalReply = filteredRemoteContent
                             if !finalReply.isEmpty {
                                 convo.append(.assistant(finalReply))
                             }
                             break
                         }
 
+                        let filteredPreToolRemote = ServeToolCodec.isBareToolNameReply(cleanContent, allowedToolNames: executor.allowedToolNames())
+                            ? ""
+                            : cleanContent
                         liveEmitter.finishStep(
                             finalThinking: trimmedReasoning.isEmpty ? nil : trimmedReasoning,
-                            finalAssistant: cleanContent.isEmpty ? nil : cleanContent,
-                            thinkingElapsedMs: stepElapsedSecs * 1000.0
+                            finalAssistant: filteredPreToolRemote.isEmpty ? nil : filteredPreToolRemote,
+                            thinkingElapsedMs: stepElapsedSecs * 1000.0,
+                            assistantRole: "remark"
                         )
 
-                        var assistantToolText = cleanContent
+                        var assistantToolText = filteredPreToolRemote
                         for call in streamResult.toolCalls {
                             if !assistantToolText.isEmpty { assistantToolText += "\n" }
                             assistantToolText += "<tool_call>\n{\"id\":\"\(call.id)\",\"name\":\"\(call.name)\",\"arguments\":\(call.arguments.toCompactJSONString())}\n</tool_call>"
@@ -2132,10 +2479,14 @@ enum ChatREPL {
                             status.endTool(callId: call.id)
                             toolSpinner.stop()
                             turnHooks.spinner = nil
-                            let (rawBounded, _) = ChatCompaction.trimToolPayload(
+                            let (rawBounded, _) = LocalContextEngine.offloadToolPayloadIfLarge(
                                 exec.jsonPayload,
                                 toolName: call.name,
-                                maxBytes: respBudget
+                                label: ChatChrome.formatToolArgs(call.arguments, maxChars: 48),
+                                modelID: remote.modelID,
+                                contextWindow: roundCtxWin,
+                                maxInlineBytes: respBudget,
+                                artifactStore: artifactStore
                             )
                             let loopHint = loopGuard.recordAndEvaluate(call: call, result: exec)
                             let boundedPayload = ToolLoopGuard.attachLoopNotice(loopHint, to: rawBounded)
@@ -2166,9 +2517,10 @@ enum ChatREPL {
                             knownTokens: roundKnownTokens,
                             promptOverhead: roundPromptOverhead,
                             activeUserRequest: userText,
+                            cancellationBox: activeCancelBox,
                             isCancelled: { inputMonitor.isCancelled }
                         )
-                        if compactOutcome.didLLMSummarize {
+                        if compactOutcome.didMutateHistory {
                             midTurnLLMSummarized = true
                         }
                         if compactOutcome.didShrink {
@@ -2178,6 +2530,7 @@ enum ChatREPL {
                             remote.estimatedPosition = activePosition()
                             compactedSinceLastPrompt = true
                         }
+                        if inputMonitor.isCancelled { break }
                         step += 1
                     }
 
@@ -2213,17 +2566,24 @@ enum ChatREPL {
 
                         if let det = remoteLoopDetection {
                             let rolledBack = midTurnLLMSummarized
-                            rollbackTurnState(to: preTurnSnapshot)
+                            rollbackTurnState(
+                                to: preTurnSnapshot,
+                                recordCompactionRollbackReason: rolledBack ? "repetition" : nil,
+                                turnId: currentTurnId
+                            )
                             lastAbortedRetry = AbortedRetryInput(
                                 rawRetryText: rawUserText,
                                 attachmentSource: attachmentSourceText,
                                 displayText: displayTranscriptText,
-                                forcePlanMode: forcePlanMode
+                                forcePlanMode: forcePlanMode,
+                                turnId: currentTurnId
                             )
                             let statusNote = GenerationLoopDetector.formatStatusSummary(det)
                             turnIdleNotice = statusNote
                             transcript.writeTurnEnd(
-                                stopReason: "stopped",
+                                stopReason: "repetition",
+                                phase: det.channel == .thinking ? "thinking" : "output",
+                                kept: false,
                                 error: statusNote,
                                 usage: makeTurnUsage(
                                     metrics: res.metrics,
@@ -2243,16 +2603,22 @@ enum ChatREPL {
                         } else if wasStopped && (midTurnLLMSummarized || finalReply.isEmpty) {
                             let rolledBack = midTurnLLMSummarized
                             if rolledBack {
-                                rollbackTurnState(to: preTurnSnapshot)
+                                rollbackTurnState(
+                                    to: preTurnSnapshot,
+                                    recordCompactionRollbackReason: "stopped",
+                                    turnId: currentTurnId
+                                )
                             }
                             lastAbortedRetry = AbortedRetryInput(
                                 rawRetryText: rawUserText,
                                 attachmentSource: attachmentSourceText,
                                 displayText: displayTranscriptText,
-                                forcePlanMode: forcePlanMode
+                                forcePlanMode: forcePlanMode,
+                                turnId: currentTurnId
                             )
                             transcript.writeTurnEnd(
                                 stopReason: "stopped",
+                                kept: false,
                                 usage: makeTurnUsage(
                                     metrics: res.metrics,
                                     contextUsed: activePosition(),
@@ -2267,12 +2633,14 @@ enum ChatREPL {
                             Terminal.writeError("  " + p.warn(stopMsg) + "\n\n")
                         } else {
                             let recordedMessages = turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [.user(userText), .assistant(finalReply)]
-                            if !finalReply.isEmpty || recordedMessages.count > 1 {
+                            let keptTurn = !finalReply.isEmpty || recordedMessages.count > 1
+                            if keptTurn {
                                 turns.append(ChatTurnRecord(
                                     userText: userText,
                                     assistantText: finalReply,
                                     transcriptMessages: recordedMessages,
                                     preTurnPosition: preTurnPosition,
+                                    turnId: currentTurnId,
                                     rawRetryText: rawUserText,
                                     retryAttachmentSource: attachmentSourceText,
                                     retryDisplayText: displayTranscriptText,
@@ -2282,6 +2650,7 @@ enum ChatREPL {
                             let stopReason = wasStopped ? "stopped" : (res.finishReason == "length" ? "length" : "done")
                             transcript.writeTurnEnd(
                                 stopReason: stopReason,
+                                kept: keptTurn,
                                 usage: makeTurnUsage(
                                     metrics: res.metrics,
                                     contextUsed: remote.estimatedPosition,
@@ -2303,17 +2672,53 @@ enum ChatREPL {
                                 }
                             }
                         }
+                    } else if inputMonitor.isCancelled {
+                        if midTurnLLMSummarized {
+                            rollbackTurnState(
+                                to: preTurnSnapshot,
+                                recordCompactionRollbackReason: "stopped",
+                                turnId: currentTurnId
+                            )
+                        }
+                        lastAbortedRetry = AbortedRetryInput(
+                            rawRetryText: rawUserText,
+                            attachmentSource: attachmentSourceText,
+                            displayText: displayTranscriptText,
+                            forcePlanMode: forcePlanMode,
+                            turnId: currentTurnId
+                        )
+                        let cancelledUsage = ChatTranscript.Usage(
+                            promptTokens: 0,
+                            completionTokens: 0,
+                            totalTokens: 0,
+                            contextUsed: remote.estimatedPosition,
+                            contextWindow: remote.contextLength
+                        )
+                        transcript.writeTurnEnd(
+                            stopReason: "stopped",
+                            kept: false,
+                            error: nil,
+                            usage: cancelledUsage,
+                            metrics: nil
+                        )
+                        _ = inputMonitor.clearQueue()
+                        Terminal.writeError("  \(p.dim("Stopped."))\n\n")
                     }
                     return
                 } catch {
                     if midTurnLLMSummarized {
-                        rollbackTurnState(to: preTurnSnapshot)
+                        rollbackTurnState(
+                            to: preTurnSnapshot,
+                            recordCompactionRollbackReason: "error",
+                            turnId: currentTurnId
+                        )
                     }
                     let msg = LLMRuntime.formatError(error).description
                     turnEndedWithError = true
                     status.setError(msg)
                     transcript.writeTurnEnd(
                         stopReason: "error",
+                        kept: false,
                         error: msg,
                         usage: ChatTranscript.Usage(
                             promptTokens: 0,
@@ -2362,6 +2767,16 @@ enum ChatREPL {
                 )
             }
 
+            let localDecodedImages: [LLMImage] = (activeSupportsVision() && !turnImages.isEmpty)
+                ? turnImages.compactMap { $0.loadLLMImage() }
+                : []
+            let effectiveVisionPrompt: String = (!localDecodedImages.isEmpty && ChatImageAttachments.isImagePathOnlyMessage(userText, images: turnImages))
+                ? (localDecodedImages.count == 1 ? "Describe this image." : "Describe these images.")
+                : userText
+            let localUserMessage: LLMMessage = localDecodedImages.isEmpty
+                ? .user(userText)
+                : .user(effectiveVisionPrompt, images: localDecodedImages)
+
             do {
                 if !executor.isEmpty {
                     let toolDefs = executor.definitions()
@@ -2370,7 +2785,7 @@ enum ChatREPL {
                     appendPriorTurns(into: &convo)
                     let usesNativeTools = ServeToolCodec.usesNativeToolTemplate(for: loaded.llm.chatFormat)
                     let turnStartIndex = convo.count
-                    convo.append(.user(userText))
+                    convo.append(localUserMessage)
                     let countBeforeInject = convo.count
                     if !usesNativeTools {
                         convo = ServeToolCodec.injectTools(into: convo, tools: toolDefs, toolChoice: "auto")
@@ -2412,7 +2827,11 @@ enum ChatREPL {
                         turnHooks.isStreamingStdout = false
                         stepSpinner.start()
 
-                        var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: !isSynthesisRound)
+                        var gate = ToolCallStreamGate(
+                            normalizeThinkingTags: true,
+                            enableToolHoldback: !isSynthesisRound,
+                            allowedToolNames: allowedNames
+                        )
                         var deltaSplitter = OpenAIFormat.ReasoningStreamSplitter()
                         let stepLoopDetector = GenerationLoopDetector()
                         let liveEmitter = ChatTranscript.LiveDeltaEmitter(writer: transcript)
@@ -2436,7 +2855,7 @@ enum ChatREPL {
 
                         let stepResult: LLMStreamResult
                         do {
-                            stepResult = try LLMRuntime.streamTurn(
+                            stepResult = try await LLMRuntime.streamTurnCancellable(
                                 session: session,
                                 llm: loaded.llm,
                                 messages: stepMessages,
@@ -2446,6 +2865,7 @@ enum ChatREPL {
                                 tools: usesNativeTools ? toolDefs : [],
                                 toolChoice: isSynthesisRound ? "none" : "auto",
                                 prefixCache: chatPrefixCache,
+                                cancellationBox: activeCancelBox,
                                 onCompaction: compactionHandler
                             ) { chunk in
                                 if inputMonitor.isCancelled { return false }
@@ -2508,6 +2928,12 @@ enum ChatREPL {
                                 }
                                 return true
                             }
+                        } catch is CancellationError {
+                            stepSpinner.stop()
+                            turnHooks.spinner = nil
+                            turnHooks.isStreamingStdout = false
+                            liveEmitter.discardStep()
+                            break
                         } catch {
                             stepSpinner.stop()
                             turnHooks.spinner = nil
@@ -2520,6 +2946,7 @@ enum ChatREPL {
                         turnHooks.spinner = nil
                         turnHooks.isStreamingStdout = false
                         finalResult = stepResult
+                        lastPromptTokensSeen = stepResult.metrics.promptTokens
                         totalTurnGenerated += stepResult.metrics.generatedTokens
                         liveTokenCounter.syncAtLeast(stepStartTokens + stepResult.metrics.generatedTokens)
 
@@ -2552,8 +2979,11 @@ enum ChatREPL {
                                     ChatChrome.printThoughtSummary(seconds: thinkSecs, palette: p)
                                 }
                             }
-                            finalReply = ServeToolCodec.stripFramingTokens(from: ThinkStreamFilter.stripThinkBlocks(parsed.content))
+                            let rawFinalReply = ServeToolCodec.stripFramingTokens(from: ThinkStreamFilter.stripThinkBlocks(parsed.content))
                                 .trimmingCharacters(in: .whitespacesAndNewlines)
+                            finalReply = ServeToolCodec.isBareToolNameReply(rawFinalReply, allowedToolNames: allowedNames)
+                                ? ""
+                                : rawFinalReply
                             let localHitOverflow = !stepResult.metrics.stopped
                                 && finalReply.isEmpty
                                 && parsed.toolCalls.isEmpty
@@ -2572,9 +3002,10 @@ enum ChatREPL {
                                     promptOverhead: localPromptOverhead,
                                     activeUserRequest: userText,
                                     force: true,
+                                    cancellationBox: activeCancelBox,
                                     isCancelled: { inputMonitor.isCancelled }
                                 )
-                                if compactOutcome.didLLMSummarize {
+                                if compactOutcome.didMutateHistory {
                                     midTurnLLMSummarized = true
                                 }
                                 if compactOutcome.didShrink {
@@ -2630,12 +3061,16 @@ enum ChatREPL {
                         } else if let stepLastChar, stepLastChar != "\n" {
                             LLMRun.writeStdout("\n")
                         }
-                        let preToolText = ServeToolCodec.stripFramingTokens(from: ThinkStreamFilter.stripThinkBlocks(parsed.content))
+                        let rawPreToolText = ServeToolCodec.stripFramingTokens(from: ThinkStreamFilter.stripThinkBlocks(parsed.content))
                             .trimmingCharacters(in: .whitespacesAndNewlines)
+                        let preToolText = ServeToolCodec.isBareToolNameReply(rawPreToolText, allowedToolNames: allowedNames)
+                            ? ""
+                            : rawPreToolText
                         liveEmitter.finishStep(
                             finalThinking: extractedThink.isEmpty ? nil : extractedThink,
                             finalAssistant: preToolText.isEmpty ? nil : preToolText,
-                            thinkingElapsedMs: thinkSecs * 1000.0
+                            thinkingElapsedMs: thinkSecs * 1000.0,
+                            assistantRole: "remark"
                         )
                         convo.append(.assistant(usesNativeTools ? stepResult.text : ThinkStreamFilter.stripThinkBlocks(stepResult.text)))
 
@@ -2689,10 +3124,14 @@ enum ChatREPL {
                             status.endTool(callId: call.id)
                             toolSpinner.stop()
                             turnHooks.spinner = nil
-                            let (rawBounded, _) = ChatCompaction.trimToolPayload(
+                            let (rawBounded, _) = LocalContextEngine.offloadToolPayloadIfLarge(
                                 exec.jsonPayload,
                                 toolName: call.name,
-                                maxBytes: respBudget
+                                label: ChatChrome.formatToolArgs(call.arguments, maxChars: 48),
+                                modelID: loaded.modelID,
+                                contextWindow: roundCtxWin,
+                                maxInlineBytes: respBudget,
+                                artifactStore: artifactStore
                             )
                             let loopHint = loopGuard.recordAndEvaluate(call: call, result: exec)
                             let boundedPayload = ToolLoopGuard.attachLoopNotice(loopHint, to: rawBounded)
@@ -2722,15 +3161,51 @@ enum ChatREPL {
                             knownTokens: stepResult.metrics.promptTokens + pendingResponseTokens,
                             promptOverhead: localPromptOverhead,
                             activeUserRequest: userText,
+                            cancellationBox: activeCancelBox,
                             isCancelled: { inputMonitor.isCancelled }
                         )
-                        if compactOutcome.didLLMSummarize {
+                        if compactOutcome.didMutateHistory {
                             midTurnLLMSummarized = true
                         }
                         if let newStart = compactOutcome.newTurnStartIndex {
                             adjustedTurnStart = newStart
                         }
+                        if inputMonitor.isCancelled { break }
                         step += 1
+                    }
+
+                    if finalResult == nil && inputMonitor.isCancelled {
+                        if midTurnLLMSummarized {
+                            rollbackTurnState(
+                                to: preTurnSnapshot,
+                                recordCompactionRollbackReason: "stopped",
+                                turnId: currentTurnId
+                            )
+                        }
+                        lastAbortedRetry = AbortedRetryInput(
+                            rawRetryText: rawUserText,
+                            attachmentSource: attachmentSourceText,
+                            displayText: displayTranscriptText,
+                            forcePlanMode: forcePlanMode,
+                            turnId: currentTurnId
+                        )
+                        let cancelledUsage = ChatTranscript.Usage(
+                            promptTokens: 0,
+                            completionTokens: 0,
+                            totalTokens: 0,
+                            contextUsed: session.position,
+                            contextWindow: session.contextLength
+                        )
+                        transcript.writeTurnEnd(
+                            stopReason: "stopped",
+                            kept: false,
+                            error: nil,
+                            usage: cancelledUsage,
+                            metrics: nil
+                        )
+                        _ = inputMonitor.clearQueue()
+                        Terminal.writeError("  \(p.dim("Stopped."))\n\n")
+                        return
                     }
 
                     if let res = finalResult {
@@ -2740,17 +3215,24 @@ enum ChatREPL {
 
                         if let det = localToolLoopDetection {
                             let rolledBack = midTurnLLMSummarized
-                            rollbackTurnState(to: preTurnSnapshot)
+                            rollbackTurnState(
+                                to: preTurnSnapshot,
+                                recordCompactionRollbackReason: rolledBack ? "repetition" : nil,
+                                turnId: currentTurnId
+                            )
                             lastAbortedRetry = AbortedRetryInput(
                                 rawRetryText: rawUserText,
                                 attachmentSource: attachmentSourceText,
                                 displayText: displayTranscriptText,
-                                forcePlanMode: forcePlanMode
+                                forcePlanMode: forcePlanMode,
+                                turnId: currentTurnId
                             )
                             let statusNote = GenerationLoopDetector.formatStatusSummary(det)
                             turnIdleNotice = statusNote
                             transcript.writeTurnEnd(
-                                stopReason: "stopped",
+                                stopReason: "repetition",
+                                phase: det.channel == .thinking ? "thinking" : "output",
+                                kept: false,
                                 error: statusNote,
                                 usage: makeTurnUsage(
                                     metrics: res.metrics,
@@ -2769,15 +3251,21 @@ enum ChatREPL {
                             Terminal.writeError("  " + p.dim(fb.hint) + "\n\n")
                         } else if toolTurnInterrupted && (midTurnLLMSummarized || finalReply.isEmpty) {
                             let rolledBack = midTurnLLMSummarized
-                            rollbackTurnState(to: preTurnSnapshot)
+                            rollbackTurnState(
+                                to: preTurnSnapshot,
+                                recordCompactionRollbackReason: rolledBack ? "stopped" : nil,
+                                turnId: currentTurnId
+                            )
                             lastAbortedRetry = AbortedRetryInput(
                                 rawRetryText: rawUserText,
                                 attachmentSource: attachmentSourceText,
                                 displayText: displayTranscriptText,
-                                forcePlanMode: forcePlanMode
+                                forcePlanMode: forcePlanMode,
+                                turnId: currentTurnId
                             )
                             transcript.writeTurnEnd(
                                 stopReason: "stopped",
+                                kept: false,
                                 usage: makeTurnUsage(
                                     metrics: res.metrics,
                                     contextUsed: session.position,
@@ -2792,12 +3280,15 @@ enum ChatREPL {
                             Terminal.writeError("  " + p.warn(stopMsg) + "\n\n")
                         } else {
                             let recordedMessages = adjustedTurnStart < convo.count ? Array(convo[adjustedTurnStart...]) : [.user(userText), .assistant(finalReply)]
-                            if !finalReply.isEmpty || recordedMessages.count > 1 {
+                            let keptTurn = !finalReply.isEmpty || recordedMessages.count > 1
+                            if keptTurn {
                                 turns.append(ChatTurnRecord(
                                     userText: userText,
                                     assistantText: finalReply,
+                                    userImages: localDecodedImages,
                                     transcriptMessages: recordedMessages,
                                     preTurnPosition: preTurnPosition,
+                                    turnId: currentTurnId,
                                     rawRetryText: rawUserText,
                                     retryAttachmentSource: attachmentSourceText,
                                     retryDisplayText: displayTranscriptText,
@@ -2807,6 +3298,7 @@ enum ChatREPL {
                             let stopReason = toolTurnInterrupted ? "stopped" : (res.metrics.stopped ? "done" : "length")
                             transcript.writeTurnEnd(
                                 stopReason: stopReason,
+                                kept: keptTurn,
                                 usage: makeTurnUsage(
                                     metrics: res.metrics,
                                     contextUsed: session.position,
@@ -2836,7 +3328,7 @@ enum ChatREPL {
                     messages.append(.system(sys))
                 }
                 appendPriorTurns(into: &messages)
-                messages.append(.user(userText))
+                messages.append(localUserMessage)
 
                 var deltaGate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: false)
                 var deltaSplitter = OpenAIFormat.ReasoningStreamSplitter()
@@ -2873,15 +3365,16 @@ enum ChatREPL {
 
                 let result: LLMStreamResult
                 do {
-                    result = try LLMRuntime.streamTurn(
+                    result = try await LLMRuntime.streamTurnCancellable(
                         session: session,
                         llm: loaded.llm,
                         messages: messages,
                         options: opts,
                         speculative: speculative,
                         noThink: noThink,
-                        isFollowUp: !turns.isEmpty,
-                        followUpUserText: userText,
+                        isFollowUp: !turns.isEmpty && localDecodedImages.isEmpty,
+                        followUpUserText: localDecodedImages.isEmpty ? userText : nil,
+                        cancellationBox: activeCancelBox,
                         onCompaction: compactionHandler,
                         onDiffusionStep: liveRenderer.map { renderer in
                             { ev in
@@ -2956,6 +3449,23 @@ enum ChatREPL {
                         }
                         return true
                     }
+                } catch is CancellationError {
+                    let memSnap = LLMMemory.currentMemorySnapshot()
+                    let emptyMetrics = LLMGenerationMetrics(
+                        promptTokens: 0,
+                        generatedTokens: 0,
+                        prefillSeconds: 0,
+                        decodeSeconds: 0,
+                        ttftMs: 0,
+                        promptTokPerSec: 0,
+                        decodeTokPerSec: 0,
+                        dirtyMemoryBytes: memSnap.dirtyBytes,
+                        rssMemoryBytes: memSnap.rssBytes,
+                        stopped: true,
+                        speculative: speculative,
+                        backend: session.backend.displayName
+                    )
+                    result = LLMStreamResult(text: "", metrics: emptyMetrics)
                 } catch {
                     prefillSpinner.stop()
                     turnHooks.spinner = nil
@@ -2963,6 +3473,7 @@ enum ChatREPL {
                     liveEmitter.finishStep()
                     throw error
                 }
+                lastPromptTokensSeen = result.metrics.promptTokens
                 let finalWait = prefillSpinner.stop()
                 turnHooks.spinner = nil
                 turnHooks.isStreamingStdout = false
@@ -3012,12 +3523,15 @@ enum ChatREPL {
                         rawRetryText: rawUserText,
                         attachmentSource: attachmentSourceText,
                         displayText: displayTranscriptText,
-                        forcePlanMode: forcePlanMode
+                        forcePlanMode: forcePlanMode,
+                        turnId: currentTurnId
                     )
                     let statusNote = GenerationLoopDetector.formatStatusSummary(det)
                     turnIdleNotice = statusNote
                     transcript.writeTurnEnd(
-                        stopReason: "stopped",
+                        stopReason: "repetition",
+                        phase: det.channel == .thinking ? "thinking" : "output",
+                        kept: false,
                         error: statusNote,
                         usage: makeTurnUsage(
                             metrics: result.metrics,
@@ -3040,10 +3554,12 @@ enum ChatREPL {
                         rawRetryText: rawUserText,
                         attachmentSource: attachmentSourceText,
                         displayText: displayTranscriptText,
-                        forcePlanMode: forcePlanMode
+                        forcePlanMode: forcePlanMode,
+                        turnId: currentTurnId
                     )
                     transcript.writeTurnEnd(
                         stopReason: "stopped",
+                        kept: false,
                         usage: makeTurnUsage(
                             metrics: result.metrics,
                             contextUsed: session.position,
@@ -3054,11 +3570,14 @@ enum ChatREPL {
                     _ = inputMonitor.clearQueue()
                     Terminal.writeError("  " + p.warn("(stopped; use /retry if needed)") + "\n\n")
                 } else {
-                    if !rawMarkdownReply.isEmpty || !extractedThinking.isEmpty {
+                    let keptTurn = !rawMarkdownReply.isEmpty
+                    if keptTurn {
                         turns.append(ChatTurnRecord(
-                            userText: userText,
+                            userText: effectiveVisionPrompt,
                             assistantText: rawMarkdownReply,
+                            userImages: localDecodedImages,
                             preTurnPosition: preTurnPosition,
+                            turnId: currentTurnId,
                             rawRetryText: rawUserText,
                             retryAttachmentSource: attachmentSourceText,
                             retryDisplayText: displayTranscriptText,
@@ -3069,6 +3588,7 @@ enum ChatREPL {
                     let stopReason = wasInterrupted ? "stopped" : (result.metrics.stopped ? "done" : "length")
                     transcript.writeTurnEnd(
                         stopReason: stopReason,
+                        kept: keptTurn,
                         usage: makeTurnUsage(
                             metrics: result.metrics,
                             contextUsed: session.position,
@@ -3093,7 +3613,11 @@ enum ChatREPL {
                 }
             } catch {
                 if midTurnLLMSummarized {
-                    rollbackTurnState(to: preTurnSnapshot)
+                    rollbackTurnState(
+                        to: preTurnSnapshot,
+                        recordCompactionRollbackReason: "error",
+                        turnId: currentTurnId
+                    )
                 }
                 liveRenderer?.clear()
                 let msg = LLMRuntime.formatError(error).description
@@ -3101,6 +3625,7 @@ enum ChatREPL {
                 status.setError(msg)
                 transcript.writeTurnEnd(
                     stopReason: "error",
+                    kept: false,
                     error: msg,
                     usage: ChatTranscript.Usage(
                         promptTokens: 0,
@@ -3264,9 +3789,13 @@ enum ChatREPL {
                     continue
 
                 case "/compact":
+                    let compactTrimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let isFastFlag = compactTrimmed == "--fast" || compactTrimmed == "fast"
+                    let customFocus: String? = isFastFlag ? nil : (compactTrimmed.isEmpty ? nil : compactTrimmed)
                     let didCompact = await performTurnCompaction(
                         reason: .manual,
-                        customInstructions: arg.isEmpty ? nil : arg
+                        customInstructions: customFocus,
+                        fastOnly: isFastFlag
                     )
                     status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
                     if !didCompact {
@@ -3480,6 +4009,7 @@ enum ChatREPL {
                         if sub == "save" || sub == "project" {
                             projectPerms.autoEdit = true
                             try? PermissionStore.saveProject(projectPerms, in: ws)
+                            integrationCoordinator.recordCLIAutoEditWrite(true)
                         }
                         syncStatusMetadata()
                         let savedTag = (sub == "save" || sub == "project") ? " Saved for \(ws.displayName)." : ""
@@ -3491,6 +4021,7 @@ enum ChatREPL {
                         if let ws = activeWorkspace, projectPerms.autoEdit {
                             projectPerms.autoEdit = false
                             try? PermissionStore.saveProject(projectPerms, in: ws)
+                            integrationCoordinator.recordCLIAutoEditWrite(false)
                         }
                         syncStatusMetadata()
                         Terminal.writeError("  \(p.ok("✓")) \(p.dim("Auto-edit is off. File edits ask before writing."))\n\n")
@@ -3715,8 +4246,98 @@ enum ChatREPL {
                         Terminal.writeError("  \(p.dim("No saved sessions yet."))\n\n")
                         continue
                     }
+                    let myPID = ProcessInfo.processInfo.processIdentifier
+                    func switchToSavedFolderIfWanted(_ savedFolder: String?, mode: String?) {
+                        guard let folder = savedFolder, !folder.isEmpty else { return }
+                        var isDir: ObjCBool = false
+                        guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDir), isDir.boolValue else {
+                            return
+                        }
+                        let savedCanonical = URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path
+                        let currentCanonical = URL(fileURLWithPath: activeCwd()).resolvingSymlinksInPath().standardizedFileURL.path
+                        #if os(macOS) || os(Windows)
+                        if savedCanonical.lowercased() == currentCanonical.lowercased() { return }
+                        #else
+                        if savedCanonical == currentCanonical { return }
+                        #endif
+
+                        let shortTarget = CacheLocation.displayPath(folder)
+                        let shortCurrent = CacheLocation.displayPath(activeCwd())
+                        if TerminalPrompt.isInteractive {
+                            let choice = TerminalPrompt.choose(
+                                "This chat belongs to \(shortTarget)",
+                                choices: [
+                                    PromptChoice(value: true, title: "Switch to \(shortTarget)", subtitle: "Use the chat's saved working folder", badge: "saved", badgeStyle: .accent),
+                                    PromptChoice(value: false, title: "Keep \(shortCurrent)", subtitle: "Stay in your current working folder"),
+                                ],
+                                palette: p
+                            )
+                            guard choice == true else { return }
+                            let writable = (mode != "ro")
+                            if let scope = try? WorkspaceScope(directory: folder, writable: writable) {
+                                if activeWorkspace?.rootURL != scope.rootURL {
+                                    toolPermissions.reset(kind: .write)
+                                    toolPermissions.reset(kind: .command)
+                                    editHistory = WorkspaceEditHistory(
+                                        storageDirectory: scope.stateDirectory,
+                                        workspaceRoot: scope.rootURL
+                                    )
+                                    lockStore = WorkspaceLockStore(storageDirectory: scope.stateDirectory)
+                                    projectPerms = PermissionStore.loadProject(in: scope)
+                                    autoEditEnabled = scope.writable && (req.autoEdit || projectPerms.autoEdit)
+                                    if autoEditEnabled {
+                                        activeMode = .autoEdit
+                                    } else if activeMode == .autoEdit {
+                                        activeMode = .ask
+                                    }
+                                    toolPermissions.setAutoEdit(autoEditEnabled)
+                                    toolPermissions.setProjectRules(projectPerms.rules, canSave: true)
+                                    webAlwaysAllow = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
+                                    toolPermissions.setAlwaysAllowWeb(webAlwaysAllow)
+                                }
+                                activeWorkspace = scope
+                                activeWorkspaceProfile = WorkspaceProfile.inspect(workspace: scope, includeNotes: true)
+                                cachedWorkspacePromptBlock = activeWorkspaceProfile.map { WorkspaceProfile.formatPromptBlock(from: $0) }
+                                cachedSkills = SkillRegistry.loadAll(workspace: scope)
+                                integrationCoordinator.updateWorkspace(scope, lockStore: lockStore, projectPerms: projectPerms)
+                                toolsEnabled = true
+                            }
+                        } else {
+                            Terminal.writeError("  \(p.dim("Saved folder: \(shortTarget) (use /dir \(folder) to switch)."))\n")
+                        }
+                    }
+
                     func applyLoadedSession(_ picked: ChatTranscript.LoadedSession) {
-                        sessionID = picked.id
+                        if picked.id == sessionID {
+                            Terminal.writeError("  \(p.dim("Already on session \"\(picked.displayTitle)\"."))\n\n")
+                            return
+                        }
+                        var openAsFork = false
+                        if !picked.isLegacyJSON,
+                           let openPid = ChatSessionLock.holderPID(
+                               forSessionId: picked.id,
+                               filePath: picked.filePath,
+                               excludingPID: myPID
+                           ) {
+                            if TerminalPrompt.isInteractive {
+                                let decision = TerminalPrompt.choose(
+                                    "\"\(picked.displayTitle)\" is open in process \(openPid)",
+                                    choices: [
+                                        PromptChoice(value: true, title: "Open a copy", subtitle: "Fork into a new session without touching the open chat", badge: "safe", badgeStyle: .accent),
+                                        PromptChoice(value: false, title: "Cancel", subtitle: "Stay on the current session"),
+                                    ],
+                                    palette: p
+                                )
+                                guard decision == true else { return }
+                                openAsFork = true
+                            } else {
+                                Terminal.writeError("  \(p.warn("Session \"\(picked.displayTitle)\" (\(picked.id)) is already open in process \(openPid). Close it first or start a copy with `\(Invocation.name) chat --resume \(picked.id) --fork`."))\n\n")
+                                return
+                            }
+                        }
+
+                        switchToSavedFolderIfWanted(picked.workspace ?? picked.cwd, mode: picked.workspaceMode)
+
                         sessionName = picked.name
                         systemPrompt = picked.systemPrompt
                         turns = picked.turns.map {
@@ -3728,12 +4349,35 @@ enum ChatREPL {
                             )
                         }
                         compactionSummary = picked.compactionSummary
-                    lastAbortedRetry = nil
+                        lastAbortedRetry = nil
                         compactionReadFiles = picked.compactionReadFiles
                         compactionModifiedFiles = picked.compactionModifiedFiles
                         totalGenerated = 0
                         lastMetrics = nil
-                        if !picked.isLegacyJSON {
+
+                        if openAsFork {
+                            sessionID = ChatTranscript.newSessionID()
+                            transcript.rotate(newSessionId: sessionID, cwd: activeCwd())
+                            ChatTranscript.writeForkedHistory(
+                                from: picked,
+                                into: transcript,
+                                name: sessionName,
+                                cwd: activeCwd(),
+                                workspace: activeWorkspace?.rootURL.path,
+                                workspaceMode: activeWorkspace?.modeLabel,
+                                model: activeModelID(),
+                                displayName: activeDisplayName(),
+                                edition: editionSlug(activeEdition()),
+                                thinkingLevel: thinkingLevelLabel(),
+                                thinkingVisible: !hideThink,
+                                contextWindow: activeContextLength(),
+                                toolsEnabled: toolsEnabled,
+                                webEnabled: webEnabled,
+                                systemPrompt: systemPrompt,
+                                serverURL: activeServerURL()
+                            )
+                        } else if !picked.isLegacyJSON {
+                            sessionID = picked.id
                             transcript.attach(sessionId: picked.id, filePath: picked.filePath)
                             transcript.writeSessionInfo(
                                 name: sessionName,
@@ -3742,15 +4386,22 @@ enum ChatREPL {
                                 workspaceMode: activeWorkspace?.modeLabel,
                                 toolsEnabled: toolsEnabled,
                                 webEnabled: webEnabled,
-                                pid: Int(ProcessInfo.processInfo.processIdentifier)
+                                pid: Int(myPID)
                             )
                         } else {
+                            sessionID = picked.id
                             transcript.rotate(newSessionId: picked.id, cwd: activeCwd())
                             writeFreshSessionHeader()
                         }
                         replayHistoryIntoSession()
+                        artifactStore = ContextArtifactStore(sessionId: sessionID)
+                        lastContextStage = .none
+                        lastContextSavedTokens = 0
+                        lastContextCompactionMs = 0
+                        lastPromptTokensSeen = 0
                         syncStatusMetadata()
-                        Terminal.writeError("\n  \(p.ok("↺")) \(p.dim("Loaded \(turns.count) turns from \"\(picked.displayTitle)\"."))\n\n")
+                        let verb = openAsFork ? "Forked" : "Loaded"
+                        Terminal.writeError("\n  \(p.ok("↺")) \(p.dim("\(verb) \(turns.count) turns from \"\(picked.displayTitle)\"."))\n\n")
                     }
                     if !arg.isEmpty {
                         if let idx = Int(arg), idx >= 1, idx <= saved.count {
@@ -3761,13 +4412,34 @@ enum ChatREPL {
                             Terminal.writeError("  \(p.warn("No saved session matching '\(arg)'."))\n\n")
                         }
                     } else if TerminalPrompt.isInteractive {
-                        let choices = saved.map { s in
-                            PromptChoice(
+                        let statusHolders = ChatSessionLock.activeStatusHolders()
+                        let now = Date()
+                        let choices = saved.map { s -> PromptChoice<ChatTranscript.LoadedSession> in
+                            let folderHint = (s.workspace ?? s.cwd).map { " · \(CacheLocation.displayPath($0))" } ?? ""
+                            let recency = Sessions.relativeTime(from: Date(timeIntervalSince1970: s.updatedAt), now: now)
+                            let openPid: Int32? = {
+                                if let p = statusHolders.bySessionId[s.id], p != myPID { return p }
+                                if !s.isLegacyJSON, let lp = ChatSessionLock.probeLockHolder(forTranscriptPath: s.filePath), lp != myPID { return lp }
+                                return nil
+                            }()
+                            let badge: String?
+                            let style: PromptChoice<ChatTranscript.LoadedSession>.BadgeStyle
+                            if let pid = openPid {
+                                badge = "open (pid \(pid))"
+                                style = .warn
+                            } else if s.modelID == activeModelID() {
+                                badge = "same model"
+                                style = .accent
+                            } else {
+                                badge = nil
+                                style = .dim
+                            }
+                            return PromptChoice(
                                 value: s,
                                 title: s.displayTitle,
-                                subtitle: "\(s.modelID) · \(s.turns.count) \(s.turns.count == 1 ? "turn" : "turns")",
-                                badge: s.modelID == activeModelID() ? "same model" : nil,
-                                badgeStyle: .accent
+                                subtitle: "\(s.modelID) · \(s.turns.count) \(s.turns.count == 1 ? "turn" : "turns") · \(recency)\(folderHint)",
+                                badge: badge,
+                                badgeStyle: style
                             )
                         }
                         if let picked = TerminalPrompt.choose(
@@ -3844,13 +4516,7 @@ enum ChatREPL {
                     continue
 
                 case "/dir":
-                    if arg.isEmpty {
-                        if let ws = activeWorkspace {
-                            Terminal.writeError("  \(p.dim("Working folder:")) \(p.ink(ws.shortPath)) \(p.faint("(\(ws.writable ? "read & write" : "read-only"))"))\n\n")
-                        } else {
-                            Terminal.writeError("  \(p.dim("No working folder active. Run")) \(p.model("/dir ~/DesertAnt")) \(p.dim("to connect one."))\n\n")
-                        }
-                    } else if arg.lowercased() == "off" || arg.lowercased() == "clear" {
+                    func detachWorkingFolder() {
                         activeWorkspace = nil
                         activeWorkspaceProfile = nil
                         cachedWorkspacePromptBlock = nil
@@ -3866,13 +4532,16 @@ enum ChatREPL {
                         toolPermissions.reset(kind: .command)
                         editHistory = WorkspaceEditHistory()
                         lockStore = WorkspaceLockStore()
+                        integrationCoordinator.updateWorkspace(nil, lockStore: lockStore, projectPerms: projectPerms)
                         transcript.writeSessionInfo(cwd: activeCwd(), workspace: nil, workspaceMode: nil)
                         syncStatusMetadata()
                         if !toolsEnabled && !webEnabled { replayHistoryIntoSession() }
                         Terminal.writeError("  \(p.dim("Working folder detached for this session."))\n\n")
-                    } else {
+                    }
+
+                    func connectWorkingFolder(_ targetPath: String, writable: Bool) {
                         do {
-                            let scope = try WorkspaceConfig.save(path: arg, writable: true, createIfMissing: true)
+                            let scope = try WorkspaceConfig.save(path: targetPath, writable: writable, createIfMissing: true)
                             if activeWorkspace?.rootURL != scope.rootURL {
                                 toolPermissions.reset(kind: .write)
                                 toolPermissions.reset(kind: .command)
@@ -3897,6 +4566,7 @@ enum ChatREPL {
                             activeWorkspaceProfile = WorkspaceProfile.inspect(workspace: scope, includeNotes: true)
                             cachedWorkspacePromptBlock = activeWorkspaceProfile.map { WorkspaceProfile.formatPromptBlock(from: $0) }
                             cachedSkills = SkillRegistry.loadAll(workspace: scope)
+                            integrationCoordinator.updateWorkspace(scope, lockStore: lockStore, projectPerms: projectPerms)
                             toolsEnabled = true
                             transcript.writeSessionInfo(
                                 cwd: scope.rootURL.path,
@@ -3904,13 +4574,146 @@ enum ChatREPL {
                                 workspaceMode: scope.modeLabel
                             )
                             syncStatusMetadata()
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working folder set to")) \(p.ink(scope.shortPath)) \(p.faint("(read & write, saved)"))\n\n")
+                            let modeText = scope.writable ? "read & write" : "read-only"
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working folder set to")) \(p.ink(scope.shortPath)) \(p.faint("(\(modeText), saved)"))\n\n")
                             if autoEditEnabled {
                                 Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: scope.displayName)))\n\n")
                             }
                         } catch {
                             Terminal.writeError("  \(p.warn("\(error)"))\n\n")
                         }
+                    }
+
+                    let lowerDirArg = arg.lowercased()
+                    if arg.isEmpty {
+                        if TerminalPrompt.isInteractive {
+                            enum DirPickAction {
+                                case nativePicker
+                                case selectPath(String)
+                                case customPath
+                                case toggleWritable
+                                case disconnect
+                            }
+                            var choices: [PromptChoice<DirPickAction>] = []
+                            if NativeFilePicker.isSupported {
+                                choices.append(PromptChoice(
+                                    value: .nativePicker,
+                                    title: "Choose folder in \(NativeFilePicker.platformPickerLabel)...",
+                                    subtitle: "Open the system folder picker",
+                                    badge: NativeFilePicker.platformPickerLabel,
+                                    badgeStyle: .accent
+                                ))
+                            }
+                            let recents = WorkspaceConfig.recentFolders(
+                                current: activeWorkspace,
+                                extraPaths: [activeCwd()],
+                                limit: 6
+                            )
+                            var seenKeys: Set<String> = []
+                            if let ws = activeWorkspace {
+                                seenKeys.insert(WorkspaceScope.normalizedPathKey(ws.rootURL.path))
+                            }
+                            for item in recents {
+                                let key = WorkspaceScope.normalizedPathKey(WorkspaceConfig.expandPath(item.path))
+                                guard !seenKeys.contains(key) else { continue }
+                                seenKeys.insert(key)
+                                choices.append(PromptChoice(
+                                    value: .selectPath(item.path),
+                                    title: item.displayName,
+                                    subtitle: item.path,
+                                    badge: "recent",
+                                    badgeStyle: .dim
+                                ))
+                            }
+                            let defaultKey = WorkspaceScope.normalizedPathKey(WorkspaceConfig.defaultFolderURL.path)
+                            if !seenKeys.contains(defaultKey) {
+                                choices.append(PromptChoice(
+                                    value: .selectPath(WorkspaceConfig.defaultDisplayPath),
+                                    title: "DesertAnt",
+                                    subtitle: WorkspaceConfig.defaultDisplayPath,
+                                    badge: "default",
+                                    badgeStyle: .dim
+                                ))
+                            }
+                            choices.append(PromptChoice(
+                                value: .customPath,
+                                title: "Type a folder path...",
+                                subtitle: "Enter any path such as ~/Documents/Notes"
+                            ))
+                            if let ws = activeWorkspace {
+                                choices.append(PromptChoice(
+                                    value: .toggleWritable,
+                                    title: ws.writable ? "Switch to read-only" : "Enable read & write",
+                                    subtitle: ws.shortPath,
+                                    badge: ws.writable ? "ro" : "rw",
+                                    badgeStyle: .model
+                                ))
+                                choices.append(PromptChoice(
+                                    value: .disconnect,
+                                    title: "Disconnect working folder",
+                                    subtitle: "Detach \(ws.displayName) for this session",
+                                    badge: "off",
+                                    badgeStyle: .warn
+                                ))
+                            }
+                            let hint = activeWorkspace.map {
+                                "Current: \($0.shortPath) (\($0.writable ? "read & write" : "read-only"))"
+                            } ?? "No working folder connected"
+                            if let action = TerminalPrompt.choose("Working folder", hint: hint, choices: choices, palette: p) {
+                                switch action {
+                                case .nativePicker:
+                                    do {
+                                        let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
+                                        if let picked = try NativeFilePicker.pickFolder(defaultDirectory: startDir) {
+                                            connectWorkingFolder(picked, writable: activeWorkspace?.writable ?? true)
+                                        } else {
+                                            Terminal.writeError("  \(p.dim("Folder selection cancelled."))\n\n")
+                                        }
+                                    } catch {
+                                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                                    }
+                                case .selectPath(let pickedPath):
+                                    connectWorkingFolder(pickedPath, writable: activeWorkspace?.writable ?? true)
+                                case .customPath:
+                                    Terminal.writeError("  \(p.dim("Folder path:")) ")
+                                    if let typed = TerminalPrompt.readLineInterruptible()?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       !typed.isEmpty {
+                                        let unquoted = NativeFilePicker.splitShellPaths(typed).first ?? typed
+                                        connectWorkingFolder(unquoted, writable: activeWorkspace?.writable ?? true)
+                                    } else {
+                                        Terminal.writeError("\n")
+                                    }
+                                case .toggleWritable:
+                                    if let ws = activeWorkspace {
+                                        connectWorkingFolder(ws.rootURL.path, writable: !ws.writable)
+                                    }
+                                case .disconnect:
+                                    detachWorkingFolder()
+                                }
+                            } else {
+                                Terminal.writeError("\n")
+                            }
+                        } else if let ws = activeWorkspace {
+                            Terminal.writeError("  \(p.dim("Working folder:")) \(p.ink(ws.shortPath)) \(p.faint("(\(ws.writable ? "read & write" : "read-only"))"))\n\n")
+                        } else {
+                            Terminal.writeError("  \(p.dim("No working folder active. Run")) \(p.model("/dir ~/DesertAnt")) \(p.dim("to connect one."))\n\n")
+                        }
+                    } else if lowerDirArg == "off" || lowerDirArg == "clear" {
+                        detachWorkingFolder()
+                    } else if lowerDirArg == "pick" || lowerDirArg == "browse" {
+                        do {
+                            let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
+                            if let picked = try NativeFilePicker.pickFolder(defaultDirectory: startDir) {
+                                connectWorkingFolder(picked, writable: activeWorkspace?.writable ?? true)
+                            } else {
+                                Terminal.writeError("  \(p.dim("Folder selection cancelled."))\n\n")
+                            }
+                        } catch {
+                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                        }
+                    } else {
+                        let cleanedArg = NativeFilePicker.splitShellPaths(arg).first ?? arg
+                        connectWorkingFolder(cleanedArg, writable: true)
                     }
                     continue
 
@@ -4495,6 +5298,12 @@ enum ChatREPL {
                 case "/retry", "/regen":
                     if let aborted = lastAbortedRetry {
                         lastAbortedRetry = nil
+                        transcript.writeHistoryRewind(
+                            reason: "retry",
+                            removedTurns: 0,
+                            remainingTurns: turns.count,
+                            replacedTurnId: aborted.turnId
+                        )
                         Terminal.writeError(p.dim("Regenerating reply...") + "\n")
                         await executeUserTurn(
                             aborted.rawRetryText,
@@ -4518,8 +5327,153 @@ enum ChatREPL {
                     continue
 
                 case "/file", "/attach":
-                    guard !arg.isEmpty else {
-                        if pendingFiles.isEmpty && pendingImages.isEmpty {
+                    func attachSinglePath(_ rawPath: String) {
+                        let cleaned = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                        guard !cleaned.isEmpty else { return }
+                        if let img = ChatImageAttachments.resolveExistingImage(cleaned, baseDirectory: activeCwd()) {
+                            pendingImages.append(img)
+                            let size = LLMMemory.formatBytes(UInt64(img.byteCount))
+                            let visionNote = activeSupportsVision() ? "" : " (vision model needed for direct inspection)"
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Attached image \(img.displayPath) (\(size))\(visionNote)."))\n")
+                            return
+                        }
+                        let resolvedPath: String
+                        if let ws = activeWorkspace, !WorkspaceScope.isAbsolute(cleaned),
+                           let wsURL = try? ws.resolve(cleaned),
+                           FileManager.default.fileExists(atPath: wsURL.path) {
+                            resolvedPath = wsURL.path
+                        } else {
+                            resolvedPath = cleaned
+                        }
+                        do {
+                            let loadedAttach = try LLMFileAttachments.load(paths: [resolvedPath])
+                            for var f in loadedAttach {
+                                if resolvedPath != cleaned {
+                                    f = LLMFileAttachments.LoadedFile(
+                                        displayPath: cleaned,
+                                        content: f.content,
+                                        byteCount: f.byteCount,
+                                        truncated: f.truncated
+                                    )
+                                }
+                                pendingFiles.append(f)
+                                let size = LLMMemory.formatBytes(UInt64(f.byteCount))
+                                let truncNote = f.truncated ? " (truncated)" : ""
+                                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Attached \(f.displayPath) (\(size)\(truncNote))."))\n")
+                            }
+                        } catch {
+                            Terminal.writeError("  \(p.err("Error: \(LLMRuntime.formatError(error))"))\n")
+                        }
+                    }
+
+                    let lowerFileArg = arg.lowercased()
+                    if arg.isEmpty {
+                        if TerminalPrompt.isInteractive {
+                            enum FilePickAction {
+                                case nativePicker
+                                case workspacePicker
+                                case customPath
+                                case clearQueued
+                            }
+                            var choices: [PromptChoice<FilePickAction>] = []
+                            if NativeFilePicker.isSupported {
+                                choices.append(PromptChoice(
+                                    value: .nativePicker,
+                                    title: "Choose files in \(NativeFilePicker.platformPickerLabel)...",
+                                    subtitle: "Pick one or more images, code, or text files",
+                                    badge: NativeFilePicker.platformPickerLabel,
+                                    badgeStyle: .accent
+                                ))
+                            }
+                            if let ws = activeWorkspace {
+                                choices.append(PromptChoice(
+                                    value: .workspacePicker,
+                                    title: "Pick from \(ws.displayName)...",
+                                    subtitle: ws.shortPath,
+                                    badge: "folder",
+                                    badgeStyle: .model
+                                ))
+                            }
+                            choices.append(PromptChoice(
+                                value: .customPath,
+                                title: "Type or drop a file path...",
+                                subtitle: "Supports multiple dropped paths"
+                            ))
+                            let queuedCount = pendingFiles.count + pendingImages.count
+                            if queuedCount > 0 {
+                                let names = (pendingFiles.map(\.displayPath) + pendingImages.map(\.displayPath)).joined(separator: ", ")
+                                choices.append(PromptChoice(
+                                    value: .clearQueued,
+                                    title: "Clear queued attachments (\(queuedCount))",
+                                    subtitle: names,
+                                    badge: "clear",
+                                    badgeStyle: .warn
+                                ))
+                            }
+                            let hint = queuedCount > 0
+                                ? "Queued: \(queuedCount) \(queuedCount == 1 ? "file" : "files") for your next message"
+                                : "Attach files or images to your next message"
+                            if let action = TerminalPrompt.choose("Attach files", hint: hint, choices: choices, palette: p) {
+                                switch action {
+                                case .nativePicker:
+                                    do {
+                                        let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
+                                        let picked = try NativeFilePicker.pickFiles(defaultDirectory: startDir, allowMultiple: true)
+                                        if picked.isEmpty {
+                                            Terminal.writeError("  \(p.dim("File selection cancelled."))\n\n")
+                                        } else {
+                                            for path in picked { attachSinglePath(path) }
+                                            Terminal.writeError("\n")
+                                        }
+                                    } catch {
+                                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                                    }
+                                case .workspacePicker:
+                                    if let ws = activeWorkspace {
+                                        let listed = (try? ws.listFilesDetailed())?.entries ?? []
+                                        let sorted = listed.sorted { lhs, rhs in
+                                            let lDirty = lhs.gitStatus != nil
+                                            let rDirty = rhs.gitStatus != nil
+                                            if lDirty != rDirty { return lDirty }
+                                            return lhs.path.localizedCaseInsensitiveCompare(rhs.path) == .orderedAscending
+                                        }
+                                        let wsChoices = sorted.prefix(25).map { entry in
+                                            PromptChoice<String>(
+                                                value: entry.path,
+                                                title: entry.path,
+                                                subtitle: LLMMemory.formatBytes(UInt64(entry.bytes)),
+                                                badge: entry.gitStatus ?? (entry.kind == "image" ? "image" : nil),
+                                                badgeStyle: entry.gitStatus != nil ? .accent : .dim
+                                            )
+                                        }
+                                        if wsChoices.isEmpty {
+                                            Terminal.writeError("  \(p.dim("No files found in \(ws.displayName)."))\n\n")
+                                        } else if let rel = TerminalPrompt.choose("Attach from \(ws.displayName)", hint: "Showing \(wsChoices.count) of \(listed.count) files", choices: wsChoices, palette: p) {
+                                            attachSinglePath(rel)
+                                            Terminal.writeError("\n")
+                                        } else {
+                                            Terminal.writeError("\n")
+                                        }
+                                    }
+                                case .customPath:
+                                    Terminal.writeError("  \(p.dim("File path:")) ")
+                                    if let typed = TerminalPrompt.readLineInterruptible()?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                       !typed.isEmpty {
+                                        let paths = NativeFilePicker.splitShellPaths(typed)
+                                        for path in (paths.isEmpty ? [typed] : paths) { attachSinglePath(path) }
+                                        Terminal.writeError("\n")
+                                    } else {
+                                        Terminal.writeError("\n")
+                                    }
+                                case .clearQueued:
+                                    pendingFiles.removeAll()
+                                    pendingImages.removeAll()
+                                    Terminal.writeError("  \(p.dim("Cleared queued file attachments."))\n\n")
+                                }
+                            } else {
+                                Terminal.writeError("\n")
+                            }
+                        } else if pendingFiles.isEmpty && pendingImages.isEmpty {
                             Terminal.writeError(p.dim("Usage: /file <path>  (attaches a file or image to your next message)") + "\n\n")
                         } else {
                             let names = (pendingFiles.map(\.displayPath) + pendingImages.map(\.displayPath)).joined(separator: ", ")
@@ -4527,29 +5481,32 @@ enum ChatREPL {
                         }
                         continue
                     }
-                    if arg.lowercased() == "clear" {
+                    if lowerFileArg == "clear" {
                         pendingFiles.removeAll()
                         pendingImages.removeAll()
                         Terminal.writeError(p.dim("Cleared queued file attachments.") + "\n\n")
                         continue
                     }
-                    if let img = ChatImageAttachments.resolveExistingImage(arg, baseDirectory: activeCwd()) {
-                        pendingImages.append(img)
-                        let size = LLMMemory.formatBytes(UInt64(img.byteCount))
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Attached image \(img.displayPath) (\(size)) for your next message."))\n\n")
+                    if lowerFileArg == "pick" || lowerFileArg == "browse" {
+                        do {
+                            let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
+                            let picked = try NativeFilePicker.pickFiles(defaultDirectory: startDir, allowMultiple: true)
+                            if picked.isEmpty {
+                                Terminal.writeError("  \(p.dim("File selection cancelled."))\n\n")
+                            } else {
+                                for path in picked { attachSinglePath(path) }
+                                Terminal.writeError("\n")
+                            }
+                        } catch {
+                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                        }
                         continue
                     }
-                    do {
-                        let loadedAttach = try LLMFileAttachments.load(paths: [arg])
-                        pendingFiles.append(contentsOf: loadedAttach)
-                        if let f = loadedAttach.first {
-                            let size = LLMMemory.formatBytes(UInt64(f.byteCount))
-                            let truncNote = f.truncated ? " (truncated)" : ""
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Attached \(f.displayPath) (\(size)\(truncNote)) for your next message."))\n\n")
-                        }
-                    } catch {
-                        Terminal.writeError(p.err("Error: \(LLMRuntime.formatError(error))") + "\n\n")
+                    let directPaths = NativeFilePicker.splitShellPaths(arg)
+                    for path in (directPaths.isEmpty ? [arg] : directPaths) {
+                        attachSinglePath(path)
                     }
+                    Terminal.writeError("\n")
                     continue
 
                 case "/system":
@@ -4610,11 +5567,13 @@ enum ChatREPL {
                         hideThink = false
                         noThink = false
                         transcript.writeThinkingLevelChange(thinkingLevel: "on", thinkingVisible: true)
+                        syncStatusMetadata()
                         Terminal.writeError(p.dim("Thinking display enabled.") + "\n\n")
                     case "off":
                         hideThink = true
                         noThink = true
                         transcript.writeThinkingLevelChange(thinkingLevel: "off", thinkingVisible: false)
+                        syncStatusMetadata()
                         Terminal.writeError(p.dim("Thinking display disabled.") + "\n\n")
                     default:
                         let state = hideThink ? "off" : "on"
@@ -4706,21 +5665,83 @@ enum ChatREPL {
                 case "/context", "/ctx":
                     let trimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.isEmpty {
-                        let activeWin = activeContextLength()
-                        let maxWin = activeMaxContextWindow()
-                        let used = activePosition()
-                        let winLabel = LLMContextOption.formatTokens(activeWin)
-                        let maxPart = (maxWin ?? 0) > activeWin ? " of \(LLMContextOption.formatTokens(maxWin!))" : ""
-                        let modeLabel = (activeContextOption ?? .auto).displayLabel
-                        Terminal.writeError("  \(p.dim("Context: \(winLabel)\(maxPart) tokens (\(modeLabel))  ·  used \(used)/\(activeWin)"))\n")
-                        if let note = activeContextNote() {
-                            Terminal.writeError("  \(p.dim(note))\n")
+                        var currentMsgs: [LLMMessage] = []
+                        if let sys = systemPrompt, !sys.isEmpty { currentMsgs.append(.system(sys)) }
+                        appendPriorTurns(into: &currentMsgs)
+                        let probeExecutor = ToolExecutor(
+                            specialists: toolsEnabled,
+                            mode: activeMode,
+                            workspace: activeWorkspace,
+                            web: webEnabled,
+                            permissions: toolPermissions,
+                            artifactStore: artifactStore
+                        )
+                        let breakdown = LocalContextEngine.analyze(
+                            messages: currentMsgs,
+                            modelID: activeModelID(),
+                            contextWindow: activeContextLength(),
+                            toolDefinitions: probeExecutor.isEmpty ? [] : probeExecutor.definitions(),
+                            kvCachedTokens: chatPrefixCache.lastReusedPrefixTokens,
+                            lastPromptTokens: lastPromptTokensSeen,
+                            artifactStore: artifactStore,
+                            lastStage: lastContextStage,
+                            lastSavedTokens: lastContextSavedTokens,
+                            lastCompactionMs: lastContextCompactionMs
+                        )
+                        let lines = LocalContextEngine.renderTerminalBreakdown(
+                            breakdown,
+                            maxContextWindow: activeMaxContextWindow(),
+                            modeLabel: (activeContextOption ?? .auto).displayLabel,
+                            contextNote: activeContextNote(),
+                            palette: p
+                        )
+                        for line in lines {
+                            Terminal.writeError("\(line)\n")
                         }
-                        Terminal.writeError("  \(p.dim("Change with: /context auto | 32k | 64k | 128k | 256k | 1m | max"))\n\n")
+                        Terminal.writeError("\n")
+                        continue
+                    }
+                    let ctxParts = trimmed.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace).map(String.init)
+                    let ctxSub = ctxParts.first?.lowercased() ?? ""
+                    if ctxSub == "artifacts" || ctxSub == "list" {
+                        let items = artifactStore.list()
+                        if items.isEmpty {
+                            Terminal.writeError("  \(p.dim("No archived tool outputs in this session yet."))\n\n")
+                        } else {
+                            Terminal.writeError("  \(p.heading("Archived outputs"))  \(p.faint("(\(items.count) saved · use /context expand <id> [query])"))\n")
+                            for item in items {
+                                let sizeStr = item.bytes >= 1024
+                                    ? String(format: "%.1fKB", Double(item.bytes) / 1024.0)
+                                    : "\(item.bytes)B"
+                                Terminal.writeError("  \(p.model(item.id))  \(p.ink(item.tool))  \(p.dim(item.label))  \(p.faint("\(item.lines) lines · \(sizeStr)"))\n")
+                            }
+                            Terminal.writeError("\n")
+                        }
+                        continue
+                    }
+                    if ctxSub == "expand" || ctxSub == "show" {
+                        guard ctxParts.count >= 2 else {
+                            Terminal.writeError("  \(p.dim("Usage: /context expand <artifact-id> [query]"))\n\n")
+                            continue
+                        }
+                        let artID = ctxParts[1]
+                        let query = ctxParts.count >= 3 ? ctxParts[2] : nil
+                        guard let slice = artifactStore.read(id: artID, offset: 1, limit: 60, query: query) else {
+                            Terminal.writeError("  \(p.warn("No archived output found with id '\(artID)'. Run /context artifacts to list them."))\n\n")
+                            continue
+                        }
+                        Terminal.writeError("  \(p.model(slice.id))  \(p.dim("\(slice.tool) · \(slice.label) · lines \(slice.offset)-\(slice.offset + slice.returnedLines - 1) of \(slice.totalLines)"))\n")
+                        for line in slice.content.split(separator: "\n", omittingEmptySubsequences: false) {
+                            Terminal.writeError("  \(p.dim(String(line)))\n")
+                        }
+                        if slice.hasMore {
+                            Terminal.writeError("  \(p.faint("... more lines available; pass a query with /context expand \(artID) <query>"))\n")
+                        }
+                        Terminal.writeError("\n")
                         continue
                     }
                     guard let parsed = LLMContextOption.parse(trimmed) else {
-                        Terminal.writeError("  \(p.dim("Usage: /context [auto|32k|64k|128k|256k|1m|max]"))\n\n")
+                        Terminal.writeError("  \(p.dim("Usage: /context [auto|32k|64k|128k|256k|1m|max | artifacts | expand <id> [query]]"))\n\n")
                         continue
                     }
                     await changeContext(parsed)

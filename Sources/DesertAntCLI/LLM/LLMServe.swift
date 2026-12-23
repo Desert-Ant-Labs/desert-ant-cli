@@ -40,6 +40,7 @@ enum OpenAIFormat {
         let toolCallId: String?
         let name: String?
         let toolCalls: [ToolCallPayload]?
+        let imageURLs: [String]
 
         private enum CodingKeys: String, CodingKey {
             case role
@@ -50,18 +51,50 @@ enum OpenAIFormat {
             case toolCalls = "tool_calls"
         }
 
+        private struct ImageURLObject: Decodable {
+            let url: String?
+        }
+
         private struct ContentPart: Decodable {
             let type: String?
             let text: String?
+            let imageURL: String?
+
+            private enum CodingKeys: String, CodingKey {
+                case type, text
+                case imageURL = "image_url"
+            }
+
+            init(from decoder: Decoder) throws {
+                let c = try decoder.container(keyedBy: CodingKeys.self)
+                type = try c.decodeIfPresent(String.self, forKey: .type)
+                text = try c.decodeIfPresent(String.self, forKey: .text)
+                if let obj = try? c.decodeIfPresent(ImageURLObject.self, forKey: .imageURL) {
+                    imageURL = obj.url
+                } else if let str = try? c.decodeIfPresent(String.self, forKey: .imageURL) {
+                    imageURL = str
+                } else {
+                    imageURL = nil
+                }
+            }
         }
 
-        init(role: String, content: String, reasoningContent: String? = nil, toolCallId: String? = nil, name: String? = nil, toolCalls: [ToolCallPayload]? = nil) {
+        init(
+            role: String,
+            content: String,
+            reasoningContent: String? = nil,
+            toolCallId: String? = nil,
+            name: String? = nil,
+            toolCalls: [ToolCallPayload]? = nil,
+            imageURLs: [String] = []
+        ) {
             self.role = role
             self.content = content
             self.reasoningContent = reasoningContent
             self.toolCallId = toolCallId
             self.name = name
             self.toolCalls = toolCalls
+            self.imageURLs = imageURLs
         }
 
         init(from decoder: Decoder) throws {
@@ -73,10 +106,18 @@ enum OpenAIFormat {
             toolCalls = try c.decodeIfPresent([ToolCallPayload].self, forKey: .toolCalls)
             if let str = try? c.decode(String.self, forKey: .content) {
                 content = str
+                imageURLs = []
             } else if let parts = try? c.decode([ContentPart].self, forKey: .content) {
                 content = parts.compactMap(\.text).joined()
+                imageURLs = parts.compactMap { part -> String? in
+                    let kind = part.type?.lowercased() ?? ""
+                    guard (kind == "image_url" || kind == "input_image"),
+                          let url = part.imageURL, !url.isEmpty else { return nil }
+                    return url
+                }
             } else {
                 content = ""
+                imageURLs = []
             }
         }
     }
@@ -428,6 +469,12 @@ enum OpenAIFormat {
                 let attrStr = attrs.isEmpty ? "" : " " + attrs.joined(separator: " ")
                 return .user("<tool_response\(attrStr)>\n\(m.content)\n</tool_response>")
             default:
+                if !m.imageURLs.isEmpty {
+                    let decoded = m.imageURLs.compactMap { ChatImageAttachments.decodeLLMImage(fromOpenAIURL: $0) }
+                    if !decoded.isEmpty {
+                        return .user(m.content, images: decoded)
+                    }
+                }
                 return .user(m.content)
             }
         }
@@ -768,6 +815,17 @@ enum AnthropicFormat {
         }
     }
 
+    struct ImageSource: Decodable, Encodable, Equatable {
+        let type: String
+        let mediaType: String?
+        let data: String?
+
+        private enum CodingKeys: String, CodingKey {
+            case type, data
+            case mediaType = "media_type"
+        }
+    }
+
     struct ContentBlock: Decodable, Encodable, Equatable {
         let type: String
         let text: String?
@@ -776,9 +834,10 @@ enum AnthropicFormat {
         let input: ToolJSONValue?
         let toolUseId: String?
         let content: ToolJSONValue?
+        let source: ImageSource?
 
         private enum CodingKeys: String, CodingKey {
-            case type, text, id, name, input, content
+            case type, text, id, name, input, content, source
             case toolUseId = "tool_use_id"
         }
 
@@ -789,7 +848,8 @@ enum AnthropicFormat {
             name: String? = nil,
             input: ToolJSONValue? = nil,
             toolUseId: String? = nil,
-            content: ToolJSONValue? = nil
+            content: ToolJSONValue? = nil,
+            source: ImageSource? = nil
         ) {
             self.type = type
             self.text = text
@@ -798,18 +858,21 @@ enum AnthropicFormat {
             self.input = input
             self.toolUseId = toolUseId
             self.content = content
+            self.source = source
         }
     }
 
     struct MessageParam: Decodable, Equatable {
         let role: String
         let content: String
+        let imageSources: [ImageSource]
 
         private enum CodingKeys: String, CodingKey { case role, content }
 
-        init(role: String, content: String) {
+        init(role: String, content: String, imageSources: [ImageSource] = []) {
             self.role = role
             self.content = content
+            self.imageSources = imageSources
         }
 
         init(from decoder: Decoder) throws {
@@ -817,12 +880,18 @@ enum AnthropicFormat {
             role = try c.decode(String.self, forKey: .role)
             if let str = try? c.decode(String.self, forKey: .content) {
                 content = str
+                imageSources = []
             } else if let blocks = try? c.decode([ContentBlock].self, forKey: .content) {
                 var parts: [String] = []
+                var imgs: [ImageSource] = []
                 for b in blocks {
                     switch b.type {
                     case "text":
                         if let t = b.text, !t.isEmpty { parts.append(t) }
+                    case "image":
+                        if let src = b.source, src.type.lowercased() == "base64", src.data != nil {
+                            imgs.append(src)
+                        }
                     case "tool_use":
                         if let name = b.name {
                             let inputStr = b.input?.toCompactJSONString() ?? "{}"
@@ -848,8 +917,10 @@ enum AnthropicFormat {
                     }
                 }
                 content = parts.joined(separator: "\n")
+                imageSources = imgs
             } else {
                 content = ""
+                imageSources = []
             }
         }
     }
@@ -977,8 +1048,23 @@ enum AnthropicFormat {
         }
         for m in req.messages {
             switch m.role.lowercased() {
-            case "assistant": out.append(.assistant(m.content))
-            default: out.append(.user(m.content))
+            case "assistant":
+                out.append(.assistant(m.content))
+            default:
+                if !m.imageSources.isEmpty {
+                    let decoded = m.imageSources.compactMap { src -> LLMImage? in
+                        guard let b64 = src.data else { return nil }
+                        return ChatImageAttachments.decodeLLMImage(
+                            fromBase64: b64,
+                            mediaType: src.mediaType ?? "image/png"
+                        )
+                    }
+                    if !decoded.isEmpty {
+                        out.append(.user(m.content, images: decoded))
+                        continue
+                    }
+                }
+                out.append(.user(m.content))
             }
         }
         if injectSystemTools, let tools = req.tools, !tools.isEmpty {
@@ -2153,6 +2239,42 @@ final class ServeEngine: @unchecked Sendable {
         let max_context_window: Int?
         let context_note: String?
         let context_mode: String
+        let changed: Bool
+        let reloaded: Bool
+    }
+
+    struct ContextEngineStats: Sendable {
+        let modelID: String
+        let displayName: String
+        let contextWindow: Int
+        let maxContextWindow: Int?
+        let contextMode: String
+        let contextNote: String?
+        let kvCachedTokens: Int
+        let kvPrefixTokens: Int
+    }
+
+    func contextEngineStats() -> ContextEngineStats {
+        let snap = currentSnapshot()
+        let maxPos = snap.loaded.llm.info.maxPositions
+        let mode = snapshotLock.withLock { (_contextOption ?? .auto).wireString }
+        let (reused, prefixLen): (Int, Int) = {
+            if lock.try() {
+                defer { lock.unlock() }
+                return (lastReusedPrefixTokens, cachedTokens.count)
+            }
+            return (0, 0)
+        }()
+        return ContextEngineStats(
+            modelID: snap.loaded.modelID,
+            displayName: snap.loaded.displayName,
+            contextWindow: snap.contextLength,
+            maxContextWindow: maxPos > 0 ? maxPos : nil,
+            contextMode: mode,
+            contextNote: ChatChrome.formatContextNote(snap.loaded.llm.defaultContextNote),
+            kvCachedTokens: reused,
+            kvPrefixTokens: prefixLen
+        )
     }
 
     /// Reloads the active model with a new context window preference (`auto`, `max`, or explicit token count).
@@ -2171,13 +2293,30 @@ final class ServeEngine: @unchecked Sendable {
         let previousOption = snapshotLock.withLock { _contextOption ?? .auto }
         let targetCtx = normalizedOption.resolve(maxPositions: currentMax > 0 ? currentMax : nil)
 
-        if normalizedOption == previousOption,
-           (targetCtx == nil || session.contextLength == targetCtx || (currentMax > 0 && session.contextLength == min(targetCtx!, currentMax))) {
+        let matchesEffectiveWindow: Bool = {
+            if normalizedOption == previousOption {
+                return targetCtx == nil || session.contextLength == targetCtx || (currentMax > 0 && session.contextLength == min(targetCtx!, currentMax))
+            }
+            switch normalizedOption {
+            case .exact(let n):
+                if currentMax > 0 && n > currentMax { return false }
+                return session.contextLength == n
+            case .max:
+                return currentMax > 0 && session.contextLength == currentMax
+            case .auto:
+                return false
+            }
+        }()
+
+        if matchesEffectiveWindow {
+            snapshotLock.withLock { _contextOption = normalizedOption }
             return ContextUpdateResult(
                 context_window: session.contextLength,
                 max_context_window: currentMax > 0 ? currentMax : nil,
                 context_note: ChatChrome.formatContextNote(loaded.llm.defaultContextNote),
-                context_mode: normalizedOption.wireString
+                context_mode: normalizedOption.wireString,
+                changed: false,
+                reloaded: false
             )
         }
 
@@ -2237,7 +2376,9 @@ final class ServeEngine: @unchecked Sendable {
             context_window: newSession.contextLength,
             max_context_window: newMax > 0 ? newMax : nil,
             context_note: ChatChrome.formatContextNote(llm.defaultContextNote),
-            context_mode: normalizedOption.wireString
+            context_mode: normalizedOption.wireString,
+            changed: true,
+            reloaded: true
         )
     }
 
@@ -4095,6 +4236,7 @@ struct Serve: AsyncParsableCommand {
                 edition: snap.loaded.edition.shortLabel,
                 hardware: LLMMemory.hardwareSummary(),
                 isDiffusion: snap.loaded.llm.info.isDiffusion,
+                supportsVision: snap.loaded.llm.info.supportsVision,
                 workspace: workspace?.displayName,
                 workspaceWritable: workspace?.writable ?? false,
                 workspacePath: workspace?.shortPath,
@@ -4124,6 +4266,14 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/uploads", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "File uploads are only allowed on this machine or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
             let contentType = req.headers["content-type"] ?? "image/png"
             let rawName = req.headers["x-filename"].map { $0.removingPercentEncoding ?? $0 }
             do {
@@ -4394,7 +4544,10 @@ struct Serve: AsyncParsableCommand {
                 let isObsidianVault: Bool
                 let detectedCommands: [WorkspaceProfile.DetectedCommand]
                 let canConfigure: Bool
+                let canBrowseNative: Bool
+                let nativePickerLabel: String
                 let defaultPath: String
+                let recentFolders: [WorkspaceConfig.RecentFolder]
                 let hasAgentsFile: Bool
                 let agentsPath: String?
                 let agentsWords: Int?
@@ -4425,7 +4578,10 @@ struct Serve: AsyncParsableCommand {
                 isObsidianVault: profile?.isObsidianVault ?? false,
                 detectedCommands: profile?.detectedCommands ?? [],
                 canConfigure: allowWorkspaceSwitch,
+                canBrowseNative: allowNativeFolderPicker && NativeFilePicker.isSupported,
+                nativePickerLabel: NativeFilePicker.platformPickerLabel,
                 defaultPath: WorkspaceConfig.defaultDisplayPath,
+                recentFolders: allowWorkspaceSwitch ? WorkspaceConfig.recentFolders(current: workspace) : [],
                 hasAgentsFile: agents != nil,
                 agentsPath: agents?.relativePath,
                 agentsWords: agents?.wordCount,
@@ -5122,23 +5278,9 @@ struct Serve: AsyncParsableCommand {
                 let path: String?
             }
             do {
-                if let picked = try Self.pickNativeFolder() {
-                    let home = URL(fileURLWithPath: userHomeDirectory(), isDirectory: true).resolvingSymlinksInPath().path
-                    let normPicked = WorkspaceScope.normalizedPathKey(picked)
-                    let normHome = WorkspaceScope.normalizedPathKey(home)
-                    let display: String
-                    if normPicked == normHome {
-                        display = "~"
-                    } else if normPicked.hasPrefix(normHome + "/") {
-                        #if os(Windows)
-                        let sep = "\\"
-                        #else
-                        let sep = "/"
-                        #endif
-                        display = "~" + sep + String(picked.dropFirst(home.count + 1))
-                    } else {
-                        display = picked
-                    }
+                let defaultDir = workspace?.rootURL.path ?? userHomeDirectory()
+                if let picked = try NativeFilePicker.pickFolder(defaultDirectory: defaultDir) {
+                    let display = NativeFilePicker.formatDisplayPath(picked)
                     let body = OpenAIFormat.encodeJSON(BrowseResp(cancelled: false, path: display))
                     sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
                     log.logEvent(route: "POST /v1/workspace/browse", status: 200, detail: display)
@@ -5149,6 +5291,126 @@ struct Serve: AsyncParsableCommand {
             } catch {
                 let body = OpenAIFormat.encodeError(message: "\(error)")
                 sendResponse(fd: fd, status: "501 Not Implemented", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "GET", path == "/v1/workspace/directories", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Folder browsing is only available on the machine running `da serve` or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            let dirParam = Self.queryParam("path", in: req.path)
+            do {
+                let listing = try NativeFilePicker.listDirectories(at: dirParam, currentWorkspace: workspace)
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(listing))
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/attach", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Attaching working folder files is only available on this machine or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(message: "No working folder connected.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            struct AttachReq: Decodable { let path: String }
+            guard let aReq = try? JSONDecoder().decode(AttachReq.self, from: req.body),
+                  !aReq.path.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                let body = OpenAIFormat.encodeError(message: "Missing 'path' in JSON body.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+            struct AttachResp: Encodable {
+                let name: String
+                let workspacePath: String
+                let path: String
+                let url: String?
+                let mime: String
+                let kind: String
+                let bytes: Int
+                let textContent: String?
+                let truncated: Bool
+            }
+            do {
+                let url = try ws.resolve(aReq.path)
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+                    let body = OpenAIFormat.encodeError(message: "File not found: \(aReq.path)")
+                    sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
+                    return
+                }
+                let rel = ws.relativePath(for: url)
+                let ext = url.pathExtension.lowercased()
+                let kind = WorkspaceScope.classifyKind(ext: ext)
+                if kind == "image" {
+                    let data = try WorkspaceScope.readBounded(from: url, maxBytes: ServeUI.maxUploadBytes, limitLabel: "50MB")
+                    let uploaded = try ServeUI.saveUpload(data: data, contentType: "application/octet-stream", originalName: url.lastPathComponent)
+                    let resp = AttachResp(
+                        name: rel,
+                        workspacePath: rel,
+                        path: uploaded.path,
+                        url: uploaded.url,
+                        mime: uploaded.mime,
+                        kind: "image",
+                        bytes: uploaded.bytes,
+                        textContent: nil,
+                        truncated: false
+                    )
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+                    return
+                }
+                if kind == "audio" || kind == "video" {
+                    let size = (try? (FileManager.default.attributesOfItem(atPath: url.path)[.size] as? NSNumber)?.intValue) ?? 0
+                    let resp = AttachResp(
+                        name: rel,
+                        workspacePath: rel,
+                        path: url.path,
+                        url: nil,
+                        mime: kind == "audio" ? "audio/\(ext)" : "video/\(ext)",
+                        kind: kind,
+                        bytes: size,
+                        textContent: nil,
+                        truncated: false
+                    )
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+                    return
+                }
+                let data = try WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "2MB")
+                let truncated = data.count > LLMFileAttachments.maxBytesPerFile
+                let slice = truncated ? WorkspaceScope.trimIncompleteUTF8Tail(data.prefix(LLMFileAttachments.maxBytesPerFile)) : data
+                let isText = !slice.prefix(4096).contains(0) && (String(data: slice, encoding: .utf8) != nil)
+                let textContent = isText ? String(data: slice, encoding: .utf8) : nil
+                let resp = AttachResp(
+                    name: rel,
+                    workspacePath: rel,
+                    path: url.path,
+                    url: nil,
+                    mime: isText ? "text/plain; charset=utf-8" : "application/octet-stream",
+                    kind: isText ? "text" : "file",
+                    bytes: data.count,
+                    textContent: textContent,
+                    truncated: truncated
+                )
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
             }
             return
         }
@@ -5436,6 +5698,14 @@ struct Serve: AsyncParsableCommand {
         }
 
         if req.method == "POST", path == "/v1/workspace/locks", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "File locks can only be added on the host machine or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
             guard let ws = workspace, ws.writable else {
                 let body = OpenAIFormat.encodeError(message: "Working folder is read-only or not connected.", type: "permission_error")
                 sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
@@ -5747,6 +6017,44 @@ struct Serve: AsyncParsableCommand {
             return
         }
 
+        if path.hasPrefix("/v1/sessions/") {
+            let tail = String(path.dropFirst("/v1/sessions/".count))
+            let parts = tail.split(separator: "/", omittingEmptySubsequences: true).map(String.init)
+            if parts.count >= 2, parts[1] == "context" {
+                if requestIsRemote {
+                    let body = OpenAIFormat.encodeError(message: "Session context routes are only available from this machine or your own Tailscale account.", type: "permission_error")
+                    sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                    return
+                }
+                let sid = parts[0]
+                if req.method == "GET", parts.count == 2 {
+                    let res = ServeContextAPI.handleSessionContext(sessionID: sid)
+                    sendResponse(fd: fd, status: res.status, contentType: "application/json", body: res.body)
+                    log.logEvent(route: "GET /v1/sessions/:id/context", status: res.statusCode, detail: res.detail)
+                    return
+                }
+                if req.method == "POST", parts.count == 3, parts[2] == "compact" {
+                    let res = ServeContextAPI.handleSessionCompact(sessionID: sid, body: req.body)
+                    sendResponse(fd: fd, status: res.status, contentType: "application/json", body: res.body)
+                    log.logEvent(route: "POST /v1/sessions/:id/context/compact", status: res.statusCode, detail: res.detail)
+                    return
+                }
+                if req.method == "GET", parts.count == 3, parts[2] == "artifacts" {
+                    let res = ServeContextAPI.handleListArtifacts(sessionID: sid)
+                    sendResponse(fd: fd, status: res.status, contentType: "application/json", body: res.body)
+                    return
+                }
+                if req.method == "GET", parts.count == 4, parts[2] == "artifacts" {
+                    let offset = Self.queryParam("offset", in: req.path).flatMap(Int.init) ?? 1
+                    let limit = Self.queryParam("limit", in: req.path).flatMap(Int.init) ?? ContextArtifactStore.defaultLineLimit
+                    let query = Self.queryParam("query", in: req.path)
+                    let res = ServeContextAPI.handleReadArtifact(sessionID: sid, artifactID: parts[3], offset: offset, limit: limit, query: query)
+                    sendResponse(fd: fd, status: res.status, contentType: "application/json", body: res.body)
+                    return
+                }
+            }
+        }
+
         if (path == "/v1/sessions" || path.hasPrefix("/v1/sessions/")), uiEnabled {
             guard allowWorkspaceSwitch else {
                 sendResponse(
@@ -5833,11 +6141,13 @@ struct Serve: AsyncParsableCommand {
                     )
                     log.logEvent(route: "POST /v1/sessions/turn", status: 200, detail: "saved \(saved.sessionId) (turn \(saved.turnCount))")
                 } catch {
+                    let msg = "\(error)"
+                    let status = msg.contains("currently open in another Desert Ant process") ? "409 Conflict" : "400 Bad Request"
                     sendResponse(
                         fd: fd,
-                        status: "400 Bad Request",
+                        status: status,
                         contentType: "application/json",
-                        body: OpenAIFormat.encodeError(message: "\(error)"),
+                        body: OpenAIFormat.encodeError(message: msg),
                         allowCrossOrigin: false
                     )
                 }
@@ -5946,9 +6256,16 @@ struct Serve: AsyncParsableCommand {
                 let plan = try WorkspaceRunner.plan(call: call, in: ws)
                 let entry = workspaceBox.commandPlans.store(plan, workspace: ws)
                 let projectPerms = PermissionStore.loadProject(in: ws)
-                let autoApproved = !plan.forcePrompt && projectPerms.rules.contains {
-                    PermissionStore.matches($0, action: plan.action)
-                }
+                let autoApproved: Bool = {
+                    if plan.isReadOnlySafe && !plan.forcePrompt { return true }
+                    guard let act = plan.action, !plan.forcePrompt else { return false }
+                    if projectPerms.autoEdit && PermissionStore.isAutoEditEligible(act) { return true }
+                    return projectPerms.rules.contains { PermissionStore.matches($0, action: act) }
+                }()
+                let autoEditEligible: Bool = {
+                    guard !plan.forcePrompt, let act = plan.action else { return false }
+                    return PermissionStore.isAutoEditEligible(act)
+                }()
                 struct RunPlanResp: Encodable {
                     let planId: String
                     let command: String
@@ -5958,17 +6275,19 @@ struct Serve: AsyncParsableCommand {
                     let timeoutSeconds: Int
                     let forcePrompt: Bool
                     let autoApproved: Bool
+                    let autoEditEligible: Bool
                     let warningLines: [String]
                 }
                 let resp = RunPlanResp(
                     planId: entry.id,
                     command: plan.command,
                     purpose: plan.purpose,
-                    summary: plan.action.summary,
+                    summary: plan.action?.summary ?? "Run `\(plan.command)` in \(plan.workspaceName)",
                     scope: plan.scopePrefix,
                     timeoutSeconds: plan.timeoutSeconds,
                     forcePrompt: plan.forcePrompt,
                     autoApproved: autoApproved,
+                    autoEditEligible: autoEditEligible,
                     warningLines: plan.warningLines
                 )
                 sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
@@ -6457,6 +6776,7 @@ struct Serve: AsyncParsableCommand {
                 let weight_bytes: UInt64
                 let memory_headroom_bytes: UInt64
                 let keep_warm: Bool
+                let supports_vision: Bool
                 let loading: Loading?
                 let warming: Warming?
             }
@@ -6478,6 +6798,7 @@ struct Serve: AsyncParsableCommand {
                 weight_bytes: health.loaded.fileSizeBytes,
                 memory_headroom_bytes: headroom,
                 keep_warm: keepWarmEnabled,
+                supports_vision: health.loaded.llm.info.supportsVision,
                 loading: health.loading.map {
                     Loading(model: $0.modelID, display_name: $0.displayName, elapsed_ms: Int(Date().timeIntervalSince($0.startedAt) * 1000))
                 },
@@ -6493,6 +6814,70 @@ struct Serve: AsyncParsableCommand {
                 }
             ))
             sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body, allowCrossOrigin: true)
+            return
+        }
+
+        if req.method == "GET", path == "/v1/context" {
+            let res = ServeContextAPI.handleServerContextInfo(engine: engine)
+            sendResponse(fd: fd, status: res.status, contentType: "application/json", body: res.body, allowCrossOrigin: false)
+            log.logEvent(route: "GET /v1/context", status: res.statusCode, detail: res.detail)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/context/compact" {
+            if requestIsRemote {
+                let body = OpenAIFormat.encodeError(message: "Context compaction is only allowed from this machine or your own Tailscale account.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/context/compact", status: 403, detail: "remote client refused")
+                return
+            }
+            let snap = engine.currentSnapshot()
+            let res = ServeContextAPI.handleStatelessCompact(
+                body: req.body,
+                defaultModelID: snap.loaded.modelID,
+                defaultContextWindow: snap.contextLength,
+                semanticSummarizer: { sumMsgs, maxTokens in
+                    let gen = try engine.generate(
+                        messages: sumMsgs,
+                        maxTokens: maxTokens,
+                        temperature: 0,
+                        seed: 0,
+                        extraStops: [],
+                        onChunk: { _ in !ServeSocket.peerHasClosed(fd) }
+                    )
+                    return gen.text
+                }
+            )
+            sendResponse(fd: fd, status: res.status, contentType: "application/json", body: res.body)
+            log.logEvent(route: "POST /v1/context/compact", status: res.statusCode, detail: res.detail)
+            return
+        }
+
+        if req.method == "GET", path == "/v1/context/artifacts" {
+            if requestIsRemote {
+                let body = OpenAIFormat.encodeError(message: "Session artifacts are only available from this machine or your own Tailscale account.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            let sid = Self.queryParam("session_id", in: req.path)
+            let res = ServeContextAPI.handleListArtifacts(sessionID: sid)
+            sendResponse(fd: fd, status: res.status, contentType: "application/json", body: res.body)
+            return
+        }
+
+        if req.method == "GET", path.hasPrefix("/v1/context/artifacts/") {
+            if requestIsRemote {
+                let body = OpenAIFormat.encodeError(message: "Session artifacts are only available from this machine or your own Tailscale account.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            let artifactID = String(path.dropFirst("/v1/context/artifacts/".count))
+            let sid = Self.queryParam("session_id", in: req.path)
+            let offset = Self.queryParam("offset", in: req.path).flatMap(Int.init) ?? 1
+            let limit = Self.queryParam("limit", in: req.path).flatMap(Int.init) ?? ContextArtifactStore.defaultLineLimit
+            let query = Self.queryParam("query", in: req.path)
+            let res = ServeContextAPI.handleReadArtifact(sessionID: sid, artifactID: artifactID, offset: offset, limit: limit, query: query)
+            sendResponse(fd: fd, status: res.status, contentType: "application/json", body: res.body)
             return
         }
 
@@ -7040,7 +7425,11 @@ struct Serve: AsyncParsableCommand {
                     return writeAll(fd: fd, data: Data(event.utf8))
                 } : nil
 
-                var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: hasTools)
+                var gate = ToolCallStreamGate(
+                    normalizeThinkingTags: true,
+                    enableToolHoldback: hasTools,
+                    allowedToolNames: allowedTools ?? []
+                )
                 var splitter = OpenAIFormat.ReasoningStreamSplitter()
                 // Disable loop detection when callers force fixed token counts (benchmarks with ignore_eos / min_tokens).
                 let loopDetector: GenerationLoopDetector? = (ignoreEOS || (minTokens ?? 0) > 0) ? nil : GenerationLoopDetector()
@@ -7310,7 +7699,11 @@ struct Serve: AsyncParsableCommand {
             guard writeAll(fd: fd, data: Data(AnthropicFormat.encodeMessageStart(id: msgID, model: modelName).utf8)) else { return }
 
             do {
-                var gate = ToolCallStreamGate(normalizeThinkingTags: true, enableToolHoldback: hasTools)
+                var gate = ToolCallStreamGate(
+                    normalizeThinkingTags: true,
+                    enableToolHoldback: hasTools,
+                    allowedToolNames: allowedTools ?? []
+                )
                 var thinkFilter = ThinkStreamFilter(hideThink: true, palette: Palette(enabled: false))
                 var loopSplitter = OpenAIFormat.ReasoningStreamSplitter()
                 let loopDetector = GenerationLoopDetector()
@@ -7653,92 +8046,6 @@ struct Serve: AsyncParsableCommand {
             }
             return true
         }
-    }
-
-    private static let folderPickerLock = NSLock()
-
-    /// Opens the host OS native folder picker (macOS Finder, Linux zenity/kdialog, Windows
-    /// FolderBrowserDialog). Returns nil when the user cancels, or throws if no picker exists.
-    private static func pickNativeFolder() throws -> String? {
-        guard folderPickerLock.try() else {
-            throw RunError("A folder picker dialog is already open.")
-        }
-        defer { folderPickerLock.unlock() }
-        let trimNewlines: (String) -> String = { s in
-            s.trimmingCharacters(in: CharacterSet(charactersIn: "\r\n"))
-        }
-        #if os(macOS)
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
-        proc.arguments = [
-            "-e",
-            #"try"#,
-            "-e",
-            #"POSIX path of (choose folder with prompt "Choose a working folder for Desert Ant")"#,
-            "-e",
-            #"on error number -128"#,
-            "-e",
-            #"return """#,
-            "-e",
-            #"end try"#,
-        ]
-        let out = Pipe()
-        let err = Pipe()
-        proc.standardOutput = out
-        proc.standardError = err
-        try proc.run()
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0 else {
-            let msg = String(data: err.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8)?
-                .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            throw RunError(msg.isEmpty ? "Could not open macOS folder picker." : msg)
-        }
-        var picked = trimNewlines(String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
-        while picked.count > 1 && picked.hasSuffix("/") { picked.removeLast() }
-        return picked.isEmpty ? nil : picked
-        #elseif os(Windows)
-        let script = """
-        Add-Type -AssemblyName System.Windows.Forms
-        $d = New-Object System.Windows.Forms.FolderBrowserDialog
-        $d.Description = 'Choose a working folder for Desert Ant'
-        if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $d.SelectedPath }
-        """
-        let sysRoot = ProcessInfo.processInfo.environment["SystemRoot"] ?? "C:\\Windows"
-        let psPath = sysRoot + "\\System32\\WindowsPowerShell\\v1.0\\powershell.exe"
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: psPath)
-        proc.arguments = ["-NoProfile", "-NonInteractive", "-STA", "-Command", script]
-        let out = Pipe()
-        proc.standardOutput = out
-        proc.standardError = FileHandle.nullDevice
-        try proc.run()
-        proc.waitUntilExit()
-        guard proc.terminationStatus == 0 else { return nil }
-        let picked = trimNewlines(String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
-        return picked.isEmpty ? nil : picked
-        #else
-        let candidates: [(String, [String])] = [
-            ("/usr/bin/zenity", ["--file-selection", "--directory", "--title=Choose a working folder for Desert Ant"]),
-            ("/usr/bin/kdialog", ["--getexistingdirectory", userHomeDirectory(), "--title", "Choose a working folder for Desert Ant"]),
-        ]
-        for (bin, args) in candidates where FileManager.default.isExecutableFile(atPath: bin) {
-            let proc = Process()
-            proc.executableURL = URL(fileURLWithPath: bin)
-            proc.arguments = args
-            let out = Pipe()
-            proc.standardOutput = out
-            proc.standardError = FileHandle.nullDevice
-            try proc.run()
-            proc.waitUntilExit()
-            if proc.terminationStatus == 1 { return nil }
-            if proc.terminationStatus == 0 {
-                var picked = trimNewlines(String(data: out.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? "")
-                while picked.count > 1 && picked.hasSuffix("/") { picked.removeLast() }
-                return picked.isEmpty ? nil : picked
-            }
-        }
-        throw RunError("No graphical folder picker found (install zenity or kdialog, or type a folder path).")
-        #endif
     }
 
     private static func encodePermissionsState(workspace: WorkspaceScope?, canConfigure: Bool) -> Data {

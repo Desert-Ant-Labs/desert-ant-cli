@@ -683,9 +683,21 @@ enum ChatChrome {
         let posK = formatCompactCount(position)
         let ctxK = formatCompactCount(contextLength)
         let ctxPart = "\(posK)/\(ctxK) ctx"
+        let highContext = contextLength > 0 && Double(position) / Double(contextLength) >= 0.75
         let modelWithEdition = "\(displayName) (\(editionLabel))"
         let rightRaw = "Shift+Tab mode · /help"
         let webTag = webAlwaysAllow ? "web auto" : "web"
+
+        func styleParts(_ parts: [String]) -> String {
+            guard p.enabled else { return parts.joined(separator: " · ") }
+            let sep = p.faint(" · ")
+            return parts.map { part -> String in
+                if part == "auto-edit" { return p.warn(part) }
+                if part == "plan" { return p.accent(part) }
+                if part == ctxPart && highContext { return p.warn(part) }
+                return p.faint(part)
+            }.joined(separator: sep)
+        }
 
         var fullParts = [modelWithEdition]
         if let ws = workspaceLabel, !ws.isEmpty { fullParts.append(ws) }
@@ -701,12 +713,12 @@ enum ChatChrome {
         // 1. Full left + right shortcuts
         let gap = width - fullLeft.count - rightRaw.count
         if gap >= 2 {
-            return "  \(p.faint(fullLeft))\(String(repeating: " ", count: gap))\(p.faint(rightRaw))"
+            return "  \(styleParts(fullParts))\(String(repeating: " ", count: gap))\(p.faint(rightRaw))"
         }
 
         // 2. Full left without right shortcuts
         if fullLeft.count <= width {
-            return "  \(p.faint(fullLeft))"
+            return "  \(styleParts(fullParts))"
         }
 
         // 3. Drop `web` / `auto-edit` / `plan` tags if present
@@ -716,14 +728,14 @@ enum ChatChrome {
             withoutTags.append(ctxPart)
             let s = withoutTags.joined(separator: " · ")
             if s.count <= width {
-                return "  \(p.faint(s))"
+                return "  \(styleParts(withoutTags))"
             }
         }
 
         // 4. Drop folder before model and context (fits ~50-column phones cleanly)
         let modelAndCtx = "\(modelWithEdition) · \(ctxPart)"
         if modelAndCtx.count <= width {
-            return "  \(p.faint(modelAndCtx))"
+            return "  \(styleParts([modelWithEdition, ctxPart]))"
         }
 
         // 5. Drop edition badge while preserving model + context

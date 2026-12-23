@@ -168,6 +168,7 @@ final class TurnInputMonitor: @unchecked Sendable {
     private var rawModeActive = false
     private var readerThread: Thread?
     private var threadStoppedSemaphore = DispatchSemaphore(value: 1)
+    private var sigintSource: DispatchSourceSignal?
     #endif
 
     init(
@@ -236,7 +237,19 @@ final class TurnInputMonitor: @unchecked Sendable {
     func start() {
         #if !os(Windows)
         turnSignalInterruptFlag.pointee = 0
-        signal(SIGINT) { _ in turnSignalInterruptFlag.pointee = 1 }
+        // Use a DispatchSourceSignal so external SIGINT (or non-TTY Ctrl-C) fires triggerCancel()
+        // immediately during prompt prefill rather than waiting for the first token callback.
+        signal(SIGINT, SIG_IGN)
+        let source = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global(qos: .userInteractive))
+        source.setEventHandler { [weak self] in
+            turnSignalInterruptFlag.pointee = 1
+            self?.triggerCancel()
+        }
+        lock.withLock {
+            sigintSource?.cancel()
+            sigintSource = source
+        }
+        source.resume()
 
         guard Terminal.isTTY(STDIN_FILENO) else { return }
         lock.lock()
@@ -291,6 +304,12 @@ final class TurnInputMonitor: @unchecked Sendable {
             waitForReaderStop()
             restoreTermios()
         }
+        let src: DispatchSourceSignal? = lock.withLock {
+            let s = sigintSource
+            sigintSource = nil
+            return s
+        }
+        src?.cancel()
         signal(SIGINT, SIG_DFL)
         #endif
     }

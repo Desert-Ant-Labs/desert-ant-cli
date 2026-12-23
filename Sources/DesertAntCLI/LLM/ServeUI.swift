@@ -26,6 +26,7 @@ enum ServeUI {
         let edition: String
         let hardware: String
         let isDiffusion: Bool
+        let supportsVision: Bool
         let workspace: String?
         let workspaceWritable: Bool
         let workspacePath: String?
@@ -43,6 +44,7 @@ enum ServeUI {
         edition: String,
         hardware: String,
         isDiffusion: Bool = false,
+        supportsVision: Bool = false,
         workspace: String? = nil,
         workspaceWritable: Bool = false,
         workspacePath: String? = nil,
@@ -58,6 +60,7 @@ enum ServeUI {
             edition: edition,
             hardware: hardware,
             isDiffusion: isDiffusion,
+            supportsVision: supportsVision,
             workspace: workspace,
             workspaceWritable: workspaceWritable,
             workspacePath: workspacePath,
@@ -119,7 +122,7 @@ enum ServeUI {
                 NSLocalizedDescriptionKey: "Upload exceeds the 50MB limit."
             ])
         }
-        let ext = safeExtension(contentType: contentType, originalName: originalName)
+        let ext = safeExtension(contentType: contentType, originalName: originalName, data: data)
         let kind = WorkspaceScope.classifyKind(ext: ext)
         if kind == "text" && data.count > maxTextUploadBytes {
             throw NSError(domain: "ServeUI", code: 413, userInfo: [
@@ -129,6 +132,7 @@ enum ServeUI {
 
         let dir = uploadsDirectory()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        pruneUploadsIfNeeded(in: dir, incomingBytes: data.count)
 
         let id = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased()
         let prefix = kind == "image" ? "img" : "file"
@@ -182,6 +186,41 @@ enum ServeUI {
         )
     }
 
+    private static let maxTotalUploadBytes = 256 * 1024 * 1024
+    private static let maxUploadFiles = 200
+
+    /// Evicts oldest files in `dir` when total size or count would exceed the local upload quota.
+    private static func pruneUploadsIfNeeded(in dir: URL, incomingBytes: Int) {
+        let fm = FileManager.default
+        let keys: [URLResourceKey] = [.isRegularFileKey, .fileSizeKey, .contentModificationDateKey]
+        guard let urls = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else {
+            return
+        }
+        var items: [(url: URL, bytes: Int, mtime: Date)] = []
+        var totalBytes = 0
+        for url in urls {
+            guard let vals = try? url.resourceValues(forKeys: Set(keys)),
+                  vals.isRegularFile == true else { continue }
+            let size = max(0, vals.fileSize ?? 0)
+            let mtime = vals.contentModificationDate ?? .distantPast
+            items.append((url, size, mtime))
+            totalBytes += size
+        }
+        guard totalBytes + incomingBytes > maxTotalUploadBytes || items.count >= maxUploadFiles else {
+            return
+        }
+        items.sort { $0.mtime < $1.mtime }
+        var remainingCount = items.count
+        for item in items {
+            if totalBytes + incomingBytes <= maxTotalUploadBytes && remainingCount < maxUploadFiles {
+                break
+            }
+            try? fm.removeItem(at: item.url)
+            totalBytes = max(0, totalBytes - item.bytes)
+            remainingCount -= 1
+        }
+    }
+
     static func uploadsDirectory() -> URL {
         #if canImport(Darwin)
         // The temporary directory is per user on Apple platforms.
@@ -196,19 +235,42 @@ enum ServeUI {
     }
 
     private static let allowedUploadExtensions: Set<String> = [
-        "png", "jpg", "jpeg", "webp", "gif", "heic",
-        "wav", "mp3", "m4a", "flac", "ogg", "aac", "aiff",
-        "mp4", "mov", "webm", "m4v",
-        "txt", "md", "swift", "py", "ts", "tsx", "js", "jsx", "mjs",
-        "json", "yaml", "yml", "toml", "csv", "html", "css", "sql",
-        "sh", "zsh", "rs", "go", "kt", "java", "c", "h", "cpp", "xml", "log",
+        "png", "jpg", "jpeg", "webp", "gif", "heic", "heif", "avif", "bmp", "tiff",
+        "wav", "mp3", "m4a", "flac", "ogg", "aac", "aiff", "opus",
+        "mp4", "mov", "mkv", "webm", "m4v", "avi",
+        "pdf",
+        "txt", "md", "markdown", "mdx", "rst", "org", "adoc", "tex",
+        "swift", "py", "ts", "tsx", "js", "jsx", "mjs", "cjs",
+        "json", "jsonl", "ndjson", "yaml", "yml", "toml", "ini", "cfg", "conf",
+        "csv", "tsv", "html", "css", "scss", "less", "svg", "sql",
+        "sh", "zsh", "bash", "fish", "ps1", "bat",
+        "rs", "go", "kt", "kts", "java", "scala", "dart", "rb", "php", "lua", "zig", "ex", "exs",
+        "c", "h", "cpp", "cc", "cxx", "hpp", "hh", "m", "mm", "cs", "r", "jl",
+        "graphql", "proto", "prisma", "vue", "svelte", "astro",
+        "xml", "log", "diff", "patch", "lock", "cmake", "gradle",
     ]
 
-    private static func safeExtension(contentType: String, originalName: String?) -> String {
+    private static let extensionlessTextNames: Set<String> = [
+        "makefile", "dockerfile", "containerfile", "gemfile", "podfile", "procfile",
+        "rakefile", "brewfile", "vagrantfile", "justfile", "license", "readme", "notice", "changelog",
+    ]
+
+    private static func looksLikeUTF8Text(_ data: Data) -> Bool {
+        guard !data.isEmpty, data.count <= maxTextUploadBytes else { return false }
+        let sample = data.prefix(4096)
+        if sample.contains(0) { return false }
+        return String(data: data, encoding: .utf8) != nil
+    }
+
+    private static func safeExtension(contentType: String, originalName: String?, data: Data = Data()) -> String {
         if let name = originalName {
-            let ext = URL(fileURLWithPath: name).pathExtension.lowercased()
+            let url = URL(fileURLWithPath: name)
+            let ext = url.pathExtension.lowercased()
             if allowedUploadExtensions.contains(ext) {
                 return ext == "jpeg" ? "jpg" : ext
+            }
+            if ext.isEmpty && extensionlessTextNames.contains(url.lastPathComponent.lowercased()) {
+                return "txt"
             }
         }
         let lowerType = contentType.lowercased()
@@ -216,21 +278,26 @@ enum ServeUI {
         if lowerType.contains("jpeg") || lowerType.contains("jpg") { return "jpg" }
         if lowerType.contains("webp") { return "webp" }
         if lowerType.contains("gif") { return "gif" }
+        if lowerType.contains("heic") { return "heic" }
+        if lowerType.contains("heif") { return "heif" }
         if lowerType.contains("wav") { return "wav" }
         if lowerType.contains("mpeg") || lowerType.contains("mp3") { return "mp3" }
         if lowerType.contains("video/mp4") { return "mp4" }
         if lowerType.contains("mp4") || lowerType.contains("m4a") { return "m4a" }
+        if lowerType.contains("pdf") { return "pdf" }
         if lowerType.contains("json") { return "json" }
         if lowerType.contains("markdown") { return "md" }
         if lowerType.contains("text/") { return "txt" }
-        return "png"
+        if looksLikeUTF8Text(data) { return "txt" }
+        return "bin"
     }
 
     private static func mimeType(for path: String) -> String {
-        switch URL(fileURLWithPath: path).pathExtension.lowercased() {
+        let ext = URL(fileURLWithPath: path).pathExtension.lowercased()
+        switch ext {
         case "html": return "text/html; charset=utf-8"
         case "css": return "text/css; charset=utf-8"
-        case "js", "mjs": return "text/javascript; charset=utf-8"
+        case "js", "mjs", "cjs": return "text/javascript; charset=utf-8"
         case "json": return "application/json; charset=utf-8"
         case "svg": return "image/svg+xml"
         case "woff2": return "font/woff2"
@@ -239,13 +306,19 @@ enum ServeUI {
         case "jpg", "jpeg": return "image/jpeg"
         case "webp": return "image/webp"
         case "gif": return "image/gif"
+        case "heic": return "image/heic"
+        case "heif": return "image/heif"
+        case "avif": return "image/avif"
         case "wav": return "audio/wav"
         case "mp3": return "audio/mpeg"
         case "m4a": return "audio/mp4"
         case "mp4": return "video/mp4"
-        case "txt", "md", "swift", "py", "ts", "tsx", "jsx", "yaml", "yml", "toml", "csv", "sql", "sh", "rs", "go", "kt", "java", "c", "h", "cpp", "xml", "log":
-            return "text/plain; charset=utf-8"
-        default: return "application/octet-stream"
+        case "pdf": return "application/pdf"
+        default:
+            if WorkspaceScope.classifyKind(ext: ext) == "text" {
+                return "text/plain; charset=utf-8"
+            }
+            return "application/octet-stream"
         }
     }
 

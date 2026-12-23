@@ -14,6 +14,7 @@ struct ToolExecutor {
     let permissions: ToolPermissions
     let editHistory: WorkspaceEditHistory?
     let lockStore: WorkspaceLockStore?
+    let artifactStore: ContextArtifactStore?
     let allowedAttachmentPaths: Set<String>
 
     init(
@@ -25,6 +26,7 @@ struct ToolExecutor {
         permissions: ToolPermissions,
         editHistory: WorkspaceEditHistory? = nil,
         lockStore: WorkspaceLockStore? = nil,
+        artifactStore: ContextArtifactStore? = nil,
         allowedAttachmentPaths: Set<String> = []
     ) {
         self.specialists = specialists
@@ -35,6 +37,7 @@ struct ToolExecutor {
         self.permissions = permissions
         self.editHistory = editHistory
         self.lockStore = lockStore
+        self.artifactStore = artifactStore
         self.allowedAttachmentPaths = allowedAttachmentPaths
     }
 
@@ -67,12 +70,18 @@ struct ToolExecutor {
                 defs += SpecialistToolRegistry.definitions()
             }
         }
+        if artifactStore != nil {
+            defs.append(ContextArtifactStore.definition())
+        }
         return defs
     }
 
     /// Names the parser accepts. Specialists also answer to `run_specialist`, `desertant_<id>`, and bare ids.
     func allowedToolNames() -> Set<String> {
         var names = Set(definitions().map(\.name))
+        if artifactStore != nil {
+            names.insert(ContextArtifactStore.toolName)
+        }
         if specialists {
             names.insert(SpecialistDispatcher.toolName)
             for id in Runners.all.keys {
@@ -200,6 +209,9 @@ struct ToolExecutor {
 
         willRun()
         defer { didRun() }
+        if call.name == ContextArtifactStore.toolName, let artifactStore {
+            return artifactStore.execute(call)
+        }
         if call.name == WebSearchTool.name {
             return await WebSearchTool.execute(call: call)
         }

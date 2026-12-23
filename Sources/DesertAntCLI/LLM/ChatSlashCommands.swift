@@ -12,11 +12,36 @@ enum ChatSlashCommands {
         let category: String
     }
 
+    /// Sorted integration capability identifiers advertised across `status/<pid>.json`,
+    /// `da chat --list-commands --json`, and `da chat --capabilities --json`.
+    static let integrationCapabilities: [String] = [
+        "content-anchored-locks",
+        "context-noop-skip",
+        "direct-locks-write",
+        "direct-permissions-write",
+        "live-file-watch",
+        "paths-discovery",
+        "status-locks",
+        "transcript-mentions",
+    ]
+
     struct CommandsPayload: Encodable, Equatable, Sendable {
+        let schemaVersion: Int
+        let cliVersion: String
+        let capabilities: [String]
         let commands: [Command]
         let skills: [SkillRegistry.SkillSummary]
 
-        init(commands: [Command], skills: [SkillRegistry.SkillSummary] = SkillRegistry.summaries(for: SkillRegistry.builtIn)) {
+        init(
+            commands: [Command],
+            skills: [SkillRegistry.SkillSummary] = SkillRegistry.summaries(for: SkillRegistry.builtIn),
+            schemaVersion: Int = 1,
+            cliVersion: String = Version.cli,
+            capabilities: [String] = ChatSlashCommands.integrationCapabilities
+        ) {
+            self.schemaVersion = schemaVersion
+            self.cliVersion = cliVersion
+            self.capabilities = capabilities
             self.commands = commands
             self.skills = skills
         }
@@ -60,7 +85,9 @@ enum ChatSlashCommands {
     }
 
     struct CapabilitiesPayload: Encodable, Equatable, Sendable {
+        let schemaVersion: Int
         let cliVersion: String
+        let capabilities: [String]
         let transcriptVersion: Int
         let transcriptDirectory: String
         let transcriptPathPattern: String
@@ -81,16 +108,16 @@ enum ChatSlashCommands {
         Command(name: "/new", arguments: "[title]", description: "Start a fresh chat in a new transcript file", aliases: nil, category: "session"),
         Command(name: "/rename", arguments: "<title>", description: "Set or update the title for this chat session", aliases: ["/name"], category: "session"),
         Command(name: "/sessions", arguments: "[id|n]", description: "List saved chats or reopen one by number or id", aliases: nil, category: "session"),
-        Command(name: "/compact", arguments: "[instructions]", description: "Summarize older turns to free context", aliases: nil, category: "session"),
+        Command(name: "/compact", arguments: "[--fast | focus]", description: "Fold older turns into a compact ledger or focused summary", aliases: nil, category: "session"),
         Command(name: "/clear", arguments: nil, description: "Reset conversation, context, and start a new transcript", aliases: nil, category: "session"),
         Command(name: "/tools", arguments: "[on|off]", description: "Toggle local Desert Ant specialist tools", aliases: nil, category: "tools"),
         Command(name: "/web", arguments: "[on|off|always|ask|status|login|key|logout]", description: "Toggle web search & fetch, approvals, or Tavily sign-in", aliases: nil, category: "tools"),
         Command(name: "/mode", arguments: "[plan|ask|auto-edit]", description: "Switch between Plan first, Ask before editing, and Auto-edit (Shift+Tab)", aliases: ["/plan"], category: "workspace"),
-        Command(name: "/auto-edit", arguments: "[on|off|save]", description: "Auto-approve file edits in the working folder (locked lines and Git still ask)", aliases: ["/autoedit"], category: "workspace"),
+        Command(name: "/auto-edit", arguments: "[on|off|save]", description: "Auto-approve unlocked edits and safe build/test commands (locked lines and Git still ask)", aliases: ["/autoedit"], category: "workspace"),
         Command(name: "/allow", arguments: "[list|add <pattern>|rm <n|pattern>|clear]", description: "Manage project allowlist rules and approval settings", aliases: ["/permissions"], category: "workspace"),
         Command(name: "/protect", arguments: "[list|add <pattern>|rm <n|pattern>|clear]", description: "Manage files and folders that always ask for confirmation", aliases: ["/warn-list"], category: "workspace"),
-        Command(name: "/dir", arguments: "[path|off]", description: "Connect, inspect, or detach the local working folder", aliases: nil, category: "workspace"),
-        Command(name: "/file", arguments: "<path|clear>", description: "Attach a local file to the next message", aliases: ["/attach"], category: "workspace"),
+        Command(name: "/dir", arguments: "[path|pick|off]", description: "Pick, connect, or detach the local working folder", aliases: nil, category: "workspace"),
+        Command(name: "/file", arguments: "[path|pick|clear]", description: "Pick or attach local files and images to the next message", aliases: ["/attach"], category: "workspace"),
         Command(name: "/diff", arguments: "[path|git]", description: "Show recent edits or Git diff in the working folder", aliases: nil, category: "workspace"),
         Command(name: "/git", arguments: "[status|diff|log|branch|stash]", description: "Inspect Git status, diff, log, branches, or stashes", aliases: nil, category: "workspace"),
         Command(name: "/cron", arguments: "[list|add|run|pause|resume|cancel|rm|logs]", description: "Schedule, run, or cancel recurring local tasks", aliases: ["/schedule"], category: "workspace"),
@@ -133,7 +160,9 @@ enum ChatSlashCommands {
         statusDirectory: String = ChatStatusFile.defaultDirectory()
     ) -> CapabilitiesPayload {
         CapabilitiesPayload(
-            cliVersion: Embedded.version,
+            schemaVersion: 1,
+            cliVersion: Version.cli,
+            capabilities: integrationCapabilities,
             transcriptVersion: ChatTranscript.formatVersion,
             transcriptDirectory: sessionsDirectory,
             transcriptPathPattern: "<transcriptDirectory>/--<folder>--/<timestamp>_<sessionId>.jsonl",
@@ -156,11 +185,13 @@ enum ChatSlashCommands {
                 "tool_result",
                 "turn_end",
                 "context_compaction",
+                "context_compaction_rollback",
                 "history_rewind",
             ],
             flags: [
                 "--resume",
                 "--continue",
+                "--fork",
                 "--name",
                 "--session-id",
                 "--dir",
@@ -178,7 +209,7 @@ enum ChatSlashCommands {
             approval: ApprovalCapabilities(
                 promptPrefix: "? ",
                 singleKey: true,
-                keys: ["y", "a", "p", "w", "n", "d"]
+                keys: ["y", "a", "e", "p", "w", "n", "d"]
             ),
             screen: ScreenCapabilities(
                 workingPrefix: "── ",

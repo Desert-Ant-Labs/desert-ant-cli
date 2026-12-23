@@ -1464,6 +1464,37 @@ enum ServeToolCodec {
         "<tool_call|>",
     ]
 
+    /// Returns true only for structured tool identifiers (containing `_`, `.`, or `-`, such as
+    /// `workspace_read_file`, `run_specialist`, `web_search`, or `context_expand`) so plain single-word
+    /// answers like `"clear."` or `"who."` are never mistakenly dropped when a specialist tool shares
+    /// a common English word.
+    static func isSuppressibleBareToolName(_ name: String) -> Bool {
+        name.contains("_") || name.contains(".") || name.contains("-")
+    }
+
+    /// Returns true when a model's entire visible reply is just a bare structured tool name
+    /// (with optional whitespace, backticks, or trailing `:` / `.` / `()`), such as
+    /// `"workspace_read_file"` or `` "`workspace_list_files`" ``.
+    /// Small models occasionally echo a tool name without JSON arguments; dropping these
+    /// bare fragments keeps stdout, transcripts, and conversation history clean.
+    static func isBareToolNameReply(_ text: String, allowedToolNames: Set<String>) -> Bool {
+        guard !allowedToolNames.isEmpty else { return false }
+        var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !trimmed.contains("\n") else { return false }
+        while trimmed.hasPrefix("`") && trimmed.hasSuffix("`") && trimmed.count >= 2 {
+            trimmed = String(trimmed.dropFirst().dropLast()).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        if trimmed.hasSuffix("()") {
+            trimmed = String(trimmed.dropLast(2)).trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+        while let last = trimmed.last, last == ":" || last == "." || last == ";" {
+            trimmed.removeLast()
+        }
+        trimmed = trimmed.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, isSuppressibleBareToolName(trimmed) else { return false }
+        return allowedToolNames.contains(trimmed)
+    }
+
     static func stripFramingTokens(from text: String) -> String {
         var out = text
         for tok in framingTokens where out.contains(tok) {
@@ -1993,17 +2024,27 @@ struct ToolCallStreamGate {
 
     let normalizeThinkingTags: Bool
     let enableToolHoldback: Bool
+    let allowedToolNames: Set<String>
+    private let suppressibleToolNames: Set<String>
     private var buffer: String = ""
     private var activeThinkClose: String? = nil
     private var atMessageBoundary: Bool = true
     private var suppressedForToolCall: Bool = false
+    private var emittedAnyVisibleProse: Bool = false
+    private var bareToolHoldback: String = ""
     /// Text held back because it opened like a JSON tool call. Released as prose when the
     /// caller finds no tool call in it, so ordinary JSON in an answer isn't lost.
     private var heldJSON: String? = nil
 
-    init(normalizeThinkingTags: Bool = true, enableToolHoldback: Bool = true) {
+    init(
+        normalizeThinkingTags: Bool = true,
+        enableToolHoldback: Bool = true,
+        allowedToolNames: Set<String> = []
+    ) {
         self.normalizeThinkingTags = normalizeThinkingTags
         self.enableToolHoldback = enableToolHoldback
+        self.allowedToolNames = allowedToolNames
+        self.suppressibleToolNames = Set(allowedToolNames.filter(ServeToolCodec.isSuppressibleBareToolName))
     }
 
     var sawToolCallPrefix: Bool { suppressedForToolCall }
@@ -2015,11 +2056,15 @@ struct ToolCallStreamGate {
             return ""
         }
         buffer += chunk
-        return drain(isFinal: false)
+        let drained = drain(isFinal: false)
+        return filterLeadingBareToolName(drained, isFinal: false)
     }
 
     mutating func finish(suppressFlush: Bool = false) -> String {
-        defer { heldJSON = nil }
+        defer {
+            heldJSON = nil
+            bareToolHoldback = ""
+        }
         if suppressFlush {
             buffer = ""
             return ""
@@ -2027,10 +2072,83 @@ struct ToolCallStreamGate {
         if suppressedForToolCall {
             buffer = ""
             guard let held = heldJSON else { return "" }
-            var plain = ToolCallStreamGate(normalizeThinkingTags: normalizeThinkingTags, enableToolHoldback: false)
-            return plain.push(held) + plain.finish()
+            var plain = ToolCallStreamGate(
+                normalizeThinkingTags: normalizeThinkingTags,
+                enableToolHoldback: false,
+                allowedToolNames: allowedToolNames
+            )
+            let flushed = plain.push(held) + plain.finish()
+            return filterLeadingBareToolName(flushed, isFinal: true)
         }
-        return drain(isFinal: true)
+        let drained = drain(isFinal: true)
+        return filterLeadingBareToolName(drained, isFinal: true)
+    }
+
+    /// Holds back a leading visible prefix while it could still turn out to be a bare tool-name-only
+    /// reply (for example `workspace_read_file` with optional backticks/whitespace). Once any
+    /// non-matching text arrives, flushes immediately; if the stream finishes as ONLY a bare tool
+    /// name, drops it silently.
+    private mutating func filterLeadingBareToolName(_ chunk: String, isFinal: Bool) -> String {
+        guard enableToolHoldback, !suppressibleToolNames.isEmpty else {
+            return chunk
+        }
+        if emittedAnyVisibleProse {
+            return chunk
+        }
+        // Pass <think>...</think> blocks through immediately, but split on the final `</think>`
+        // so any trailing visible text (such as `</think>\nworkspace_read_file`) still enters
+        // the bare-tool holdback buffer instead of leaking straight out.
+        if let closeRange = chunk.range(of: "</think>", options: .backwards) {
+            let prefix = bareToolHoldback + String(chunk[..<closeRange.upperBound])
+            bareToolHoldback = ""
+            let trailing = String(chunk[closeRange.upperBound...])
+            if trailing.isEmpty && !isFinal {
+                return prefix
+            }
+            return prefix + filterVisibleBareToolCandidate(trailing, isFinal: isFinal)
+        }
+        if chunk.contains("<think>") || activeThinkClose != nil {
+            if !bareToolHoldback.isEmpty {
+                let prefix = bareToolHoldback
+                bareToolHoldback = ""
+                return prefix + chunk
+            }
+            return chunk
+        }
+        return filterVisibleBareToolCandidate(chunk, isFinal: isFinal)
+    }
+
+    private mutating func filterVisibleBareToolCandidate(_ chunk: String, isFinal: Bool) -> String {
+        bareToolHoldback += chunk
+        let candidate = bareToolHoldback
+        if isFinal {
+            bareToolHoldback = ""
+            if ServeToolCodec.isBareToolNameReply(candidate, allowedToolNames: suppressibleToolNames) {
+                return ""
+            }
+            if !candidate.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                emittedAnyVisibleProse = true
+            }
+            return candidate
+        }
+
+        let trimmedLead = candidate.drop(while: { $0.isWhitespace || $0 == "`" })
+        if trimmedLead.isEmpty {
+            return ""
+        }
+        let body = String(trimmedLead)
+        if !body.contains("\n") {
+            let cleanBody = body.trimmingCharacters(in: CharacterSet(charactersIn: "` :.;() \t"))
+            let couldBeBareTool = suppressibleToolNames.contains { name in
+                name.hasPrefix(cleanBody) || cleanBody == name
+            }
+            if couldBeBareTool && body.count <= 96 {
+                return ""
+            }
+        }
+        bareToolHoldback = ""
+        emittedAnyVisibleProse = true
+        return candidate
     }
 
     private mutating func drain(isFinal: Bool) -> String {
