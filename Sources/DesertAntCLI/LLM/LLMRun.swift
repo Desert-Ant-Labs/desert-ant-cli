@@ -311,8 +311,11 @@ enum LLMRun {
         /// Offers web_search and web_fetch; the person approves each request unless `allowWeb` is set.
         let enableWeb: Bool
         let autoEdit: Bool
+        let allowAll: Bool
         let allowWeb: Bool
         let allowRules: [PermissionStore.Rule]
+        let maxRounds: Int?
+        let commandTimeout: Int?
         let resumeSession: Bool
         let resumedSession: ChatTranscript.LoadedSession?
         let forkSession: Bool
@@ -352,8 +355,11 @@ enum LLMRun {
             enableTools: Bool = false,
             enableWeb: Bool = false,
             autoEdit: Bool = false,
+            allowAll: Bool = false,
             allowWeb: Bool = false,
             allowRules: [PermissionStore.Rule] = [],
+            maxRounds: Int? = nil,
+            commandTimeout: Int? = nil,
             resumeSession: Bool = false,
             resumedSession: ChatTranscript.LoadedSession? = nil,
             forkSession: Bool = false,
@@ -391,8 +397,11 @@ enum LLMRun {
             self.enableTools = enableTools
             self.enableWeb = enableWeb
             self.autoEdit = autoEdit
+            self.allowAll = allowAll
             self.allowWeb = allowWeb
             self.allowRules = allowRules
+            self.maxRounds = maxRounds
+            self.commandTimeout = commandTimeout
             self.resumeSession = resumeSession
             self.resumedSession = resumedSession
             self.forkSession = forkSession
@@ -402,6 +411,67 @@ enum LLMRun {
             self.jsonSchema = jsonSchema
             self.workspace = workspace
             self.conversational = conversational
+        }
+    }
+
+    /// Compacts long single-turn `da run` tool loops while preserving the immutable `.system`
+    /// message AND the full original `.user` prompt (including any `-f` file attachments).
+    static func compactSingleTurnMessages(
+        _ turnMessages: inout [LLMMessage],
+        modelID: String,
+        contextWindow: Int,
+        prompt: String,
+        artifactStore: ContextArtifactStore?,
+        overheadTokens: Int
+    ) {
+        guard ChatCompaction.shouldCompact(
+            contextTokens: ChatCompaction.estimateTokens(for: turnMessages) + overheadTokens,
+            contextWindow: contextWindow
+        ) else { return }
+
+        _ = ChatCompaction.microCompact(in: &turnMessages, contextWindow: contextWindow, overheadTokens: overheadTokens)
+        if ChatCompaction.shouldCompact(
+            contextTokens: ChatCompaction.estimateTokens(for: turnMessages) + overheadTokens,
+            contextWindow: contextWindow
+        ) {
+            _ = ChatCompaction.trimOversizedToolResponses(
+                in: &turnMessages,
+                contextWindow: contextWindow,
+                overheadTokens: overheadTokens
+            )
+        }
+        guard ChatCompaction.shouldCompact(
+            contextTokens: ChatCompaction.estimateTokens(for: turnMessages) + overheadTokens,
+            contextWindow: contextWindow
+        ) else { return }
+
+        // Keep leading .system (if present) and the first non-tool .user prompt verbatim;
+        // only fold the intermediate tool rounds after it.
+        let hasSystem = turnMessages.first?.role == .system
+        let promptIdx = hasSystem ? 1 : 0
+        guard turnMessages.count > promptIdx + 4, turnMessages[promptIdx].role == .user else { return }
+        let pinnedPrompt = turnMessages[promptIdx]
+        let promptOverhead = overheadTokens + ChatCompaction.estimateTokens(for: pinnedPrompt)
+        var compactable: [LLMMessage] = hasSystem ? [turnMessages[0]] : []
+        compactable.append(contentsOf: turnMessages[(promptIdx + 1)...])
+        let outcome = LocalContextEngine.compactDeterministic(
+            messages: &compactable,
+            modelID: modelID,
+            contextWindow: contextWindow,
+            mode: .auto,
+            activeRequest: prompt,
+            artifactStore: artifactStore,
+            overheadTokens: promptOverhead
+        )
+        if outcome.didCompact {
+            let afterSystem = hasSystem ? Array(compactable.dropFirst()) : compactable
+            var rebuilt: [LLMMessage] = hasSystem ? [compactable[0]] : []
+            rebuilt.append(pinnedPrompt)
+            if afterSystem.first?.role == .user {
+                rebuilt.append(.assistant(LocalContextEngine.ContextLedger.ledgerAckText))
+            }
+            rebuilt.append(contentsOf: afterSystem)
+            turnMessages = rebuilt
         }
     }
 
@@ -667,16 +737,23 @@ enum LLMRun {
         let projectPerms = req.workspace.map { PermissionStore.loadProject(in: $0) } ?? PermissionStore.ProjectSettings()
         let effectiveAutoEdit = (req.workspace?.writable == true) && (req.autoEdit || projectPerms.autoEdit)
         let effectiveAllowWeb = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
-        if effectiveAutoEdit && !out.options.quiet && !out.isJSON {
+        if req.allowAll && !out.options.quiet && !out.isJSON {
+            Terminal.writeError("  \(out.palette.warn("!")) \(out.palette.warn(PermissionStore.allowAllWarning(folderName: req.workspace?.displayName)))\n")
+        } else if effectiveAutoEdit && !out.options.quiet && !out.isJSON {
             Terminal.writeError("  \(out.palette.warn("!")) \(out.palette.warn(PermissionStore.autoEditWarning(folderName: req.workspace?.displayName)))\n")
         }
         let allowedAttachments = Set(req.attachedFiles.compactMap { WorkspaceScope.canonicalAllowedFilePath($0) })
+        let hasAnyTools = req.enableTools || req.workspace != nil || req.enableWeb
+        let oneShotArtifacts: ContextArtifactStore? = hasAnyTools
+            ? ContextArtifactStore(sessionId: "run_\(UUID().uuidString.prefix(8).lowercased())")
+            : nil
         let executor = ToolExecutor(
             specialists: req.enableTools,
             workspace: req.workspace,
             web: req.enableWeb,
             permissions: ToolPermissions.terminal(
                 palette: out.palette,
+                allowAll: req.allowAll,
                 autoEdit: effectiveAutoEdit,
                 alwaysAllowWeb: effectiveAllowWeb,
                 projectRules: projectPerms.rules,
@@ -698,7 +775,9 @@ enum LLMRun {
             ),
             editHistory: oneShotHistory,
             lockStore: oneShotLocks,
-            allowedAttachmentPaths: allowedAttachments
+            artifactStore: oneShotArtifacts,
+            allowedAttachmentPaths: allowedAttachments,
+            commandTimeoutSeconds: req.commandTimeout ?? WorkspaceRunner.defaultTimeoutSeconds
         )
         let toolDefs = executor.definitions()
         let allowedToolNames: Set<String>? = toolDefs.isEmpty ? nil : executor.allowedToolNames()
@@ -820,13 +899,16 @@ enum LLMRun {
                 }
             }
         } else {
-            let maxToolRounds = 16
+            let maxToolRounds: Int? = req.maxRounds.flatMap { $0 > 0 ? $0 : nil }
             let prefixCache = SessionPrefixCache()
             let loopGuard = ToolLoopGuard()
             var turnMessages = messages
             var lastTurn: LLMStreamResult?
-            for step in 0...maxToolRounds {
-                let isSynthesisRound = step == maxToolRounds
+            var forceSynthesisNext = false
+            var lastPromptOverhead = 0
+            var step = 0
+            while maxToolRounds == nil || step <= maxToolRounds! {
+                let isSynthesisRound = forceSynthesisNext || (maxToolRounds.map { step == $0 } ?? false)
                 var gate = ToolCallStreamGate(
                     normalizeThinkingTags: true,
                     enableToolHoldback: !isSynthesisRound,
@@ -842,9 +924,13 @@ enum LLMRun {
                 var md = MarkdownStreamRenderer(enabled: stdoutIsTTY && streamToStdout, palette: out.palette)
                 var stepStreamedAny = false
 
+                let synthesisPrompt = loopGuard.hardLoopReason.map {
+                    "\($0) Answer the user's request directly using the results already collected above."
+                } ?? "Tool step limit reached. Answer the user's question directly using the tool results already collected above."
                 let stepMessages = isSynthesisRound
-                    ? turnMessages + [.user("Tool step limit reached. Answer the user's question directly using the tool results already collected above.")]
+                    ? turnMessages + [.user(synthesisPrompt)]
                     : turnMessages
+                let estStepPrompt = ChatCompaction.estimateTokens(for: stepMessages)
                 let turn = try LLMRuntime.streamTurn(
                     session: session,
                     llm: loaded.llm,
@@ -879,6 +965,9 @@ enum LLMRun {
                     return true
                 }
                 lastTurn = turn
+                if turn.metrics.promptTokens > 0 {
+                    lastPromptOverhead = max(0, turn.metrics.promptTokens - estStepPrompt)
+                }
                 if let det = stepLoopDetector.detection {
                     loopDetection = det
                     break
@@ -920,7 +1009,7 @@ enum LLMRun {
                 var responses: [String] = []
                 var pendingResponseTokens = 0
                 let roundCtxWin = max(4096, session.contextLength)
-                let roundBaseUsed = max(session.position, ChatCompaction.estimateTokens(for: turnMessages))
+                let roundBaseUsed = ChatCompaction.estimateTokens(for: turnMessages) + lastPromptOverhead
                 let runTier = ToolLoopGuard.inferTier(modelID: loaded.modelID, contextWindow: roundCtxWin)
                 for call in parsed.toolCalls {
                     let usedForCall = roundBaseUsed + pendingResponseTokens
@@ -959,27 +1048,24 @@ enum LLMRun {
                     responses.append(responseXML)
                     pendingResponseTokens += ChatCompaction.estimateTokens(for: .user(responseXML))
                 }
-                let estBeforeResponses = ChatCompaction.estimateTokens(for: turnMessages)
-                let roundOverhead = max(0, roundBaseUsed - estBeforeResponses)
                 turnMessages.append(.user(responses.joined(separator: "\n")))
-                if ChatCompaction.shouldCompact(
-                    contextTokens: ChatCompaction.estimateTokens(for: turnMessages) + roundOverhead,
-                    contextWindow: roundCtxWin
-                ) {
-                    _ = ChatCompaction.microCompact(in: &turnMessages, contextWindow: roundCtxWin, overheadTokens: roundOverhead)
-                    if ChatCompaction.shouldCompact(
-                        contextTokens: ChatCompaction.estimateTokens(for: turnMessages) + roundOverhead,
-                        contextWindow: roundCtxWin
-                    ) {
-                        _ = ChatCompaction.trimOversizedToolResponses(
-                            in: &turnMessages,
-                            contextWindow: roundCtxWin,
-                            overheadTokens: roundOverhead
-                        )
-                    }
+                if loopGuard.hardLoopReason != nil {
+                    forceSynthesisNext = true
                 }
+                Self.compactSingleTurnMessages(
+                    &turnMessages,
+                    modelID: loaded.modelID,
+                    contextWindow: roundCtxWin,
+                    prompt: prompt,
+                    artifactStore: oneShotArtifacts,
+                    overheadTokens: lastPromptOverhead
+                )
+                step += 1
             }
-            result = lastTurn!
+            guard let finalTurn = lastTurn else {
+                throw RunError("No reply was generated.")
+            }
+            result = finalTurn
         }
 
         if let det = loopDetection {

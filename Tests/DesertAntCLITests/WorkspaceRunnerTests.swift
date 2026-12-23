@@ -316,4 +316,33 @@ final class WorkspaceRunnerTests: XCTestCase {
         XCTAssertTrue(res.jsonPayload.contains("\"hint\":"))
         #endif
     }
+
+    func testCommandTimeoutAllowsUpTo600SecondsAndHonorsCustomDefault() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("da-timeout-cap-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        let scope = try WorkspaceScope(directory: root.path, writable: true)
+
+        let defaultCall = ParsedToolCall(id: "t1", name: WorkspaceRunner.toolName, arguments: .object(["command": .string("swift test")]))
+        let customDefaultPlan = try WorkspaceRunner.plan(call: defaultCall, in: scope, defaultTimeoutSeconds: 240)
+        XCTAssertEqual(customDefaultPlan.timeoutSeconds, 240)
+
+        let longCall = ParsedToolCall(
+            id: "t2",
+            name: WorkspaceRunner.toolName,
+            arguments: .object(["command": .string("swift test"), "timeout_seconds": .number(500)])
+        )
+        let longPlan = try WorkspaceRunner.plan(call: longCall, in: scope)
+        XCTAssertEqual(longPlan.timeoutSeconds, 500)
+
+        let clampedCall = ParsedToolCall(
+            id: "t3",
+            name: WorkspaceRunner.toolName,
+            arguments: .object(["command": .string("swift test"), "timeout_seconds": .number(999)])
+        )
+        let clampedPlan = try WorkspaceRunner.plan(call: clampedCall, in: scope)
+        XCTAssertEqual(clampedPlan.timeoutSeconds, WorkspaceRunner.maxTimeoutSeconds)
+        XCTAssertEqual(WorkspaceRunner.maxTimeoutSeconds, 600)
+    }
 }

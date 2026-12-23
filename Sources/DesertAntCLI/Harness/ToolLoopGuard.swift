@@ -46,6 +46,12 @@ final class ToolLoopGuard: @unchecked Sendable {
     private let lock = NSLock()
     private var history: [CallRecord] = []
     private var epoch = 0
+    private var hardLoopMessage: String? = nil
+
+    /// Conservative circuit breaker for unlimited tool loops: only trips when the exact same
+    /// tool call (same name + same normalized arguments) repeats 8 times within one workspace
+    /// mutation epoch (zero successful edits in between).
+    static let hardRepeatLimit = 8
 
     /// Infers a practical model tier by parsing numeric `<N>b` parameter tags (including decimals
     /// like `2.5b`, ignoring MoE active-param tags like `a3b`) and checking active context window.
@@ -100,7 +106,14 @@ final class ToolLoopGuard: @unchecked Sendable {
         lock.withLock {
             history.removeAll(keepingCapacity: true)
             epoch = 0
+            hardLoopMessage = nil
         }
+    }
+
+    /// Non-nil once the model has ignored repeated loop notices and invoked the exact same
+    /// tool + arguments `hardRepeatLimit` times with no workspace edits in between.
+    var hardLoopReason: String? {
+        lock.withLock { hardLoopMessage }
     }
 
     /// Records a completed tool call and returns an optional crisp recovery hint when a loop
@@ -111,6 +124,7 @@ final class ToolLoopGuard: @unchecked Sendable {
             // re-running `swift test`, `git diff`, or reading the edited file afterward is NOT a loop.
             if !result.isError && Self.isStateMutatingCall(call) {
                 epoch += 1
+                hardLoopMessage = nil
                 return nil
             }
 
@@ -121,6 +135,9 @@ final class ToolLoopGuard: @unchecked Sendable {
 
             let epochRecords = history.filter { $0.epoch == epoch }
             let exactRepeats = epochRecords.filter { $0.signature == sig }.count
+            if exactRepeats >= Self.hardRepeatLimit {
+                hardLoopMessage = "Stopped repeating identical \(call.name) call (\(exactRepeats) times with no file edits in between)."
+            }
             if exactRepeats >= 2 {
                 if result.isError {
                     return "Loop notice: You already tried this exact \(call.name) call and it failed. Change your approach (read the file outline or line range first, or try a different query/tool) instead of repeating it."

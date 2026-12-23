@@ -24,7 +24,7 @@ import Glibc
 enum WorkspaceRunner {
     static let toolName = "workspace_run"
     static let defaultTimeoutSeconds = 45
-    static let maxTimeoutSeconds = 120
+    static let maxTimeoutSeconds = 600
     static let maxCapturedBytes = 256 * 1024
     static let maxCondensedChars = 8_000
 
@@ -68,8 +68,12 @@ enum WorkspaceRunner {
     }
 
     /// Tool definition exposed when a writable workspace is connected.
-    static func definition(for workspace: WorkspaceScope) -> ServeToolDefinition {
-        ServeToolDefinition(
+    static func definition(
+        for workspace: WorkspaceScope,
+        defaultTimeoutSeconds: Int = WorkspaceRunner.defaultTimeoutSeconds
+    ) -> ServeToolDefinition {
+        let effectiveDefault = max(1, min(maxTimeoutSeconds, defaultTimeoutSeconds))
+        return ServeToolDefinition(
             name: toolName,
             description: "Run a build, test, or lint command in '\(workspace.displayName)' (approval-gated; prefer single commands without shell chaining).",
             parameters: .object([
@@ -77,7 +81,7 @@ enum WorkspaceRunner {
                 "properties": .object([
                     "command": .object(["type": .string("string"), "description": .string("Command to run (e.g. 'swift test', 'pytest').")]),
                     "purpose": .object(["type": .string("string"), "description": .string("Short reason shown on approval prompt.")]),
-                    "timeout_seconds": .object(["type": .string("integer"), "description": .string("Timeout 1-120s (default 45).")]),
+                    "timeout_seconds": .object(["type": .string("integer"), "description": .string("Timeout 1-\(maxTimeoutSeconds)s (default \(effectiveDefault)).")]),
                 ]),
                 "required": .array([.string("command")]),
             ])
@@ -391,7 +395,11 @@ enum WorkspaceRunner {
         return false
     }
 
-    static func plan(call: ParsedToolCall, in workspace: WorkspaceScope) throws -> PlannedCommand {
+    static func plan(
+        call: ParsedToolCall,
+        in workspace: WorkspaceScope,
+        defaultTimeoutSeconds: Int = WorkspaceRunner.defaultTimeoutSeconds
+    ) throws -> PlannedCommand {
         guard workspace.writable else {
             throw RunError("Working folder '\(workspace.displayName)' is read-only. Reconnect it writable to run commands.")
         }
@@ -416,6 +424,7 @@ enum WorkspaceRunner {
             }
             return nil
         }()
+        let fallbackTimeout = max(1, min(maxTimeoutSeconds, defaultTimeoutSeconds))
         let rawTimeout: Int = {
             if case .number(let n) = obj["timeout_seconds"], n.isFinite {
                 let clamped = min(Double(maxTimeoutSeconds), max(1.0, n.rounded()))
@@ -425,7 +434,7 @@ enum WorkspaceRunner {
                 let clamped = min(Double(maxTimeoutSeconds), max(1.0, d.rounded()))
                 return Int(clamped)
             }
-            return defaultTimeoutSeconds
+            return fallbackTimeout
         }()
         let timeout = max(1, min(maxTimeoutSeconds, rawTimeout))
 
@@ -483,7 +492,7 @@ enum WorkspaceRunner {
         let recoveryHint: String? = {
             if run.timedOut {
                 let outputNote = condensed.isEmpty ? " No output was flushed before timeout." : " Partial output captured above."
-                return "Command timed out after \(plan.timeoutSeconds)s and was terminated.\(outputNote) Retry with a narrower test filter, higher timeout_seconds (up to 120), or avoid long-running watch/server commands."
+                return "Command timed out after \(plan.timeoutSeconds)s and was terminated.\(outputNote) Retry with a narrower test filter, higher timeout_seconds (up to \(maxTimeoutSeconds)), or avoid long-running watch/server commands."
             }
             if run.exitCode == 127 {
                 return "Command not found on PATH. Verify the executable name or installed toolchain before retrying."

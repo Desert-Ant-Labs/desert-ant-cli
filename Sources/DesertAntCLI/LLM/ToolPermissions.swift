@@ -186,6 +186,7 @@ final class ToolPermissions: @unchecked Sendable {
 
     private let lock = NSLock()
     private var grants: Set<ToolGrant>
+    private let allowAllEnabled: Bool
     private var autoEditEnabled: Bool
     private var alwaysAllowWebEnabled: Bool
     private var projectRules: [PermissionStore.Rule]
@@ -199,6 +200,7 @@ final class ToolPermissions: @unchecked Sendable {
 
     init(
         grants: Set<ToolGrant> = [],
+        allowAll: Bool = false,
         autoEdit: Bool = false,
         alwaysAllowWeb: Bool = false,
         projectRules: [PermissionStore.Rule] = [],
@@ -207,6 +209,7 @@ final class ToolPermissions: @unchecked Sendable {
         ask: @escaping Asker
     ) {
         self.grants = grants
+        self.allowAllEnabled = allowAll
         self.autoEditEnabled = autoEdit
         self.alwaysAllowWebEnabled = alwaysAllowWeb
         self.projectRules = projectRules
@@ -219,6 +222,7 @@ final class ToolPermissions: @unchecked Sendable {
 
     init(
         grants: Set<ToolGrant> = [],
+        allowAll: Bool = false,
         autoEdit: Bool = false,
         alwaysAllowWeb: Bool = false,
         projectRules: [PermissionStore.Rule] = [],
@@ -230,6 +234,7 @@ final class ToolPermissions: @unchecked Sendable {
         askDetailed: @escaping DetailedAsker
     ) {
         self.grants = grants
+        self.allowAllEnabled = allowAll
         self.autoEditEnabled = autoEdit
         self.alwaysAllowWebEnabled = alwaysAllowWeb
         self.projectRules = projectRules
@@ -243,6 +248,10 @@ final class ToolPermissions: @unchecked Sendable {
 
     func setObserver(_ observer: ToolApprovalObserver?) {
         lock.withLock { self.observer = observer }
+    }
+
+    var isAllowAllEnabled: Bool {
+        allowAllEnabled
     }
 
     var isAutoEditEnabled: Bool {
@@ -316,9 +325,14 @@ final class ToolPermissions: @unchecked Sendable {
     /// Refuses every action. For callers with no person behind them.
     static let denyAll = ToolPermissions { _ in nil }
 
+    /// Approves every action without prompting, even when stdin is not a terminal.
+    /// Used only when `--allow-all` / `--yolo` is explicitly passed on the CLI.
+    static let allowAll = ToolPermissions(allowAll: true) { _ in .once }
+
     /// Asks on the terminal when both stdin and stderr are one, and refuses otherwise.
     static func terminal(
         palette: Palette,
+        allowAll: Bool = false,
         autoEdit: Bool = false,
         alwaysAllowWeb: Bool = false,
         projectRules: [PermissionStore.Rule] = [],
@@ -333,6 +347,7 @@ final class ToolPermissions: @unchecked Sendable {
         }
         let ref = WeakRef()
         let perms = ToolPermissions(
+            allowAll: allowAll,
             autoEdit: autoEdit,
             alwaysAllowWeb: alwaysAllowWeb,
             projectRules: projectRules,
@@ -359,6 +374,9 @@ final class ToolPermissions: @unchecked Sendable {
     }
 
     func authorize(_ action: ToolAction, callId: String? = nil) -> ToolPermissionDecision {
+        if allowAllEnabled {
+            return .allowed
+        }
         let grant = ToolGrant(kind: action.kind, scope: action.scope)
         if !action.forcePrompt && isPreAuthorized(action, grant: grant) {
             return .allowed

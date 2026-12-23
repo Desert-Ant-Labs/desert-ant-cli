@@ -86,8 +86,17 @@ struct Chat: AsyncParsableCommand {
     @Flag(name: .customLong("auto-edit"), help: "Apply file edits in the working folder without asking. Locked lines and Git actions still ask.")
     var autoEdit = false
 
+    @Flag(name: [.customLong("allow-all"), .customLong("yolo")], help: "Approve all file edits, Git actions, shell commands, and web requests without asking, even without a terminal. Never saved.")
+    var allowAll = false
+
     @Option(name: .customLong("allow"), help: "Allow matching file or web patterns for this session (e.g. docs/*.md, src/**, web:docs.swift.org). Repeat for multiple rules.")
     var allow: [String] = []
+
+    @Option(name: .customLong("max-rounds"), help: "Maximum tool rounds per turn. Defaults to 0 (unlimited).")
+    var maxRounds: Int = 0
+
+    @Option(name: .customLong("command-timeout"), help: "Default timeout in seconds for workspace_run commands (1 to 600, default 45).")
+    var commandTimeout: Int?
 
     @Option(name: .long, help: "Working folder path for scoped file tools (overrides saved folder).")
     var dir: String?
@@ -152,8 +161,17 @@ struct Chat: AsyncParsableCommand {
         if autoEdit && readOnly {
             throw ValidationError("Pass either --auto-edit or --read-only, not both.")
         }
+        if allowAll && readOnly {
+            throw ValidationError("Pass either --allow-all or --read-only, not both.")
+        }
         if autoEdit && noDir {
             throw ValidationError("--auto-edit requires a working folder. Omit --no-dir or pass --dir.")
+        }
+        if maxRounds < 0 {
+            throw ValidationError("--max-rounds must be 0 (unlimited) or a positive integer.")
+        }
+        if let t = commandTimeout, t < 1 || t > WorkspaceRunner.maxTimeoutSeconds {
+            throw ValidationError("--command-timeout must be between 1 and \(WorkspaceRunner.maxTimeoutSeconds) seconds.")
         }
         for raw in allow {
             do {
@@ -264,6 +282,9 @@ struct Chat: AsyncParsableCommand {
 
         let explicitDir = dir ?? (noDir ? nil : resumedSession?.workspace)
         let effectiveReadOnly = readOnly || (dir == nil && resumedSession?.workspaceMode == "ro")
+        if allowAll && effectiveReadOnly {
+            throw RunError("Cannot use --allow-all with a read-only resumed session. Pass --dir <folder> to reconnect it writable, or omit --allow-all.")
+        }
         let workspace = try WorkspaceConfig.resolveForSession(
             explicitDir: explicitDir,
             noDir: noDir,
@@ -316,8 +337,11 @@ struct Chat: AsyncParsableCommand {
                 enableTools: tools || workspace != nil,
                 enableWeb: web || allowWeb,
                 autoEdit: autoEdit,
+                allowAll: allowAll,
                 allowWeb: allowWeb,
                 allowRules: try allow.map { try PermissionStore.parseRule($0) },
+                maxRounds: maxRounds > 0 ? maxRounds : nil,
+                commandTimeout: commandTimeout,
                 resumeSession: continueLatest || resume != nil,
                 resumedSession: resumedSession,
                 forkSession: fork,

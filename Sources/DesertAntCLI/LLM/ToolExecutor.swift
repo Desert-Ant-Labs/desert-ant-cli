@@ -16,6 +16,7 @@ struct ToolExecutor {
     let lockStore: WorkspaceLockStore?
     let artifactStore: ContextArtifactStore?
     let allowedAttachmentPaths: Set<String>
+    let commandTimeoutSeconds: Int
 
     init(
         specialists: Bool,
@@ -27,7 +28,8 @@ struct ToolExecutor {
         editHistory: WorkspaceEditHistory? = nil,
         lockStore: WorkspaceLockStore? = nil,
         artifactStore: ContextArtifactStore? = nil,
-        allowedAttachmentPaths: Set<String> = []
+        allowedAttachmentPaths: Set<String> = [],
+        commandTimeoutSeconds: Int = WorkspaceRunner.defaultTimeoutSeconds
     ) {
         self.specialists = specialists
         self.compactSpecialists = compactSpecialists
@@ -39,6 +41,7 @@ struct ToolExecutor {
         self.lockStore = lockStore
         self.artifactStore = artifactStore
         self.allowedAttachmentPaths = allowedAttachmentPaths
+        self.commandTimeoutSeconds = max(1, min(WorkspaceRunner.maxTimeoutSeconds, commandTimeoutSeconds))
     }
 
     var isEmpty: Bool { !specialists && workspace == nil && !web }
@@ -55,7 +58,7 @@ struct ToolExecutor {
             } else {
                 defs += wsDefs
                 if workspace.writable {
-                    defs.append(WorkspaceRunner.definition(for: workspace))
+                    defs.append(WorkspaceRunner.definition(for: workspace, defaultTimeoutSeconds: commandTimeoutSeconds))
                 }
             }
         }
@@ -108,7 +111,7 @@ struct ToolExecutor {
             return try WorkspaceGit.approvalAction(for: call, in: workspace)
         case WorkspaceRunner.toolName:
             guard let workspace else { return nil }
-            return try WorkspaceRunner.plan(call: call, in: workspace).action
+            return try WorkspaceRunner.plan(call: call, in: workspace, defaultTimeoutSeconds: commandTimeoutSeconds).action
         default:
             let targetCall: ParsedToolCall
             if call.name == SpecialistDispatcher.toolName,
@@ -174,7 +177,7 @@ struct ToolExecutor {
                 plannedMutation = mutation
                 pendingAction = mutation?.action
             } else if let workspace, call.name == WorkspaceRunner.toolName {
-                let cmdPlan = try WorkspaceRunner.plan(call: call, in: workspace)
+                let cmdPlan = try WorkspaceRunner.plan(call: call, in: workspace, defaultTimeoutSeconds: commandTimeoutSeconds)
                 plannedCommand = cmdPlan
                 pendingAction = cmdPlan.action
             } else {

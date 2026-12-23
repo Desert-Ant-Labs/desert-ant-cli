@@ -103,8 +103,17 @@ struct Run: AsyncParsableCommand {
     @Flag(name: .customLong("auto-edit"), help: "Apply file edits in --dir without asking. Locked lines and Git actions still ask.")
     var autoEdit = false
 
+    @Flag(name: [.customLong("allow-all"), .customLong("yolo")], help: "Approve all file edits, Git actions, shell commands, and web requests without asking, even without a terminal. Never saved.")
+    var allowAll = false
+
     @Option(name: .customLong("allow"), help: "Allow matching file or web patterns for this run (e.g. docs/*.md, web:docs.swift.org). Repeat for multiple rules.")
     var allow: [String] = []
+
+    @Option(name: .customLong("max-rounds"), help: "Maximum tool rounds per turn. Defaults to 0 (unlimited).")
+    var maxRounds: Int = 0
+
+    @Option(name: .customLong("command-timeout"), help: "Default timeout in seconds for workspace_run commands (1 to 600, default 45).")
+    var commandTimeout: Int?
 
     @Option(name: .customLong("dir"), help: "Grant scoped folder tools (list, read, search, and write unless --read-only) inside this local folder.")
     var dir: String?
@@ -136,8 +145,17 @@ struct Run: AsyncParsableCommand {
         if autoEdit && readOnly {
             throw ValidationError("Pass either --auto-edit or --read-only, not both.")
         }
+        if allowAll && readOnly {
+            throw ValidationError("Pass either --allow-all or --read-only, not both.")
+        }
         if autoEdit && dir == nil {
             throw ValidationError("--auto-edit applies to --dir. Pass the folder with --dir.")
+        }
+        if maxRounds < 0 {
+            throw ValidationError("--max-rounds must be 0 (unlimited) or a positive integer.")
+        }
+        if let t = commandTimeout, t < 1 || t > WorkspaceRunner.maxTimeoutSeconds {
+            throw ValidationError("--command-timeout must be between 1 and \(WorkspaceRunner.maxTimeoutSeconds) seconds.")
         }
         for raw in allow {
             do {
@@ -184,8 +202,11 @@ struct Run: AsyncParsableCommand {
             enableTools: tools || workspace != nil,
             enableWeb: web || allowWeb,
             autoEdit: autoEdit,
+            allowAll: allowAll,
             allowWeb: allowWeb,
             allowRules: parsedAllowRules,
+            maxRounds: maxRounds > 0 ? maxRounds : nil,
+            commandTimeout: commandTimeout,
             jsonSchema: jsonSchema,
             workspace: workspace
         )

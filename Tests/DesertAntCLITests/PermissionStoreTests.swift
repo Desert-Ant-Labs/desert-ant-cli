@@ -1,4 +1,6 @@
+import ArgumentParser
 import Foundation
+import LLM
 import XCTest
 @testable import DesertAntCLI
 
@@ -282,5 +284,124 @@ final class PermissionStoreTests: XCTestCase {
         XCTAssertFalse(WorkspaceRunner.isReadOnlySafeCommand(["head", "../secret.txt"]))
         XCTAssertFalse(WorkspaceRunner.isReadOnlySafeCommand(["git", "branch", "-D", "old"]))
         XCTAssertFalse(WorkspaceRunner.isReadOnlySafeCommand(["swift", "test"]))
+    }
+
+    func testAllowAllApprovesForcePromptAndHeadlessActionsWithoutPrompting() throws {
+        var askCount = 0
+        let perms = ToolPermissions(allowAll: true) { _ in
+            askCount += 1
+            return nil // Simulates non-TTY / headless container with nobody to ask
+        }
+        XCTAssertTrue(perms.isAllowAllEnabled)
+
+        let actions = [
+            ToolAction(kind: .write, tool: "workspace_edit_file", summary: "Edit Makefile", scope: "Makefile", forcePrompt: true),
+            ToolAction(kind: .write, tool: "workspace_git", summary: "Commit changes", scope: "git:commit", forcePrompt: true),
+            ToolAction(kind: .command, tool: WorkspaceRunner.toolName, summary: "Run bash -c 'pytest -q'", scope: "run:bash", forcePrompt: true),
+            ToolAction(kind: .network, tool: "web_fetch", summary: "Fetch https://example.com", scope: "example.com"),
+        ]
+        for action in actions {
+            XCTAssertEqual(perms.authorize(action), .allowed, "Expected allowAll to approve \(action.summary)")
+        }
+        XCTAssertEqual(askCount, 0)
+        XCTAssertTrue(ToolPermissions.allowAll.isAllowAllEnabled)
+        XCTAssertEqual(ToolPermissions.allowAll.authorize(actions[2]), .allowed)
+    }
+
+    func testAllowAllYoloMaxRoundsAndCommandTimeoutCLIFlags() throws {
+        let runAllowAll = try Run.parse(["qwen3.5-4b", "fix tests", "--dir", "/tmp", "--allow-all", "--max-rounds", "250", "--command-timeout", "300"])
+        XCTAssertTrue(runAllowAll.allowAll)
+        XCTAssertEqual(runAllowAll.maxRounds, 250)
+        XCTAssertEqual(runAllowAll.commandTimeout, 300)
+
+        let runYolo = try Run.parse(["qwen3.5-4b", "fix tests", "--yolo"])
+        XCTAssertTrue(runYolo.allowAll)
+        XCTAssertEqual(runYolo.maxRounds, 0)
+        XCTAssertNil(runYolo.commandTimeout)
+
+        let chatYolo = try Chat.parse(["qwen3.5-4b", "--yolo", "--max-rounds", "0", "--command-timeout", "600"])
+        XCTAssertTrue(chatYolo.allowAll)
+        XCTAssertEqual(chatYolo.maxRounds, 0)
+        XCTAssertEqual(chatYolo.commandTimeout, 600)
+
+        XCTAssertThrowsError(try Run.parse(["qwen3.5-4b", "hi", "--dir", "/tmp", "--allow-all", "--read-only"]))
+        XCTAssertThrowsError(try Chat.parse(["qwen3.5-4b", "--yolo", "--read-only"]))
+        XCTAssertThrowsError(try Run.parse(["qwen3.5-4b", "hi", "--max-rounds", "-1"]))
+        XCTAssertThrowsError(try Chat.parse(["qwen3.5-4b", "--command-timeout", "0"]))
+        XCTAssertThrowsError(try Run.parse(["qwen3.5-4b", "hi", "--command-timeout", "601"]))
+
+        let caps = ChatSlashCommands.capabilities()
+        XCTAssertTrue(caps.flags.contains("--allow-all"))
+        XCTAssertTrue(caps.flags.contains("--yolo"))
+        XCTAssertTrue(caps.flags.contains("--max-rounds"))
+        XCTAssertTrue(caps.flags.contains("--command-timeout"))
+    }
+
+    func testAllowAllNeverPersistsPlanModeStillBlocksAndSingleTurnCompactionPreservesPrompt() async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("da-allow-all-invariants-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        try Data("hello\n".utf8).write(to: root.appendingPathComponent("note.txt"))
+
+        let ws = try WorkspaceScope(directory: root.path, writable: true)
+        let permsFile = PermissionStore.projectFile(in: ws)
+        XCTAssertFalse(fm.fileExists(atPath: permsFile.path))
+
+        // 1. Authorizing under allowAll must never write permissions.json.
+        let perms = ToolPermissions(allowAll: true, canSaveProjectRule: true) { _ in nil }
+        let editAction = ToolAction(kind: .write, tool: "workspace_edit_file", summary: "Edit note.txt", scope: "note.txt", forcePrompt: true)
+        XCTAssertEqual(perms.authorize(editAction), .allowed)
+        XCTAssertFalse(fm.fileExists(atPath: permsFile.path))
+
+        // 2. Plan mode still blocks mutating tool calls even under allowAll.
+        let planExecutor = ToolExecutor(specialists: false, mode: .plan, workspace: ws, web: false, permissions: perms)
+        let writeCall = ParsedToolCall(
+            id: "c1",
+            name: "workspace_write_file",
+            arguments: .object(["path": .string("blocked.txt"), "content": .string("nope")])
+        )
+        let planResult = await planExecutor.execute(writeCall)
+        XCTAssertTrue(planResult.isError)
+        XCTAssertFalse(fm.fileExists(atPath: root.appendingPathComponent("blocked.txt").path))
+
+        // 3. Single-turn compaction in da run preserves the full original prompt verbatim.
+        let longSpec = "ORIGINAL_TASK_SPEC_HEADER " + String(repeating: "Detailed requirement sentence for SWE task. ", count: 30) + "UNIQUE_TAIL_MARKER_9876"
+        var msgs: [LLMMessage] = [
+            .system("You are a coding assistant."),
+            .user(longSpec),
+        ]
+        for i in 1...14 {
+            msgs.append(.assistant("<tool_call>{\"name\":\"workspace_read_file\",\"arguments\":{\"path\":\"f\(i).swift\"}}</tool_call>"))
+            msgs.append(.user("<tool_response name=\"workspace_read_file\" id=\"c\(i)\">\n{\"content\":\"\(String(repeating: "code line \(i) ", count: 200))\"}\n</tool_response>"))
+        }
+        LLMRun.compactSingleTurnMessages(
+            &msgs,
+            modelID: "qwen3.5-4b",
+            contextWindow: 4096,
+            prompt: longSpec,
+            artifactStore: nil,
+            overheadTokens: 0
+        )
+        XCTAssertEqual(msgs.first?.role, .system)
+        XCTAssertEqual(msgs[1].role, .user)
+        XCTAssertTrue(msgs[1].content.contains("UNIQUE_TAIL_MARKER_9876"), "Full original prompt must survive mid-turn compaction")
+        for idx in 1..<msgs.count {
+            XCTAssertNotEqual(msgs[idx - 1].role, msgs[idx].role, "Compacted messages must preserve strict role alternation")
+        }
+
+        // 4. ToolLoopGuard hard circuit breaker trips at 8 identical repeats and resets after a successful edit.
+        let guardObj = ToolLoopGuard()
+        let readCall = ParsedToolCall(id: "r1", name: "workspace_read_file", arguments: .object(["path": .string("note.txt")]))
+        let okRead = ToolExecutionResult(toolName: "workspace_read_file", specialistID: "workspace_read_file", summary: "ok", jsonPayload: #"{"content":"hello"}"#, elapsedMs: 1, isError: false)
+        for _ in 1..<(ToolLoopGuard.hardRepeatLimit) {
+            _ = guardObj.recordAndEvaluate(call: readCall, result: okRead)
+            XCTAssertNil(guardObj.hardLoopReason)
+        }
+        _ = guardObj.recordAndEvaluate(call: readCall, result: okRead)
+        XCTAssertNotNil(guardObj.hardLoopReason)
+        let okEdit = ToolExecutionResult(toolName: "workspace_edit_file", specialistID: "workspace_edit_file", summary: "ok", jsonPayload: #"{"ok":true}"#, elapsedMs: 1, isError: false)
+        _ = guardObj.recordAndEvaluate(call: ParsedToolCall(id: "e1", name: "workspace_edit_file", arguments: .object(["path": .string("note.txt")])), result: okEdit)
+        XCTAssertNil(guardObj.hardLoopReason)
     }
 }

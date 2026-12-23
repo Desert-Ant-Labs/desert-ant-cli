@@ -90,6 +90,12 @@ enum PermissionStore {
         return "Auto-edit is on for \(target). Unlocked edits and safe build or test commands run without asking. Protected paths, locked lines, destructive Git actions, and shell commands still ask. Backups save to /history."
     }
 
+    /// Plain-language warning shown when `--allow-all` / `--yolo` skips all approval prompts.
+    static func allowAllWarning(folderName: String?) -> String {
+        let scope = (folderName?.isEmpty == false) ? " in \(folderName!)" : ""
+        return "All tool approvals are skipped (--allow-all)\(scope). File edits, Git actions, and shell commands run without asking."
+    }
+
     /// Plain-language summary shown when web browsing is set to always allow.
     static let webAlwaysAllowNotice = "Web browsing is set to always allow. Public searches and page reads run without asking. Local and private addresses stay blocked."
 

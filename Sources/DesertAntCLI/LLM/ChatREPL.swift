@@ -635,6 +635,7 @@ enum ChatREPL {
         let turnHooks = ActiveTurnHooks()
         let toolPermissions = ToolPermissions.terminal(
             palette: p,
+            allowAll: req.allowAll,
             autoEdit: autoEditEnabled,
             alwaysAllowWeb: webAlwaysAllow,
             projectRules: projectPerms.rules,
@@ -815,7 +816,9 @@ enum ChatREPL {
                 serverURL: activeServerURL(),
                 palette: p
             )
-            if autoEditEnabled {
+            if req.allowAll {
+                Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.allowAllWarning(folderName: activeWorkspace?.displayName)))\n\n")
+            } else if autoEditEnabled {
                 Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: activeWorkspace?.displayName)))\n\n")
             }
             if !pendingFiles.isEmpty {
@@ -1935,7 +1938,8 @@ enum ChatREPL {
                 editHistory: editHistory,
                 lockStore: lockStore,
                 artifactStore: artifactStore,
-                allowedAttachmentPaths: allowedAttachmentPaths
+                allowedAttachmentPaths: allowedAttachmentPaths,
+                commandTimeoutSeconds: req.commandTimeout ?? WorkspaceRunner.defaultTimeoutSeconds
             )
 
             // MARK: Remote Shared-Server Turn
@@ -1952,7 +1956,7 @@ enum ChatREPL {
                     var turnStartIndex = convo.count
                     convo.append(.user(userText))
 
-                    let maxToolRounds = executor.isEmpty ? 0 : 16
+                    let maxToolRounds: Int? = executor.isEmpty ? 0 : req.maxRounds.flatMap { $0 > 0 ? $0 : nil }
                     var finalReply = ""
                     var finalResult: ServeChatClient.StreamResult?
                     var lastPromptTokens = 0
@@ -1965,8 +1969,9 @@ enum ChatREPL {
                     let activeTier = ToolLoopGuard.inferTier(modelID: remote.modelID, contextWindow: activeContextLength())
 
                     var step = 0
-                    while step <= maxToolRounds {
-                        let isSynthesisRound = (maxToolRounds > 0 && step == maxToolRounds)
+                    var forceSynthesisNext = false
+                    while maxToolRounds == nil || step <= maxToolRounds! {
+                        let isSynthesisRound = forceSynthesisNext || (maxToolRounds.map { $0 > 0 && step == $0 } ?? false)
                         var initialHealth: ServeDiscovery.HealthResponse? = step == 0
                             ? await ServeDiscovery.probeHealth(
                                 baseURL: remote.server.url,
@@ -2529,6 +2534,9 @@ enum ChatREPL {
                             compactedSinceLastPrompt = true
                         }
                         if inputMonitor.isCancelled { break }
+                        if loopGuard.hardLoopReason != nil {
+                            forceSynthesisNext = true
+                        }
                         step += 1
                     }
 
@@ -2790,7 +2798,7 @@ enum ChatREPL {
                     }
                     var adjustedTurnStart = turnStartIndex + (convo.count - countBeforeInject)
 
-                    let maxToolRounds = 16
+                    let maxToolRounds: Int? = req.maxRounds.flatMap { $0 > 0 ? $0 : nil }
                     var finalReply = ""
                     var finalResult: LLMStreamResult?
                     var totalTurnGenerated = 0
@@ -2800,8 +2808,9 @@ enum ChatREPL {
                     let activeTier = ToolLoopGuard.inferTier(modelID: loaded.modelID, contextWindow: activeContextLength())
 
                     var step = 0
-                    while step <= maxToolRounds {
-                        let isSynthesisRound = step == maxToolRounds
+                    var forceSynthesisNext = false
+                    while maxToolRounds == nil || step <= maxToolRounds! {
+                        let isSynthesisRound = forceSynthesisNext || (maxToolRounds.map { step == $0 } ?? false)
                         let localAntPhase: AntStatusCopy.Phase = step == 0 ? .readingPrompt : .readingResults
                         let localState: ChatStatusFile.State = step == 0 ? .readingPrompt : .readingResults
                         let localAntPick = AntStatusCopy.initialPhrase(for: localAntPhase)
@@ -3169,6 +3178,9 @@ enum ChatREPL {
                             adjustedTurnStart = newStart
                         }
                         if inputMonitor.isCancelled { break }
+                        if loopGuard.hardLoopReason != nil {
+                            forceSynthesisNext = true
+                        }
                         step += 1
                     }
 
@@ -3713,6 +3725,8 @@ enum ChatREPL {
                     syncStatusMetadata()
                     if nextMode == .autoEdit {
                         Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: activeWorkspace?.displayName)))\n")
+                    } else if nextMode == .ask && toolPermissions.isAllowAllEnabled {
+                        Terminal.writeError("  \(p.warn("!")) \(p.dim("Mode: Ask, but --allow-all is active for this session. Only Plan mode pauses writes; restart without --allow-all to re-enable prompts."))\n")
                     } else {
                         Terminal.writeError("  \(p.dim("Mode:")) \(p.ink(nextMode.displayLabel))\n")
                     }
@@ -3973,7 +3987,11 @@ enum ChatREPL {
                     case .plan:
                         Terminal.writeError("  \(p.ok("✓")) \(p.dim("Plan mode on. The assistant reads and plans without editing files or running commands. Press Shift+Tab or run /mode ask to apply."))\n\n")
                     case .ask:
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Ask mode on. Edits and commands ask for approval before running."))\n\n")
+                        if toolPermissions.isAllowAllEnabled {
+                            Terminal.writeError("  \(p.warn("!")) \(p.dim("Ask mode selected, but --allow-all is active for this session. Only /mode plan pauses writes; restart without --allow-all to re-enable prompts."))\n\n")
+                        } else {
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Ask mode on. Edits and commands ask for approval before running."))\n\n")
+                        }
                     case .autoEdit:
                         Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: activeWorkspace?.displayName)))\n\n")
                     }
@@ -4022,7 +4040,11 @@ enum ChatREPL {
                             integrationCoordinator.recordCLIAutoEditWrite(false)
                         }
                         syncStatusMetadata()
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Auto-edit is off. File edits ask before writing."))\n\n")
+                        if toolPermissions.isAllowAllEnabled {
+                            Terminal.writeError("  \(p.warn("!")) \(p.dim("Auto-edit is off, but --allow-all is active for this session. Restart without --allow-all to re-enable prompts."))\n\n")
+                        } else {
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Auto-edit is off. File edits ask before writing."))\n\n")
+                        }
                     default:
                         Terminal.writeError("  \(p.warn("Use /auto-edit [on|off|save]."))\n\n")
                     }
@@ -4034,6 +4056,9 @@ enum ChatREPL {
                     let allowRest = allowParts.count > 1 ? String(allowParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
 
                     func printPermissionsOverview() {
+                        if toolPermissions.isAllowAllEnabled {
+                            Terminal.writeError("  \(p.dim("Approvals:")) \(p.warn("allow-all (skipping all prompts this session)"))\n")
+                        }
                         let editDesc = autoEditEnabled
                             ? (projectPerms.autoEdit ? "on (saved for project)" : "on (session)")
                             : "off (ask each edit)"
