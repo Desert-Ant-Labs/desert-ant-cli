@@ -177,7 +177,7 @@ final class CronTests: XCTestCase {
         let loaded = try XCTUnwrap(ChatTranscript.loadSession(from: transcriptPath))
         XCTAssertEqual(loaded.name, "[Cron] Status ping")
         XCTAssertEqual(loaded.turns.count, 1)
-        XCTAssertEqual(loaded.turns[0].assistantText, "Scheduled check passed cleanly.")
+        XCTAssertEqual(loaded.turns.first?.assistantText, "Scheduled check passed cleanly.")
 
         // One-shot job is automatically disabled after running and records its summary.
         let updated = try XCTUnwrap(CronStore.find(idOrName: job.id, file: file))
@@ -255,8 +255,7 @@ private final class CronMockServe: @unchecked Sendable {
                 }
             }
             if cfd < 0 { break }
-            var buf = [UInt8](repeating: 0, count: 16384)
-            _ = read(cfd, &buf, buf.count)
+            _ = readMockRequest(from: cfd)
             let sse = [
                 #"data: {"choices":[{"delta":{"content":"Scheduled check passed cleanly."}}]}"#,
                 #"data: {"choices":[{"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":20,"completion_tokens":6,"total_tokens":26}}"#,

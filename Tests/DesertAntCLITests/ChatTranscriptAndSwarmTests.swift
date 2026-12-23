@@ -1289,10 +1289,7 @@ private final class LoopbackMockServe: @unchecked Sendable {
     }
 
     private func handle(clientFD: Int32) {
-        var buf = [UInt8](repeating: 0, count: 16384)
-        let n = read(clientFD, &buf, buf.count)
-        guard n > 0 else { return }
-        let req = String(decoding: buf.prefix(n), as: UTF8.self)
+        let req = readMockRequest(from: clientFD)
         if req.hasPrefix("GET /health ") {
             let body = #"{"status":"ok","model":"qwen4-35b-a3b","edition":"silver","backend":"Metal","context_window":65536}"#
             let resp = "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nX-Desert-Ant-Server: 1\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"

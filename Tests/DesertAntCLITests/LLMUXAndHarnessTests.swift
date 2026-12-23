@@ -840,6 +840,8 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertEqual(gooseAfter["base_url"] as? String, "http://127.0.0.1:11439/v1/chat/completions")
 
         // Read-only resolved target (e.g. Nix store) must be skipped quietly during auto-sync.
+        // Root can write to any file, and the Linux build container runs as root.
+        guard geteuid() != 0 else { return }
         try fm.setAttributes([.posixPermissions: 0o444], ofItemAtPath: realTarget.path)
         defer { try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: realTarget.path) }
         let roSynced = HarnessConfig.syncLoopbackConfigs(
