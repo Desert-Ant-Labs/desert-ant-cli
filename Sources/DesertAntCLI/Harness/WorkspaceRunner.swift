@@ -484,31 +484,6 @@ enum WorkspaceRunner {
         return env
     }
 
-    private static func resolveExecutableInPATH(_ name: String, env: [String: String]) -> String? {
-        #if os(Windows)
-        let pathStr = env.first(where: { $0.key.caseInsensitiveCompare("PATH") == .orderedSame })?.value ?? ""
-        let pathExtStr = env.first(where: { $0.key.caseInsensitiveCompare("PATHEXT") == .orderedSame })?.value
-            ?? ".COM;.EXE;.BAT;.CMD"
-        let extensions = [""] + pathExtStr.split(separator: ";").map { String($0).lowercased() }
-        let sep: Character = ";"
-        #else
-        let pathStr = env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
-        let extensions = [""]
-        let sep: Character = ":"
-        #endif
-        let fm = FileManager.default
-        for dir in pathStr.split(separator: sep) {
-            for ext in extensions {
-                let targetName = (!ext.isEmpty && name.lowercased().hasSuffix(ext)) ? name : "\(name)\(ext)"
-                let candidate = (String(dir) as NSString).appendingPathComponent(targetName)
-                if fm.isExecutableFile(atPath: candidate) {
-                    return candidate
-                }
-            }
-        }
-        return nil
-    }
-
     private static func runProcess(
         plan: PlannedCommand,
         cwd: URL,
@@ -521,7 +496,7 @@ enum WorkspaceRunner {
         let execPath: String
         let argv: [String]
         if let direct = plan.directArgv, !plan.useShell, let first = direct.first {
-            guard let resolved = resolveExecutableInPATH(first, env: env) else {
+            guard let resolved = SearchPath.find(first, in: env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin") else {
                 return (127, false, false, "Command not found on PATH: \(first)")
             }
             execPath = resolved
@@ -842,7 +817,7 @@ enum WorkspaceRunner {
         let exec: String
         let argv: [String]
         if let direct = plan.directArgv, !plan.useShell, let first = direct.first {
-            guard let resolved = resolveExecutableInPATH(first, env: env) else {
+            guard let resolved = SearchPath.find(first) else {
                 return (127, false, false, "Command not found on PATH: \(first)")
             }
             exec = resolved

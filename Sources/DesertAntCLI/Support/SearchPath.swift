@@ -6,8 +6,10 @@ enum SearchPath {
     static func find(_ name: String, in path: String = current) -> String? {
         let fm = FileManager.default
         #if os(Windows)
-        // A name with a PATHEXT extension runs, as cmd.exe decides it; npm installs .cmd files.
-        let suffixes = [""] + (variable("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(separator: ";").map { String($0).lowercased() }
+        // A name with a PATHEXT extension runs, as cmd.exe decides it. npm installs npm.cmd beside
+        // npm, a Unix script, so a name without an extension never matches as it is.
+        let extensions = (variable("PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(separator: ";").map { String($0).lowercased() }
+        let suffixes = extensions.contains(where: name.lowercased().hasSuffix) ? [""] : extensions
         let runs: (String) -> Bool = { candidate in
             var isDir: ObjCBool = false
             return fm.fileExists(atPath: candidate, isDirectory: &isDir) && !isDir.boolValue

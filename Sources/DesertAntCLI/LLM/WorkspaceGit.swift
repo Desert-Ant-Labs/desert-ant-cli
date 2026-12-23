@@ -60,15 +60,11 @@ enum WorkspaceGit {
     private static func probeGitBinary() -> String? {
         let fm = FileManager.default
         #if os(Windows)
-        let exeName = "git.exe"
-        let sep: Character = ";"
         let fallbacks = [
             "C:\\Program Files\\Git\\cmd\\git.exe",
             "C:\\Program Files\\Git\\bin\\git.exe",
         ]
         #else
-        let exeName = "git"
-        let sep: Character = ":"
         let fallbacks = [
             "/usr/bin/git",
             "/opt/homebrew/bin/git",
@@ -76,18 +72,7 @@ enum WorkspaceGit {
         ]
         #endif
 
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
-            for dir in pathEnv.split(separator: sep) where !dir.isEmpty {
-                let candidate = (String(dir) as NSString).appendingPathComponent(exeName)
-                if fm.isExecutableFile(atPath: candidate) {
-                    return candidate
-                }
-            }
-        }
-        for candidate in fallbacks where fm.isExecutableFile(atPath: candidate) {
-            return candidate
-        }
-        return nil
+        return SearchPath.find("git") ?? fallbacks.first { fm.fileExists(atPath: $0) && fm.isExecutableFile(atPath: $0) }
     }
 
     /// Walks up from `directory` to check whether it sits inside a git working tree (fast, no subprocess).

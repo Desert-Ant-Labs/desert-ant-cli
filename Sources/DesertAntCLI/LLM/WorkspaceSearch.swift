@@ -530,12 +530,8 @@ enum WorkspaceSearch {
     private static func probeRipgrepBinary() -> String? {
         let fm = FileManager.default
         #if os(Windows)
-        let exeName = "rg.exe"
-        let sep: Character = ";"
         let fallbacks: [String] = []
         #else
-        let exeName = "rg"
-        let sep: Character = ":"
         let home = userHomeDirectory()
         let fallbacks = [
             "/opt/homebrew/bin/rg",
@@ -546,18 +542,7 @@ enum WorkspaceSearch {
         ]
         #endif
 
-        if let pathEnv = ProcessInfo.processInfo.environment["PATH"] {
-            for dir in pathEnv.split(separator: sep) where !dir.isEmpty {
-                let candidate = (String(dir) as NSString).appendingPathComponent(exeName)
-                if fm.isExecutableFile(atPath: candidate) {
-                    return candidate
-                }
-            }
-        }
-        for candidate in fallbacks where fm.isExecutableFile(atPath: candidate) {
-            return candidate
-        }
-        return nil
+        return SearchPath.find("rg") ?? fallbacks.first { fm.fileExists(atPath: $0) && fm.isExecutableFile(atPath: $0) }
     }
 
     struct RawMatchHit: Equatable, Sendable {
