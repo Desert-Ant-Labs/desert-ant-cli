@@ -157,7 +157,7 @@ enum ChatSessionLock {
         let handle = wide.withUnsafeBufferPointer { ptr in
             CreateFileW(
                 ptr.baseAddress,
-                GENERIC_READ | GENERIC_WRITE,
+                DWORD(GENERIC_READ) | DWORD(GENERIC_WRITE),
                 DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE),
                 nil,
                 DWORD(OPEN_ALWAYS),
@@ -210,7 +210,7 @@ enum ChatSessionLock {
         let handle = wide.withUnsafeBufferPointer { ptr in
             CreateFileW(
                 ptr.baseAddress,
-                GENERIC_READ | GENERIC_WRITE,
+                DWORD(GENERIC_READ) | DWORD(GENERIC_WRITE),
                 DWORD(FILE_SHARE_READ | FILE_SHARE_WRITE),
                 nil,
                 DWORD(OPEN_EXISTING),
