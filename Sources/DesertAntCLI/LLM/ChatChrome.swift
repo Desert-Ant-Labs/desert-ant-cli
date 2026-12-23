@@ -768,6 +768,7 @@ enum ChatChrome {
         autoEdit: Bool = false,
         mode: HarnessMode = .ask,
         webAlwaysAllow: Bool = false,
+        skills: [SkillRegistry.Skill] = SkillRegistry.builtIn,
         palette p: Palette
     ) -> LineEditor.ComposerChrome? {
         guard p.enabled else { return nil }
@@ -816,7 +817,7 @@ enum ChatChrome {
             bottomRule: rule,
             statusLine: statusLine,
             placeholder: p.faint(placeholderText),
-            slashCommands: ChatSlashCommands.composerItems(),
+            slashCommands: ChatSlashCommands.composerItems(skills: skills),
             mentionProvider: mentionClosure,
             submittedPrefix: "  \(p.dim("❯")) ",
             maxWidth: width

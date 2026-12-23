@@ -118,6 +118,7 @@ enum ChatStatusFile {
         var projectAllowCount: Int?
         var projectAllowRules: [String]?
         var protectedPaths: [String]?
+        var skills: [SkillRegistry.SkillSummary]?
         var queued: [String]
         var tool: ActiveTool?
         var prompt: ActivePrompt?
@@ -370,6 +371,7 @@ enum ChatStatusFile {
                 projectAllowCount: nil,
                 projectAllowRules: nil,
                 protectedPaths: nil,
+                skills: nil,
                 queued: [],
                 tool: nil,
                 prompt: nil,
@@ -443,7 +445,8 @@ enum ChatStatusFile {
             webAlwaysAllow: Bool? = nil,
             projectAllowCount: Int? = nil,
             projectAllowRules: [String]? = nil,
-            protectedPaths: [String]? = nil
+            protectedPaths: [String]? = nil,
+            skills: [SkillRegistry.SkillSummary]? = nil
         ) {
             mutate(immediate: true) { s, _ in
                 if let sessionId { s.sessionId = sessionId }
@@ -471,6 +474,7 @@ enum ChatStatusFile {
                 if let projectAllowCount { s.projectAllowCount = projectAllowCount }
                 if let projectAllowRules { s.projectAllowRules = projectAllowRules }
                 if let protectedPaths { s.protectedPaths = protectedPaths }
+                if let skills { s.skills = skills }
             }
         }
 

@@ -389,9 +389,17 @@ final class LineEditor {
             var belowLines: [String] = [chrome.bottomRule]
             let slashMatches = matchingSlashCommands()
             if !slashMatches.isEmpty {
+                let rowCap = max(24, Terminal.columns - 2)
                 for item in slashMatches {
-                    let padded = item.name.padding(toLength: 13, withPad: " ", startingAt: 0)
-                    belowLines.append("  \u{1B}[36m\(padded)\u{1B}[0m\u{1B}[2m\(item.hint)\u{1B}[0m")
+                    let safeName = TerminalApprovalPrompt.sanitize(item.name, allowNewlines: false)
+                    let safeHint = TerminalApprovalPrompt.sanitize(item.hint, allowNewlines: false)
+                    let padCount = max(2, 14 - safeName.count)
+                    let left = safeName + String(repeating: " ", count: padCount)
+                    let hintCap = max(0, rowCap - left.count - 2)
+                    let clippedHint = hintCap > 3 && safeHint.count > hintCap
+                        ? String(safeHint.prefix(hintCap - 3)) + "..."
+                        : String(safeHint.prefix(hintCap))
+                    belowLines.append("  \u{1B}[36m\(left)\u{1B}[0m\u{1B}[2m\(clippedHint)\u{1B}[0m")
                 }
             } else if let mentionMatches = matchingMentions() {
                 let rowCap = max(20, Terminal.columns - 2)

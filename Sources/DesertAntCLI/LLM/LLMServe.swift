@@ -5500,6 +5500,110 @@ struct Serve: AsyncParsableCommand {
             return
         }
 
+        if req.method == "GET", path == "/v1/skills", uiEnabled {
+            let globalDir: URL? = requestIsRemote ? nil : SkillRegistry.globalDirectory
+            let loaded = SkillRegistry.loadAll(workspace: workspace, globalDir: globalDir)
+            struct SkillsResp: Encodable {
+                let canManage: Bool
+                let skills: [SkillRegistry.SkillSummary]
+            }
+            sendResponse(
+                fd: fd,
+                status: "200 OK",
+                contentType: "application/json",
+                body: OpenAIFormat.encodeJSON(SkillsResp(
+                    canManage: allowWorkspaceSwitch,
+                    skills: SkillRegistry.summaries(for: loaded)
+                )),
+                allowCrossOrigin: false
+            )
+            return
+        }
+
+        if req.method == "POST", path == "/v1/skills/expand", uiEnabled {
+            guard req.body.count <= MentionResolver.maxInputPromptBytes + 4096 else {
+                sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Skill request exceeds size limit."), allowCrossOrigin: false)
+                return
+            }
+            struct ExpandReq: Decodable {
+                let name: String
+                let arguments: String?
+            }
+            let globalDir: URL? = requestIsRemote ? nil : SkillRegistry.globalDirectory
+            guard let exp = try? JSONDecoder().decode(ExpandReq.self, from: req.body),
+                  let skill = SkillRegistry.resolve(slashCommand: exp.name, workspace: workspace, globalDir: globalDir) else {
+                sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Skill not found."), allowCrossOrigin: false)
+                return
+            }
+            let prompt = SkillRegistry.expand(skill, arguments: exp.arguments ?? "")
+            struct ExpandResp: Encodable {
+                let name: String
+                let source: String
+                let preferredMode: String?
+                let prompt: String
+            }
+            sendResponse(
+                fd: fd,
+                status: "200 OK",
+                contentType: "application/json",
+                body: OpenAIFormat.encodeJSON(ExpandResp(name: skill.name, source: skill.source.rawValue, preferredMode: skill.preferredMode, prompt: prompt)),
+                allowCrossOrigin: false
+            )
+            return
+        }
+
+        if req.method == "POST", path == "/v1/skills", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Custom skills can only be edited on the host machine.", type: "permission_error"), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/skills", status: 403, detail: "blocked off this machine")
+                return
+            }
+            guard req.body.count <= SkillRegistry.maxSkillFileBytes + 4096 else {
+                sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Skill exceeds 32KB limit."), allowCrossOrigin: false)
+                return
+            }
+            struct ManageSkillReq: Decodable {
+                let action: String?
+                let name: String
+                let description: String?
+                let prompt: String?
+                let category: String?
+                let preferredMode: String?
+            }
+            guard let mReq = try? JSONDecoder().decode(ManageSkillReq.self, from: req.body) else {
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Invalid JSON body."), allowCrossOrigin: false)
+                return
+            }
+            do {
+                let detail: String = try workspaceBox.mutationLock.withLock {
+                    if (mReq.action ?? "").lowercased() == "delete" {
+                        let removed = try SkillRegistry.deleteCustomSkill(name: mReq.name, workspace: workspace)
+                        return removed.map { "deleted \($0.source.rawValue) /\($0.name)" } ?? "not found"
+                    } else {
+                        let saved = try SkillRegistry.saveCustomSkill(
+                            name: mReq.name,
+                            description: mReq.description ?? "",
+                            prompt: mReq.prompt ?? "",
+                            category: mReq.category ?? "general",
+                            preferredMode: mReq.preferredMode,
+                            workspace: workspace
+                        )
+                        return "saved \(saved.source.rawValue) \(saved.slashName)"
+                    }
+                }
+                let loaded = SkillRegistry.loadAll(workspace: workspace)
+                struct Resp: Encodable {
+                    let canManage: Bool
+                    let skills: [SkillRegistry.SkillSummary]
+                }
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(Resp(canManage: allowWorkspaceSwitch, skills: SkillRegistry.summaries(for: loaded))), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/skills", status: 200, detail: detail)
+            } catch {
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: "\(error)"), allowCrossOrigin: false)
+            }
+            return
+        }
+
         if req.method == "GET", path == "/v1/workspace/suggest", uiEnabled {
             guard let ws = workspace else {
                 sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: Data(#"{"suggestions":[]}"#.utf8), allowCrossOrigin: false)

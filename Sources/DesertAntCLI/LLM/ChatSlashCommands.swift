@@ -14,6 +14,12 @@ enum ChatSlashCommands {
 
     struct CommandsPayload: Encodable, Equatable, Sendable {
         let commands: [Command]
+        let skills: [SkillRegistry.SkillSummary]
+
+        init(commands: [Command], skills: [SkillRegistry.SkillSummary] = SkillRegistry.summaries(for: SkillRegistry.builtIn)) {
+            self.commands = commands
+            self.skills = skills
+        }
     }
 
     struct ApprovalCapabilities: Encodable, Equatable, Sendable {
@@ -50,6 +56,7 @@ enum ChatSlashCommands {
         let protectedPaths: Bool
         let planMode: Bool
         let atMentions: Bool
+        let skills: Bool
     }
 
     struct CapabilitiesPayload: Encodable, Equatable, Sendable {
@@ -94,6 +101,7 @@ enum ChatSlashCommands {
         Command(name: "/unlock", arguments: "<file> [line|start-end|all]", description: "Remove line locks in a file", aliases: nil, category: "workspace"),
         Command(name: "/locks", arguments: "[file]", description: "List active line locks in the working folder", aliases: nil, category: "workspace"),
         Command(name: "/agents", arguments: "[init|edit]", description: "View, create, or edit workspace AGENTS.md instructions", aliases: nil, category: "workspace"),
+        Command(name: "/skills", arguments: "[list|new <name> <prompt>|rm <name>]", description: "List, create, or run reusable writing and coding slash skills", aliases: ["/commands"], category: "workspace"),
         Command(name: "/think", arguments: "[on|off]", description: "Toggle reasoning display", aliases: nil, category: "model"),
         Command(name: "/temp", arguments: "[0.0..2.0]", description: "Inspect or set sampling temperature", aliases: nil, category: "model"),
         Command(name: "/max-tokens", arguments: "[n|auto]", description: "Set per-reply token limit or auto (uncapped)", aliases: nil, category: "model"),
@@ -109,8 +117,14 @@ enum ChatSlashCommands {
         Command(name: "/exit", arguments: nil, description: "Leave chat", aliases: ["/quit"], category: "session"),
     ]
 
-    static func composerItems() -> [(name: String, hint: String)] {
-        all.map { ($0.name, $0.description) }
+    static func composerItems(skills: [SkillRegistry.Skill]) -> [(name: String, hint: String)] {
+        let base = all.map { ($0.name, $0.description) }
+        let skillItems = skills.map { ($0.slashName, $0.description) }
+        return base + skillItems
+    }
+
+    static func composerItems(workspace: WorkspaceScope? = nil) -> [(name: String, hint: String)] {
+        composerItems(skills: SkillRegistry.loadAll(workspace: workspace))
     }
 
     static func capabilities(
@@ -192,7 +206,8 @@ enum ChatSlashCommands {
                 workspaceRun: true,
                 protectedPaths: true,
                 planMode: true,
-                atMentions: true
+                atMentions: true,
+                skills: true
             )
         )
     }

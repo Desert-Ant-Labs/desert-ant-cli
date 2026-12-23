@@ -13820,6 +13820,61 @@ const STARTERS = [
 function currentStarters() {
   if (state.workspace?.active && state.workspace?.displayName) {
     const folder = state.workspace.displayName;
+    if (state.workspace.workspaceKind === "writing" || state.workspace.isObsidianVault) {
+      return [
+        {
+          title: "Proofread a draft",
+          sub: "Fix typos and awkward phrasing, keep your voice",
+          prompt: `/proofread Check the main draft in ${folder} and suggest minimal targeted fixes.`,
+        },
+        {
+          title: "Tighten a section",
+          sub: "Cut filler and sharpen prose without losing detail",
+          prompt: `/tighten Read the outline of the main note in ${folder} and tighten the opening section.`,
+        },
+        {
+          title: "Outline before writing",
+          sub: "Plan headings and word counts (read-only)",
+          prompt: `/outline Inspect ${folder} and propose a clear heading outline for the next draft.`,
+        },
+        {
+          title: "Summarize notes",
+          sub: "Bottom line, key points, and open questions",
+          prompt: `/summarize List the key notes in ${folder} and summarize the main takeaways and open questions.`,
+        },
+      ];
+    }
+    if (state.workspace.workspaceKind === "code") {
+      const testCmd = state.workspace.detectedCommands?.[0];
+      return [
+        {
+          title: "Review recent changes",
+          sub: "Inspect Git diff for bugs and edge cases (Plan mode)",
+          prompt: "/review",
+        },
+        {
+          title: `Explain ${folder}`,
+          sub: "Plain-English walkthrough of the codebase",
+          prompt: `/explain Give me a concise architecture overview of ${folder}.`,
+        },
+        testCmd
+          ? {
+              title: `Run ${testCmd.label}`,
+              sub: `Verify with ${testCmd.command} (asks first)`,
+              prompt: `Run ${testCmd.command} and summarize any failures.`,
+            }
+          : {
+              title: "Plan a change first",
+              sub: "Inspect files and outline steps before editing",
+              prompt: "List the key source files and help me plan my next change before editing anything.",
+            },
+        {
+          title: "Summarize TODOs & status",
+          sub: "Git status, branch, and open items",
+          prompt: "Check git status and recent commits, and summarize where work stands.",
+        },
+      ];
+    }
     return [
       {
         title: `Explore ${folder}`,
@@ -13829,10 +13884,18 @@ function currentStarters() {
       {
         title: "Tighten a draft",
         sub: "Read an outline and tighten prose",
-        prompt: "Read the outline of the main Markdown file in my working folder and tighten the opening with one focused edit.",
+        prompt: "/tighten Read the outline of the main Markdown file in my working folder and tighten the opening with one focused edit.",
       },
-      STARTERS[1],
-      STARTERS[2],
+      {
+        title: "Proofread a file",
+        sub: "Fix typos while keeping your voice",
+        prompt: `/proofread Check the main document in ${folder} and suggest minimal targeted fixes.`,
+      },
+      {
+        title: "Summarize folder",
+        sub: "Key points and open questions",
+        prompt: `/summarize List the key files in ${folder} and summarize the main points and open questions.`,
+      },
     ];
   }
   return STARTERS;
@@ -13943,6 +14006,15 @@ const state = {
   slashOpen: false,
   slashIndex: 0,
   slashItems: [],
+  skills: [
+    { name: "proofread", description: "Fix grammar, typos, and awkward phrasing while preserving your voice", argumentsHint: "[@file or text]", category: "writing", preferredMode: null, source: "built-in" },
+    { name: "tighten", description: "Make a draft shorter, clearer, and easier to scan without losing detail", argumentsHint: "[@file or section]", category: "writing", preferredMode: null, source: "built-in" },
+    { name: "outline", description: "Draft a clear, structured heading outline before writing", argumentsHint: "<topic or @file>", category: "writing", preferredMode: "plan", source: "built-in" },
+    { name: "summarize", description: "Distill key points, decisions, and open questions from a file or note", argumentsHint: "[@file or topic]", category: "writing", preferredMode: null, source: "built-in" },
+    { name: "review", description: "Review recent Git changes or a file for bugs, edge cases, and clarity", argumentsHint: "[@file or diff]", category: "coding", preferredMode: "plan", source: "built-in" },
+    { name: "explain", description: "Explain how a file, function, or section works in plain English", argumentsHint: "[@file or symbol]", category: "coding", preferredMode: null, source: "built-in" },
+  ],
+  skillsCanManage: false,
   mentionOpen: false,
   mentionIndex: 0,
   mentionItems: [],
@@ -14330,6 +14402,7 @@ function bindEvents() {
     void updatePermissions({ removeRule: rmBtn.getAttribute("data-remove-rule") });
   });
   void refreshPermissions();
+  void refreshSkills();
 
   el("settings-btn").addEventListener("click", openSettingsModal);
   el("settings-close").addEventListener("click", () => el("settings-modal").close());
@@ -14486,9 +14559,15 @@ function bindEvents() {
         const chosen = state.slashItems[state.slashIndex];
         closeSlashPopover();
         if (chosen) {
-          input.value = "";
-          autoGrowInput();
-          runSlashCommand(chosen.cmd || chosen.name, chosen.runArg || "");
+          if (chosen.isSkill && chosen.args && chosen.args.startsWith("<")) {
+            input.value = `${chosen.name} `;
+            autoGrowInput();
+            input.focus();
+          } else {
+            input.value = "";
+            autoGrowInput();
+            runSlashCommand(chosen.cmd || chosen.name, chosen.runArg || "");
+          }
         }
         return;
       }
@@ -14510,6 +14589,12 @@ function bindEvents() {
     const chosen = state.slashItems[Number(row.dataset.slashIdx)];
     if (!chosen) return;
     closeSlashPopover();
+    if (chosen.isSkill && chosen.args && chosen.args.startsWith("<")) {
+      input.value = `${chosen.name} `;
+      autoGrowInput();
+      input.focus();
+      return;
+    }
     input.value = "";
     autoGrowInput();
     runSlashCommand(chosen.cmd || chosen.name, chosen.runArg || "");
@@ -15349,14 +15434,14 @@ function activeLocalToolCount() {
   return count;
 }
 
-function activeToolDefinitions() {
+function activeToolDefinitions(effectiveMode = state.mode) {
   const defs = [];
   const mutatingInPlan = new Set(["workspace_edit_file", "workspace_write_file", "workspace_run"]);
   if (state.settings.tools) {
     const disabledSet = getDisabledToolsSet();
     for (const t of state.tools) {
       const tName = t.function?.name || t.name;
-      if (state.mode === "plan" && mutatingInPlan.has(tName)) continue;
+      if (effectiveMode === "plan" && mutatingInPlan.has(tName)) continue;
       if (!disabledSet.has(tName)) {
         defs.push({ type: "function", function: t.function });
       }
@@ -15395,6 +15480,7 @@ function updateWorkspacePill(ws) {
     workspacePane?.resetSession();
   }
   workspacePane?.setWorkspaceFiles(state.workspace.files);
+  void refreshSkills();
   workspacePane?.setWorkspaceMeta?.({
     writable: state.workspace.writable,
     hasAgentsFile: state.workspace.hasAgentsFile,
@@ -15753,7 +15839,7 @@ function toggleToolsPopover() {
   }
 }
 
-function buildSessionSystemPrompt(activeTools) {
+function buildSessionSystemPrompt(activeTools, effectiveMode = state.mode) {
   const custom = state.settings.systemPrompt.trim();
   if (state.isDiffusion) return custom;
 
@@ -15799,7 +15885,7 @@ function buildSessionSystemPrompt(activeTools) {
   if (ws?.active && ws.agentsContent && ws.agentsContent.trim()) {
     parts.push(`Workspace instructions from ${ws.agentsPath || "AGENTS.md"}:\n${ws.agentsContent.trim()}`);
   }
-  if (state.mode === "plan") {
+  if (effectiveMode === "plan") {
     const noun = ws?.workspaceKind === "writing" ? "drafts or notes" : "files";
     parts.push(
       `Active mode: PLAN FIRST (read-only). Do not edit ${noun}, write files, or run commands yet. ` +
@@ -16110,12 +16196,12 @@ function scrollToBottom(force = false) {
   if (force) el("jump-btn").classList.remove("is-visible");
 }
 
-async function submitPrompt(overrideText = null, overrideAttachments = null) {
+async function submitPrompt(overrideText = null, overrideAttachments = null, options = {}) {
   const input = el("input");
   const text = overrideText !== null ? overrideText : input.value.trim();
   const atts = overrideAttachments !== null ? overrideAttachments : state.attachments.slice();
   if (!text && !atts.length) return;
-  if (state.busy) return;
+  if (state.busy && !options.alreadyBusy) return;
 
   if (overrideText === null) {
     closeSlashPopover();
@@ -16126,9 +16212,15 @@ async function submitPrompt(overrideText = null, overrideAttachments = null) {
     renderComposerAttachments();
   }
 
-  // Always intercept `/web key ...` even if attachments are queued so an API key is never sent to the model.
-  if (text.startsWith("/") && (!atts.length || /^\/web\b/i.test(text)) && tryHandleSlashInput(text)) {
-    return;
+  // Always intercept `/web key ...` and skills/slash commands unless already expanded by a skill.
+  if (!options.skipSlashIntercept && text.startsWith("/")) {
+    const isSkillInvocation = (() => {
+      const m = text.match(/^\/([a-z0-9_-]+)/i);
+      return m && (state.skills || []).some((s) => s.name === m[1].toLowerCase());
+    })();
+    if ((!atts.length || /^\/web\b/i.test(text) || isSkillInvocation) && tryHandleSlashInput(text, atts)) {
+      return;
+    }
   }
 
   const empty = el("empty");
@@ -16145,13 +16237,15 @@ async function submitPrompt(overrideText = null, overrideAttachments = null) {
     }
   }
   if (text) sections.push(text);
-  if (text && state.workspace.active && text.includes("@")) {
-    setBusy(true);
+  // Only scan user-typed text for @mentions (never untrusted project skill templates).
+  const mentionScanText = options.mentionSourceText !== undefined ? options.mentionSourceText : text;
+  if (mentionScanText && state.workspace.active && mentionScanText.includes("@")) {
+    if (!options.alreadyBusy) setBusy(true);
     try {
       const mResp = await fetch("/v1/workspace/mentions", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ text }),
+        body: JSON.stringify({ text: mentionScanText }),
       });
       if (mResp.ok) {
         const mData = await mResp.json();
@@ -16160,18 +16254,19 @@ async function submitPrompt(overrideText = null, overrideAttachments = null) {
         }
       }
     } catch {}
-    setBusy(false);
+    if (!options.alreadyBusy) setBusy(false);
   }
   const promptForModel = sections.join("\n\n");
+  const displayText = options.displayText || text;
 
   state.messages.push({ role: "user", content: promptForModel });
-  setInitialChatTitle(text, atts);
-  appendUserTurn(text, atts);
+  setInitialChatTitle(displayText, atts);
+  appendUserTurn(displayText, atts);
 
   state.pinnedToBottom = true;
   scrollToBottom(true);
 
-  await runAssistantResponse();
+  await runAssistantResponse({ forcePlanMode: Boolean(options.forcePlanMode) });
 }
 
 function appendUserTurn(text, attachments) {
@@ -16201,7 +16296,8 @@ function appendUserTurn(text, attachments) {
   el("thread").appendChild(turn);
 }
 
-async function runAssistantResponse() {
+async function runAssistantResponse({ forcePlanMode = false } = {}) {
+  const effectiveMode = forcePlanMode ? "plan" : state.mode;
   const runId = ++state.runSeq;
   for (const oldBtn of el("thread").querySelectorAll("[data-regen-turn]")) {
     oldBtn.remove();
@@ -16606,7 +16702,7 @@ async function runAssistantResponse() {
   };
 
   try {
-    const tools = activeToolDefinitions();
+    const tools = activeToolDefinitions(effectiveMode);
     let retriedOverflowThisTurn = false;
     const latestUserPrompt = (() => {
       for (let i = state.messages.length - 1; i >= 0; i--) {
@@ -16626,7 +16722,7 @@ async function runAssistantResponse() {
       let roundUsage = null;
       partialAnswer = "";
       const apiMessages = [];
-      const systemContent = buildSessionSystemPrompt(isFinalSynthesisRound ? [] : tools);
+      const systemContent = buildSessionSystemPrompt(isFinalSynthesisRound ? [] : tools, effectiveMode);
       if (systemContent) {
         apiMessages.push({ role: "system", content: systemContent });
       }
@@ -17065,6 +17161,7 @@ async function runAssistantResponse() {
             const readBudget = computeWebReadByteBudget(usedForCall, roundToolCalls.length);
             const respBudget = computeWebToolByteBudget(usedForCall, roundToolCalls.length);
             const result = await runToolCallWithApproval(call, card, signal, {
+              effectiveMode,
               approvalSlot,
               maxReadBytes: readBudget,
               onApprovalStart: () => {
@@ -17516,8 +17613,9 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
     args = {};
   }
 
-  // Fail-closed Plan mode enforcement in Web Chat.
-  if (state.mode === "plan") {
+  // Fail-closed Plan mode enforcement in Web Chat (uses per-turn effectiveMode without mutating state.mode).
+  const activeRunMode = hooks?.effectiveMode || state.mode;
+  if (activeRunMode === "plan") {
     const readOnlyGit = new Set(["status", "diff", "log", "show", "blame", "branch", "stash_list"]);
     const isBlockedGit = name === "workspace_git" && !readOnlyGit.has(String(args.action || args.operation || "").trim().toLowerCase());
     const hasSpecialistWrite = (() => {
@@ -17929,7 +18027,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
 
       // Locked lines and protected paths ALWAYS require explicit confirmation.
       // Honor session auto-edit only when in Auto-edit mode; honor project rules in Ask/Auto-edit mode.
-      const allowAutoByEdit = state.mode === "auto-edit";
+      const allowAutoByEdit = activeRunMode === "auto-edit";
       const allowAutoByRule = Boolean(plan.autoApprovedByRule ?? (plan.autoApproved && !state.permissions.autoEdit));
       let decision = (!plan.forcePrompt && (allowAutoByEdit || allowAutoByRule || workspacePane.hasFileGrant(plan.path))) ? "apply" : null;
       if (!decision) {
@@ -18827,6 +18925,7 @@ function openSettingsModal() {
   void pollModelHealthOnce();
   void refreshWebSearchStatus();
   void refreshPermissions();
+  void refreshSkills();
 
   const disabledSet = getDisabledToolsSet();
   const list = el("settings-tools");
@@ -19471,6 +19570,7 @@ const SLASH_COMMANDS = [
   { name: "/new", args: "", desc: "Start a fresh conversation" },
   { name: "/clear", args: "", desc: "Clear conversation" },
   { name: "/mode", args: "[plan|ask|auto-edit]", desc: "Switch between Plan first, Ask, and Auto-edit (Shift+Tab)" },
+  { name: "/skills", args: "", desc: "Show reusable writing and coding slash skills" },
   { name: "/files", args: "", desc: "Toggle the file pane" },
   { name: "/cron", args: "", desc: "Manage scheduled local tasks" },
   { name: "/git", args: "[status|diff|log|branch]", desc: "Inspect Git status, diff, or log" },
@@ -19621,7 +19721,14 @@ function updateSlashPopover() {
   let matches;
   if (spaceIdx === -1) {
     const q = raw.toLowerCase();
-    matches = SLASH_COMMANDS
+    const skillCommands = (state.skills || []).map((s) => ({
+      name: `/${s.name}`,
+      args: s.argumentsHint || "",
+      desc: s.description || "",
+      isSkill: true,
+    }));
+    const allCmds = [...SLASH_COMMANDS, ...skillCommands];
+    matches = allCmds
       .filter((c) => c.name.startsWith(q))
       .map((c) => ({ ...c, cmd: c.name, runArg: "", fill: c.args ? `${c.name} ` : c.name }));
   } else {
@@ -19667,8 +19774,52 @@ function renderSlashPopover() {
   activeEl?.scrollIntoView({ block: "nearest" });
 }
 
-function tryHandleSlashInput(text) {
-  const match = text.match(/^\/([a-z0-9-]+)(?:\s+([\s\S]*))?$/i);
+async function refreshSkills() {
+  try {
+    const resp = await fetch("/v1/skills");
+    if (!resp.ok) return;
+    const data = await resp.json();
+    state.skills = Array.isArray(data.skills) ? data.skills : [];
+    state.skillsCanManage = Boolean(data.canManage);
+  } catch {}
+}
+
+async function runWebSkill(skillName, arg, attachments = null) {
+  if (state.busy) return;
+  const atts = attachments !== null ? attachments : state.attachments.slice();
+  if (attachments === null && state.attachments.length) {
+    state.attachments = [];
+    renderComposerAttachments();
+  }
+  setBusy(true);
+  try {
+    const resp = await fetch("/v1/skills/expand", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name: skillName, arguments: arg || "" }),
+    });
+    if (!resp.ok) {
+      setBusy(false);
+      showToast(`Skill /${skillName} not found`);
+      return;
+    }
+    const data = await resp.json();
+    const displayText = arg ? `/${skillName} ${arg}` : `/${skillName}`;
+    await submitPrompt(data.prompt, atts, {
+      alreadyBusy: true,
+      skipSlashIntercept: true,
+      forcePlanMode: data.preferredMode === "plan",
+      displayText,
+      mentionSourceText: arg || "",
+    });
+  } catch {
+    setBusy(false);
+    showToast(`Could not run /${skillName}`);
+  }
+}
+
+function tryHandleSlashInput(text, attachments = null) {
+  const match = text.match(/^\/([a-z0-9_-]+)(?:\s+([\s\S]*))?$/i);
   if (!match) return false;
   const rawCmd = `/${match[1].toLowerCase()}`;
   const canonical = SLASH_ALIASES[rawCmd] || rawCmd;
@@ -19676,6 +19827,11 @@ function tryHandleSlashInput(text) {
   const known = SLASH_COMMANDS.some((c) => c.name === canonical);
   if (known) {
     runSlashCommand(canonical, arg);
+    return true;
+  }
+  const skillName = match[1].toLowerCase();
+  if ((state.skills || []).some((s) => s.name === skillName)) {
+    void runWebSkill(skillName, arg, attachments);
     return true;
   }
   if (!arg) {
@@ -19702,12 +19858,21 @@ function appendSlashHelpCard() {
       `</button>`
     );
   }).join("");
+  const skillRows = (state.skills || []).map((s) => {
+    const label = s.argumentsHint ? `/${s.name} ${s.argumentsHint}` : `/${s.name}`;
+    return (
+      `<button class="slash-help-row" type="button" data-help-cmd="/${escapeHTML(s.name)}" data-help-has-args="${Boolean(s.argumentsHint)}">` +
+        `<code>${escapeHTML(label)}</code>` +
+        `<span>${escapeHTML(s.description)}</span>` +
+      `</button>`
+    );
+  }).join("");
   card.innerHTML =
     `<div class="slash-notice-head">` +
-      `<strong>Slash commands</strong>` +
+      `<strong>Slash commands &amp; skills</strong>` +
       `<button class="app-modal-close slash-notice-close" type="button" aria-label="Dismiss">${ICONS.x}</button>` +
     `</div>` +
-    `<div class="slash-help-grid">${rows}</div>`;
+    `<div class="slash-help-grid">${rows}${skillRows}</div>`;
 
   card.querySelector(".slash-notice-close")?.addEventListener("click", () => {
     card.remove();
@@ -19749,6 +19914,7 @@ function openModelPickerMenu() {
 function runSlashCommand(cmd, arg) {
   switch (cmd) {
     case "/help":
+    case "/skills":
       appendSlashHelpCard();
       return;
 
@@ -20084,6 +20250,15 @@ function runSlashCommand(cmd, arg) {
         : order[(order.indexOf(state.theme) + 1) % order.length];
       applyTheme(next);
       showToast(`Theme set to ${next}`);
+      return;
+    }
+
+    default: {
+      const skillName = String(cmd || "").replace(/^\//, "").toLowerCase();
+      if ((state.skills || []).some((s) => s.name === skillName)) {
+        void runWebSkill(skillName, arg);
+        return;
+      }
       return;
     }
   }
