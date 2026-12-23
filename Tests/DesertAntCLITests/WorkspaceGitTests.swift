@@ -17,6 +17,8 @@ final class WorkspaceGitTests: XCTestCase {
         XCTAssertEqual(WorkspaceGit.runGit(["init", "-q", "-b", "main"], in: dir).exitCode, 0)
         XCTAssertEqual(WorkspaceGit.runGit(["config", "user.name", "Test User"], in: dir).exitCode, 0)
         XCTAssertEqual(WorkspaceGit.runGit(["config", "user.email", "test@example.com"], in: dir).exitCode, 0)
+        // Git for Windows can restore files with CRLF line endings.
+        XCTAssertEqual(WorkspaceGit.runGit(["config", "core.autocrlf", "false"], in: dir).exitCode, 0)
 
         try "# Demo\nLine 2\nLine 3\n".write(to: dir.appendingPathComponent("README.md"), atomically: true, encoding: .utf8)
         XCTAssertEqual(WorkspaceGit.runGit(["add", "README.md"], in: dir).exitCode, 0)

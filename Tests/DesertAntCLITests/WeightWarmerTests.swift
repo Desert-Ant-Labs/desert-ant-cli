@@ -363,8 +363,7 @@ private final class PhaseMockServer: @unchecked Sendable {
                 }
             }
             if cfd < 0 { break }
-            var buf = [UInt8](repeating: 0, count: 8192)
-            _ = read(cfd, &buf, buf.count)
+            _ = readMockRequest(from: cfd)
             let body = [
                 ": da-phase: loading_model",
                 ": da-phase: reading_prompt",

@@ -9,7 +9,7 @@ run = "swift build"
 
 [tasks.test]
 description = "Run this package's tests."
-run = "swift test --filter DesertAntCLITests"
+run = "swift test"
 
 [tasks.run]
 description = "Run the CLI, e.g. mise run run -- models."

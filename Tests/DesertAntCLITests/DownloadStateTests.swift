@@ -293,10 +293,13 @@ final class DownloadStateTests: XCTestCase {
         let lockPath = DownloadLock.lockFilePath(for: key, cacheRoot: cacheRoot)
         let statePath = DownloadState.filePath(model: "gemma-4-e2b", edition: "silver", directory: downloadsDir)
 
-        // Child process acquires the exact OS flock, writes downloading progress, then marks done and unlocks.
+        let seenPath = tempDir.appendingPathComponent("seen").path
+
+        // Child process acquires the exact OS flock, writes downloading progress, then marks done and
+        // unlocks once the waiter has seen that progress.
         let script = """
         import fcntl, json, os, sys, time
-        lock_path, state_path = sys.argv[1], sys.argv[2]
+        lock_path, state_path, seen_path = sys.argv[1:4]
         fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o644)
         fcntl.flock(fd, fcntl.LOCK_EX)
         def write_state(state, done):
@@ -309,18 +312,20 @@ final class DownloadStateTests: XCTestCase {
                 }, f)
             os.replace(tmp, state_path)
         write_state("downloading", 350)
-        time.sleep(0.35)
+        deadline = time.time() + 10
+        while not os.path.exists(seen_path) and time.time() < deadline:
+            time.sleep(0.025)
         write_state("done", 1000)
         fcntl.flock(fd, fcntl.LOCK_UN)
         os.close(fd)
         """
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/python3")
-        proc.arguments = ["-c", script, lockPath, statePath]
+        proc.arguments = ["-c", script, lockPath, statePath, seenPath]
         try proc.run()
 
         // Wait until the child has written the initial downloading state and holds the flock.
-        for _ in 0..<40 {
+        for _ in 0..<400 {
             if DownloadState.read(model: "gemma-4-e2b", edition: "silver", directory: downloadsDir)?.state == .downloading {
                 break
             }
@@ -341,6 +346,7 @@ final class DownloadStateTests: XCTestCase {
             onWaiting: {
                 if let rec = DownloadState.read(model: "gemma-4-e2b", edition: "silver", directory: downloadsDir) {
                     observed.add(rec.completedBytes)
+                    FileManager.default.createFile(atPath: seenPath, contents: nil)
                 }
             }
         ) { didWait in

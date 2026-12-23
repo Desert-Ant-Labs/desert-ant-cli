@@ -1213,10 +1213,12 @@ enum ServeSocket {
         guard fd != INVALID_SOCKET else {
             throw RunError("Could not open socket: \(lastErrorDescription()).")
         }
-        var reuse: Int32 = 1
-        _ = withUnsafePointer(to: &reuse) { ptr in
+        // On Windows, SO_REUSEADDR lets two servers listen on one port. ~SO_REUSEADDR is
+        // SO_EXCLUSIVEADDRUSE, a C macro that Swift does not import.
+        var exclusive: Int32 = 1
+        _ = withUnsafePointer(to: &exclusive) { ptr in
             ptr.withMemoryRebound(to: CChar.self, capacity: MemoryLayout<Int32>.size) { cptr in
-                WinSDK.setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, cptr, Int32(MemoryLayout<Int32>.size))
+                WinSDK.setsockopt(fd, SOL_SOCKET, ~SO_REUSEADDR, cptr, Int32(MemoryLayout<Int32>.size))
             }
         }
 

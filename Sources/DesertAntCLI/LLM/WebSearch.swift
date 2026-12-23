@@ -796,10 +796,11 @@ private final class LoopbackCallbackServer: @unchecked Sendable {
             if wsaStarted { _ = WSACleanup() }
             throw TavilyOAuth.OAuthError("Could not open local callback socket.")
         }
+        // ~SO_REUSEADDR is SO_EXCLUSIVEADDRUSE, a C macro that Swift does not import.
         var opt: Int32 = 1
         _ = withUnsafePointer(to: &opt) { ptr in
             ptr.withMemoryRebound(to: CChar.self, capacity: 1) { cptr in
-                WinSDK.setsockopt(s, SOL_SOCKET, SO_REUSEADDR, cptr, Int32(MemoryLayout<Int32>.size))
+                WinSDK.setsockopt(s, SOL_SOCKET, ~SO_REUSEADDR, cptr, Int32(MemoryLayout<Int32>.size))
             }
         }
         var addr = SOCKADDR_IN()
