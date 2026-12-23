@@ -3794,6 +3794,7 @@ Before an approved edit writes to disk, desertant checks that the file was not m
 
 - **In `da chat`:** Each edit prints a word-wrapped diff preview and asks: `y` approves that change once, `a` approves edits to that file for the rest of the session, `p` adds that file to the project allowlist, `d` prints the full diff, and Enter or `n` declines.
 - **Auto-edit mode:** Pass `--auto-edit` to `da chat` or `da run`, or run `/auto-edit on` (`/auto-edit save` to keep it on for the project) inside chat. Auto-edit shows a warning and applies unlocked file edits in the working folder without asking. Locked lines and destructive Git actions (`commit`, `checkout`, `discard`, `stash`) still ask, and every edit saves a backup snapshot (`/revert` or `/history`).
+- **Unattended mode (`--allow-all` / `--yolo`):** For headless automation, CI, or sandboxed coding evaluations with no terminal, pass `--allow-all` (alias `--yolo`) to `da run` or `da chat`. Every file edit, Git action, shell command, and enabled web request runs without prompting. This flag is never saved to `permissions.json` and cannot be combined with `--read-only`. Combine with `--max-rounds <n>` (defaults to `0`, unlimited) and `--command-timeout <seconds>` (1 to 600s, default 45s) to control long agent runs.
 - **Project allowlist:** Run `/allow <pattern>` inside `da chat` (or pass `--allow <pattern>` on the command line) to pre-approve specific file globs (`docs/*.md`, `src/**`, `README.md`), safe command prefixes (`run:swift test`, `run:npm test`), safe Git staging (`git:stage`, `git:unstage`), or public web hosts (`web:docs.swift.org`, `web:*.github.com`). Rules are saved outside your folder in the workspace state directory (`permissions.json`, `0600`) so Git stays clean and untrusted repos cannot grant themselves permissions. Run `/allow` to inspect rules, `/allow rm <n>` to remove one, or `/allow clear` to reset.
 - **In `da serve` (Web Chat):** Direct tool writes remain blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply**, **Allow `<file>`**, **Allow in project**, or **Decline**. Open **Settings** to toggle **Auto-edit files** (with warning) or edit the **Project allowlist**.
 
@@ -4820,7 +4821,7 @@ da chat qwen3.5-4b:standard
 - `da paths --json [--dir <folder>]`: print canonical cache, config, status, session, server, and workspace state paths for external tools.
 - `da web`: inspect or set up optional Tavily sign-in for web search (`da web status`, `da web login`, `da web key`, `da web logout`). Web search works right away without an account; signing in gives 1,000 free searches a month. See [serve.md](serve.md).
 - `da cron`: schedule recurring or one-shot local prompts (`da cron add`, `list`, `run`, `pause`, `resume`, `cancel`, `rm`, `logs`); see [cron.md](cron.md).
-- `da run <model> "<prompt>"`: print one reply. `-f` attaches a file, `--dir <folder>` grants scoped folder tools and loads `AGENTS.md`, and `--json-schema schema.json` makes the reply match a JSON schema.
+- `da run <model> "<prompt>"`: print one reply. `-f` attaches a file, `--dir <folder>` grants scoped folder tools and loads `AGENTS.md`, `--allow-all` (alias `--yolo`) approves all edits and commands without a terminal for unattended runs, `--max-rounds <n>` caps tool rounds (`0` is unlimited by default), `--command-timeout <seconds>` sets the default `workspace_run` timeout (1 to 600s), and `--json-schema schema.json` makes the reply match a JSON schema.
 - `da serve <model>`: start an OpenAI- and Anthropic-compatible server and open the offline web chat (with a split-pane Markdown Preview, direct inline editor, paragraph locking, word-level diffs, durable snapshot History, and one-click `AGENTS.md` setup) in your browser. The browser stays closed over SSH, in CI, with `--tailscale`, `--tailscale-https`, or a `--host` other than loopback, and on Linux without `DISPLAY` or `WAYLAND_DISPLAY`. `--open` opens it anyway, and `--no-open` or `DESERTANT_NO_OPEN=1` keeps it closed.
 - `da bench <model>`: measure speed and memory. `da bench --all` measures every downloaded model.
 - `da pull <model>`: download a model.
@@ -5163,6 +5164,7 @@ da chat --list-commands --json
   "flags": [
     "--resume",
     "--continue",
+    "--fork",
     "--name",
     "--session-id",
     "--dir",
@@ -5170,8 +5172,12 @@ da chat --list-commands --json
     "--read-only",
     "--web",
     "--auto-edit",
+    "--allow-all",
+    "--yolo",
     "--allow-web",
     "--allow",
+    "--max-rounds",
+    "--command-timeout",
     "--server",
     "--no-server",
     "--list-commands",
@@ -7332,9 +7338,9 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 .composer-model-btn {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  gap: 4px;
   height: 24px;
-  padding: 0 7px;
+  padding: 0 4px;
   border: 0;
   border-radius: 999px;
   corner-shape: round;
@@ -7343,8 +7349,9 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   font-family: var(--chat-font-ui);
   font-size: 0.74rem;
   font-weight: 500;
+  line-height: 1;
   cursor: pointer;
-  max-width: min(19rem, 62vw);
+  max-width: min(21rem, 68vw);
   transition: background-color 130ms ease, color 130ms ease;
 }
 
@@ -7362,7 +7369,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   white-space: nowrap;
   font-weight: 500;
   letter-spacing: -0.005em;
-  color: var(--chat-ink-secondary);
+  color: var(--chat-ink-muted);
 }
 
 .composer-model-btn:hover .chat-model-label,
@@ -7376,118 +7383,78 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 }
 
 .composer-model-edition {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
   color: var(--chat-ink-faint);
   font-weight: 500;
   white-space: nowrap;
 }
 
-.composer-model-btn #model-chevron svg,
-.composer-think-btn #think-chevron svg {
+.composer-model-btn #model-chevron svg {
   width: 11px;
   height: 11px;
+  display: block;
   color: var(--chat-ink-faint);
+  transform: translateY(-0.5px);
 }
 
-.composer-think-wrap {
-  position: relative;
-  display: inline-flex;
-  align-items: center;
-}
-
-.composer-think-label {
-  color: var(--chat-ink-secondary);
-  font-weight: 500;
-}
-
-.composer-think-btn:hover .composer-think-label,
-.composer-think-btn[aria-expanded="true"] .composer-think-label {
-  color: var(--chat-ink);
-}
-
-.think-popover {
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 10px);
-  z-index: 65;
-  width: 210px;
-  padding: 6px;
-  border-radius: 16px;
-  background: var(--chat-popover-bg);
-  box-shadow: var(--chat-glass-shadow-hover), 0 0 0 1px var(--chat-border-strong);
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.think-popover[hidden] {
-  display: none;
-}
-
-.think-popover-title {
-  padding: 5px 9px 4px;
-  font-size: 0.7rem;
-  font-weight: 600;
-  color: var(--chat-ink-muted);
-}
-
-.think-option {
+.chat-model-dropdown .chat-think-bar {
+  list-style: none;
   display: flex;
   align-items: center;
+  justify-content: space-between;
   gap: 8px;
-  width: 100%;
-  padding: 6px 8px;
-  border: 0;
-  border-radius: 10px;
-  background: transparent;
-  color: var(--chat-ink);
-  font-family: inherit;
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 110ms ease;
+  padding: 2px 6px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--chat-border);
 }
 
-.think-option:hover,
-.think-option:focus-visible {
-  background: var(--chat-fill);
-  outline: none;
-}
-
-.think-option-check {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 14px;
-  height: 14px;
-  color: var(--chat-info);
+.chat-think-bar-label {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+  padding-left: 2px;
   flex: none;
 }
 
-.think-option-check svg {
-  width: 13px;
-  height: 13px;
-  opacity: 0;
+.chat-think-switch {
+  display: inline-grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill);
+  flex: 1;
 }
 
-.think-option[aria-checked="true"] .think-option-check svg {
-  opacity: 1;
-}
-
-.think-option-main {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.think-option-name {
-  font-size: 0.78rem;
+.chat-think-tab {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  border-radius: 999px;
+  corner-shape: round;
+  height: 24px;
+  padding: 0 6px;
+  font-family: var(--chat-font-ui);
+  font-size: 0.7rem;
   font-weight: 500;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease, box-shadow 130ms ease;
+}
+
+.chat-think-tab:hover {
   color: var(--chat-ink);
 }
 
-.think-option-desc {
-  font-size: 0.68rem;
-  color: var(--chat-ink-muted);
+.chat-think-tab[aria-checked="true"] {
+  background: var(--chat-glass-bg-strong);
+  color: var(--chat-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--chat-border);
 }
 
 .chat-model-dropdown .app-options {
@@ -7495,7 +7462,8 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   right: 0;
   top: auto;
   bottom: calc(100% + 10px);
-  min-width: 18rem;
+  min-width: min(19rem, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
   max-height: min(32rem, calc(100vh - 7rem));
   padding: 6px;
   overflow-y: auto;
@@ -7520,9 +7488,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 /* Segmented Silver / Standard edition toggle at the top of the model picker. */
 .chat-model-dropdown .chat-edition-bar {
   list-style: none;
-  padding: 4px 6px 8px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--chat-border);
+  padding: 4px 6px 6px;
 }
 
 .chat-edition-switch {
@@ -9262,10 +9228,10 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 5px;
+  gap: 0;
   height: 24px;
-  min-width: 24px;
-  padding: 0 4px;
+  min-width: 22px;
+  padding: 0 2px;
   border: 0;
   border-radius: 999px;
   background: transparent;
@@ -9281,6 +9247,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 .composer-ctx-btn:focus-visible,
 .composer-ctx-btn[aria-expanded="true"] {
   background: var(--chat-fill);
+  padding: 0 5px;
   outline: none;
 }
 
@@ -9299,10 +9266,16 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 .composer-ctx-btn[aria-expanded="true"] .ctx-hover-pct {
   max-width: 3rem;
   opacity: 1;
+  margin-right: 5px;
 }
 
 .composer-ctx-btn.is-warm .ctx-hover-pct {
   color: #b87324;
+}
+
+.ctx-ring {
+  display: block;
+  transform: translateY(-0.5px);
 }
 
 .ctx-ring-track {
@@ -10224,7 +10197,6 @@ html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
 .chat-composer-wrap:has(.tools-popover:not([hidden])),
 .chat-composer-wrap:has(.attach-popover:not([hidden])),
 .chat-composer-wrap:has(.ctx-popover:not([hidden])),
-.chat-composer-wrap:has(.think-popover:not([hidden])),
 .chat-composer-wrap:has(.chat-model-dropdown .app-options:not([hidden])) {
   z-index: 60;
 }
@@ -11101,22 +11073,24 @@ html[data-theme="dark"] .tools-popover-item[aria-checked="true"] .tools-popover-
 }
 
 .composer-hint {
-  max-width: var(--chat-max-width);
-  margin: 8px auto 0;
+  width: 100%;
+  max-width: calc(var(--chat-max-width) + 2.5rem);
+  box-sizing: border-box;
+  margin: 6px auto 0;
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 12px;
   font-size: 0.7rem;
   color: var(--chat-ink-faint);
-  padding: 0 2px;
+  padding: 0 14px;
   pointer-events: auto;
 }
 
 .composer-hint-right {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
+  gap: 2px;
   margin-left: auto;
 }
 
@@ -11971,10 +11945,6 @@ dialog.studio-modal {
   .chat-toolbar-extra {
     gap: 2px;
   }
-  .chat-model-dropdown .app-filter {
-    max-width: 34vw;
-    padding: 0 6px;
-  }
   #new-chat-btn {
     width: 30px;
     padding: 0;
@@ -12008,7 +11978,8 @@ dialog.studio-modal {
   .chat-diff-bar input[type="range"] {
     width: 58px;
   }
-  #edition-badge,
+  #edition-badge:not(.is-loading),
+  .composer-model-edition-sep:not(.is-loading),
   .bench-btn-label,
   .chat-hw-badge,
   .composer-hint-text {
@@ -14959,44 +14930,15 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
           <span id="model-status-text">Loading...</span>
         </span>
         <div class="app-dropdown chat-model-dropdown">
-          <button class="composer-model-btn" id="model-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Switch local model or edition">
+          <button class="composer-model-btn" id="model-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="model-options" title="Switch local model, edition, or thinking level">
             <span class="chat-model-label" id="model-label">__DISPLAY_NAME__</span>
-            <span class="composer-model-sep" aria-hidden="true">·</span>
+            <span class="composer-model-sep composer-model-edition-sep" id="edition-sep" aria-hidden="true">·</span>
             <span class="composer-model-edition" id="edition-badge">__EDITION__</span>
-            <span id="model-chevron"></span>
-          </button>
-          <ul class="app-options" id="model-options" role="listbox" hidden></ul>
-        </div>
-        <div class="composer-think-wrap" id="think-wrap">
-          <button class="composer-model-btn composer-think-btn" id="think-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="think-popover" title="Thinking effort">
-            <span class="composer-think-label" id="think-label">Thinking</span>
             <span class="composer-model-sep" id="think-sep" aria-hidden="true" hidden>·</span>
             <span class="composer-model-edition" id="think-level" hidden></span>
-            <span id="think-chevron"></span>
+            <span id="model-chevron"></span>
           </button>
-          <div class="think-popover" id="think-popover" role="menu" aria-label="Thinking effort" hidden>
-            <div class="think-popover-title">Thinking</div>
-            <button class="think-option" type="button" role="menuitemradio" data-think-effort="auto" aria-checked="true">
-              <span class="think-option-check" aria-hidden="true"></span>
-              <span class="think-option-main"><span class="think-option-name">Auto</span><span class="think-option-desc">Model default</span></span>
-            </button>
-            <button class="think-option" type="button" role="menuitemradio" data-think-effort="none" aria-checked="false">
-              <span class="think-option-check" aria-hidden="true"></span>
-              <span class="think-option-main"><span class="think-option-name">Off</span><span class="think-option-desc">Fastest direct reply</span></span>
-            </button>
-            <button class="think-option" type="button" role="menuitemradio" data-think-effort="low" aria-checked="false">
-              <span class="think-option-check" aria-hidden="true"></span>
-              <span class="think-option-main"><span class="think-option-name">Low</span><span class="think-option-desc">Brief reasoning</span></span>
-            </button>
-            <button class="think-option" type="button" role="menuitemradio" data-think-effort="medium" aria-checked="false">
-              <span class="think-option-check" aria-hidden="true"></span>
-              <span class="think-option-main"><span class="think-option-name">Medium</span><span class="think-option-desc">Balanced depth</span></span>
-            </button>
-            <button class="think-option" type="button" role="menuitemradio" data-think-effort="high" aria-checked="false">
-              <span class="think-option-check" aria-hidden="true"></span>
-              <span class="think-option-main"><span class="think-option-name">High</span><span class="think-option-desc">Deep reasoning</span></span>
-            </button>
-          </div>
+          <ul class="app-options" id="model-options" role="menu" aria-label="Model, edition, and thinking effort" hidden></ul>
         </div>
         <div class="composer-ctx-wrap" id="ctx-meter-wrap">
           <button class="composer-ctx-btn" id="ctx-meter-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="ctx-popover" title="Context usage" aria-label="Inspect context usage">
@@ -15416,7 +15358,7 @@ const STORAGE = {
 let workspacePane = null;
 let benchmark = null;
 
-const MAX_TOOL_ROUNDS = 16;
+const MAX_TOOL_ROUNDS = 0; // 0 = unlimited; user Stop/Esc, auto-compaction, and loop detection bound runs.
 
 const STARTERS = [
   { title: "Summarize architecture trade-offs", sub: "Local vs cloud inference in a table", prompt: "Compare running small local models on-device vs cloud APIs across latency, privacy, cost, and offline reliability. Present it as a concise Markdown table." },
@@ -15711,6 +15653,8 @@ function loadSettings() {
     merged.disabledTools = Array.isArray(merged.disabledTools)
       ? merged.disabledTools.filter((name) => typeof name === "string" && name.length > 0)
       : [];
+    const validEfforts = new Set(["auto", "none", "low", "medium", "high"]);
+    merged.reasoningEffort = validEfforts.has(merged.reasoningEffort) ? merged.reasoningEffort : "auto";
     merged.version = 4;
     return merged;
   } catch {
@@ -15780,9 +15724,6 @@ function init() {
   el("brand-mark").innerHTML = MARK_SVG;
   el("empty-mark").innerHTML = MARK_SVG;
   el("model-chevron").innerHTML = ICONS.chevronUpDown;
-  const thinkChevron = el("think-chevron");
-  if (thinkChevron) thinkChevron.innerHTML = ICONS.chevronUpDown;
-  document.querySelectorAll(".think-option-check").forEach((n) => { n.innerHTML = ICONS.check; });
   syncThinkingUI();
   el("bench-btn").innerHTML = `${ICONS.gauge}<span class="bench-btn-label">Benchmark</span>`;
   el("sessions-btn").innerHTML = `${ICONS.history}<span class="bench-btn-label">History</span>`;
@@ -15957,17 +15898,10 @@ function bindEvents() {
 
   const modelBtn = el("model-btn");
   const modelList = el("model-options");
-  const thinkBtn = el("think-btn");
-  const thinkPop = el("think-popover");
-  const closeThinkPopover = () => {
-    if (thinkPop) thinkPop.hidden = true;
-    thinkBtn?.setAttribute("aria-expanded", "false");
-  };
   const toggleModelMenu = (e) => {
     e.stopPropagation();
     closeToolsPopover();
     closeAttachPopover();
-    closeThinkPopover();
     const ctxPop = el("ctx-popover");
     if (ctxPop) ctxPop.hidden = true;
     el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
@@ -15980,37 +15914,10 @@ function bindEvents() {
     modelBtn.setAttribute("aria-expanded", String(open));
   };
   modelBtn.addEventListener("click", toggleModelMenu);
-  thinkBtn?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    closeToolsPopover();
-    closeAttachPopover();
-    if (!modelList.hidden) {
-      modelList.hidden = true;
-      modelBtn.setAttribute("aria-expanded", "false");
-    }
-    const ctxPop = el("ctx-popover");
-    if (ctxPop) ctxPop.hidden = true;
-    el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
-    const open = thinkPop.hidden;
-    thinkPop.hidden = !open;
-    thinkBtn.setAttribute("aria-expanded", String(open));
-  });
-  thinkPop?.addEventListener("click", (e) => {
-    const opt = e.target.closest("[data-think-effort]");
-    if (!opt) return;
-    const effort = opt.getAttribute("data-think-effort") || "auto";
-    state.settings.reasoningEffort = effort;
-    saveSettings();
-    syncThinkingUI();
-    closeThinkPopover();
-  });
   document.addEventListener("click", (e) => {
     if (!modelList.hidden) {
       modelList.hidden = true;
       modelBtn.setAttribute("aria-expanded", "false");
-    }
-    if (thinkPop && !thinkPop.hidden && !thinkPop.contains(e.target) && !thinkBtn?.contains(e.target)) {
-      closeThinkPopover();
     }
     if (state.toolsPopoverOpen && !e.target.closest("#tools-wrap")) {
       closeToolsPopover();
@@ -16514,9 +16421,6 @@ function bindEvents() {
       if (willOpen) {
         closeToolsPopover();
         closeAttachPopover();
-        const tp = el("think-popover");
-        if (tp) tp.hidden = true;
-        el("think-btn")?.setAttribute("aria-expanded", "false");
         const ml = el("model-options");
         if (ml) ml.hidden = true;
         el("model-btn")?.setAttribute("aria-expanded", "false");
@@ -16664,7 +16568,6 @@ function bindEvents() {
       clearChat();
     } else if (e.key === "Escape") {
       const modelList = el("model-options");
-      const thinkPop = el("think-popover");
       const ctxPop = el("ctx-popover");
       const attachPop = el("attach-popover");
       if (state.mentionOpen) {
@@ -16683,14 +16586,12 @@ function bindEvents() {
         e.preventDefault();
         ctxPop.hidden = true;
         el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
-      } else if (thinkPop && !thinkPop.hidden) {
-        e.preventDefault();
-        thinkPop.hidden = true;
-        el("think-btn")?.setAttribute("aria-expanded", "false");
       } else if (modelList && !modelList.hidden) {
         e.preventDefault();
         modelList.hidden = true;
-        el("model-btn")?.setAttribute("aria-expanded", "false");
+        const mBtn = el("model-btn");
+        mBtn?.setAttribute("aria-expanded", "false");
+        mBtn?.focus();
       } else if (state.busy && !document.querySelector("dialog[open]")) {
         stopGeneration();
       }
@@ -17006,7 +16907,7 @@ function renderModelOptions() {
 
   const downloadedHTML = downloadedRows.map((m) => {
     const selected = m.id === state.activeModel && m.editionKey === state.activeEdition;
-    return `<li role="option" class="app-option" aria-selected="${selected}" data-model-id="${escapeHTML(m.id)}" data-model-edition="${escapeHTML(m.editionKey)}">` +
+    return `<li role="menuitemradio" tabindex="0" class="app-option" aria-checked="${selected}" aria-selected="${selected}" data-model-id="${escapeHTML(m.id)}" data-model-edition="${escapeHTML(m.editionKey)}">` +
       `<svg class="app-option-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>` +
       `<span class="app-option-label">${escapeHTML(m.displayName)}</span>` +
       `<span class="app-option-hint">${escapeHTML(m.edition)}</span>` +
@@ -17031,18 +16932,42 @@ function renderModelOptions() {
     availableHTML = `<li class="chat-edition-empty" role="presentation">No ${escapeHTML(edLabel)} models available.</li>`;
   }
 
-  list.innerHTML = editionSwitchHTML + downloadedHTML + availableHTML;
+  const effort = state.settings.reasoningEffort || "auto";
+  const thinkOptions = [
+    ["auto", "Auto"],
+    ["none", "Off"],
+    ["low", "Low"],
+    ["medium", "Med"],
+    ["high", "High"],
+  ];
+  const thinkBarHTML =
+    `<li class="chat-think-bar" role="presentation">` +
+      `<span class="chat-think-bar-label">Thinking</span>` +
+      `<div class="chat-think-switch" role="radiogroup" aria-label="Thinking effort">` +
+        thinkOptions.map(([val, label]) =>
+          `<button type="button" class="chat-think-tab" role="radio" data-think-effort="${val}" aria-checked="${effort === val}">${label}</button>`
+        ).join("") +
+      `</div>` +
+    `</li>`;
+
+  list.innerHTML = editionSwitchHTML + thinkBarHTML + downloadedHTML + availableHTML;
 
   list.onclick = (e) => {
+    e.stopPropagation();
     const tab = e.target.closest("[data-edition-tab]");
     if (tab) {
-      e.stopPropagation();
       switchPickerEdition(tab.dataset.editionTab);
+      return;
+    }
+    const thinkTab = e.target.closest("[data-think-effort]");
+    if (thinkTab) {
+      state.settings.reasoningEffort = thinkTab.getAttribute("data-think-effort") || "auto";
+      saveSettings();
+      syncThinkingUI();
       return;
     }
     const copyCmdBtn = e.target.closest("[data-copy-pull-cmd]");
     if (copyCmdBtn) {
-      e.stopPropagation();
       const cmd = copyCmdBtn.dataset.copyPullCmd;
       copyText(cmd, copyCmdBtn);
       showToast(`Copied: ${cmd}`);
@@ -17050,12 +16975,10 @@ function renderModelOptions() {
     }
     const pullBtn = e.target.closest("[data-pull-model]");
     if (pullBtn) {
-      e.stopPropagation();
       pullModel(pullBtn.dataset.pullModel, pullBtn.dataset.pullEdition || state.pickerEdition);
       return;
     }
-    if (e.target.closest("[data-pull-id], [data-remote-row], .chat-pull-heading, .chat-edition-bar, .chat-edition-empty")) {
-      e.stopPropagation();
+    if (e.target.closest("[data-pull-id], [data-remote-row], .chat-pull-heading, .chat-edition-bar, .chat-think-bar, .chat-edition-empty")) {
       return;
     }
     const row = e.target.closest("[data-model-id]");
@@ -17063,6 +16986,22 @@ function renderModelOptions() {
     list.hidden = true;
     el("model-btn").setAttribute("aria-expanded", "false");
     selectModel(row.dataset.modelId, row.dataset.modelEdition || state.pickerEdition);
+  };
+
+  list.onkeydown = (e) => {
+    const rows = [...list.querySelectorAll("[data-model-id]")];
+    if (!rows.length) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const cur = rows.indexOf(document.activeElement);
+      const next = e.key === "ArrowDown"
+        ? (cur + 1) % rows.length
+        : (cur <= 0 ? rows.length - 1 : cur - 1);
+      rows[next]?.focus();
+    } else if ((e.key === "Enter" || e.key === " ") && document.activeElement?.matches?.("[data-model-id]")) {
+      e.preventDefault();
+      document.activeElement.click();
+    }
   };
 }
 
@@ -17257,9 +17196,12 @@ async function preloadModel(spec, displayName = modelDisplayName(spec.split(":")
 
 function syncModelLoading() {
   const badge = el("edition-badge");
+  const sep = el("edition-sep");
   const activeSpec = modelWireSpec(state.activeModel, state.activeEdition);
   const loading = Boolean(state.loadingModel) && state.loadingModel === activeSpec;
   el("model-btn").setAttribute("aria-busy", String(loading));
+  badge?.classList.toggle("is-loading", loading);
+  sep?.classList.toggle("is-loading", loading);
   if (loading) {
     badge.innerHTML = `${loaderHTML("chase", "loader--sm")}<span>Loading</span>`;
   } else {
@@ -18201,12 +18143,10 @@ function formatContextShort(n) {
 
 function syncThinkingUI() {
   const effort = state.settings.reasoningEffort || "auto";
-  const labelEl = el("think-label");
   const sepEl = el("think-sep");
   const levelEl = el("think-level");
   const labels = { auto: null, none: "Off", low: "Low", medium: "Medium", high: "High" };
   const val = labels[effort] || null;
-  if (labelEl) labelEl.textContent = "Thinking";
   if (sepEl) sepEl.hidden = !val;
   if (levelEl) {
     levelEl.hidden = !val;
@@ -18364,6 +18304,9 @@ function toggleAttachPopover() {
   const willOpen = pop.hidden;
   if (willOpen) {
     closeToolsPopover();
+    const ml = el("model-options");
+    if (ml) ml.hidden = true;
+    el("model-btn")?.setAttribute("aria-expanded", "false");
     const ctxPop = el("ctx-popover");
     if (ctxPop) ctxPop.hidden = true;
     el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
@@ -19137,8 +19080,12 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       return "";
     })();
 
-    for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-      const isFinalSynthesisRound = round === MAX_TOOL_ROUNDS;
+    let forceSynthesisNext = false;
+    let toolLoopReason = null;
+    const toolRepeatCounts = new Map();
+    const HARD_TOOL_REPEAT_LIMIT = 8;
+    for (let round = 0; MAX_TOOL_ROUNDS === 0 || round <= MAX_TOOL_ROUNDS; round++) {
+      const isFinalSynthesisRound = forceSynthesisNext || (MAX_TOOL_ROUNDS > 0 && round === MAX_TOOL_ROUNDS);
       const savedFinalThinking = finalThinking;
       const savedAccumulatedThinkMs = accumulatedThinkMs;
       const savedCompletedRoundsTokens = completedRoundsTokens;
@@ -19153,7 +19100,9 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       if (isFinalSynthesisRound) {
         apiMessages.push({
           role: "user",
-          content: "Tool step limit reached. Answer the user's question directly using the tool results already collected above.",
+          content: toolLoopReason
+            ? `${toolLoopReason} Answer the user's question directly using the tool results already collected above.`
+            : "Tool step limit reached. Answer the user's question directly using the tool results already collected above.",
         });
       }
 
@@ -19652,6 +19601,17 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
             }
             syncStepsSummary(true);
             toolRuns.push({ name: call.function.name, elapsedMs: result.elapsedMs, ok: result.ok });
+            if (result.ok && (call.function.name === "workspace_edit_file" || call.function.name === "workspace_write_file" || call.function.name === "workspace_git")) {
+              toolRepeatCounts.clear();
+            } else {
+              const callKey = `${call.function.name}:${String(call.function.arguments || "").trim()}`;
+              const count = (toolRepeatCounts.get(callKey) || 0) + 1;
+              toolRepeatCounts.set(callKey, count);
+              if (count >= HARD_TOOL_REPEAT_LIMIT) {
+                forceSynthesisNext = true;
+                toolLoopReason = `Stopped repeating identical ${call.function.name} call (${count} times with no file edits in between).`;
+              }
+            }
             const boundedContent = trimWebToolPayload(result.content, call.function.name, respBudget);
             state.messages.push({
               role: "tool",
@@ -19930,7 +19890,7 @@ function mountInlineCommandApproval(slot, plan, onDecision) {
     ? (Array.isArray(plan.warningLines) && plan.warningLines.length
       ? plan.warningLines[0]
       : "Requires one-time confirmation before running.")
-    : `Timeout ${plan.timeoutSeconds || 30}s`;
+    : `Timeout ${plan.timeoutSeconds || 45}s`;
 
   const box = document.createElement("div");
   box.className = `inline-approval-card${isDanger ? " is-locked-warning" : ""}`;
@@ -22786,6 +22746,10 @@ function openModelPickerMenu() {
   const modelList = el("model-options");
   if (!modelList || !modelBtn) return;
   closeToolsPopover();
+  closeAttachPopover();
+  const ctxPop = el("ctx-popover");
+  if (ctxPop) ctxPop.hidden = true;
+  el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
   state.pickerEdition = state.activeEdition;
   renderModelOptions();
   modelList.hidden = false;

@@ -20,6 +20,10 @@ final class ServeUITests: XCTestCase {
         XCTAssertTrue(html.contains("id=\"record-btn\""))
         XCTAssertTrue(html.contains("rel=\"icon\""))
         XCTAssertTrue(html.contains("Gemma 4 E2B"))
+        XCTAssertTrue(html.contains("id=\"edition-sep\""))
+        XCTAssertTrue(html.contains("id=\"think-level\""))
+        XCTAssertFalse(html.contains("id=\"think-wrap\""))
+        XCTAssertFalse(html.contains("id=\"think-popover\""))
         XCTAssertFalse(html.contains("__BOOT_JSON__"))
 
         let theme = ServeUI.asset(at: "theme.css")

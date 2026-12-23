@@ -48,7 +48,7 @@ const STORAGE = {
 let workspacePane = null;
 let benchmark = null;
 
-const MAX_TOOL_ROUNDS = 16;
+const MAX_TOOL_ROUNDS = 0; // 0 = unlimited; user Stop/Esc, auto-compaction, and loop detection bound runs.
 
 const STARTERS = [
   { title: "Summarize architecture trade-offs", sub: "Local vs cloud inference in a table", prompt: "Compare running small local models on-device vs cloud APIs across latency, privacy, cost, and offline reliability. Present it as a concise Markdown table." },
@@ -343,6 +343,8 @@ function loadSettings() {
     merged.disabledTools = Array.isArray(merged.disabledTools)
       ? merged.disabledTools.filter((name) => typeof name === "string" && name.length > 0)
       : [];
+    const validEfforts = new Set(["auto", "none", "low", "medium", "high"]);
+    merged.reasoningEffort = validEfforts.has(merged.reasoningEffort) ? merged.reasoningEffort : "auto";
     merged.version = 4;
     return merged;
   } catch {
@@ -412,9 +414,6 @@ function init() {
   el("brand-mark").innerHTML = MARK_SVG;
   el("empty-mark").innerHTML = MARK_SVG;
   el("model-chevron").innerHTML = ICONS.chevronUpDown;
-  const thinkChevron = el("think-chevron");
-  if (thinkChevron) thinkChevron.innerHTML = ICONS.chevronUpDown;
-  document.querySelectorAll(".think-option-check").forEach((n) => { n.innerHTML = ICONS.check; });
   syncThinkingUI();
   el("bench-btn").innerHTML = `${ICONS.gauge}<span class="bench-btn-label">Benchmark</span>`;
   el("sessions-btn").innerHTML = `${ICONS.history}<span class="bench-btn-label">History</span>`;
@@ -589,17 +588,10 @@ function bindEvents() {
 
   const modelBtn = el("model-btn");
   const modelList = el("model-options");
-  const thinkBtn = el("think-btn");
-  const thinkPop = el("think-popover");
-  const closeThinkPopover = () => {
-    if (thinkPop) thinkPop.hidden = true;
-    thinkBtn?.setAttribute("aria-expanded", "false");
-  };
   const toggleModelMenu = (e) => {
     e.stopPropagation();
     closeToolsPopover();
     closeAttachPopover();
-    closeThinkPopover();
     const ctxPop = el("ctx-popover");
     if (ctxPop) ctxPop.hidden = true;
     el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
@@ -612,37 +604,10 @@ function bindEvents() {
     modelBtn.setAttribute("aria-expanded", String(open));
   };
   modelBtn.addEventListener("click", toggleModelMenu);
-  thinkBtn?.addEventListener("click", (e) => {
-    e.stopPropagation();
-    closeToolsPopover();
-    closeAttachPopover();
-    if (!modelList.hidden) {
-      modelList.hidden = true;
-      modelBtn.setAttribute("aria-expanded", "false");
-    }
-    const ctxPop = el("ctx-popover");
-    if (ctxPop) ctxPop.hidden = true;
-    el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
-    const open = thinkPop.hidden;
-    thinkPop.hidden = !open;
-    thinkBtn.setAttribute("aria-expanded", String(open));
-  });
-  thinkPop?.addEventListener("click", (e) => {
-    const opt = e.target.closest("[data-think-effort]");
-    if (!opt) return;
-    const effort = opt.getAttribute("data-think-effort") || "auto";
-    state.settings.reasoningEffort = effort;
-    saveSettings();
-    syncThinkingUI();
-    closeThinkPopover();
-  });
   document.addEventListener("click", (e) => {
     if (!modelList.hidden) {
       modelList.hidden = true;
       modelBtn.setAttribute("aria-expanded", "false");
-    }
-    if (thinkPop && !thinkPop.hidden && !thinkPop.contains(e.target) && !thinkBtn?.contains(e.target)) {
-      closeThinkPopover();
     }
     if (state.toolsPopoverOpen && !e.target.closest("#tools-wrap")) {
       closeToolsPopover();
@@ -1146,9 +1111,6 @@ function bindEvents() {
       if (willOpen) {
         closeToolsPopover();
         closeAttachPopover();
-        const tp = el("think-popover");
-        if (tp) tp.hidden = true;
-        el("think-btn")?.setAttribute("aria-expanded", "false");
         const ml = el("model-options");
         if (ml) ml.hidden = true;
         el("model-btn")?.setAttribute("aria-expanded", "false");
@@ -1296,7 +1258,6 @@ function bindEvents() {
       clearChat();
     } else if (e.key === "Escape") {
       const modelList = el("model-options");
-      const thinkPop = el("think-popover");
       const ctxPop = el("ctx-popover");
       const attachPop = el("attach-popover");
       if (state.mentionOpen) {
@@ -1315,14 +1276,12 @@ function bindEvents() {
         e.preventDefault();
         ctxPop.hidden = true;
         el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
-      } else if (thinkPop && !thinkPop.hidden) {
-        e.preventDefault();
-        thinkPop.hidden = true;
-        el("think-btn")?.setAttribute("aria-expanded", "false");
       } else if (modelList && !modelList.hidden) {
         e.preventDefault();
         modelList.hidden = true;
-        el("model-btn")?.setAttribute("aria-expanded", "false");
+        const mBtn = el("model-btn");
+        mBtn?.setAttribute("aria-expanded", "false");
+        mBtn?.focus();
       } else if (state.busy && !document.querySelector("dialog[open]")) {
         stopGeneration();
       }
@@ -1638,7 +1597,7 @@ function renderModelOptions() {
 
   const downloadedHTML = downloadedRows.map((m) => {
     const selected = m.id === state.activeModel && m.editionKey === state.activeEdition;
-    return `<li role="option" class="app-option" aria-selected="${selected}" data-model-id="${escapeHTML(m.id)}" data-model-edition="${escapeHTML(m.editionKey)}">` +
+    return `<li role="menuitemradio" tabindex="0" class="app-option" aria-checked="${selected}" aria-selected="${selected}" data-model-id="${escapeHTML(m.id)}" data-model-edition="${escapeHTML(m.editionKey)}">` +
       `<svg class="app-option-check" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3.2L13 4.8"/></svg>` +
       `<span class="app-option-label">${escapeHTML(m.displayName)}</span>` +
       `<span class="app-option-hint">${escapeHTML(m.edition)}</span>` +
@@ -1663,18 +1622,42 @@ function renderModelOptions() {
     availableHTML = `<li class="chat-edition-empty" role="presentation">No ${escapeHTML(edLabel)} models available.</li>`;
   }
 
-  list.innerHTML = editionSwitchHTML + downloadedHTML + availableHTML;
+  const effort = state.settings.reasoningEffort || "auto";
+  const thinkOptions = [
+    ["auto", "Auto"],
+    ["none", "Off"],
+    ["low", "Low"],
+    ["medium", "Med"],
+    ["high", "High"],
+  ];
+  const thinkBarHTML =
+    `<li class="chat-think-bar" role="presentation">` +
+      `<span class="chat-think-bar-label">Thinking</span>` +
+      `<div class="chat-think-switch" role="radiogroup" aria-label="Thinking effort">` +
+        thinkOptions.map(([val, label]) =>
+          `<button type="button" class="chat-think-tab" role="radio" data-think-effort="${val}" aria-checked="${effort === val}">${label}</button>`
+        ).join("") +
+      `</div>` +
+    `</li>`;
+
+  list.innerHTML = editionSwitchHTML + thinkBarHTML + downloadedHTML + availableHTML;
 
   list.onclick = (e) => {
+    e.stopPropagation();
     const tab = e.target.closest("[data-edition-tab]");
     if (tab) {
-      e.stopPropagation();
       switchPickerEdition(tab.dataset.editionTab);
+      return;
+    }
+    const thinkTab = e.target.closest("[data-think-effort]");
+    if (thinkTab) {
+      state.settings.reasoningEffort = thinkTab.getAttribute("data-think-effort") || "auto";
+      saveSettings();
+      syncThinkingUI();
       return;
     }
     const copyCmdBtn = e.target.closest("[data-copy-pull-cmd]");
     if (copyCmdBtn) {
-      e.stopPropagation();
       const cmd = copyCmdBtn.dataset.copyPullCmd;
       copyText(cmd, copyCmdBtn);
       showToast(`Copied: ${cmd}`);
@@ -1682,12 +1665,10 @@ function renderModelOptions() {
     }
     const pullBtn = e.target.closest("[data-pull-model]");
     if (pullBtn) {
-      e.stopPropagation();
       pullModel(pullBtn.dataset.pullModel, pullBtn.dataset.pullEdition || state.pickerEdition);
       return;
     }
-    if (e.target.closest("[data-pull-id], [data-remote-row], .chat-pull-heading, .chat-edition-bar, .chat-edition-empty")) {
-      e.stopPropagation();
+    if (e.target.closest("[data-pull-id], [data-remote-row], .chat-pull-heading, .chat-edition-bar, .chat-think-bar, .chat-edition-empty")) {
       return;
     }
     const row = e.target.closest("[data-model-id]");
@@ -1695,6 +1676,22 @@ function renderModelOptions() {
     list.hidden = true;
     el("model-btn").setAttribute("aria-expanded", "false");
     selectModel(row.dataset.modelId, row.dataset.modelEdition || state.pickerEdition);
+  };
+
+  list.onkeydown = (e) => {
+    const rows = [...list.querySelectorAll("[data-model-id]")];
+    if (!rows.length) return;
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      const cur = rows.indexOf(document.activeElement);
+      const next = e.key === "ArrowDown"
+        ? (cur + 1) % rows.length
+        : (cur <= 0 ? rows.length - 1 : cur - 1);
+      rows[next]?.focus();
+    } else if ((e.key === "Enter" || e.key === " ") && document.activeElement?.matches?.("[data-model-id]")) {
+      e.preventDefault();
+      document.activeElement.click();
+    }
   };
 }
 
@@ -1889,9 +1886,12 @@ async function preloadModel(spec, displayName = modelDisplayName(spec.split(":")
 
 function syncModelLoading() {
   const badge = el("edition-badge");
+  const sep = el("edition-sep");
   const activeSpec = modelWireSpec(state.activeModel, state.activeEdition);
   const loading = Boolean(state.loadingModel) && state.loadingModel === activeSpec;
   el("model-btn").setAttribute("aria-busy", String(loading));
+  badge?.classList.toggle("is-loading", loading);
+  sep?.classList.toggle("is-loading", loading);
   if (loading) {
     badge.innerHTML = `${loaderHTML("chase", "loader--sm")}<span>Loading</span>`;
   } else {
@@ -2833,12 +2833,10 @@ function formatContextShort(n) {
 
 function syncThinkingUI() {
   const effort = state.settings.reasoningEffort || "auto";
-  const labelEl = el("think-label");
   const sepEl = el("think-sep");
   const levelEl = el("think-level");
   const labels = { auto: null, none: "Off", low: "Low", medium: "Medium", high: "High" };
   const val = labels[effort] || null;
-  if (labelEl) labelEl.textContent = "Thinking";
   if (sepEl) sepEl.hidden = !val;
   if (levelEl) {
     levelEl.hidden = !val;
@@ -2996,6 +2994,9 @@ function toggleAttachPopover() {
   const willOpen = pop.hidden;
   if (willOpen) {
     closeToolsPopover();
+    const ml = el("model-options");
+    if (ml) ml.hidden = true;
+    el("model-btn")?.setAttribute("aria-expanded", "false");
     const ctxPop = el("ctx-popover");
     if (ctxPop) ctxPop.hidden = true;
     el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
@@ -3769,8 +3770,12 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       return "";
     })();
 
-    for (let round = 0; round <= MAX_TOOL_ROUNDS; round++) {
-      const isFinalSynthesisRound = round === MAX_TOOL_ROUNDS;
+    let forceSynthesisNext = false;
+    let toolLoopReason = null;
+    const toolRepeatCounts = new Map();
+    const HARD_TOOL_REPEAT_LIMIT = 8;
+    for (let round = 0; MAX_TOOL_ROUNDS === 0 || round <= MAX_TOOL_ROUNDS; round++) {
+      const isFinalSynthesisRound = forceSynthesisNext || (MAX_TOOL_ROUNDS > 0 && round === MAX_TOOL_ROUNDS);
       const savedFinalThinking = finalThinking;
       const savedAccumulatedThinkMs = accumulatedThinkMs;
       const savedCompletedRoundsTokens = completedRoundsTokens;
@@ -3785,7 +3790,9 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       if (isFinalSynthesisRound) {
         apiMessages.push({
           role: "user",
-          content: "Tool step limit reached. Answer the user's question directly using the tool results already collected above.",
+          content: toolLoopReason
+            ? `${toolLoopReason} Answer the user's question directly using the tool results already collected above.`
+            : "Tool step limit reached. Answer the user's question directly using the tool results already collected above.",
         });
       }
 
@@ -4284,6 +4291,17 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
             }
             syncStepsSummary(true);
             toolRuns.push({ name: call.function.name, elapsedMs: result.elapsedMs, ok: result.ok });
+            if (result.ok && (call.function.name === "workspace_edit_file" || call.function.name === "workspace_write_file" || call.function.name === "workspace_git")) {
+              toolRepeatCounts.clear();
+            } else {
+              const callKey = `${call.function.name}:${String(call.function.arguments || "").trim()}`;
+              const count = (toolRepeatCounts.get(callKey) || 0) + 1;
+              toolRepeatCounts.set(callKey, count);
+              if (count >= HARD_TOOL_REPEAT_LIMIT) {
+                forceSynthesisNext = true;
+                toolLoopReason = `Stopped repeating identical ${call.function.name} call (${count} times with no file edits in between).`;
+              }
+            }
             const boundedContent = trimWebToolPayload(result.content, call.function.name, respBudget);
             state.messages.push({
               role: "tool",
@@ -4562,7 +4580,7 @@ function mountInlineCommandApproval(slot, plan, onDecision) {
     ? (Array.isArray(plan.warningLines) && plan.warningLines.length
       ? plan.warningLines[0]
       : "Requires one-time confirmation before running.")
-    : `Timeout ${plan.timeoutSeconds || 30}s`;
+    : `Timeout ${plan.timeoutSeconds || 45}s`;
 
   const box = document.createElement("div");
   box.className = `inline-approval-card${isDanger ? " is-locked-warning" : ""}`;
@@ -7418,6 +7436,10 @@ function openModelPickerMenu() {
   const modelList = el("model-options");
   if (!modelList || !modelBtn) return;
   closeToolsPopover();
+  closeAttachPopover();
+  const ctxPop = el("ctx-popover");
+  if (ctxPop) ctxPop.hidden = true;
+  el("ctx-meter-btn")?.setAttribute("aria-expanded", "false");
   state.pickerEdition = state.activeEdition;
   renderModelOptions();
   modelList.hidden = false;

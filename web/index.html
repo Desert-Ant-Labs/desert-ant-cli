@@ -343,44 +343,15 @@
           <span id="model-status-text">Loading...</span>
         </span>
         <div class="app-dropdown chat-model-dropdown">
-          <button class="composer-model-btn" id="model-btn" type="button" aria-haspopup="listbox" aria-expanded="false" title="Switch local model or edition">
+          <button class="composer-model-btn" id="model-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="model-options" title="Switch local model, edition, or thinking level">
             <span class="chat-model-label" id="model-label">__DISPLAY_NAME__</span>
-            <span class="composer-model-sep" aria-hidden="true">·</span>
+            <span class="composer-model-sep composer-model-edition-sep" id="edition-sep" aria-hidden="true">·</span>
             <span class="composer-model-edition" id="edition-badge">__EDITION__</span>
-            <span id="model-chevron"></span>
-          </button>
-          <ul class="app-options" id="model-options" role="listbox" hidden></ul>
-        </div>
-        <div class="composer-think-wrap" id="think-wrap">
-          <button class="composer-model-btn composer-think-btn" id="think-btn" type="button" aria-haspopup="menu" aria-expanded="false" aria-controls="think-popover" title="Thinking effort">
-            <span class="composer-think-label" id="think-label">Thinking</span>
             <span class="composer-model-sep" id="think-sep" aria-hidden="true" hidden>·</span>
             <span class="composer-model-edition" id="think-level" hidden></span>
-            <span id="think-chevron"></span>
+            <span id="model-chevron"></span>
           </button>
-          <div class="think-popover" id="think-popover" role="menu" aria-label="Thinking effort" hidden>
-            <div class="think-popover-title">Thinking</div>
-            <button class="think-option" type="button" role="menuitemradio" data-think-effort="auto" aria-checked="true">
-              <span class="think-option-check" aria-hidden="true"></span>
-              <span class="think-option-main"><span class="think-option-name">Auto</span><span class="think-option-desc">Model default</span></span>
-            </button>
-            <button class="think-option" type="button" role="menuitemradio" data-think-effort="none" aria-checked="false">
-              <span class="think-option-check" aria-hidden="true"></span>
-              <span class="think-option-main"><span class="think-option-name">Off</span><span class="think-option-desc">Fastest direct reply</span></span>
-            </button>
-            <button class="think-option" type="button" role="menuitemradio" data-think-effort="low" aria-checked="false">
-              <span class="think-option-check" aria-hidden="true"></span>
-              <span class="think-option-main"><span class="think-option-name">Low</span><span class="think-option-desc">Brief reasoning</span></span>
-            </button>
-            <button class="think-option" type="button" role="menuitemradio" data-think-effort="medium" aria-checked="false">
-              <span class="think-option-check" aria-hidden="true"></span>
-              <span class="think-option-main"><span class="think-option-name">Medium</span><span class="think-option-desc">Balanced depth</span></span>
-            </button>
-            <button class="think-option" type="button" role="menuitemradio" data-think-effort="high" aria-checked="false">
-              <span class="think-option-check" aria-hidden="true"></span>
-              <span class="think-option-main"><span class="think-option-name">High</span><span class="think-option-desc">Deep reasoning</span></span>
-            </button>
-          </div>
+          <ul class="app-options" id="model-options" role="menu" aria-label="Model, edition, and thinking effort" hidden></ul>
         </div>
         <div class="composer-ctx-wrap" id="ctx-meter-wrap">
           <button class="composer-ctx-btn" id="ctx-meter-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="ctx-popover" title="Context usage" aria-label="Inspect context usage">
