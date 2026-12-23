@@ -1,0 +1,825 @@
+import Foundation
+#if canImport(Darwin)
+import Darwin
+#elseif canImport(Glibc)
+import Glibc
+#endif
+
+/// Sandboxed build, test, and lint command runner (`workspace_run`) scoped to the connected
+/// working folder. Closes the edit -> verify -> fix loop for local coding models while staying
+/// strictly approval-gated and safe for non-technical users.
+///
+/// Security & process-hygiene invariants:
+/// - Only available when the working folder is mounted writable.
+/// - Never auto-approved by `autoEdit`; requires explicit one-time confirmation or an explicit
+///   `run:<prefix>` rule in the project/session allowlist.
+/// - Direct exec without a shell (`/bin/sh -c`) for every allowlist-eligible (`forcePrompt == false`)
+///   command: strict argv tokenization rejects all shell metacharacters (`&`, `;`, `|`, `$`, `` ` ``,
+///   `<`, `>`, `(`, `)`, `{`, `}`, `\`, `*`, `?`, `[`, `]`, `~`, `#`, `%`, `!`, `^`, quotes, NUL,
+///   newlines, and leading `VAR=val` assignments), resolves binaries strictly from `PATH` (never
+///   relative/absolute paths like `./swift`), and spawns directly via `posix_spawn` with
+///   `POSIX_SPAWN_SETPGROUP` so timeout/cancellation cleanly terminates the entire process tree.
+/// - Any command requiring shell syntax, path binaries, or dangerous/network/indirection tools
+///   sets `forcePrompt = true` and can NEVER be added to an allowlist or auto-approved.
+enum WorkspaceRunner {
+    static let toolName = "workspace_run"
+    static let defaultTimeoutSeconds = 30
+    static let maxTimeoutSeconds = 120
+    static let maxCapturedBytes = 256 * 1024
+    static let maxCondensedChars = 8_000
+
+    struct PlannedCommand: Equatable, Sendable {
+        let command: String
+        /// Strictly parsed direct-exec argv when `useShell == false`.
+        let directArgv: [String]?
+        let useShell: Bool
+        let purpose: String?
+        let timeoutSeconds: Int
+        /// Short display/suggestion prefix (for example `run:swift test` or `run:pytest`).
+        let scopePrefix: String
+        /// Full tokenized command used for strict allowlist matching (`run:swift test --filter Foo`).
+        let matchTokens: [String]
+        let forcePrompt: Bool
+        let warningLines: [String]
+        let workspaceName: String
+
+        var action: ToolAction {
+            let title: String = {
+                if let purpose, !purpose.isEmpty {
+                    return "Run \(purpose): `\(command)` in \(workspaceName)"
+                }
+                return "Run `\(command)` in \(workspaceName)"
+            }()
+            return ToolAction(
+                kind: .command,
+                tool: WorkspaceRunner.toolName,
+                summary: title,
+                scope: scopePrefix,
+                matchTarget: matchTokens.isEmpty ? nil : "run:\(matchTokens.joined(separator: " "))",
+                preview: "Folder: \(workspaceName)\nTimeout: \(timeoutSeconds)s",
+                forcePrompt: forcePrompt,
+                warningLines: warningLines
+            )
+        }
+    }
+
+    /// Tool definition exposed when a writable workspace is connected.
+    static func definition(for workspace: WorkspaceScope) -> ServeToolDefinition {
+        ServeToolDefinition(
+            name: toolName,
+            description: "Run a build, test, lint, or inspection command inside the working folder (\(workspace.shortPath)). Every command asks the user for approval before running unless they explicitly added its prefix (for example run:swift test or run:pytest) to the project allowlist. Prefer simple single commands without shell chaining so the user can approve and allowlist them cleanly.",
+            parameters: .object([
+                "type": .string("object"),
+                "properties": .object([
+                    "command": .object([
+                        "type": .string("string"),
+                        "description": .string("Command to run in the working folder root, such as 'swift test', 'pytest', 'npm test', or 'cargo check'."),
+                    ]),
+                    "purpose": .object([
+                        "type": .string("string"),
+                        "description": .string("Optional short plain-English description of why this command runs (shown on the approval prompt, for example 'Swift unit tests')."),
+                    ]),
+                    "timeout_seconds": .object([
+                        "type": .string("integer"),
+                        "description": .string("Optional timeout in seconds (1 to 120, default 30)."),
+                    ]),
+                ]),
+                "required": .array([.string("command")]),
+            ])
+        )
+    }
+
+    // MARK: - Strict Safety Classification & Planning
+
+    /// Characters that trigger shell execution and therefore require explicit one-time confirmation
+    /// (`forcePrompt = true`) and are forbidden from allowlist rules.
+    private static let shellMetaScalars: Set<Unicode.Scalar> = Set(
+        [
+            ";", "|", "&", "`", "$", ">", "<", "(", ")", "{", "}", "\\",
+            "'", "\"", "*", "?", "[", "]", "~", "#", "%", "!", "^",
+            "\n", "\r", "\0", "\u{0085}", "\u{2028}", "\u{2029}",
+        ].compactMap { $0.unicodeScalars.first }
+    )
+
+    /// Executables that can never be placed into a standing `run:` allowlist rule.
+    static let forbiddenAllowlistBinaries: Set<String> = [
+        "sudo", "su", "doas", "rm", "rmdir", "dd", "mkfs", "fdisk", "diskutil",
+        "chmod", "chown", "chgrp", "kill", "killall", "pkill", "shutdown", "reboot", "halt",
+        "curl", "wget", "nc", "ncat", "socat", "ssh", "scp", "sftp", "rsync", "ftp", "telnet", "openssl",
+        "bash", "sh", "zsh", "fish", "csh", "dash", "ksh", "eval", "exec", "env", "xargs",
+        "command", "builtin", "nohup", "nice", "timeout", "time", "watch", "script", "tmux", "screen",
+        "find", "awk", "gawk", "sed", "perl", "php", "lua", "tar", "zip", "unzip", "tee",
+        "cp", "mv", "ln", "install", "security", "docker", "podman", "kubectl", "gh",
+        "npx", "pip", "pip3", "uv", "osascript", "open", "launchctl", "crontab", "systemctl",
+        "cmd", "cmd.exe", "powershell", "pwsh", "wscript", "cscript",
+    ]
+
+    /// Subcommand runners where bare binary allowlisting is forbidden (`run:git`, `run:python3`, `run:swift` are rejected).
+    static let subcommandRunners: Set<String> = [
+        "swift", "cargo", "npm", "pnpm", "yarn", "bun", "go", "dotnet", "gradle",
+        "mvn", "poetry", "python", "python3", "node", "deno", "ruby", "bundle", "mix",
+        "flutter", "dart", "zig", "git", "make", "cmake", "xcodebuild",
+    ]
+
+    /// Safe subcommands per runner that are eligible for standing `run:` allowlisting.
+    private static let safeRunnerSubcommands: [String: Set<String>] = [
+        "swift": ["test", "build", "package"],
+        "cargo": ["test", "check", "build", "clippy", "fmt", "doc"],
+        "npm": ["test", "run", "ci"],
+        "pnpm": ["test", "run"],
+        "yarn": ["test", "run"],
+        "bun": ["test", "run"],
+        "go": ["test", "vet", "build", "fmt"],
+        "dotnet": ["test", "build"],
+        "git": ["status", "diff", "log", "show", "branch", "blame", "rev-parse"],
+        "flutter": ["test", "analyze"],
+        "dart": ["test", "analyze", "format"],
+        "zig": ["test", "build", "fmt"],
+        "bundle": ["exec"],
+        "mix": ["test", "compile", "format"],
+        "gradle": ["test", "check", "build"],
+        "mvn": ["test", "compile", "verify"],
+        "xcodebuild": ["test", "build"],
+    ]
+
+    /// Subcommands that always force one-time confirmation even on known runners.
+    private static let dangerousGitSubcommands: Set<String> = [
+        "push", "reset", "clean", "checkout", "rebase", "filter-branch", "rm",
+        "fetch", "pull", "clone", "commit", "restore", "am", "apply", "cherry-pick",
+        "merge", "revert", "gc", "prune", "config", "remote", "submodule",
+    ]
+
+    static func containsShellMetacharacters(_ command: String) -> Bool {
+        for scalar in command.unicodeScalars {
+            if shellMetaScalars.contains(scalar) || (scalar.value < 0x20 && scalar != "\t") {
+                return true
+            }
+        }
+        return false
+    }
+
+    static func tokenizeWhitespace(_ raw: String) -> [String] {
+        raw.split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    /// Parses a strictly shell-free command into argv tokens. Returns `nil` if any shell syntax,
+    /// control character, path-qualified binary, or leading `VAR=val` assignment is present.
+    static func parseStrictDirectArgv(_ command: String) -> [String]? {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !containsShellMetacharacters(trimmed) else { return nil }
+        let tokens = tokenizeWhitespace(trimmed)
+        guard let first = tokens.first, !first.isEmpty else { return nil }
+        // Reject leading `FOO=bar` env assignments and relative/absolute path binaries (`./swift`, `/tmp/x`).
+        if first.contains("=") || first.contains("/") || first.contains("\\") {
+            return nil
+        }
+        return tokens
+    }
+
+    private static func hasInlineScriptFlag(binary: String, tokens: [String]) -> Bool {
+        let scriptBins: Set<String> = ["python", "python3", "node", "ruby", "deno", "bun", "perl", "php"]
+        guard scriptBins.contains(binary) else { return false }
+        let longFlags: Set<String> = ["--eval", "--print", "--exec", "--command"]
+        for tok in tokens.dropFirst() {
+            let lower = tok.lowercased()
+            if longFlags.contains(lower) || lower.hasPrefix("--eval=") || lower.hasPrefix("--print=") {
+                return true
+            }
+            if binary == "deno" && lower == "eval" { return true }
+            if lower.hasPrefix("-") && !lower.hasPrefix("--") && lower.count >= 2 {
+                let chars = lower.dropFirst()
+                // Catch `-c`, `-e`, `-p`, `-ic`, `-c"..."`, `-e"..."`
+                if chars.contains("c") || chars.contains("e") || chars.contains("p") {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    private static func hasDangerousGitFlags(_ tokens: [String]) -> Bool {
+        guard tokens.first?.lowercased() == "git" else { return false }
+        for (idx, tok) in tokens.enumerated() where idx > 0 {
+            let lower = tok.lowercased()
+            if lower == "-c" || lower == "-C" || tok == "-C" || lower.hasPrefix("-c")
+                || lower.hasPrefix("--git-dir") || lower.hasPrefix("--work-tree")
+                || lower.hasPrefix("--exec-path") || lower == "--force" || lower == "-f"
+                || lower == "-D" || lower == "--delete" {
+                return true
+            }
+            if idx == 1 && dangerousGitSubcommands.contains(lower) {
+                return true
+            }
+            if idx >= 2 && tokens[1].lowercased() == "stash" && (lower == "drop" || lower == "clear") {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Extracts a canonical `run:<prefix>` scope for allowlisting, or `nil` if the command
+    /// is not eligible for a standing allowlist rule.
+    static func canonicalAllowlistScope(forStrictTokens tokens: [String]) -> String? {
+        guard let first = tokens.first?.lowercased(), !first.isEmpty else { return nil }
+        guard !forbiddenAllowlistBinaries.contains(first) else { return nil }
+
+        if first == "python" || first == "python3" {
+            // Only `python3 -m <safe-module>` (for example `python3 -m pytest` or `python3 -m unittest`).
+            guard tokens.count >= 3, tokens[1] == "-m" else { return nil }
+            let mod = tokens[2].lowercased()
+            let safeModules: Set<String> = ["pytest", "unittest", "mypy", "ruff", "flake8", "black", "isort", "py_compile"]
+            guard safeModules.contains(mod) else { return nil }
+            return "run:\(first) -m \(mod)"
+        }
+
+        if subcommandRunners.contains(first) {
+            guard tokens.count >= 2 else { return nil }
+            let second = tokens[1].lowercased()
+            guard !second.hasPrefix("-") else { return nil }
+            if let allowedSubs = safeRunnerSubcommands[first], !allowedSubs.contains(second) {
+                return nil
+            }
+            if (first == "npm" || first == "pnpm" || first == "yarn" || first == "bun") && second == "run" {
+                guard tokens.count >= 3, !tokens[2].hasPrefix("-") else { return nil }
+                return "run:\(first) run \(tokens[2].lowercased())"
+            }
+            if first == "swift" && second == "package" {
+                guard tokens.count >= 3 else { return nil }
+                let sub3 = tokens[2].lowercased()
+                let safeSwiftPkg: Set<String> = ["describe", "show-dependencies", "dump-package"]
+                guard safeSwiftPkg.contains(sub3) else { return nil }
+                return "run:swift package \(sub3)"
+            }
+            return "run:\(first) \(second)"
+        }
+
+        return "run:\(first)"
+    }
+
+    static func canonicalScopePrefix(for command: String) -> String {
+        if let tokens = parseStrictDirectArgv(command),
+           let scope = canonicalAllowlistScope(forStrictTokens: tokens) {
+            return scope
+        }
+        let tokens = tokenizeWhitespace(command)
+        let first = tokens.first?.lowercased() ?? "command"
+        return "run:\(first)"
+    }
+
+    static func isDangerousCommand(_ command: String) -> (dangerous: Bool, reason: String?) {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return (true, "Command cannot be empty.") }
+
+        if trimmed.unicodeScalars.contains("\0") {
+            return (true, "Command contains NUL bytes.")
+        }
+        if containsShellMetacharacters(trimmed) {
+            return (true, "Uses shell syntax, chaining, redirection, or quotes. Confirm one time carefully.")
+        }
+        guard let tokens = parseStrictDirectArgv(trimmed), let first = tokens.first else {
+            return (true, "Path-qualified executables and environment assignments require one-time confirmation.")
+        }
+        let bin = first.lowercased()
+        if forbiddenAllowlistBinaries.contains(bin) {
+            return (true, "Command '\(bin)' requires one-time confirmation and cannot be auto-allowed.")
+        }
+        if hasInlineScriptFlag(binary: bin, tokens: tokens) {
+            return (true, "Inline script execution requires one-time confirmation.")
+        }
+        if hasDangerousGitFlags(tokens) {
+            return (true, "Mutating or overridden Git command requires one-time confirmation.")
+        }
+        if canonicalAllowlistScope(forStrictTokens: tokens) == nil {
+            return (true, "Command '\(bin)' needs an explicit safe subcommand to be allowlisted; confirm one time.")
+        }
+        return (false, nil)
+    }
+
+    static func plan(call: ParsedToolCall, in workspace: WorkspaceScope) throws -> PlannedCommand {
+        guard workspace.writable else {
+            throw RunError("Working folder '\(workspace.displayName)' is read-only. Reconnect it writable to run commands.")
+        }
+        guard case .object(let obj) = call.arguments,
+              case .string(let rawCmd) = obj["command"] else {
+            throw RunError("Missing required 'command' argument.")
+        }
+        let command = rawCmd.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else {
+            throw RunError("'command' cannot be empty.")
+        }
+        guard !command.unicodeScalars.contains("\0") else {
+            throw RunError("Command cannot contain NUL bytes.")
+        }
+        guard command.count <= 2_000 else {
+            throw RunError("Command is too long (max 2,000 characters).")
+        }
+        let purpose: String? = {
+            if case .string(let p) = obj["purpose"] {
+                let clean = p.trimmingCharacters(in: .whitespacesAndNewlines)
+                return clean.isEmpty ? nil : String(clean.prefix(80))
+            }
+            return nil
+        }()
+        let rawTimeout: Int = {
+            if case .number(let n) = obj["timeout_seconds"], n.isFinite {
+                let clamped = min(Double(maxTimeoutSeconds), max(1.0, n.rounded()))
+                return Int(clamped)
+            }
+            if case .rawNumber(let s) = obj["timeout_seconds"], let d = Double(s), d.isFinite {
+                let clamped = min(Double(maxTimeoutSeconds), max(1.0, d.rounded()))
+                return Int(clamped)
+            }
+            return defaultTimeoutSeconds
+        }()
+        let timeout = max(1, min(maxTimeoutSeconds, rawTimeout))
+
+        let safety = isDangerousCommand(command)
+        let strictArgv = parseStrictDirectArgv(command)
+        let useShell = (strictArgv == nil) || safety.dangerous
+        let scope = canonicalScopePrefix(for: command)
+        let matchTokens = (!safety.dangerous ? (strictArgv ?? []) : [])
+        let warnings = safety.reason.map { [$0] } ?? []
+
+        return PlannedCommand(
+            command: command,
+            directArgv: useShell ? nil : strictArgv,
+            useShell: useShell,
+            purpose: purpose,
+            timeoutSeconds: timeout,
+            scopePrefix: scope,
+            matchTokens: matchTokens,
+            forcePrompt: safety.dangerous,
+            warningLines: warnings,
+            workspaceName: workspace.displayName
+        )
+    }
+
+    // MARK: - Sandboxed Execution (Direct Exec + Process-Group Isolation)
+
+    static func execute(
+        plan: PlannedCommand,
+        in workspace: WorkspaceScope,
+        callName: String = toolName,
+        isCancelled: @escaping @Sendable () -> Bool = { false }
+    ) -> ToolExecutionResult {
+        let start = Date().timeIntervalSinceReferenceDate
+        let run = runProcess(
+            plan: plan,
+            cwd: workspace.rootURL,
+            timeoutSeconds: plan.timeoutSeconds,
+            isCancelled: isCancelled
+        )
+        let elapsedMs = (Date().timeIntervalSinceReferenceDate - start) * 1000.0
+        let (condensed, truncated) = condenseOutput(run.rawOutput, exitCode: run.exitCode, maxChars: maxCondensedChars)
+
+        struct RunPayload: Encodable {
+            let command: String
+            let exitCode: Int32
+            let timedOut: Bool
+            let cancelled: Bool
+            let elapsedMs: Int
+            let truncated: Bool
+            let output: String
+        }
+        let payloadObj = RunPayload(
+            command: plan.command,
+            exitCode: run.exitCode,
+            timedOut: run.timedOut,
+            cancelled: run.cancelled,
+            elapsedMs: Int(elapsedMs.rounded()),
+            truncated: truncated,
+            output: condensed
+        )
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.sortedKeys]
+        let payload = (try? enc.encode(payloadObj)).flatMap { String(data: $0, encoding: .utf8) }
+            ?? #"{"error":"Could not encode command output."}"#
+
+        let shortCmd = plan.command.count > 44 ? String(plan.command.prefix(41)) + "..." : plan.command
+        let summary: String = {
+            if run.cancelled {
+                return "\(shortCmd) stopped"
+            }
+            if run.timedOut {
+                return "\(shortCmd) timed out after \(plan.timeoutSeconds)s"
+            }
+            if run.exitCode == 0 {
+                return "\(shortCmd) passed"
+            }
+            return "\(shortCmd) exited \(run.exitCode)"
+        }()
+
+        return ToolExecutionResult(
+            toolName: callName,
+            specialistID: callName,
+            summary: summary,
+            jsonPayload: payload,
+            elapsedMs: elapsedMs,
+            isError: run.timedOut || run.cancelled || run.exitCode != 0
+        )
+    }
+
+    private static func resolveExecutableInPATH(_ name: String, env: [String: String]) -> String? {
+        let pathStr = env["PATH"] ?? "/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin"
+        let sep: Character = {
+            #if os(Windows)
+            return ";"
+            #else
+            return ":"
+            #endif
+        }()
+        let fm = FileManager.default
+        for dir in pathStr.split(separator: sep) {
+            let candidate = (String(dir) as NSString).appendingPathComponent(name)
+            if fm.isExecutableFile(atPath: candidate) {
+                return candidate
+            }
+        }
+        return nil
+    }
+
+    private static func runProcess(
+        plan: PlannedCommand,
+        cwd: URL,
+        timeoutSeconds: Int,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) -> (exitCode: Int32, timedOut: Bool, cancelled: Bool, rawOutput: String) {
+        var env = ProcessInfo.processInfo.environment
+        env["CI"] = "true"
+        env["TERM"] = "dumb"
+        env["NO_COLOR"] = "1"
+        env["GIT_TERMINAL_PROMPT"] = "0"
+
+        #if !os(Windows)
+        let execPath: String
+        let argv: [String]
+        if let direct = plan.directArgv, !plan.useShell, let first = direct.first {
+            guard let resolved = resolveExecutableInPATH(first, env: env) else {
+                return (127, false, false, "Command not found on PATH: \(first)")
+            }
+            execPath = resolved
+            argv = direct
+        } else {
+            execPath = "/bin/sh"
+            argv = ["sh", "-c", plan.command]
+        }
+        return runPOSIXSpawn(
+            executable: execPath,
+            argv: argv,
+            cwd: cwd.path,
+            env: env,
+            timeoutSeconds: timeoutSeconds,
+            isCancelled: isCancelled
+        )
+        #else
+        return runWindowsProcess(plan: plan, cwd: cwd, env: env, timeoutSeconds: timeoutSeconds, isCancelled: isCancelled)
+        #endif
+    }
+
+    #if !os(Windows)
+    /// Uses `posix_spawn` with `POSIX_SPAWN_SETPGROUP` (pgroup = 0 -> pid == pgid) and
+    /// non-blocking `poll` + `read` on a raw pipe fd so:
+    /// 1. Timeout or Esc kills the ENTIRE process tree (`kill(-pid, ...)`).
+    /// 2. Zero Foundation `FileHandle`/`Process` captures across `@Sendable` closures (Swift 6 safe).
+    /// 3. Zero FD use-after-close races on failure or timeout.
+    private static func runPOSIXSpawn(
+        executable: String,
+        argv: [String],
+        cwd: String,
+        env: [String: String],
+        timeoutSeconds: Int,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) -> (exitCode: Int32, timedOut: Bool, cancelled: Bool, rawOutput: String) {
+        var pipeFds: [Int32] = [-1, -1]
+        guard pipe(&pipeFds) == 0 else {
+            return (127, false, false, "Could not create pipe (errno \(errno)).")
+        }
+        let readFd = pipeFds[0]
+        let writeFd = pipeFds[1]
+        let devNull = open("/dev/null", O_RDONLY)
+
+        // Make read end non-blocking and close-on-exec.
+        _ = fcntl(readFd, F_SETFL, fcntl(readFd, F_GETFL, 0) | O_NONBLOCK)
+        _ = fcntl(readFd, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(writeFd, F_SETFD, FD_CLOEXEC)
+        if devNull >= 0 { _ = fcntl(devNull, F_SETFD, FD_CLOEXEC) }
+
+        var fileActions: posix_spawn_file_actions_t? = nil
+        posix_spawn_file_actions_init(&fileActions)
+        defer { posix_spawn_file_actions_destroy(&fileActions) }
+        if devNull >= 0 {
+            posix_spawn_file_actions_adddup2(&fileActions, devNull, STDIN_FILENO)
+            posix_spawn_file_actions_addclose(&fileActions, devNull)
+        }
+        posix_spawn_file_actions_adddup2(&fileActions, writeFd, STDOUT_FILENO)
+        posix_spawn_file_actions_adddup2(&fileActions, writeFd, STDERR_FILENO)
+        posix_spawn_file_actions_addclose(&fileActions, readFd)
+        posix_spawn_file_actions_addclose(&fileActions, writeFd)
+        #if canImport(Darwin)
+        posix_spawn_file_actions_addchdir_np(&fileActions, cwd)
+        #endif
+
+        var attrs: posix_spawnattr_t? = nil
+        posix_spawnattr_init(&attrs)
+        defer { posix_spawnattr_destroy(&attrs) }
+        posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETPGROUP))
+        posix_spawnattr_setpgroup(&attrs, 0)
+
+        let cArgs: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) } + [nil]
+        let cEnv: [UnsafeMutablePointer<CChar>?] = env.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        defer {
+            for p in cArgs where p != nil { free(p) }
+            for p in cEnv where p != nil { free(p) }
+        }
+
+        #if !canImport(Darwin)
+        // On Linux without addchdir_np in older glibc, run via `/usr/bin/env --chdir` or chdir lock.
+        // Modern glibc >= 2.29 has posix_spawn_file_actions_addchdir_np; fall back cleanly via Process if unavailable.
+        _ = close(writeFd)
+        if devNull >= 0 { _ = close(devNull) }
+        _ = close(readFd)
+        return runFallbackProcess(executable: executable, argv: argv, cwd: cwd, env: env, timeoutSeconds: timeoutSeconds, isCancelled: isCancelled)
+        #else
+        var childPid: pid_t = 0
+        let spawnErr = posix_spawn(&childPid, executable, &fileActions, &attrs, cArgs, cEnv)
+        _ = close(writeFd)
+        if devNull >= 0 { _ = close(devNull) }
+        guard spawnErr == 0, childPid > 0 else {
+            _ = close(readFd)
+            let msg = String(cString: strerror(spawnErr))
+            return (127, false, false, "Could not launch '\(executable)': \(msg)")
+        }
+
+        var captured = Data()
+        var capped = false
+        var readEOF = false
+        var childExited = false
+        var waitStatus: Int32 = 0
+        var timedOut = false
+        var cancelled = false
+        var buf = [UInt8](repeating: 0, count: 8192)
+        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
+
+        func drainPipe() {
+            while !readEOF {
+                let n = Darwin.read(readFd, &buf, buf.count)
+                if n > 0 {
+                    if captured.count < maxCapturedBytes {
+                        let remaining = maxCapturedBytes - captured.count
+                        captured.append(contentsOf: buf[0..<min(n, remaining)])
+                        if n > remaining { capped = true }
+                    } else {
+                        capped = true
+                    }
+                } else if n == 0 {
+                    readEOF = true
+                } else if errno == EAGAIN || errno == EWOULDBLOCK {
+                    break
+                } else if errno == EINTR {
+                    continue
+                } else {
+                    readEOF = true
+                }
+            }
+        }
+
+        while !(childExited && readEOF) {
+            if !childExited {
+                let waited = waitpid(childPid, &waitStatus, WNOHANG)
+                if waited == childPid {
+                    childExited = true
+                } else if waited < 0 && errno == ECHILD {
+                    childExited = true
+                }
+            }
+
+            if !childExited && (isCancelled() || Date() >= deadline) {
+                if isCancelled() {
+                    cancelled = true
+                } else {
+                    timedOut = true
+                }
+                _ = kill(-childPid, SIGTERM)
+                let killDeadline = Date().addingTimeInterval(1.5)
+                while Date() < killDeadline {
+                    drainPipe()
+                    if waitpid(childPid, &waitStatus, WNOHANG) == childPid {
+                        childExited = true
+                        break
+                    }
+                    usleep(50_000)
+                }
+                if !childExited {
+                    _ = kill(-childPid, SIGKILL)
+                    _ = waitpid(childPid, &waitStatus, 0)
+                    childExited = true
+                }
+                drainPipe()
+                break
+            }
+
+            if !readEOF {
+                var pfd = pollfd(fd: readFd, events: Int16(POLLIN | POLLHUP), revents: 0)
+                _ = poll(&pfd, 1, 80)
+                drainPipe()
+            } else if !childExited {
+                usleep(50_000)
+            }
+        }
+
+        _ = close(readFd)
+
+        let safeBytes = capped ? WorkspaceScope.trimIncompleteUTF8Tail(captured) : captured
+        var text = String(data: safeBytes, encoding: .utf8) ?? String(decoding: safeBytes, as: UTF8.self)
+        if capped {
+            text += "\n...(output capped at 256KB)..."
+        }
+        let exitCode: Int32
+        if cancelled {
+            exitCode = 130
+        } else if timedOut {
+            exitCode = 124
+        } else if (waitStatus & 0x7f) == 0 {
+            exitCode = (waitStatus >> 8) & 0xff
+        } else {
+            exitCode = 128 + (waitStatus & 0x7f)
+        }
+        return (exitCode, timedOut, cancelled, text)
+        #endif
+    }
+    #endif
+
+    private static func runFallbackProcess(
+        executable: String,
+        argv: [String],
+        cwd: String,
+        env: [String: String],
+        timeoutSeconds: Int,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) -> (exitCode: Int32, timedOut: Bool, cancelled: Bool, rawOutput: String) {
+        let proc = Process()
+        proc.currentDirectoryURL = URL(fileURLWithPath: cwd, isDirectory: true)
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = Array(argv.dropFirst())
+        proc.environment = env
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        proc.standardInput = FileHandle.nullDevice
+        do {
+            try proc.run()
+        } catch {
+            return (127, false, false, "Could not launch '\(executable)': \(error.localizedDescription)")
+        }
+        try? pipe.fileHandleForWriting.close()
+        let deadline = Date().addingTimeInterval(TimeInterval(timeoutSeconds))
+        var timedOut = false
+        var cancelled = false
+        while proc.isRunning {
+            if isCancelled() {
+                cancelled = true
+                proc.terminate()
+                break
+            }
+            if Date() >= deadline {
+                timedOut = true
+                proc.terminate()
+                break
+            }
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        proc.waitUntilExit()
+        let data = (try? pipe.fileHandleForReading.read(upToCount: maxCapturedBytes)) ?? Data()
+        try? pipe.fileHandleForReading.close()
+        let safeBytes = WorkspaceScope.trimIncompleteUTF8Tail(data)
+        let text = String(data: safeBytes, encoding: .utf8) ?? String(decoding: safeBytes, as: UTF8.self)
+        let code: Int32 = cancelled ? 130 : (timedOut ? 124 : proc.terminationStatus)
+        return (code, timedOut, cancelled, text)
+    }
+
+    #if os(Windows)
+    private static func runWindowsProcess(
+        plan: PlannedCommand,
+        cwd: URL,
+        env: [String: String],
+        timeoutSeconds: Int,
+        isCancelled: @escaping @Sendable () -> Bool
+    ) -> (exitCode: Int32, timedOut: Bool, cancelled: Bool, rawOutput: String) {
+        let comspec = env["ComSpec"] ?? "C:\\Windows\\System32\\cmd.exe"
+        let exec: String
+        let argv: [String]
+        if let direct = plan.directArgv, !plan.useShell, let first = direct.first,
+           let resolved = resolveExecutableInPATH(first, env: env) {
+            exec = resolved
+            argv = direct
+        } else {
+            exec = comspec
+            argv = [comspec, "/c", plan.command]
+        }
+        return runFallbackProcess(executable: exec, argv: argv, cwd: cwd.path, env: env, timeoutSeconds: timeoutSeconds, isCancelled: isCancelled)
+    }
+    #endif
+
+    // MARK: - Error-First Output Condensation (Small-Model Friendly)
+
+    /// Condenses long command output so smaller models immediately see failure lines and tail
+    /// without burning context on hundreds of passing build/test lines.
+    static func condenseOutput(_ raw: String, exitCode: Int32, maxChars: Int = maxCondensedChars) -> (text: String, truncated: Bool) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let safeMax = max(128, maxChars)
+        guard trimmed.count > safeMax else { return (trimmed, false) }
+
+        let lines = trimmed.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
+        if exitCode != 0 {
+            let errorMarkers = [
+                "error:", "error[", "fatal:", "failed", "fail ", "assertion", "exception",
+                "traceback", "panic:", "✗", "xctassert", "undefined symbol", "cannot find",
+            ]
+            var highlights: [String] = []
+            var seenIdx: Set<Int> = []
+            for (idx, line) in lines.enumerated() {
+                let lower = line.lowercased()
+                if errorMarkers.contains(where: { lower.contains($0) }) {
+                    let lo = max(0, idx - 1)
+                    let hi = min(lines.count - 1, idx + 2)
+                    for k in lo...hi where seenIdx.insert(k).inserted {
+                        highlights.append(lines[k])
+                    }
+                }
+                if highlights.count >= 80 { break }
+            }
+            if !highlights.isEmpty {
+                let tailCount = min(40, lines.count)
+                let tail = lines.suffix(tailCount).joined(separator: "\n")
+                let combined = "Key error lines:\n" + highlights.joined(separator: "\n") + "\n\nTail:\n" + tail
+                if combined.count <= safeMax {
+                    return (combined, true)
+                }
+                return (String(combined.prefix(max(64, safeMax - 24))) + "\n...(truncated)...", true)
+            }
+        }
+
+        let reserve = 48
+        let usable = max(64, safeMax - reserve)
+        let headBudget = max(32, Int(Double(usable) * 0.35))
+        let tailBudget = max(32, usable - headBudget)
+        let head = trimmed.prefix(headBudget)
+        let tail = trimmed.suffix(tailBudget)
+        let omitted = max(0, trimmed.count - headBudget - tailBudget)
+        return ("\(head)\n...(\(omitted) chars omitted)...\n\(tail)", true)
+    }
+
+    /// Thread-safe, bounded, single-use plan store for Web Chat `workspace_run` approvals.
+    final class PlanStore: @unchecked Sendable {
+        struct Entry: Sendable {
+            let id: String
+            let plan: PlannedCommand
+            let workspacePath: String
+            let createdAt: Date
+        }
+
+        private let lock = NSLock()
+        private var entries: [String: Entry] = [:]
+        private let ttlSeconds: TimeInterval = 600
+        private let maxEntries = 64
+
+        func store(_ plan: PlannedCommand, workspace: WorkspaceScope) -> Entry {
+            let id = "cmd_\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12).lowercased())"
+            let entry = Entry(id: id, plan: plan, workspacePath: workspace.rootURL.path, createdAt: Date())
+            lock.withLock {
+                pruneExpiredLocked()
+                if entries.count >= maxEntries,
+                   let oldestKey = entries.min(by: { $0.value.createdAt < $1.value.createdAt })?.key {
+                    entries.removeValue(forKey: oldestKey)
+                }
+                entries[id] = entry
+            }
+            return entry
+        }
+
+        func take(_ id: String, expectedWorkspacePath: String) -> PlannedCommand? {
+            lock.withLock {
+                pruneExpiredLocked()
+                guard let entry = entries[id],
+                      entry.workspacePath == expectedWorkspacePath else {
+                    return nil
+                }
+                entries.removeValue(forKey: id)
+                return entry.plan
+            }
+        }
+
+        func discard(_ id: String) {
+            lock.withLock { _ = entries.removeValue(forKey: id) }
+        }
+
+        func clear() {
+            lock.withLock { entries.removeAll() }
+        }
+
+        private func pruneExpiredLocked() {
+            let cutoff = Date().addingTimeInterval(-ttlSeconds)
+            entries = entries.filter { $0.value.createdAt >= cutoff }
+        }
+    }
+}

@@ -881,10 +881,13 @@ enum LLMRun {
                             contextUsed: usedForCall
                         )
                     )
-                    let respBudget = ChatCompaction.toolResponseByteBudget(
-                        contextWindow: roundCtxWin,
-                        usedTokens: usedForCall,
-                        toolCount: parsed.toolCalls.count
+                    let respBudget = min(
+                        ChatCompaction.toolResponseByteBudget(
+                            contextWindow: roundCtxWin,
+                            usedTokens: usedForCall,
+                            toolCount: parsed.toolCalls.count
+                        ),
+                        runTier.maxToolResultBytes
                     )
                     let exec = await executor.execute(call, maxReadBytes: readBudget)
                     if !out.options.quiet && !out.isJSON {
@@ -895,9 +898,8 @@ enum LLMRun {
                         toolName: call.name,
                         maxBytes: respBudget
                     )
-                    let clipped = ToolLoopGuard.clipPayload(rawBounded, tier: runTier)
                     let hint = loopGuard.recordAndEvaluate(call: call, result: exec)
-                    let boundedPayload = hint.map { "\(clipped)\n\n\($0)" } ?? clipped
+                    let boundedPayload = ToolLoopGuard.attachLoopNotice(hint, to: rawBounded)
                     let responseXML = "<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(boundedPayload)\n</tool_response>"
                     responses.append(responseXML)
                     pendingResponseTokens += ChatCompaction.estimateTokens(for: .user(responseXML))

@@ -311,7 +311,8 @@ enum ChatREPL {
         var webEnabled = req.enableWeb
 
         var activeWorkspace = req.workspace
-        var activeWorkspaceProfile: WorkspaceProfile.Summary? = activeWorkspace.map { WorkspaceProfile.inspect(workspace: $0) }
+        var activeWorkspaceProfile: WorkspaceProfile.Summary? = activeWorkspace.map { WorkspaceProfile.inspect(workspace: $0, includeNotes: true) }
+        var cachedWorkspacePromptBlock: String? = activeWorkspaceProfile.map { WorkspaceProfile.formatPromptBlock(from: $0) }
         var editHistory = WorkspaceEditHistory(
             storageDirectory: activeWorkspace?.stateDirectory,
             workspaceRoot: activeWorkspace?.rootURL
@@ -645,7 +646,8 @@ enum ChatREPL {
                 autoEditScope: scopeLabel,
                 webAlwaysAllow: webAlwaysAllow,
                 projectAllowCount: rules.count,
-                projectAllowRules: rules
+                projectAllowRules: rules,
+                protectedPaths: projectPerms.protectedPaths
             )
         }
         toolPermissions.setPersistenceHooks(
@@ -669,7 +671,7 @@ enum ChatREPL {
 
         func printHeader() {
             guard !out.options.quiet else { return }
-            let extraWorkspaceTools = activeWorkspace.map { $0.writable ? 5 : 3 } ?? 0
+            let extraWorkspaceTools = activeWorkspace.map { $0.writable ? 7 : 4 } ?? 0
             let backendBadge: String? = {
                 switch backend {
                 case .local(_, let session):
@@ -993,15 +995,15 @@ enum ChatREPL {
                             : " Git repository detected (branch: \(git.branch)\(dirtyNote)): use workspace_git for read-only status, diff, log, show, blame, branch, and stash_list."
                     }()
                     if ws.writable {
-                        return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files (fuzzy filter, glob, topDirs map, modified files first), workspace_search_files (fast ripgrep/git-grep/byte search; pass symbols: true to find definitions only, plus glob, regex, files_only, context), workspace_read_file (returns 1-based line numbers by default; pass outline: true first on long files or offset/limit to stream large files), workspace_edit_file directly whenever proposing or making targeted changes to existing files (the user previews the diff and approves before disk is touched, so do not paste a diff block and ask first), and workspace_write_file for new files. Keep untouched paragraphs and author voice intact. If workspace_read_file reports lockedRanges, do not modify locked lines unless the user explicitly asks you to.\(gitNote)"
+                        return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files (fuzzy filter, glob, topDirs map, modified files first), workspace_search_files (fast ripgrep/git-grep/byte search; pass symbols: true to find definitions only, plus glob, regex, files_only, context), workspace_read_file (returns 1-based line numbers by default; pass outline: true first on long files or offset/limit to stream large files), workspace_edit_file directly whenever proposing or making targeted changes to existing files (supports old_text, heading, or start_line/end_line; the user previews the diff and approves before disk is touched, so do not paste a diff block and ask first), workspace_write_file for new files, and workspace_run to run build, test, or lint commands (always asks the user before running unless allowlisted). Keep untouched paragraphs and author voice intact. If workspace_read_file reports lockedRanges, do not modify locked lines unless the user explicitly asks you to.\(gitNote)"
                     }
                     return "Local working folder connected: \(ws.shortPath) (\(ws.modeLabel)). Use workspace_list_files (fuzzy filter, glob, topDirs map), workspace_search_files (pass symbols: true for definitions, plus glob, regex, files_only, context), and workspace_read_file (1-based line numbers; pass outline: true or offset/limit on large files) to inspect files inside that folder.\(gitNote)"
                 }
                 return "No local working folder is connected in this chat session yet. If the user asks to browse, read, or write local files, let them know they can connect a folder right now by typing /dir ~/DesertAnt (or starting with da chat --dir <folder>), or attach a single file with /file <path>."
             }()
             let profileNote: String = {
-                guard let ws = activeWorkspace else { return "" }
-                return "\n\n" + WorkspaceProfile.promptBlock(for: ws)
+                guard let block = cachedWorkspacePromptBlock, !block.isEmpty else { return "" }
+                return "\n\n" + block
             }()
             let agentsNote: String = {
                 guard let ws = activeWorkspace, let block = WorkspaceAgents.promptBlock(for: ws) else { return "" }
@@ -2021,14 +2023,18 @@ enum ChatREPL {
                                 contextUsed: usedForCall
                             )
                             let readBudget = min(compactionReadBudget, tierReadBudget)
-                            let respBudget = ChatCompaction.toolResponseByteBudget(
-                                contextWindow: roundCtxWin,
-                                usedTokens: usedForCall,
-                                toolCount: streamResult.toolCalls.count
+                            let respBudget = min(
+                                ChatCompaction.toolResponseByteBudget(
+                                    contextWindow: roundCtxWin,
+                                    usedTokens: usedForCall,
+                                    toolCount: streamResult.toolCalls.count
+                                ),
+                                activeTier.maxToolResultBytes
                             )
                             let exec = await executor.execute(
                                 call,
                                 maxReadBytes: readBudget,
+                                isCancelled: { inputMonitor.isCancelled },
                                 willRun: { toolSpinner.start() },
                                 didRun: { toolSpinner.stop() }
                             )
@@ -2040,9 +2046,8 @@ enum ChatREPL {
                                 toolName: call.name,
                                 maxBytes: respBudget
                             )
-                            let clippedPayload = ToolLoopGuard.clipPayload(rawBounded, tier: activeTier)
                             let loopHint = loopGuard.recordAndEvaluate(call: call, result: exec)
-                            let boundedPayload = loopHint.map { "\(clippedPayload)\n\n\($0)" } ?? clippedPayload
+                            let boundedPayload = ToolLoopGuard.attachLoopNotice(loopHint, to: rawBounded)
                             ChatChrome.printToolCall(call: call, result: exec, palette: p)
                             transcript.writeToolResult(
                                 callId: call.id,
@@ -2490,14 +2495,18 @@ enum ChatREPL {
                                 contextUsed: usedForCall
                             )
                             let readBudget = min(compactionReadBudget, tierReadBudget)
-                            let respBudget = ChatCompaction.toolResponseByteBudget(
-                                contextWindow: roundCtxWin,
-                                usedTokens: usedForCall,
-                                toolCount: parsed.toolCalls.count
+                            let respBudget = min(
+                                ChatCompaction.toolResponseByteBudget(
+                                    contextWindow: roundCtxWin,
+                                    usedTokens: usedForCall,
+                                    toolCount: parsed.toolCalls.count
+                                ),
+                                activeTier.maxToolResultBytes
                             )
                             let exec = await executor.execute(
                                 call,
                                 maxReadBytes: readBudget,
+                                isCancelled: { inputMonitor.isCancelled },
                                 willRun: { toolSpinner.start() },
                                 didRun: { toolSpinner.stop() }
                             )
@@ -2509,9 +2518,8 @@ enum ChatREPL {
                                 toolName: call.name,
                                 maxBytes: respBudget
                             )
-                            let clippedPayload = ToolLoopGuard.clipPayload(rawBounded, tier: activeTier)
                             let loopHint = loopGuard.recordAndEvaluate(call: call, result: exec)
-                            let boundedPayload = loopHint.map { "\(clippedPayload)\n\n\($0)" } ?? clippedPayload
+                            let boundedPayload = ToolLoopGuard.attachLoopNotice(loopHint, to: rawBounded)
                             ChatChrome.printToolCall(call: call, result: exec, palette: p)
                             transcript.writeToolResult(
                                 callId: call.id,
@@ -3250,6 +3258,69 @@ enum ChatREPL {
                     }
                     continue
 
+                case "/protect", "/warn-list":
+                    guard let ws = activeWorkspace else {
+                        Terminal.writeError("  \(p.warn("Connect a working folder first with /dir <folder>."))\n\n")
+                        continue
+                    }
+                    let pParts = arg.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
+                    let pSub = pParts.first.map { String($0).lowercased() } ?? ""
+                    let pRest = pParts.count > 1 ? String(pParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                    switch pSub {
+                    case "", "list", "status":
+                        if projectPerms.protectedPaths.isEmpty {
+                            Terminal.writeError("  \(p.dim("Project protected paths (\(ws.displayName)):")) \(p.faint("none (built-in defaults still active)"))\n")
+                        } else {
+                            Terminal.writeError("  \(p.dim("Project protected paths (\(ws.displayName)):"))\n")
+                            for (idx, pat) in projectPerms.protectedPaths.enumerated() {
+                                Terminal.writeError("    \(p.faint("\(idx + 1).")) \(p.ink(pat))\n")
+                            }
+                        }
+                        Terminal.writeError("  \(p.faint("Built-in defaults always confirm: AGENTS.md, CI workflows, Package.swift, package.json, Cargo.toml, lockfiles, Dockerfile, Makefile."))\n")
+                        Terminal.writeError("  \(p.faint("Add with /protect <pattern> (e.g. chapters/final/** or pricing.md), remove with /protect rm <n|pattern>."))\n\n")
+                    case "clear":
+                        projectPerms.protectedPaths = []
+                        try? PermissionStore.saveProject(projectPerms, in: ws)
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Cleared custom protected paths for \(ws.displayName). Built-in defaults stay active."))\n\n")
+                    case "rm", "remove", "del", "delete":
+                        guard !pRest.isEmpty else {
+                            Terminal.writeError("  \(p.warn("Specify a protected path number or pattern to remove."))\n\n")
+                            continue
+                        }
+                        var updated = projectPerms.protectedPaths
+                        let removed: String?
+                        if let n = Int(pRest), n >= 1, n <= updated.count {
+                            removed = updated.remove(at: n - 1)
+                        } else if let idx = updated.firstIndex(where: { $0.lowercased() == pRest.lowercased() }) {
+                            removed = updated.remove(at: idx)
+                        } else {
+                            removed = nil
+                        }
+                        guard let removed else {
+                            Terminal.writeError("  \(p.warn("No custom protected path matched '\(pRest)'."))\n\n")
+                            continue
+                        }
+                        projectPerms.protectedPaths = updated
+                        try? PermissionStore.saveProject(projectPerms, in: ws)
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed protected path '\(removed)'."))\n\n")
+                    default:
+                        let rawPat = pSub == "add" ? pRest : arg.trimmingCharacters(in: .whitespacesAndNewlines)
+                        do {
+                            let norm = try ProtectedPaths.normalizePattern(rawPat)
+                            if !projectPerms.protectedPaths.contains(norm) {
+                                projectPerms.protectedPaths.append(norm)
+                                try? PermissionStore.saveProject(projectPerms, in: ws)
+                            }
+                            syncStatusMetadata()
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Protected '\(norm)' in \(ws.displayName). Edits will always ask before writing."))\n\n")
+                        } catch {
+                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                        }
+                    }
+                    continue
+
                 case "/code":
                     let lang = CodeLanguage(rawValue: arg.lowercased()) ?? .swift
                     guard let entry = LLMCatalog.resolve(activeModelID()) else {
@@ -3425,11 +3496,13 @@ enum ChatREPL {
                     } else if arg.lowercased() == "off" || arg.lowercased() == "clear" {
                         activeWorkspace = nil
                         activeWorkspaceProfile = nil
+                        cachedWorkspacePromptBlock = nil
                         projectPerms = PermissionStore.ProjectSettings()
                         autoEditEnabled = false
                         toolPermissions.setAutoEdit(false)
                         toolPermissions.setProjectRules([], canSave: false)
                         toolPermissions.reset(kind: .write)
+                        toolPermissions.reset(kind: .command)
                         editHistory = WorkspaceEditHistory()
                         lockStore = WorkspaceLockStore()
                         transcript.writeSessionInfo(cwd: activeCwd(), workspace: nil, workspaceMode: nil)
@@ -3441,6 +3514,7 @@ enum ChatREPL {
                             let scope = try WorkspaceConfig.save(path: arg, writable: true, createIfMissing: true)
                             if activeWorkspace?.rootURL != scope.rootURL {
                                 toolPermissions.reset(kind: .write)
+                                toolPermissions.reset(kind: .command)
                                 editHistory = WorkspaceEditHistory(
                                     storageDirectory: scope.stateDirectory,
                                     workspaceRoot: scope.rootURL
@@ -3456,7 +3530,8 @@ enum ChatREPL {
                                 }
                             }
                             activeWorkspace = scope
-                            activeWorkspaceProfile = WorkspaceProfile.inspect(workspace: scope)
+                            activeWorkspaceProfile = WorkspaceProfile.inspect(workspace: scope, includeNotes: true)
+                            cachedWorkspacePromptBlock = activeWorkspaceProfile.map { WorkspaceProfile.formatPromptBlock(from: $0) }
                             toolsEnabled = true
                             transcript.writeSessionInfo(
                                 cwd: scope.rootURL.path,

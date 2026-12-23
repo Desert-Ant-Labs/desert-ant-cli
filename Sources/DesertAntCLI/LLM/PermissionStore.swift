@@ -16,6 +16,8 @@ enum PermissionStore {
                 return pattern.hasPrefix("git:") ? pattern : "edit:\(pattern)"
             case .network:
                 return "web:\(pattern)"
+            case .command:
+                return pattern.hasPrefix("run:") ? pattern : "run:\(pattern)"
             }
         }
     }
@@ -35,17 +37,33 @@ enum PermissionStore {
         var autoEdit: Bool
         var allowWeb: Bool
         var rules: [Rule]
+        var protectedPaths: [String]
 
         init(
             version: Int = 1,
             autoEdit: Bool = false,
             allowWeb: Bool = false,
-            rules: [Rule] = []
+            rules: [Rule] = [],
+            protectedPaths: [String] = []
         ) {
             self.version = version
             self.autoEdit = autoEdit
             self.allowWeb = allowWeb
             self.rules = rules
+            self.protectedPaths = protectedPaths
+        }
+
+        enum CodingKeys: String, CodingKey {
+            case version, autoEdit, allowWeb, rules, protectedPaths
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+            self.autoEdit = try c.decodeIfPresent(Bool.self, forKey: .autoEdit) ?? false
+            self.allowWeb = try c.decodeIfPresent(Bool.self, forKey: .allowWeb) ?? false
+            self.rules = try c.decodeIfPresent([Rule].self, forKey: .rules) ?? []
+            self.protectedPaths = try c.decodeIfPresent([String].self, forKey: .protectedPaths) ?? []
         }
     }
 
@@ -130,7 +148,7 @@ enum PermissionStore {
         var description: String {
             switch self {
             case .empty:
-                return "Specify a rule pattern, such as docs/*.md, src/**, git:stage, or web:docs.swift.org."
+                return "Specify a rule pattern, such as docs/*.md, src/**, run:swift test, git:stage, or web:docs.swift.org."
             case .forcePromptGitAction(let action):
                 return "\(action) always asks for confirmation and cannot be added to the allowlist."
             case .invalidPattern(let msg):
@@ -166,6 +184,12 @@ enum PermissionStore {
             let rest = trimmed[trimmed.index(after: idx)...].trimmingCharacters(in: .whitespacesAndNewlines)
             let normalized = try normalizeWritePattern(rest)
             return Rule(kind: .write, pattern: normalized)
+        }
+        if lower.hasPrefix("run:") || lower.hasPrefix("cmd:") || lower.hasPrefix("command:") {
+            let idx = trimmed.firstIndex(of: ":")!
+            let rest = trimmed[trimmed.index(after: idx)...].trimmingCharacters(in: .whitespacesAndNewlines)
+            let normalized = try normalizeCommandPattern(rest)
+            return Rule(kind: .command, pattern: normalized)
         }
         if lower.hasPrefix("git:") {
             let normalized = lower.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -220,13 +244,29 @@ enum PermissionStore {
         return s
     }
 
+    private static func normalizeCommandPattern(_ raw: String) throws -> String {
+        let collapsed = raw.split(whereSeparator: \.isWhitespace).map(String.init).joined(separator: " ")
+        guard !collapsed.isEmpty else {
+            throw ParseError.invalidPattern("Specify a command prefix after run:, such as run:swift test or run:pytest.")
+        }
+        if collapsed == "*" || collapsed == "**" {
+            throw ParseError.invalidPattern("Wildcard run:* is not allowed. Allow specific prefixes such as run:swift test or run:pytest.")
+        }
+        let safety = WorkspaceRunner.isDangerousCommand(collapsed)
+        if safety.dangerous {
+            throw ParseError.invalidPattern(safety.reason ?? "This command always asks for confirmation and cannot be added to the allowlist.")
+        }
+        return "run:\(collapsed.lowercased())"
+    }
+
     // MARK: - Matching
 
-    /// True when `action` is covered by `rule`. Locked lines and other `forcePrompt` actions never match.
+    /// True when `action` is covered by `rule`. Locked lines, protected paths, and other `forcePrompt` actions never match.
     static func matches(_ rule: Rule, action: ToolAction) -> Bool {
         guard !action.forcePrompt else { return false }
         guard rule.kind == action.kind else { return false }
-        return matches(kind: rule.kind, pattern: rule.pattern, scope: action.scope, tool: action.tool)
+        let target = (action.kind == .command ? (action.matchTarget ?? action.scope) : action.scope)
+        return matches(kind: rule.kind, pattern: rule.pattern, scope: target, tool: action.tool)
     }
 
     static func matches(
@@ -278,6 +318,15 @@ enum PermissionStore {
 
             if p == "*" || p == "**" { return true }
             return globMatch(pattern: p, text: cleanScope, pathAware: true)
+
+        case .command:
+            let pRaw = pattern.lowercased().hasPrefix("run:") ? String(pattern.lowercased().dropFirst(4)) : pattern.lowercased()
+            let sRaw = rawScope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            let scopeCmd = sRaw.hasPrefix("run:") ? String(sRaw.dropFirst(4)) : sRaw
+            let pTokens = WorkspaceRunner.tokenizeWhitespace(pRaw)
+            let sTokens = WorkspaceRunner.tokenizeWhitespace(scopeCmd)
+            guard !pTokens.isEmpty, sTokens.count >= pTokens.count else { return false }
+            return Array(sTokens.prefix(pTokens.count)) == pTokens
         }
     }
 

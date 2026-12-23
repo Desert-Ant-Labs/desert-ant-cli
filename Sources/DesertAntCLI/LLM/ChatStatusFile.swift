@@ -116,6 +116,7 @@ enum ChatStatusFile {
         var webAlwaysAllow: Bool?
         var projectAllowCount: Int?
         var projectAllowRules: [String]?
+        var protectedPaths: [String]?
         var queued: [String]
         var tool: ActiveTool?
         var prompt: ActivePrompt?
@@ -260,6 +261,11 @@ enum ChatStatusFile {
                 return "Fetching \(host)"
             }
             return "Fetching web page"
+        case WorkspaceRunner.toolName:
+            if let cmd = stringArg("command") {
+                return "Running \(truncate(cmd))"
+            }
+            return "Running command"
         case SpecialistDispatcher.toolName:
             if let s = stringArg("specialist", "model", "id") {
                 let title = s.prefix(1).uppercased() + s.dropFirst()
@@ -361,6 +367,7 @@ enum ChatStatusFile {
                 webAlwaysAllow: nil,
                 projectAllowCount: nil,
                 projectAllowRules: nil,
+                protectedPaths: nil,
                 queued: [],
                 tool: nil,
                 prompt: nil,
@@ -432,7 +439,8 @@ enum ChatStatusFile {
             autoEditScope: String? = nil,
             webAlwaysAllow: Bool? = nil,
             projectAllowCount: Int? = nil,
-            projectAllowRules: [String]? = nil
+            projectAllowRules: [String]? = nil,
+            protectedPaths: [String]? = nil
         ) {
             mutate(immediate: true) { s, _ in
                 if let sessionId { s.sessionId = sessionId }
@@ -458,6 +466,7 @@ enum ChatStatusFile {
                 if let webAlwaysAllow { s.webAlwaysAllow = webAlwaysAllow }
                 if let projectAllowCount { s.projectAllowCount = projectAllowCount }
                 if let projectAllowRules { s.projectAllowRules = projectAllowRules }
+                if let protectedPaths { s.protectedPaths = protectedPaths }
             }
         }
 

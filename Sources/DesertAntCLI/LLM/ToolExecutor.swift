@@ -42,7 +42,12 @@ struct ToolExecutor {
     /// instead of 26, while keeping direct `desertant_<id>` names accepted in `allowedToolNames()`.
     func definitions() -> [ServeToolDefinition] {
         var defs: [ServeToolDefinition] = []
-        if let workspace { defs += WorkspaceScope.toolDefinitions(for: workspace) }
+        if let workspace {
+            defs += WorkspaceScope.toolDefinitions(for: workspace)
+            if workspace.writable {
+                defs.append(WorkspaceRunner.definition(for: workspace))
+            }
+        }
         if web {
             defs.append(WebSearchTool.definition())
             defs.append(WebFetchTool.definition())
@@ -84,6 +89,9 @@ struct ToolExecutor {
         case WorkspaceGit.toolName:
             guard let workspace else { return nil }
             return try WorkspaceGit.approvalAction(for: call, in: workspace)
+        case WorkspaceRunner.toolName:
+            guard let workspace else { return nil }
+            return try WorkspaceRunner.plan(call: call, in: workspace).action
         default:
             return nil
         }
@@ -94,6 +102,7 @@ struct ToolExecutor {
     func execute(
         _ call: ParsedToolCall,
         maxReadBytes: Int? = nil,
+        isCancelled: @escaping @Sendable () -> Bool = { false },
         willRun: () -> Void = {},
         didRun: () -> Void = {}
     ) async -> ToolExecutionResult {
@@ -104,6 +113,7 @@ struct ToolExecutor {
         // Plan mutating workspace calls once so validation happens before prompting,
         // the exact diff is previewed, locks are checked, and TOCTOU pre-image bytes are verified before writing.
         var plannedMutation: WorkspaceScope.PlannedMutation?
+        var plannedCommand: WorkspaceRunner.PlannedCommand?
         let activeLocks = lockStore ?? workspace.map { WorkspaceLockStore(storageDirectory: $0.stateDirectory) }
         do {
             let pendingAction: ToolAction?
@@ -111,6 +121,10 @@ struct ToolExecutor {
                 let mutation = try workspace.planMutation(for: call, locks: activeLocks)
                 plannedMutation = mutation
                 pendingAction = mutation?.action
+            } else if let workspace, call.name == WorkspaceRunner.toolName {
+                let cmdPlan = try WorkspaceRunner.plan(call: call, in: workspace)
+                plannedCommand = cmdPlan
+                pendingAction = cmdPlan.action
             } else {
                 pendingAction = try action(for: call)
             }
@@ -164,6 +178,14 @@ struct ToolExecutor {
             }
             return res
         }
+        if let workspace, let plannedCommand {
+            return WorkspaceRunner.execute(
+                plan: plannedCommand,
+                in: workspace,
+                callName: call.name,
+                isCancelled: isCancelled
+            )
+        }
         if let workspace, WorkspaceScope.isWorkspaceTool(call.name) {
             return workspace.execute(call: call, locks: activeLocks, maxReadBytes: maxReadBytes)
         }
@@ -177,6 +199,25 @@ struct ToolExecutor {
             }
         } else {
             specialistCall = call
+        }
+        // Require explicit approval if a specialist call asks to write output files inside the workspace.
+        if let workspace, case .object(let sObj) = specialistCall.arguments {
+            for key in ["output", "output-dir", "out", "out-dir"] {
+                if case .string(let rawOut) = sObj[key], !rawOut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let action = ToolAction(
+                        kind: .write,
+                        tool: specialistCall.name,
+                        summary: "Write specialist output to \(rawOut) in \(workspace.displayName)",
+                        scope: rawOut,
+                        forcePrompt: true,
+                        warningLines: ["Specialist tool requested writing output file '\(rawOut)'."]
+                    )
+                    let decision = permissions.authorize(action, callId: call.id)
+                    if let message = decision.modelMessage {
+                        return refusal(call, message, summary: decision.summary ?? message, declined: decision.isDeclined)
+                    }
+                }
+            }
         }
         if let workspace {
             return await SpecialistToolRegistry.executeScoped(

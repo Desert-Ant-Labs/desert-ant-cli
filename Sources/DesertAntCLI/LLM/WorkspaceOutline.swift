@@ -61,7 +61,7 @@ enum WorkspaceOutline {
         let lines = WorkspaceDiff.splitLines(text)
         guard !lines.isEmpty else { return [] }
         let ext = rawExt.lowercased()
-        if ext == "md" || ext == "markdown" {
+        if ext == "md" || ext == "markdown" || ext == "mdx" {
             return extractMarkdown(lines: lines, maxEntries: maxEntries)
         }
         if ext == "toml" || ext == "ini" || ext == "cfg" {

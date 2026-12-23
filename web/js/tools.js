@@ -192,6 +192,21 @@ export function describeToolStep(call) {
       ? { verb: "Appended to", target: file, activeLabel: `Appending to ${file}` }
       : { verb: "Wrote", target: file, activeLabel: `Writing ${file}` };
   }
+  if (name === "workspace_run") {
+    const raw = String(args.purpose || args.command || "command").trim();
+    const label = raw.length > 36 ? raw.slice(0, 33) + "..." : raw;
+    return { verb: "Ran", target: label, activeLabel: `Running ${label}` };
+  }
+  if (name === "run_specialist") {
+    const id = String(args.specialist || args.model || "specialist").trim().toLowerCase();
+    const spec = SPECIALIST_VERBS[id];
+    const textSpecialists = new Set(["redact", "gist", "toxic", "tongue", "moderator", "title", "emo"]);
+    const target = textSpecialists.has(id)
+      ? "text"
+      : (shortPathLabel(args.input || args.path || "") || id);
+    if (spec) return { verb: spec.past, target, activeLabel: spec.active };
+    return { verb: `Ran ${id}`, target, activeLabel: `Running ${id}` };
+  }
   if (name === "workspace_git") {
     const act = String(args.action || "").trim().toLowerCase();
     const target = shortPathLabel(args.path) || (Array.isArray(args.paths) && args.paths.length ? shortPathLabel(args.paths[0]) : "") || String(args.branch || args.ref || "").trim();

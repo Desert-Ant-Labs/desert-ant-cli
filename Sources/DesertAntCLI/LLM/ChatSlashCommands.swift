@@ -46,6 +46,8 @@ enum ChatSlashCommands {
         let autoEdit: Bool
         let projectAllowList: Bool
         let webAlwaysAllow: Bool
+        let workspaceRun: Bool
+        let protectedPaths: Bool
     }
 
     struct CapabilitiesPayload: Encodable, Equatable, Sendable {
@@ -76,6 +78,7 @@ enum ChatSlashCommands {
         Command(name: "/web", arguments: "[on|off|always|ask|status|login|key|logout]", description: "Toggle web search & fetch, approvals, or Tavily sign-in", aliases: nil, category: "tools"),
         Command(name: "/auto-edit", arguments: "[on|off|save]", description: "Auto-approve file edits in the working folder (locked lines and Git still ask)", aliases: ["/autoedit"], category: "workspace"),
         Command(name: "/allow", arguments: "[list|add <pattern>|rm <n|pattern>|clear]", description: "Manage project allowlist rules and approval settings", aliases: ["/permissions"], category: "workspace"),
+        Command(name: "/protect", arguments: "[list|add <pattern>|rm <n|pattern>|clear]", description: "Manage files and folders that always ask for confirmation", aliases: ["/warn-list"], category: "workspace"),
         Command(name: "/dir", arguments: "[path|off]", description: "Connect, inspect, or detach the local working folder", aliases: nil, category: "workspace"),
         Command(name: "/file", arguments: "<path|clear>", description: "Attach a local file to the next message", aliases: ["/attach"], category: "workspace"),
         Command(name: "/diff", arguments: "[path|git]", description: "Show recent edits or Git diff in the working folder", aliases: nil, category: "workspace"),
@@ -182,7 +185,9 @@ enum ChatSlashCommands {
                 statusFile: true,
                 autoEdit: true,
                 projectAllowList: true,
-                webAlwaysAllow: true
+                webAlwaysAllow: true,
+                workspaceRun: true,
+                protectedPaths: true
             )
         )
     }

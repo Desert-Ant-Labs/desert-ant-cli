@@ -4,7 +4,12 @@ import Foundation
 /// 1. Repeating the exact same failing search or edit in a tight loop.
 /// 2. Drowning a smaller context window in oversized tool outputs.
 ///
-/// Designed as a pure, stateful-per-turn helper that both `ChatREPL` and `LLMRun` can share.
+/// Key invariants:
+/// - Mutations (`workspace_edit_file`, `workspace_write_file`, mutating `workspace_git`,
+///   `workspace_run`) bump the guard's epoch on success so post-edit re-tests (`swift test`)
+///   and re-reads (`workspace_read_file`) are NEVER flagged as loops!
+/// - Loop notices are injected cleanly inside the JSON payload (`"loopNotice": "..."`) so
+///   tool responses ALWAYS remain valid JSON for `ChatCompaction.microCompact`.
 final class ToolLoopGuard: @unchecked Sendable {
     enum ModelTier: String, Equatable, Sendable {
         case small   // <= 9B or <= 32K active context
@@ -20,17 +25,18 @@ final class ToolLoopGuard: @unchecked Sendable {
             }
         }
 
-        /// Per-call payload ceiling when injecting a tool result into conversation history.
-        var maxToolResultChars: Int {
+        /// Per-call byte ceiling passed to `ChatCompaction.trimToolPayload`.
+        var maxToolResultBytes: Int {
             switch self {
             case .small: return 10_000
-            case .medium: return 22_000
-            case .large: return 40_000
+            case .medium: return 24_000
+            case .large: return 48_000
             }
         }
     }
 
     private struct CallRecord {
+        let epoch: Int
         let signature: String
         let toolName: String
         let targetKey: String
@@ -38,20 +44,39 @@ final class ToolLoopGuard: @unchecked Sendable {
     }
 
     private var history: [CallRecord] = []
+    private var epoch = 0
 
-    /// Infers a practical model tier from the model id and active context window.
-    /// Splits on `-`, `_`, `/`, `:` so MoE active-param tags like `a3b` or `35b` never false-match `3b`.
+    /// Infers a practical model tier by parsing numeric `<N>b` parameter tags at token boundaries
+    /// (ignoring MoE active-param tags like `a3b`) and checking active context window.
     static func inferTier(modelID: String, contextWindow: Int) -> ModelTier {
         let lower = modelID.lowercased()
-        let tokens = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
-        let smallTokens: Set<String> = ["1b", "2b", "e2b", "3b", "4b", "e4b", "7b", "8b", "9b", "mini", "nano", "small"]
-        if contextWindow <= 32_768 || !tokens.isDisjoint(with: smallTokens) {
+        let tokens = lower.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let smallWords: Set<String> = ["mini", "nano", "small", "tiny"]
+        if contextWindow <= 32_768 || tokens.contains(where: { smallWords.contains($0) }) {
             return .small
         }
-        if contextWindow >= 131_072 && !tokens.contains("26b") && !tokens.contains("27b") && !tokens.contains("35b") {
+
+        var largestParamBillions: Double? = nil
+        for tok in tokens {
+            // Skip MoE active-parameter suffixes such as `a3b` or `a2b`.
+            if tok.hasPrefix("a") { continue }
+            var body = tok
+            if body.hasPrefix("e") && body.count >= 3 && body.hasSuffix("b") {
+                body = String(body.dropFirst())
+            }
+            guard body.hasSuffix("b"), body.count >= 2 else { continue }
+            let numStr = String(body.dropLast())
+            if let val = Double(numStr), val > 0 {
+                largestParamBillions = max(largestParamBillions ?? 0, val)
+            }
+        }
+
+        if let b = largestParamBillions {
+            if b <= 9.5 { return .small }
+            if b <= 40.0 { return .medium }
             return .large
         }
-        return .medium
+        return contextWindow >= 131_072 ? .medium : .small
     }
 
     /// Computes a safe byte cap for `workspace_read_file` combining the active model tier
@@ -63,41 +88,49 @@ final class ToolLoopGuard: @unchecked Sendable {
     ) -> Int {
         let tier = inferTier(modelID: modelID, contextWindow: contextWindow)
         let remainingTokens = max(1024, contextWindow - contextUsed)
-        // Reserve room for reply + system prompt; spend at most 20% of remaining tokens on one read (~3.5 chars/token).
         let contextBudgetBytes = Int(Double(remainingTokens) * 0.20 * 3.5)
         return max(2_048, min(tier.defaultMaxReadBytes, contextBudgetBytes))
     }
 
     func reset() {
         history.removeAll(keepingCapacity: true)
+        epoch = 0
     }
 
-    /// Records a completed tool call and returns an optional crisp recovery hint to append
-    /// when a loop or repeated failure is detected.
+    /// Records a completed tool call and returns an optional crisp recovery hint when a loop
+    /// or repeated failure is detected within the current workspace state epoch.
     func recordAndEvaluate(call: ParsedToolCall, result: ToolExecutionResult) -> String? {
+        // A successful workspace mutation changes disk state, so bump the epoch:
+        // re-running `swift test`, `git diff`, or reading the edited file afterward is NOT a loop.
+        if !result.isError && Self.isStateMutatingCall(call) {
+            epoch += 1
+            return nil
+        }
+
         let sig = Self.signature(for: call)
         let target = Self.targetKey(for: call)
-        let rec = CallRecord(signature: sig, toolName: call.name, targetKey: target, isError: result.isError)
+        let rec = CallRecord(epoch: epoch, signature: sig, toolName: call.name, targetKey: target, isError: result.isError)
         history.append(rec)
 
-        // 1. Exact duplicate call within the same turn.
-        let exactRepeats = history.filter { $0.signature == sig }.count
+        let epochRecords = history.filter { $0.epoch == epoch }
+        let exactRepeats = epochRecords.filter { $0.signature == sig }.count
         if exactRepeats >= 2 {
             if result.isError {
                 return "Loop notice: You already tried this exact \(call.name) call and it failed. Change your approach (read the file outline or line range first, or try a different query/tool) instead of repeating it."
             }
-            return "Loop notice: You already ran this exact \(call.name) call earlier in this turn and have its result above. Use the information you already have or move to the next step."
+            return "Loop notice: You already ran this exact \(call.name) call with no file changes in between. Use the result above and move to the next step."
         }
 
-        // 2. Repeated failures on the same tool + target file/path.
         if result.isError {
-            let sameTargetFails = history.filter { $0.isError && $0.toolName == call.name && $0.targetKey == target }.count
+            let sameTargetFails = epochRecords.filter { $0.isError && $0.toolName == call.name && $0.targetKey == target }.count
             if sameTargetFails >= 2 {
                 switch call.name {
                 case "workspace_edit_file":
-                    return "Recovery tip: \(sameTargetFails) edits to '\(target)' failed. Call workspace_read_file on the relevant lines (or use start_line/end_line or heading) before trying again."
+                    return "Recovery tip: \(sameTargetFails) edits to '\(target)' failed. Call workspace_read_file on the relevant lines (or use heading or start_line/end_line) before trying again."
                 case "workspace_search_files":
                     return "Recovery tip: Multiple searches failed. Call workspace_list_files to inspect available file paths and try a simpler keyword."
+                case WorkspaceRunner.toolName:
+                    return "Recovery tip: \(call.name) failed \(sameTargetFails) times without a file edit in between. Inspect the error output and edit the code before re-running."
                 default:
                     return "Recovery tip: \(call.name) failed \(sameTargetFails) times on '\(target)'. Re-check arguments or inspect the workspace state before retrying."
                 }
@@ -107,16 +140,29 @@ final class ToolLoopGuard: @unchecked Sendable {
         return nil
     }
 
-    /// Trims oversized tool payloads cleanly for smaller models without breaking JSON readability.
-    static func clipPayload(_ payload: String, tier: ModelTier) -> String {
-        let maxChars = tier.maxToolResultChars
-        guard payload.count > maxChars else { return payload }
-        let headCount = Int(Double(maxChars) * 0.75)
-        let tailCount = max(256, maxChars - headCount - 96)
-        let head = payload.prefix(headCount)
-        let tail = payload.suffix(tailCount)
-        let omitted = payload.count - headCount - tailCount
-        return "\(head)\n...(\(omitted) chars omitted for context budget)...\n\(tail)"
+    /// Injects `hint` into `payload` while preserving valid JSON so downstream parsers
+    /// (such as `ChatCompaction.microCompact`) never misclassify failed tool results.
+    static func attachLoopNotice(_ hint: String?, to payload: String) -> String {
+        guard let hint, !hint.isEmpty else { return payload }
+        if let data = payload.data(using: .utf8),
+           var obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            obj["loopNotice"] = hint
+            if let encoded = try? JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys]),
+               let str = String(data: encoded, encoding: .utf8) {
+                return str
+            }
+        }
+        return payload
+    }
+
+    private static func isStateMutatingCall(_ call: ParsedToolCall) -> Bool {
+        if call.name == "workspace_edit_file" || call.name == "workspace_write_file" {
+            return true
+        }
+        if call.name == WorkspaceGit.toolName {
+            return WorkspaceGit.isMutatingAction(in: call.arguments)
+        }
+        return false
     }
 
     private static func signature(for call: ParsedToolCall) -> String {

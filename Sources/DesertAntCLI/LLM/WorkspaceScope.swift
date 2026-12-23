@@ -101,6 +101,7 @@ final class WorkspaceBox: @unchecked Sendable {
     let mutationLock = NSLock()
     private var scope: WorkspaceScope?
     let planStore: WorkspacePlanStore
+    let commandPlans = WorkspaceRunner.PlanStore()
 
     init(_ initial: WorkspaceScope?) {
         self.scope = initial
@@ -123,6 +124,7 @@ final class WorkspaceBox: @unchecked Sendable {
         scope = next
         if changed {
             planStore.rebind(to: next)
+            commandPlans.clear()
         }
         lock.unlock()
     }
@@ -1080,9 +1082,13 @@ struct WorkspaceScope: Sendable, Equatable {
         let contextWindow: String
         let preview: WorkspaceDiff.Preview
         let touchedLocks: [WorkspaceLock]
+        let protectedMatch: ProtectedPaths.Match?
 
         var action: ToolAction {
-            let lockWarnings = WorkspaceScope.lockWarningLines(for: touchedLocks)
+            var warnings = WorkspaceScope.lockWarningLines(for: touchedLocks)
+            if let protectedMatch {
+                warnings.append(ProtectedPaths.warningLine(for: protectedMatch, relativePath: relativePath))
+            }
             let declineMsg = WorkspaceScope.lockDeclineMessage(path: relativePath, locks: touchedLocks)
             return ToolAction(
                 kind: .write,
@@ -1091,8 +1097,8 @@ struct WorkspaceScope: Sendable, Equatable {
                 scope: relativePath,
                 previewLines: preview.lines,
                 fullPreviewLines: preview.allLines,
-                forcePrompt: !touchedLocks.isEmpty,
-                warningLines: lockWarnings,
+                forcePrompt: !touchedLocks.isEmpty || protectedMatch != nil,
+                warningLines: warnings,
                 customDeclineMessage: declineMsg
             )
         }
@@ -1107,13 +1113,17 @@ struct WorkspaceScope: Sendable, Equatable {
         let finalBytes: Data
         let preview: WorkspaceDiff.Preview
         let touchedLocks: [WorkspaceLock]
+        let protectedMatch: ProtectedPaths.Match?
 
         var action: ToolAction {
             let verb = appended ? "Append to" : (existed ? "Overwrite" : "Create")
             let detail = existed
                 ? preview.statsLabel
                 : "\(preview.statsLabel), \(finalBytes.count) bytes"
-            let lockWarnings = WorkspaceScope.lockWarningLines(for: touchedLocks)
+            var warnings = WorkspaceScope.lockWarningLines(for: touchedLocks)
+            if let protectedMatch {
+                warnings.append(ProtectedPaths.warningLine(for: protectedMatch, relativePath: relativePath))
+            }
             let declineMsg = WorkspaceScope.lockDeclineMessage(path: relativePath, locks: touchedLocks)
             return ToolAction(
                 kind: .write,
@@ -1122,8 +1132,8 @@ struct WorkspaceScope: Sendable, Equatable {
                 scope: relativePath,
                 previewLines: preview.lines,
                 fullPreviewLines: preview.allLines,
-                forcePrompt: !touchedLocks.isEmpty,
-                warningLines: lockWarnings,
+                forcePrompt: !touchedLocks.isEmpty || protectedMatch != nil,
+                warningLines: warnings,
                 customDeclineMessage: declineMsg
             )
         }
@@ -1597,6 +1607,8 @@ struct WorkspaceScope: Sendable, Equatable {
             preview = WorkspaceDiff.previewCreate(content: content)
         }
 
+        let userProtected = PermissionStore.loadProject(in: self).protectedPaths
+        let protectedMatch = ProtectedPaths.match(relativePath: rel, userPatterns: userProtected)
         return PlannedWrite(
             url: url,
             relativePath: rel,
@@ -1605,7 +1617,8 @@ struct WorkspaceScope: Sendable, Equatable {
             originalBytes: originalBytes,
             finalBytes: finalData,
             preview: preview,
-            touchedLocks: touchedLocks
+            touchedLocks: touchedLocks,
+            protectedMatch: protectedMatch
         )
     }
 
@@ -1932,6 +1945,8 @@ struct WorkspaceScope: Sendable, Equatable {
             afterText: working
         )
 
+        let userProtected = PermissionStore.loadProject(in: self).protectedPaths
+        let protectedMatch = ProtectedPaths.match(relativePath: rel, userPatterns: userProtected)
         return PlannedEdit(
             url: url,
             relativePath: rel,
@@ -1942,7 +1957,8 @@ struct WorkspaceScope: Sendable, Equatable {
             matchedBy: matchedBy,
             contextWindow: contextWindow,
             preview: preview,
-            touchedLocks: touchedLocks
+            touchedLocks: touchedLocks,
+            protectedMatch: protectedMatch
         )
     }
 

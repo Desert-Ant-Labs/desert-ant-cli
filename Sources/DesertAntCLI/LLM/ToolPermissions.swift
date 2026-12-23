@@ -29,6 +29,8 @@ struct ToolAction: Sendable, Equatable {
         case network
         /// Creates or changes a file.
         case write
+        /// Runs a local command inside the connected working folder.
+        case command
     }
 
     let kind: Kind
@@ -37,6 +39,9 @@ struct ToolAction: Sendable, Equatable {
     let summary: String
     /// What a yes for the rest of the session covers, such as a host or a file path.
     let scope: String
+    /// Optional full target string used for allowlist matching when `scope` is shortened
+    /// (for example full command tokens for `workspace_run`).
+    let matchTarget: String?
     /// Optional plain-text preview shown under the question.
     let preview: String?
     /// Optional structured, diff-aware preview lines rendered with line numbers and palette colors.
@@ -56,6 +61,7 @@ struct ToolAction: Sendable, Equatable {
         tool: String,
         summary: String,
         scope: String,
+        matchTarget: String? = nil,
         preview: String? = nil,
         previewLines: [ToolPreviewLine] = [],
         fullPreviewLines: [ToolPreviewLine] = [],
@@ -67,6 +73,7 @@ struct ToolAction: Sendable, Equatable {
         self.tool = tool
         self.summary = summary
         self.scope = scope
+        self.matchTarget = matchTarget
         self.preview = preview
         self.previewLines = previewLines
         self.fullPreviewLines = fullPreviewLines
@@ -490,11 +497,24 @@ enum TerminalApprovalPrompt {
         let safeScope = sanitize(action.scope, allowNewlines: false)
         var list: [ChatTranscript.ApprovalChoice] = []
         if action.forcePrompt {
-            list.append(.init(key: "y", label: "override lock once", action: "once"))
+            let isLockOverride = action.kind == .write
+                && !action.scope.lowercased().hasPrefix("git:")
+                && action.warningLines.contains(where: { $0.lowercased().contains("locked") })
+            let isProtectedPath = action.kind == .write
+                && !isLockOverride
+                && action.warningLines.contains(where: { $0.lowercased().contains("protected path") })
+            let yesLabel: String = {
+                if isLockOverride { return "override lock once" }
+                if isProtectedPath { return "edit once" }
+                if action.kind == .command { return "run once" }
+                return "yes once"
+            }()
+            let noLabel = isLockOverride ? "no (keep locked)" : "no"
+            list.append(.init(key: "y", label: yesLabel, action: "once"))
             if canExpand {
                 list.append(.init(key: "d", label: "full diff", action: "expand"))
             }
-            list.append(.init(key: "n", label: "no (keep locked)", action: "no"))
+            list.append(.init(key: "n", label: noLabel, action: "no"))
         } else {
             list.append(.init(key: "y", label: "yes", action: "once"))
             list.append(.init(key: "a", label: "yes to \(safeScope) for this session", action: "always"))

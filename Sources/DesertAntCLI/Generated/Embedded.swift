@@ -15533,6 +15533,8 @@ const TOOL_SHORT_DESCRIPTIONS = {
   workspace_edit_file: "Edit a file in folder",
   workspace_write_file: "Save or update a file in folder",
   workspace_git: "Inspect status, diff, log, blame, and local commits",
+  workspace_run: "Run build, test, or lint commands inside the folder",
+  run_specialist: "Run any local Desert Ant specialist model on device",
   get_current_time: "Current local date, time, and timezone",
   calculate: "Evaluate math expressions locally",
 };
@@ -15542,7 +15544,7 @@ function describeToolForPopover(tool) {
   let group = "Built-in";
   let tagClass = "";
   let rank = 2;
-  if (name.startsWith("desertant_")) {
+  if (name.startsWith("desertant_") || name === "run_specialist") {
     group = "Specialist";
     tagClass = "tools-popover-item-tag--specialist";
     rank = 0;
@@ -17043,6 +17045,52 @@ function renderDiffLinesHTML(diffText) {
     .join("\n");
 }
 
+function mountInlineCommandApproval(slot, plan, onDecision) {
+  if (!slot) return () => {};
+  const isDanger = Boolean(plan.forcePrompt);
+  const titleText = plan.summary || `Run ${plan.command}`;
+  const friendlyScope = String(plan.scope || "").replace(/^run:/i, "").trim();
+  const subText = isDanger
+    ? (Array.isArray(plan.warningLines) && plan.warningLines.length
+      ? plan.warningLines[0]
+      : "Requires one-time confirmation before running.")
+    : `Timeout ${plan.timeoutSeconds || 30}s`;
+
+  const box = document.createElement("div");
+  box.className = `inline-approval-card${isDanger ? " is-locked-warning" : ""}`;
+  box.innerHTML =
+    `<div class="inline-approval-head">` +
+      `<div class="inline-approval-copy">` +
+        `<strong class="inline-approval-title">${escapeHTML(titleText)}</strong>` +
+        `<span class="inline-approval-sub">${escapeHTML(subText)}</span>` +
+      `</div>` +
+    `</div>` +
+    `<pre class="tool-pre inline-approval-diff"><code>$ ${escapeHTML(plan.command || "")}</code></pre>` +
+    `<div class="inline-approval-actions">` +
+      `<button class="app-btn ws-btn-apply" type="button" data-cmd-act="run">${ICONS.check}<span>${isDanger ? "Run once" : "Run"}</span></button>` +
+      (!isDanger && state.permissions.canConfigure && friendlyScope
+        ? `<button class="app-btn app-btn--outline" type="button" data-cmd-act="allow-project">Always allow "${escapeHTML(friendlyScope)}"</button>`
+        : "") +
+      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-cmd-act="decline">Decline</button>` +
+    `</div>`;
+
+  box.addEventListener("click", (e) => {
+    const actBtn = e.target.closest("[data-cmd-act]");
+    if (!actBtn) return;
+    e.stopPropagation();
+    onDecision(actBtn.dataset.cmdAct);
+  });
+
+  slot.innerHTML = "";
+  slot.appendChild(box);
+  slot.hidden = false;
+  scrollToBottom();
+  return () => {
+    box.remove();
+    if (!slot.childElementCount) slot.hidden = true;
+  };
+}
+
 function mountInlinePlanApproval(slot, plan, onDecision) {
   if (!slot) return () => {};
   const fileLabel = String(plan.path || "file").split("/").pop() || plan.path || "file";
@@ -17475,6 +17523,97 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
           elapsedMs: Math.round(performance.now() - t0),
         };
       }
+    }
+  }
+
+  // Sandboxed workspace commands always plan first, check project allowlist,
+  // and ask for explicit approval before executing.
+  if (name === "workspace_run") {
+    try {
+      const planResp = await fetch("/v1/workspace/run/plan", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+        signal,
+      });
+      const planText = await planResp.text();
+      if (!planResp.ok) {
+        return { ok: false, content: planText, elapsedMs: Math.round(performance.now() - t0) };
+      }
+      const plan = JSON.parse(planText);
+      let decision = (!plan.forcePrompt && plan.autoApproved) ? "run" : null;
+      if (!decision) {
+        card.querySelector(".tool-time").textContent = plan.forcePrompt ? "confirmation required" : "awaiting approval";
+        card.classList.add("is-awaiting-approval");
+        hooks?.onApprovalStart?.();
+        let unmount = () => {};
+        try {
+          decision = await new Promise((resolve, reject) => {
+            const onAbort = () => {
+              fetch("/v1/workspace/run/discard", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ planId: plan.planId }),
+              }).catch(() => {});
+              reject(new DOMException("Aborted", "AbortError"));
+            };
+            if (signal?.aborted) return onAbort();
+            signal?.addEventListener("abort", onAbort, { once: true });
+            unmount = mountInlineCommandApproval(hooks?.approvalSlot, plan, (act) => {
+              signal?.removeEventListener("abort", onAbort);
+              resolve(act);
+            });
+          });
+        } finally {
+          unmount();
+          hooks?.onApprovalEnd?.();
+          card.classList.remove("is-awaiting-approval");
+        }
+      }
+
+      if (decision === "decline") {
+        await fetch("/v1/workspace/run/discard", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ planId: plan.planId }),
+        }).catch(() => {});
+        return {
+          ok: false,
+          declined: true,
+          badgeText: "declined",
+          content: JSON.stringify({ error: `Not run: the user declined "${plan.summary}". Do not retry unless asked.` }),
+          elapsedMs: Math.round(performance.now() - t0),
+        };
+      }
+
+      const allowProject = decision === "allow-project" && !plan.forcePrompt;
+      const execResp = await fetch("/v1/workspace/run/execute", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ planId: plan.planId, allowProject }),
+        signal,
+      });
+      const execText = await execResp.text();
+      if (allowProject) {
+        void refreshPermissions();
+      }
+      let ok = execResp.ok;
+      try {
+        const parsed = JSON.parse(execText);
+        if (typeof parsed.exitCode === "number" && parsed.exitCode !== 0) ok = false;
+      } catch {}
+      return {
+        ok,
+        content: execText,
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+    } catch (err) {
+      if (signal?.aborted || err?.name === "AbortError") throw err;
+      return {
+        ok: false,
+        content: JSON.stringify({ error: err?.message || String(err) }),
+        elapsedMs: Math.round(performance.now() - t0),
+      };
     }
   }
 
@@ -23104,6 +23243,21 @@ export function describeToolStep(call) {
     return isAppend
       ? { verb: "Appended to", target: file, activeLabel: `Appending to ${file}` }
       : { verb: "Wrote", target: file, activeLabel: `Writing ${file}` };
+  }
+  if (name === "workspace_run") {
+    const raw = String(args.purpose || args.command || "command").trim();
+    const label = raw.length > 36 ? raw.slice(0, 33) + "..." : raw;
+    return { verb: "Ran", target: label, activeLabel: `Running ${label}` };
+  }
+  if (name === "run_specialist") {
+    const id = String(args.specialist || args.model || "specialist").trim().toLowerCase();
+    const spec = SPECIALIST_VERBS[id];
+    const textSpecialists = new Set(["redact", "gist", "toxic", "tongue", "moderator", "title", "emo"]);
+    const target = textSpecialists.has(id)
+      ? "text"
+      : (shortPathLabel(args.input || args.path || "") || id);
+    if (spec) return { verb: spec.past, target, activeLabel: spec.active };
+    return { verb: `Ran ${id}`, target, activeLabel: `Running ${id}` };
   }
   if (name === "workspace_git") {
     const act = String(args.action || "").trim().toLowerCase();

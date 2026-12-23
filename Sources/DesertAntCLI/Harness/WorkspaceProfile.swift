@@ -2,8 +2,13 @@ import Foundation
 
 /// Auto-detects whether a connected working folder is a code repository, a writing/notes
 /// folder (such as an Obsidian vault or docs directory), or a mixed folder, and builds a
-/// compact, deterministic Turn-1 project snapshot (~150-250 tokens) that stays stable for
-/// KV prefix caching while saving small local models multiple discovery turns.
+/// compact, deterministic Turn-1 project snapshot (~150-250 tokens).
+///
+/// Performance & KV-cache invariants:
+/// - Uses a bounded shallow walk (max depth 2, max 120 sampled files, zero `git status` spawn)
+///   so inspection completes in milliseconds even on 50,000-file monorepos.
+/// - Callers cache the rendered Turn-1 `promptBlock` per workspace session so the system prompt
+///   remains byte-identical across turns and preserves KV prefix cache hits.
 enum WorkspaceProfile {
     enum Kind: String, Codable, Equatable, Sendable {
         case code
@@ -40,14 +45,10 @@ enum WorkspaceProfile {
         let notableNotes: [NoteBrief]
     }
 
-    private static let codeMarkers: [(file: String, label: String, command: String)] = [
-        ("Package.swift", "Swift tests", "swift test"),
-        ("Cargo.toml", "Cargo tests", "cargo test"),
-        ("pyproject.toml", "Python tests", "pytest"),
-        ("pytest.ini", "Python tests", "pytest"),
-        ("go.mod", "Go tests", "go test ./..."),
-        ("package.json", "Node tests", "npm test"),
-        ("Makefile", "Make check", "make test"),
+    private static let codeMarkerFiles: Set<String> = [
+        "Package.swift", "Cargo.toml", "pyproject.toml", "pytest.ini", "setup.py",
+        "go.mod", "package.json", "Makefile", "CMakeLists.txt", "pom.xml",
+        "build.gradle", "build.gradle.kts", "Gemfile", "mix.exs", "pubspec.yaml",
     ]
 
     private static let codeExtensions: Set<String> = [
@@ -60,45 +61,56 @@ enum WorkspaceProfile {
         "md", "markdown", "mdx", "txt", "org", "rst", "adoc", "tex",
     ]
 
-    /// Inspects the workspace root and a bounded sample of entries to classify the folder
-    /// and produce a deterministic snapshot suitable for Turn-1 system prompts and UI metadata.
-    static func inspect(workspace: WorkspaceScope) -> Summary {
+    private static let skipDirs: Set<String> = [
+        ".git", ".hg", ".svn", "node_modules", ".build", "DerivedData",
+        ".swiftpm", "__pycache__", ".venv", "venv", "target", ".next", "dist", "build",
+    ]
+
+    /// Inspects the workspace root using a fast shallow walk (max depth 2, up to 120 files).
+    /// Set `includeNotes: false` for lightweight UI polling (`GET /v1/workspace`).
+    static func inspect(workspace: WorkspaceScope, includeNotes: Bool = true) -> Summary {
         let fm = FileManager.default
         let root = workspace.rootURL
 
         let isObsidian = fm.fileExists(atPath: root.appendingPathComponent(".obsidian").path)
         let isGit = WorkspaceGit.isGitRepository(at: root)
 
-        var detectedCommands: [DetectedCommand] = []
-        var seenCommands: Set<String> = []
-        for marker in codeMarkers {
-            let markerPath = root.appendingPathComponent(marker.file).path
-            if fm.fileExists(atPath: markerPath) {
-                if marker.file == "package.json",
-                   let data = try? Data(contentsOf: URL(fileURLWithPath: markerPath)),
-                   let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-                   let scripts = obj["scripts"] as? [String: Any] {
-                    if scripts["test"] != nil, seenCommands.insert("npm test").inserted {
-                        detectedCommands.append(DetectedCommand(label: "Node tests", command: "npm test"))
-                    }
-                    if scripts["build"] != nil, seenCommands.insert("npm run build").inserted {
-                        detectedCommands.append(DetectedCommand(label: "Node build", command: "npm run build"))
-                    }
-                } else if seenCommands.insert(marker.command).inserted {
-                    detectedCommands.append(DetectedCommand(label: marker.label, command: marker.command))
-                }
-            }
-        }
-
-        // Top-level directory entries (sorted deterministically for KV cache stability).
         let rawTop = (try? fm.contentsOfDirectory(
             at: root,
-            includingPropertiesForKeys: [.isDirectoryKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey],
             options: [.skipsHiddenFiles]
         )) ?? []
         let sortedTop = rawTop
             .filter { !WorkspaceScope.isDeniedPathComponent($0.lastPathComponent) }
             .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+
+        let topNames = Set(sortedTop.map(\.lastPathComponent))
+        let hasCodeMarker = !topNames.isDisjoint(with: codeMarkerFiles)
+
+        // Detect concrete test/build commands without guessing non-existent targets.
+        var detectedCommands: [DetectedCommand] = []
+        var seenCmds: Set<String> = []
+        func addCmd(_ label: String, _ command: String) {
+            if seenCmds.insert(command).inserted {
+                detectedCommands.append(DetectedCommand(label: label, command: command))
+            }
+        }
+        if topNames.contains("Package.swift") { addCmd("Swift tests", "swift test") }
+        if topNames.contains("Cargo.toml") { addCmd("Cargo tests", "cargo test") }
+        if topNames.contains("pyproject.toml") || topNames.contains("pytest.ini") { addCmd("Python tests", "pytest") }
+        if topNames.contains("go.mod") { addCmd("Go tests", "go test ./...") }
+        if topNames.contains("package.json"),
+           let data = try? Data(contentsOf: root.appendingPathComponent("package.json")),
+           let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let scripts = obj["scripts"] as? [String: Any] {
+            if scripts["test"] != nil { addCmd("Node tests", "npm test") }
+            if scripts["build"] != nil { addCmd("Node build", "npm run build") }
+        }
+        if topNames.contains("Makefile"),
+           let makeText = try? String(contentsOf: root.appendingPathComponent("Makefile"), encoding: .utf8),
+           makeText.split(separator: "\n").contains(where: { $0.hasPrefix("test:") }) {
+            addCmd("Make tests", "make test")
+        }
 
         var topEntries: [String] = []
         topEntries.reserveCapacity(min(18, sortedTop.count))
@@ -110,25 +122,50 @@ enum WorkspaceProfile {
             topEntries.append("... (+\(sortedTop.count - 18) more)")
         }
 
-        // Sample up to 120 files via the fast listing engine to classify code vs writing.
-        let listed = (try? workspace.listFilesDetailed(limit: 120))?.entries ?? []
+        // Fast bounded shallow sample (depth <= 2, max 120 files, deterministic alphabetical order).
+        var sampledFiles: [(rel: String, url: URL, bytes: Int)] = []
+        func sampleDirectory(_ dirURL: URL, relPrefix: String, depth: Int) {
+            guard sampledFiles.count < 120 else { return }
+            let items = (try? fm.contentsOfDirectory(
+                at: dirURL,
+                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .isSymbolicLinkKey],
+                options: [.skipsHiddenFiles]
+            )) ?? []
+            let ordered = items
+                .filter { !WorkspaceScope.isDeniedPathComponent($0.lastPathComponent) }
+                .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+            for item in ordered {
+                if sampledFiles.count >= 120 { return }
+                let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .isSymbolicLinkKey])
+                if vals?.isSymbolicLink == true { continue }
+                let name = item.lastPathComponent
+                let rel = relPrefix.isEmpty ? name : "\(relPrefix)/\(name)"
+                if vals?.isDirectory == true {
+                    if depth < 2 && !skipDirs.contains(name) {
+                        sampleDirectory(item, relPrefix: rel, depth: depth + 1)
+                    }
+                } else {
+                    sampledFiles.append((rel: rel, url: item, bytes: vals?.fileSize ?? 0))
+                }
+            }
+        }
+        sampleDirectory(root, relPrefix: "", depth: 0)
+
         var codeCount = 0
         var writingCount = 0
-        var mdCandidates: [WorkspaceScope.FileEntry] = []
-
-        for entry in listed {
-            let ext = (entry.path as NSString).pathExtension.lowercased()
+        var mdCandidates: [(rel: String, url: URL, bytes: Int)] = []
+        for entry in sampledFiles {
+            let ext = (entry.rel as NSString).pathExtension.lowercased()
             if codeExtensions.contains(ext) {
                 codeCount += 1
             } else if writingExtensions.contains(ext) {
                 writingCount += 1
-                if ext == "md" || ext == "markdown" || ext == "txt" {
+                if ext == "md" || ext == "markdown" || ext == "mdx" || ext == "txt" {
                     mdCandidates.append(entry)
                 }
             }
         }
 
-        let hasCodeMarker = !detectedCommands.isEmpty
         let kind: Kind = {
             if isObsidian && codeCount == 0 { return .writing }
             if hasCodeMarker && writingCount <= codeCount * 2 { return .code }
@@ -143,20 +180,12 @@ enum WorkspaceProfile {
             return .mixed
         }()
 
-        // For writing folders, capture word counts for up to 6 key notes (capped at 128KB each)
-        // in deterministic path order so the Turn-1 map stays KV-cacheable.
         var notes: [NoteBrief] = []
-        if kind == .writing || isObsidian {
-            let picked = mdCandidates
-                .filter { $0.bytes <= 128 * 1024 }
-                .sorted { $0.path.localizedStandardCompare($1.path) == .orderedAscending }
-                .prefix(6)
-            for item in picked {
-                if let url = try? workspace.resolve(item.path),
-                   let data = try? Data(contentsOf: url),
+        if includeNotes && (kind == .writing || isObsidian) {
+            for item in mdCandidates.filter({ $0.bytes <= 128 * 1024 }).prefix(6) {
+                if let data = try? Data(contentsOf: item.url),
                    let text = String(data: data, encoding: .utf8) {
-                    let words = WorkspaceOutline.countWords(text)
-                    notes.append(NoteBrief(path: item.path, words: words))
+                    notes.append(NoteBrief(path: item.rel, words: WorkspaceOutline.countWords(text)))
                 }
             }
         }
@@ -166,16 +195,15 @@ enum WorkspaceProfile {
             topEntries: topEntries,
             codeFiles: codeCount,
             writingFiles: writingCount,
-            totalSampledFiles: listed.count,
+            totalSampledFiles: sampledFiles.count,
             isObsidianVault: isObsidian,
             detectedCommands: detectedCommands,
             notableNotes: notes
         )
     }
 
-    /// Renders a compact, deterministic Turn-1 context block (~150-250 tokens) for the system prompt.
-    static func promptBlock(for workspace: WorkspaceScope) -> String {
-        let summary = inspect(workspace: workspace)
+    /// Renders a compact, deterministic Turn-1 context block (~150-250 tokens) from a cached summary.
+    static func formatPromptBlock(from summary: Summary) -> String {
         var lines: [String] = []
         let vaultNote = summary.isObsidianVault ? " (Obsidian vault)" : ""
         lines.append("Workspace map (\(summary.kind.displayLabel)\(vaultNote)):")
@@ -199,5 +227,9 @@ enum WorkspaceProfile {
             lines.append("Workflow: inspect file outlines first on large files and prefer targeted edits with workspace_edit_file.")
         }
         return lines.joined(separator: "\n")
+    }
+
+    static func promptBlock(for workspace: WorkspaceScope) -> String {
+        formatPromptBlock(from: inspect(workspace: workspace, includeNotes: true))
     }
 }

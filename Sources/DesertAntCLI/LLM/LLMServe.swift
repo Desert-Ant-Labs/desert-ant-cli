@@ -4097,7 +4097,11 @@ struct Serve: AsyncParsableCommand {
                 ? [SpecialistDispatcher.definition()]
                 : SpecialistToolRegistry.definitions()
             if let ws = workspace {
-                allDefs = WorkspaceScope.toolDefinitions(for: ws) + allDefs
+                var wsDefs = WorkspaceScope.toolDefinitions(for: ws)
+                if ws.writable && allowWorkspaceSwitch {
+                    wsDefs.append(WorkspaceRunner.definition(for: ws))
+                }
+                allDefs = wsDefs + allDefs
             }
             let defs = allDefs.map {
                 ToolEntry(type: "function", function: .init(name: $0.name, description: $0.description, parameters: $0.parameters))
@@ -4299,7 +4303,7 @@ struct Serve: AsyncParsableCommand {
             let listed = workspace.flatMap { try? $0.listFilesDetailed() }
             let files = listed?.entries ?? []
             let agents = workspace.flatMap { WorkspaceAgents.load(in: $0) }
-            let profile = workspace.map { WorkspaceProfile.inspect(workspace: $0) }
+            let profile = workspace.map { WorkspaceProfile.inspect(workspace: $0, includeNotes: false) }
             let gitSummary = workspace.flatMap { WorkspaceGit.repoSummary(in: $0) }
             let lockSummaries = workspaceBox.planStore.locks.allUserLocks().prefix(20).map { item -> String in
                 let preview = item.anchorText.isEmpty ? "" : " (\"\(item.anchorText)\")"
@@ -4366,7 +4370,7 @@ struct Serve: AsyncParsableCommand {
                 let scope = try WorkspaceConfig.save(path: targetPath, writable: writable, createIfMissing: true)
                 workspaceBox.set(scope)
                 let agents = WorkspaceAgents.load(in: scope)
-                let profile = WorkspaceProfile.inspect(workspace: scope)
+                let profile = WorkspaceProfile.inspect(workspace: scope, includeNotes: false)
                 struct Resp: Encodable {
                     let active: Bool
                     let displayName: String
@@ -4427,6 +4431,9 @@ struct Serve: AsyncParsableCommand {
                 let addRule: String?
                 let removeRule: String?
                 let clearRules: Bool?
+                let addProtected: String?
+                let removeProtected: String?
+                let clearProtected: Bool?
             }
             guard let upd = try? JSONDecoder().decode(UpdatePermsReq.self, from: req.body) else {
                 let body = OpenAIFormat.encodeError(message: "Invalid JSON body.")
@@ -4484,6 +4491,31 @@ struct Serve: AsyncParsableCommand {
                                 || r.displayString.lowercased() == rawRm.lowercased()
                                 || r.pattern.lowercased() == rawRm.lowercased()
                         }
+                        try PermissionStore.saveProject(proj, in: ws)
+                    }
+                }
+                if upd.clearProtected == true {
+                    if let ws = workspace {
+                        var proj = PermissionStore.loadProject(in: ws)
+                        proj.protectedPaths = []
+                        try PermissionStore.saveProject(proj, in: ws)
+                    }
+                }
+                if let rawAddP = upd.addProtected?.trimmingCharacters(in: .whitespacesAndNewlines), !rawAddP.isEmpty {
+                    guard let ws = workspace else {
+                        throw RunError("Connect a working folder to protect files or folders.")
+                    }
+                    let norm = try ProtectedPaths.normalizePattern(rawAddP)
+                    var proj = PermissionStore.loadProject(in: ws)
+                    if !proj.protectedPaths.contains(norm) {
+                        proj.protectedPaths.append(norm)
+                        try PermissionStore.saveProject(proj, in: ws)
+                    }
+                }
+                if let rawRmP = upd.removeProtected?.trimmingCharacters(in: .whitespacesAndNewlines), !rawRmP.isEmpty {
+                    if let ws = workspace {
+                        var proj = PermissionStore.loadProject(in: ws)
+                        proj.protectedPaths.removeAll { $0.lowercased() == rawRmP.lowercased() }
                         try PermissionStore.saveProject(proj, in: ws)
                     }
                 }
@@ -5468,6 +5500,139 @@ struct Serve: AsyncParsableCommand {
             return
         }
 
+        if req.method == "POST", path == "/v1/workspace/run/plan", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Running local commands is only allowed on the machine running `da serve` or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/workspace/run/plan", status: 403, detail: "blocked off this machine")
+                return
+            }
+            guard let ws = workspace else {
+                let body = OpenAIFormat.encodeError(
+                    message: "No working folder connected. Connect one in Web Chat Settings or pass `da serve --dir <folder>`.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            guard ws.writable else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Working folder '\(ws.displayName)' is read-only. Reconnect it writable to run commands.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            let args: ToolJSONValue = (try? JSONDecoder().decode(ToolJSONValue.self, from: req.body)) ?? .object([:])
+            let call = ParsedToolCall(id: "cmd_\(UUID().uuidString.prefix(8))", name: WorkspaceRunner.toolName, arguments: args)
+            do {
+                let plan = try WorkspaceRunner.plan(call: call, in: ws)
+                let entry = workspaceBox.commandPlans.store(plan, workspace: ws)
+                let projectPerms = PermissionStore.loadProject(in: ws)
+                let autoApproved = !plan.forcePrompt && projectPerms.rules.contains {
+                    PermissionStore.matches($0, action: plan.action)
+                }
+                struct RunPlanResp: Encodable {
+                    let planId: String
+                    let command: String
+                    let purpose: String?
+                    let summary: String
+                    let scope: String
+                    let timeoutSeconds: Int
+                    let forcePrompt: Bool
+                    let autoApproved: Bool
+                    let warningLines: [String]
+                }
+                let resp = RunPlanResp(
+                    planId: entry.id,
+                    command: plan.command,
+                    purpose: plan.purpose,
+                    summary: plan.action.summary,
+                    scope: plan.scopePrefix,
+                    timeoutSeconds: plan.timeoutSeconds,
+                    forcePrompt: plan.forcePrompt,
+                    autoApproved: autoApproved,
+                    warningLines: plan.warningLines
+                )
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(resp))
+                log.logEvent(route: "POST /v1/workspace/run/plan", status: 200, detail: plan.scopePrefix)
+            } catch {
+                let body = OpenAIFormat.encodeError(message: "\(error)")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+            }
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/run/execute", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Running local commands is only allowed on the machine running `da serve` or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/workspace/run/execute", status: 403, detail: "blocked off this machine")
+                return
+            }
+            guard let ws = workspaceBox.current, ws.writable else {
+                let body = OpenAIFormat.encodeError(message: "Writable working folder required.", type: "permission_error")
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            struct ExecReq: Decodable {
+                let planId: String
+                let allowProject: Bool?
+            }
+            guard let execReq = try? JSONDecoder().decode(ExecReq.self, from: req.body), !execReq.planId.isEmpty else {
+                let body = OpenAIFormat.encodeError(message: "Missing planId.")
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                return
+            }
+            guard let plan = workspaceBox.commandPlans.take(execReq.planId, expectedWorkspacePath: ws.rootURL.path) else {
+                let body = OpenAIFormat.encodeError(message: "Command plan expired or already executed.", type: "invalid_request_error")
+                sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
+                return
+            }
+            if execReq.allowProject == true && !plan.forcePrompt {
+                if let rule = try? PermissionStore.parseRule(plan.scopePrefix) {
+                    var projectPerms = PermissionStore.loadProject(in: ws)
+                    if !projectPerms.rules.contains(rule) {
+                        projectPerms.rules.append(rule)
+                        try? PermissionStore.saveProject(projectPerms, in: ws)
+                    }
+                }
+            }
+            guard Self.commandRunLimiter.wait(timeout: .now() + .seconds(5)) == .success else {
+                let body = OpenAIFormat.encodeError(message: "Another command is already running. Wait a moment and try again.", type: "rate_limit_error")
+                sendResponse(fd: fd, status: "429 Too Many Requests", contentType: "application/json", body: body)
+                return
+            }
+            defer { Self.commandRunLimiter.signal() }
+            let res = WorkspaceRunner.execute(
+                plan: plan,
+                in: ws,
+                isCancelled: { ServeSocket.peerHasClosed(fd) }
+            )
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: Data(res.jsonPayload.utf8))
+            log.logEvent(route: "POST /v1/workspace/run/execute", status: 200, detail: res.summary)
+            return
+        }
+
+        if req.method == "POST", path == "/v1/workspace/run/discard", uiEnabled {
+            guard allowWorkspaceSwitch else {
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Forbidden.", type: "permission_error"))
+                return
+            }
+            struct DiscardReq: Decodable { let planId: String }
+            if let d = try? JSONDecoder().decode(DiscardReq.self, from: req.body) {
+                workspaceBox.commandPlans.discard(d.planId)
+            }
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: Data(#"{"discarded":true}"#.utf8))
+            return
+        }
+
         if req.method == "POST", path == "/v1/workspace/plan", uiEnabled {
             guard let ws = workspace else {
                 let body = OpenAIFormat.encodeError(
@@ -5772,6 +5937,15 @@ struct Serve: AsyncParsableCommand {
                 log.logEvent(route: "POST /v1/workspace/\(toolName)", status: 403, detail: "no --dir granted")
                 return
             }
+            if toolName == WorkspaceRunner.toolName {
+                let body = OpenAIFormat.encodeError(
+                    message: "Commands must be planned with POST /v1/workspace/run/plan and confirmed with POST /v1/workspace/run/execute.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                log.logEvent(route: "POST /v1/workspace/\(toolName)", status: 403, detail: "direct command run blocked; use plan+execute")
+                return
+            }
             if toolName == "workspace_edit_file" || toolName == "workspace_write_file" {
                 let body = OpenAIFormat.encodeError(
                     message: "File edits must be planned with POST /v1/workspace/plan and confirmed with POST /v1/workspace/apply.",
@@ -5980,6 +6154,7 @@ struct Serve: AsyncParsableCommand {
                 req: req,
                 workspace: workspace,
                 restrictPaths: restrictSpecialistPaths,
+                allowDownloads: !requestIsRemote,
                 log: log
             )
             return
@@ -6093,12 +6268,15 @@ struct Serve: AsyncParsableCommand {
         }
     }
 
+    private static let commandRunLimiter = DispatchSemaphore(value: 2)
+
     private static func handleSpecialistRequest(
         fd: ServeSocket.Handle,
         specialistID: String,
         req: HTTPRequest,
         workspace: WorkspaceScope?,
         restrictPaths: Bool,
+        allowDownloads: Bool = true,
         log: ServeLog
     ) {
         let args: ToolJSONValue = (try? JSONDecoder().decode(ToolJSONValue.self, from: req.body)) ?? .object([:])
@@ -6145,7 +6323,7 @@ struct Serve: AsyncParsableCommand {
                 call: call,
                 maxPayloadChars: 256_000,
                 quiet: true,
-                allowDownload: !cachedOnly
+                allowDownload: !cachedOnly && allowDownloads
             )
             sem.signal()
         }
@@ -7084,6 +7262,8 @@ struct Serve: AsyncParsableCommand {
             let autoEdit: Bool
             let alwaysAllowWeb: Bool
             let rules: [RuleDTO]
+            let protectedPaths: [String]
+            let builtInProtected: [String]
         }
         let globalPerms = PermissionStore.loadGlobal()
         let projectPerms = workspace.map { PermissionStore.loadProject(in: $0) } ?? PermissionStore.ProjectSettings()
@@ -7098,7 +7278,9 @@ struct Serve: AsyncParsableCommand {
             alwaysAllowWeb: effectiveAlwaysWeb,
             rules: projectPerms.rules.map {
                 RuleDTO(kind: $0.kind.rawValue, pattern: $0.pattern, display: $0.displayString)
-            }
+            },
+            protectedPaths: projectPerms.protectedPaths,
+            builtInProtected: ["AGENTS.md", "CLAUDE.md", ".desertant/**", ".github/workflows/**", "Package.swift", "package.json", "Cargo.toml", "pyproject.toml", "go.mod", "Dockerfile*", "Makefile"]
         )
         return OpenAIFormat.encodeJSON(resp)
     }
