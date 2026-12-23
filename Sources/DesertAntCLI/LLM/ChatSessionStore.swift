@@ -40,23 +40,32 @@ enum ChatSessionStore {
         if let data = try? enc.encode(session) {
             try? data.write(to: URL(fileURLWithPath: path), options: .atomic)
         }
-        pruneLegacy(directory: directory, keep: 30)
     }
 
     /// Lists saved sessions across both live `.jsonl` transcripts and legacy `<id>.json` files,
     /// sorted newest first. Empty JSONL sessions (header only, no user turns yet) are excluded
-    /// unless `includeEmpty` is true.
+    /// unless `includeEmpty` is true. Pass `limit: nil` to return every saved session.
     static func listLoaded(
         directory: String = defaultDirectory(),
-        limit: Int = 15,
-        includeEmpty: Bool = false
+        limit: Int? = 15,
+        includeEmpty: Bool = false,
+        folderFilter: String? = nil
     ) -> [ChatTranscript.LoadedSession] {
         var byID: [String: ChatTranscript.LoadedSession] = [:]
+        let canonicalFilter: String? = folderFilter.map { canonicalFolderKey($0) }
+
+        func matchesFolder(_ session: ChatTranscript.LoadedSession) -> Bool {
+            guard let target = canonicalFilter else { return true }
+            if let ws = session.workspace, canonicalFolderKey(ws) == target { return true }
+            if let cwd = session.cwd, canonicalFolderKey(cwd) == target { return true }
+            return false
+        }
 
         // 1. Live JSONL transcripts (preferred when both JSONL and legacy JSON exist for an id)
         for path in ChatTranscript.discoverTranscriptFiles(in: directory) {
             if let loaded = ChatTranscript.loadSession(from: path) {
                 if !includeEmpty && loaded.turns.isEmpty && loaded.compactionSummary == nil { continue }
+                guard matchesFolder(loaded) else { continue }
                 if let existing = byID[loaded.id] {
                     if loaded.updatedAt > existing.updatedAt {
                         byID[loaded.id] = loaded
@@ -77,22 +86,27 @@ enum ChatSessionStore {
                       let legacy = try? dec.decode(SavedChatSession.self, from: data),
                       !legacy.turns.isEmpty else { continue }
                 guard byID[legacy.id] == nil else { continue }
-                byID[legacy.id] = convertLegacy(legacy, filePath: path)
+                let converted = convertLegacy(legacy, filePath: path)
+                guard matchesFolder(converted) else { continue }
+                byID[legacy.id] = converted
             }
         }
 
         let sorted = byID.values.sorted { $0.updatedAt > $1.updatedAt }
-        return Array(sorted.prefix(limit))
+        if let limit {
+            return Array(sorted.prefix(max(0, limit)))
+        }
+        return sorted
     }
 
-    /// Finds a specific session by exact id, unique id prefix, or exact session name.
+    /// Finds a specific session by exact id, unique id prefix, or exact session name across all saved chats.
     static func find(
         idOrName query: String,
         directory: String = defaultDirectory()
     ) -> ChatTranscript.LoadedSession? {
         let needle = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !needle.isEmpty else { return nil }
-        let all = listLoaded(directory: directory, limit: 200, includeEmpty: true)
+        let all = listLoaded(directory: directory, limit: nil, includeEmpty: true)
         if let exact = all.first(where: { $0.id == needle }) {
             return exact
         }
@@ -173,23 +187,12 @@ enum ChatSessionStore {
         )
     }
 
-    private static func pruneLegacy(directory: String, keep: Int) {
-        let fm = FileManager.default
-        guard let files = try? fm.contentsOfDirectory(atPath: directory) else { return }
-        let dec = JSONDecoder()
-        var legacy: [(id: String, updatedAt: TimeInterval)] = []
-        for file in files where file.hasSuffix(".json") {
-            let path = (directory as NSString).appendingPathComponent(file)
-            if let data = fm.contents(atPath: path),
-               let session = try? dec.decode(SavedChatSession.self, from: data) {
-                legacy.append((session.id, session.updatedAt))
-            }
-        }
-        legacy.sort { $0.updatedAt > $1.updatedAt }
-        guard legacy.count > keep else { return }
-        for old in legacy.dropFirst(keep) {
-            let path = (directory as NSString).appendingPathComponent("\(old.id).json")
-            try? fm.removeItem(atPath: path)
-        }
+    private static func canonicalFolderKey(_ path: String) -> String {
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        #if os(macOS) || os(Windows)
+        return resolved.lowercased()
+        #else
+        return resolved
+        #endif
     }
 }

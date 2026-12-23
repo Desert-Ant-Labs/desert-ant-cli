@@ -122,7 +122,8 @@ final class UnifiedSessionBridgeTests: XCTestCase {
         XCTAssertNil(UnifiedSessionBridge.loadSession(id: "cli123", directory: dir))
         XCTAssertNil(UnifiedSessionBridge.loadSession(id: "../etc/passwd", directory: dir))
 
-        // Appending from Web Chat continues the exact CLI file.
+        // While the CLI writer is still open and holds the single-writer session lock,
+        // Web Chat must refuse to append to the same transcript.
         let appendReq = UnifiedSessionBridge.AppendTurnRequest(
             sessionId: cliID,
             userText: "How big is each block?",
@@ -134,6 +135,17 @@ final class UnifiedSessionBridgeTests: XCTestCase {
             promptTokens: 30,
             completionTokens: 12
         )
+        XCTAssertThrowsError(try UnifiedSessionBridge.appendTurn(
+            appendReq,
+            defaultModel: "diffusion-gemma-26b",
+            defaultDisplayName: "Diffusion Gemma 26B",
+            defaultEdition: "silver",
+            defaultContextWindow: 32768,
+            directory: dir
+        ))
+
+        // Once the CLI chat closes and releases its lock, Web Chat resumes the exact CLI file.
+        writer.releaseLock()
         let res = try UnifiedSessionBridge.appendTurn(
             appendReq,
             defaultModel: "diffusion-gemma-26b",

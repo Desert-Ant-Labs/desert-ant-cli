@@ -152,6 +152,7 @@ enum ChatTranscript {
         let type: String
         let id: String
         let timestamp: String
+        var schemaVersion: Int = 1
         let version: Int
         let sessionId: String
         let name: String?
@@ -170,6 +171,91 @@ enum ChatTranscript {
         let pid: Int
         let systemPrompt: String?
         let serverURL: String?
+        var forkedFrom: String? = nil
+
+        enum CodingKeys: String, CodingKey {
+            case type, id, timestamp, schemaVersion, version, sessionId, name, cwd
+            case workspace, workspaceMode, model, displayName, edition, thinkingLevel
+            case thinkingVisible, contextWindow, toolsEnabled, webEnabled, cliVersion
+            case pid, systemPrompt, serverURL, forkedFrom
+        }
+
+        init(
+            type: String,
+            id: String,
+            timestamp: String,
+            schemaVersion: Int = 1,
+            version: Int,
+            sessionId: String,
+            name: String?,
+            cwd: String,
+            workspace: String?,
+            workspaceMode: String?,
+            model: String,
+            displayName: String,
+            edition: String,
+            thinkingLevel: String,
+            thinkingVisible: Bool,
+            contextWindow: Int,
+            toolsEnabled: Bool,
+            webEnabled: Bool,
+            cliVersion: String,
+            pid: Int,
+            systemPrompt: String?,
+            serverURL: String?,
+            forkedFrom: String? = nil
+        ) {
+            self.type = type
+            self.id = id
+            self.timestamp = timestamp
+            self.schemaVersion = schemaVersion
+            self.version = version
+            self.sessionId = sessionId
+            self.name = name
+            self.cwd = cwd
+            self.workspace = workspace
+            self.workspaceMode = workspaceMode
+            self.model = model
+            self.displayName = displayName
+            self.edition = edition
+            self.thinkingLevel = thinkingLevel
+            self.thinkingVisible = thinkingVisible
+            self.contextWindow = contextWindow
+            self.toolsEnabled = toolsEnabled
+            self.webEnabled = webEnabled
+            self.cliVersion = cliVersion
+            self.pid = pid
+            self.systemPrompt = systemPrompt
+            self.serverURL = serverURL
+            self.forkedFrom = forkedFrom
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.type = try c.decode(String.self, forKey: .type)
+            self.id = try c.decode(String.self, forKey: .id)
+            self.timestamp = try c.decode(String.self, forKey: .timestamp)
+            self.version = try c.decodeIfPresent(Int.self, forKey: .version) ?? 1
+            self.schemaVersion = try c.decodeIfPresent(Int.self, forKey: .schemaVersion) ?? self.version
+            self.sessionId = try c.decode(String.self, forKey: .sessionId)
+            self.name = try c.decodeIfPresent(String.self, forKey: .name)
+            self.cwd = try c.decode(String.self, forKey: .cwd)
+            self.workspace = try c.decodeIfPresent(String.self, forKey: .workspace)
+            self.workspaceMode = try c.decodeIfPresent(String.self, forKey: .workspaceMode)
+            self.model = try c.decode(String.self, forKey: .model)
+            self.displayName = try c.decode(String.self, forKey: .displayName)
+            self.edition = try c.decode(String.self, forKey: .edition)
+            self.thinkingLevel = try c.decode(String.self, forKey: .thinkingLevel)
+            self.thinkingVisible = try c.decode(Bool.self, forKey: .thinkingVisible)
+            self.contextWindow = try c.decode(Int.self, forKey: .contextWindow)
+            self.toolsEnabled = try c.decode(Bool.self, forKey: .toolsEnabled)
+            self.webEnabled = try c.decode(Bool.self, forKey: .webEnabled)
+            self.cliVersion = try c.decode(String.self, forKey: .cliVersion)
+            self.pid = try c.decode(Int.self, forKey: .pid)
+            self.systemPrompt = try c.decodeIfPresent(String.self, forKey: .systemPrompt)
+            self.serverURL = try c.decodeIfPresent(String.self, forKey: .serverURL)
+            self.forkedFrom = try c.decodeIfPresent(String.self, forKey: .forkedFrom)
+        }
     }
 
     struct SessionInfoRecord: Codable, Equatable, Sendable {
@@ -210,6 +296,7 @@ enum ChatTranscript {
         let turnId: String?
         let text: String
         let attachments: [Attachment]?
+        var mentions: [MentionResolver.ResolvedMention]? = nil
     }
 
     struct ThinkingDeltaRecord: Codable, Equatable, Sendable {
@@ -247,6 +334,7 @@ enum ChatTranscript {
         let timestamp: String
         let turnId: String?
         let text: String
+        var role: String? = nil
     }
 
     struct ToolCallRecord: Codable, Equatable, Sendable {
@@ -307,10 +395,21 @@ enum ChatTranscript {
         let id: String
         let timestamp: String
         let turnId: String?
-        let stopReason: String // "done", "stopped", "error", "length"
+        let stopReason: String // "done", "stopped", "repetition", "error", "length"
+        var phase: String? = nil // "thinking" or "output" when stopReason == "repetition"
+        var kept: Bool? = nil
         let error: String?
         let usage: Usage
         let metrics: TurnMetrics?
+    }
+
+    struct ContextCompactionRollbackRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let turnId: String?
+        let reason: String
+        let restoredTurns: Int
     }
 
     struct ContextCompactionRecord: Codable, Equatable, Sendable {
@@ -366,6 +465,7 @@ enum ChatTranscript {
         let reason: String // "undo", "retry"
         let removedTurns: Int
         let remainingTurns: Int
+        var replacedTurnId: String? = nil
     }
 
     /// Unified decoded record enum for reading and replaying JSONL transcripts.
@@ -385,6 +485,7 @@ enum ChatTranscript {
         case toolResult(ToolResultRecord)
         case turnEnd(TurnEndRecord)
         case contextCompaction(ContextCompactionRecord)
+        case contextCompactionRollback(ContextCompactionRollbackRecord)
         case historyRewind(HistoryRewindRecord)
         case unknown(type: String, id: String, timestamp: String)
 
@@ -405,6 +506,7 @@ enum ChatTranscript {
             case .toolResult(let r): return r.type
             case .turnEnd(let r): return r.type
             case .contextCompaction(let r): return r.type
+            case .contextCompactionRollback(let r): return r.type
             case .historyRewind(let r): return r.type
             case .unknown(let t, _, _): return t
             }
@@ -427,6 +529,7 @@ enum ChatTranscript {
             case .toolResult(let r): return r.timestamp
             case .turnEnd(let r): return r.timestamp
             case .contextCompaction(let r): return r.timestamp
+            case .contextCompactionRollback(let r): return r.timestamp
             case .historyRewind(let r): return r.timestamp
             case .unknown(_, _, let ts): return ts
             }
@@ -445,6 +548,7 @@ enum ChatTranscript {
         private var turnSequence: Int = 0
         private var itemSequence: Int = 0
         private var activeTurnId: String? = nil
+        private var sessionLock: ChatSessionLock.Handle? = nil
         private let encoder: JSONEncoder
 
         init(
@@ -452,7 +556,8 @@ enum ChatTranscript {
             cwd: String,
             sessionsDirectory: String = ChatTranscript.defaultSessionsDirectory(),
             existingFilePath: String? = nil,
-            startedAt: Date = Date()
+            startedAt: Date = Date(),
+            acquireLock: Bool = true
         ) {
             self.sessionsDirectory = sessionsDirectory
             self.sessionId = sessionId
@@ -466,11 +571,29 @@ enum ChatTranscript {
             enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
             self.encoder = enc
             ensureParentDirectory(for: self.filePath)
+            if acquireLock,
+               case .acquired(let handle) = ChatSessionLock.acquire(sessionId: self.sessionId, filePath: self.filePath) {
+                self.sessionLock = handle
+            }
+        }
+
+        deinit {
+            sessionLock?.release()
+        }
+
+        /// Releases any held single-writer lock explicitly (used before switching sessions or exiting).
+        func releaseLock() {
+            lock.withLock {
+                sessionLock?.release()
+                sessionLock = nil
+            }
         }
 
         /// Opens a brand new `.jsonl` file (used by `/new` and `/clear`) while preserving previous files.
-        func rotate(newSessionId: String, cwd: String, startedAt: Date = Date()) {
+        func rotate(newSessionId: String, cwd: String, startedAt: Date = Date(), acquireLock: Bool = true) {
             lock.lock()
+            sessionLock?.release()
+            sessionLock = nil
             sessionId = newSessionId
             sequence = 0
             turnSequence = 0
@@ -485,17 +608,23 @@ enum ChatTranscript {
             let target = filePath
             lock.unlock()
             ensureParentDirectory(for: target)
+            if acquireLock,
+               case .acquired(let handle) = ChatSessionLock.acquire(sessionId: newSessionId, filePath: target) {
+                lock.withLock { sessionLock = handle }
+            }
         }
 
         /// Re-attaches the writer to an existing `.jsonl` transcript file (used when switching
         /// chats mid-session with `/sessions`).
-        func attach(sessionId newSessionId: String, filePath existingPath: String) {
+        func attach(sessionId newSessionId: String, filePath existingPath: String, acquireLock: Bool = true) {
             let existingRecords = ChatTranscript.readRecords(from: existingPath)
             let priorTurns = existingRecords.reduce(0) { acc, rec in
                 if case .user = rec { return acc + 1 }
                 return acc
             }
             lock.lock()
+            sessionLock?.release()
+            sessionLock = nil
             sessionId = newSessionId
             filePath = existingPath
             sequence = existingRecords.count
@@ -504,6 +633,10 @@ enum ChatTranscript {
             activeTurnId = nil
             lock.unlock()
             ensureParentDirectory(for: existingPath)
+            if acquireLock,
+               case .acquired(let handle) = ChatSessionLock.acquire(sessionId: newSessionId, filePath: existingPath) {
+                lock.withLock { sessionLock = handle }
+            }
         }
 
         func newItemID() -> String {
@@ -553,7 +686,8 @@ enum ChatTranscript {
             cliVersion: String = Embedded.version,
             pid: Int = Int(ProcessInfo.processInfo.processIdentifier),
             systemPrompt: String?,
-            serverURL: String? = nil
+            serverURL: String? = nil,
+            forkedFrom: String? = nil
         ) -> SessionRecord {
             let rec = SessionRecord(
                 type: "session",
@@ -576,10 +710,10 @@ enum ChatTranscript {
                 cliVersion: cliVersion,
                 pid: pid,
                 systemPrompt: normalizedOptional(systemPrompt),
-                serverURL: normalizedOptional(serverURL)
+                serverURL: normalizedOptional(serverURL),
+                forkedFrom: normalizedOptional(forkedFrom)
             )
             appendRecord(rec)
-            ChatTranscript.pruneOldFiles(in: sessionsDirectory, keep: ChatTranscript.maxRetainedFiles)
             return rec
         }
 
@@ -646,7 +780,11 @@ enum ChatTranscript {
         }
 
         @discardableResult
-        func writeUser(text: String, attachments: [Attachment] = []) -> UserRecord {
+        func writeUser(
+            text: String,
+            attachments: [Attachment] = [],
+            mentions: [MentionResolver.ResolvedMention] = []
+        ) -> UserRecord {
             let turnId = startNewTurnID()
             let rec = UserRecord(
                 type: "user",
@@ -654,7 +792,8 @@ enum ChatTranscript {
                 timestamp: ChatTranscript.formatISO8601(),
                 turnId: turnId,
                 text: text,
-                attachments: attachments.isEmpty ? nil : attachments
+                attachments: attachments.isEmpty ? nil : attachments,
+                mentions: mentions.isEmpty ? nil : mentions
             )
             appendRecord(rec)
             return rec
@@ -704,14 +843,15 @@ enum ChatTranscript {
         }
 
         @discardableResult
-        func writeAssistant(text: String, itemId: String? = nil) -> AssistantRecord {
+        func writeAssistant(text: String, itemId: String? = nil, role: String? = nil) -> AssistantRecord {
             let rec = AssistantRecord(
                 type: "assistant",
                 id: nextRecordID(),
                 itemId: itemId ?? newItemID(),
                 timestamp: ChatTranscript.formatISO8601(),
                 turnId: currentTurnID(),
-                text: text
+                text: text,
+                role: normalizedOptional(role)
             )
             appendRecord(rec)
             return rec
@@ -822,6 +962,8 @@ enum ChatTranscript {
         @discardableResult
         func writeTurnEnd(
             stopReason: String,
+            phase: String? = nil,
+            kept: Bool? = nil,
             error: String? = nil,
             usage: Usage,
             metrics: TurnMetrics? = nil
@@ -832,9 +974,29 @@ enum ChatTranscript {
                 timestamp: ChatTranscript.formatISO8601(),
                 turnId: finishTurnID(),
                 stopReason: stopReason,
+                phase: normalizedOptional(phase),
+                kept: kept,
                 error: normalizedOptional(error),
                 usage: usage,
                 metrics: metrics
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeContextCompactionRollback(
+            turnId: String? = nil,
+            reason: String,
+            restoredTurns: Int
+        ) -> ContextCompactionRollbackRecord {
+            let rec = ContextCompactionRollbackRecord(
+                type: "context_compaction_rollback",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: turnId ?? currentTurnID(),
+                reason: reason,
+                restoredTurns: max(0, restoredTurns)
             )
             appendRecord(rec)
             return rec
@@ -875,7 +1037,8 @@ enum ChatTranscript {
         func writeHistoryRewind(
             reason: String,
             removedTurns: Int,
-            remainingTurns: Int
+            remainingTurns: Int,
+            replacedTurnId: String? = nil
         ) -> HistoryRewindRecord {
             let rec = HistoryRewindRecord(
                 type: "history_rewind",
@@ -883,7 +1046,8 @@ enum ChatTranscript {
                 timestamp: ChatTranscript.formatISO8601(),
                 reason: reason,
                 removedTurns: removedTurns,
-                remainingTurns: remainingTurns
+                remainingTurns: remainingTurns,
+                replacedTurnId: normalizedOptional(replacedTurnId)
             )
             appendRecord(rec)
             return rec
@@ -929,36 +1093,41 @@ enum ChatTranscript {
         }
 
         private static func appendLineImmediately(_ data: Data, to path: String) {
+            let targetURL = URL(fileURLWithPath: path)
             let dir = (path as NSString).deletingLastPathComponent
             try? FileManager.default.createDirectory(atPath: dir, withIntermediateDirectories: true)
-            #if os(Windows)
-            let url = URL(fileURLWithPath: path)
-            if !FileManager.default.fileExists(atPath: path) {
-                FileManager.default.createFile(atPath: path, contents: nil)
-            }
-            if let fh = try? FileHandle(forWritingTo: url) {
-                defer { try? fh.close() }
-                _ = try? fh.seekToEnd()
-                try? fh.write(contentsOf: data)
-            }
-            #else
-            let fd = open(path, O_WRONLY | O_CREAT | O_APPEND, 0o600)
-            guard fd >= 0 else { return }
-            defer { close(fd) }
-            data.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                var written = 0
-                while written < raw.count {
-                    let n = write(fd, base.advanced(by: written), raw.count - written)
-                    if n < 0 {
-                        if errno == EINTR { continue }
-                        break
-                    }
-                    if n == 0 { break }
-                    written += n
+            let writeBody = {
+                #if os(Windows)
+                if !FileManager.default.fileExists(atPath: path) {
+                    FileManager.default.createFile(atPath: path, contents: nil)
                 }
+                if let fh = try? FileHandle(forWritingTo: targetURL) {
+                    defer { try? fh.close() }
+                    _ = try? fh.seekToEnd()
+                    try? fh.write(contentsOf: data)
+                }
+                #else
+                let fd = open(path, O_WRONLY | O_CREAT | O_APPEND | O_NOFOLLOW, 0o600)
+                guard fd >= 0 else { return }
+                defer { close(fd) }
+                data.withUnsafeBytes { raw in
+                    guard let base = raw.baseAddress else { return }
+                    var written = 0
+                    while written < raw.count {
+                        let n = write(fd, base.advanced(by: written), raw.count - written)
+                        if n < 0 {
+                            if errno == EINTR { continue }
+                            break
+                        }
+                        if n == 0 { break }
+                        written += n
+                    }
+                }
+                #endif
             }
-            #endif
+            // Fail closed if the cross-process lock cannot be acquired rather than
+            // writing unlocked and risking torn JSONL lines.
+            _ = try? IntegrationFileIO.withFileLock(for: targetURL, body: writeBody)
         }
     }
 
@@ -1058,6 +1227,8 @@ enum ChatTranscript {
                 if let r = try? decoder.decode(TurnEndRecord.self, from: lineData) { out.append(.turnEnd(r)) }
             case "context_compaction":
                 if let r = try? decoder.decode(ContextCompactionRecord.self, from: lineData) { out.append(.contextCompaction(r)) }
+            case "context_compaction_rollback":
+                if let r = try? decoder.decode(ContextCompactionRollbackRecord.self, from: lineData) { out.append(.contextCompactionRollback(r)) }
             case "history_rewind":
                 if let r = try? decoder.decode(HistoryRewindRecord.self, from: lineData) { out.append(.historyRewind(r)) }
             default:
@@ -1242,8 +1413,9 @@ enum ChatTranscript {
                 pendingToolResponses.append("<tool_response name=\"\(tr.tool)\" id=\"\(tr.callId)\">\n\(body)\n</tool_response>")
 
             case .turnEnd(let te):
-                let aborted = te.stopReason == "stopped" || te.stopReason == "error"
-                if aborted && midTurnCompacted, let snap = preTurnSnapshot {
+                let aborted = te.stopReason == "stopped" || te.stopReason == "repetition" || te.stopReason == "error"
+                let explicitlyDropped = te.kept == false
+                if (aborted || explicitlyDropped) && midTurnCompacted, let snap = preTurnSnapshot {
                     // Roll back mid-turn compaction from a cancelled, loop-aborted, or failed turn
                     // so its stale Active Request summary cannot pollute subsequent turns.
                     turns = snap.turns
@@ -1251,10 +1423,19 @@ enum ChatTranscript {
                     compactionReadFiles = snap.compactionReadFiles
                     compactionModifiedFiles = snap.compactionModifiedFiles
                     discardPendingTurn()
-                } else if aborted && pendingAssistantChunks.isEmpty && pendingToolCalls.isEmpty && pendingToolResponses.isEmpty {
+                } else if explicitlyDropped || (aborted && pendingAssistantChunks.isEmpty && pendingToolCalls.isEmpty && pendingToolResponses.isEmpty) {
                     discardPendingTurn()
                 } else {
                     finishPendingTurn()
+                }
+
+            case .contextCompactionRollback:
+                if let snap = preTurnSnapshot {
+                    turns = snap.turns
+                    compactionSummary = snap.compactionSummary
+                    compactionReadFiles = snap.compactionReadFiles
+                    compactionModifiedFiles = snap.compactionModifiedFiles
+                    midTurnCompacted = false
                 }
 
             case .historyRewind(let rw):
@@ -1354,12 +1535,76 @@ enum ChatTranscript {
         return found.map(\.path)
     }
 
+    /// Chat history is kept on disk indefinitely; nothing automatically deletes saved sessions.
     static func pruneOldFiles(in sessionsDirectory: String = defaultSessionsDirectory(), keep: Int = maxRetainedFiles) {
-        let files = discoverTranscriptFiles(in: sessionsDirectory)
-        guard files.count > keep else { return }
-        let fm = FileManager.default
-        for old in files.dropFirst(keep) {
-            try? fm.removeItem(atPath: old)
+        _ = (sessionsDirectory, keep)
+    }
+
+    /// Creates a brand-new JSONL session forked from `source` so two processes never write
+    /// to the same transcript file. Leaves the original transcript untouched on disk.
+    static func writeForkedHistory(
+        from source: LoadedSession,
+        into writer: Writer,
+        name: String?,
+        cwd: String,
+        workspace: String?,
+        workspaceMode: String?,
+        model: String,
+        displayName: String,
+        edition: String,
+        thinkingLevel: String,
+        thinkingVisible: Bool,
+        contextWindow: Int,
+        toolsEnabled: Bool,
+        webEnabled: Bool,
+        systemPrompt: String?,
+        serverURL: String?
+    ) {
+        writer.writeSessionHeader(
+            name: name ?? source.name,
+            cwd: cwd,
+            workspace: workspace,
+            workspaceMode: workspaceMode,
+            model: model,
+            displayName: displayName,
+            edition: edition,
+            thinkingLevel: thinkingLevel,
+            thinkingVisible: thinkingVisible,
+            contextWindow: contextWindow,
+            toolsEnabled: toolsEnabled,
+            webEnabled: webEnabled,
+            systemPrompt: systemPrompt ?? source.systemPrompt,
+            serverURL: serverURL,
+            forkedFrom: source.id
+        )
+        if let summary = source.compactionSummary, !summary.isEmpty {
+            writer.writeContextCompaction(
+                tokensBefore: 0,
+                tokensAfter: ChatCompaction.estimateTokens(for: [.user(summary)]),
+                droppedMessages: 0,
+                contextWindow: contextWindow,
+                reason: "fork",
+                summary: summary,
+                readFiles: source.compactionReadFiles,
+                modifiedFiles: source.compactionModifiedFiles,
+                keptTurns: source.turns.count
+            )
+        }
+        for turn in source.turns {
+            writer.writeUser(text: turn.userText)
+            if !turn.assistantText.isEmpty {
+                writer.writeAssistant(text: turn.assistantText)
+            }
+            writer.writeTurnEnd(
+                stopReason: "done",
+                usage: Usage(
+                    promptTokens: 0,
+                    completionTokens: 0,
+                    totalTokens: 0,
+                    contextUsed: 0,
+                    contextWindow: contextWindow
+                )
+            )
         }
     }
 
@@ -1492,7 +1737,8 @@ enum ChatTranscript {
         func finishStep(
             finalThinking: String? = nil,
             finalAssistant: String? = nil,
-            thinkingElapsedMs: Double? = nil
+            thinkingElapsedMs: Double? = nil,
+            assistantRole: String? = nil
         ) {
             let now = clock()
             var pendingThinkingDelta: (itemId: String, text: String)? = nil
@@ -1541,7 +1787,7 @@ enum ChatTranscript {
                 writer.writeAssistantDelta(itemId: ad.itemId, text: ad.text)
             }
             if let fa = assistantFinal {
-                writer.writeAssistant(text: fa.text, itemId: fa.itemId)
+                writer.writeAssistant(text: fa.text, itemId: fa.itemId, role: assistantRole)
             }
         }
     }

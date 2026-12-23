@@ -254,6 +254,8 @@ enum UnifiedSessionBridge {
             let sessionID: String
             let writer: ChatTranscript.Writer
             var priorTurnCount = 0
+            var sessionLock: ChatSessionLock.Handle? = nil
+            defer { sessionLock?.release() }
 
             if let existing = existingMatch, !existing.isLegacyJSON {
                 guard isSafeRegularFile(existing.filePath, inside: directory) else {
@@ -263,6 +265,13 @@ enum UnifiedSessionBridge {
                 guard fileSize <= maxTranscriptFileBytes else {
                     throw RunError("Session transcript reached the 16MB size limit. Start a new chat.")
                 }
+                switch ChatSessionLock.acquire(sessionId: existing.id, filePath: existing.filePath) {
+                case .acquired(let handle):
+                    sessionLock = handle
+                case .alreadyOpen(let pid):
+                    let pidText = pid > 0 ? " (PID \(pid))" : ""
+                    throw RunError("Session is currently open in another Desert Ant process\(pidText). Fork it or close the other chat first.")
+                }
 
                 sessionID = existing.id
                 priorTurnCount = existing.turns.count
@@ -270,9 +279,10 @@ enum UnifiedSessionBridge {
                     sessionId: existing.id,
                     cwd: existing.cwd ?? cwdPath,
                     sessionsDirectory: directory,
-                    existingFilePath: existing.filePath
+                    existingFilePath: existing.filePath,
+                    acquireLock: false
                 )
-                writer.attach(sessionId: existing.id, filePath: existing.filePath)
+                writer.attach(sessionId: existing.id, filePath: existing.filePath, acquireLock: false)
                 if let nonEmptyTitle, nonEmptyTitle != existing.name {
                     writer.writeSessionInfo(
                         name: nonEmptyTitle,
@@ -332,7 +342,7 @@ enum UnifiedSessionBridge {
                             writer.writeAssistant(text: turn.assistantText)
                         }
                         writer.writeTurnEnd(
-                            stopReason: "stop",
+                            stopReason: "done",
                             usage: ChatTranscript.Usage(
                                 promptTokens: 0,
                                 completionTokens: 0,
@@ -360,7 +370,7 @@ enum UnifiedSessionBridge {
             let cTok = min(maxTokenValue, max(0, request.completionTokens ?? 0))
             let totalTok = pTok + cTok
             writer.writeTurnEnd(
-                stopReason: "stop",
+                stopReason: "done",
                 usage: ChatTranscript.Usage(
                     promptTokens: pTok,
                     completionTokens: cTok,
