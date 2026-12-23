@@ -69,7 +69,7 @@ Follow the Desert Ant Labs voice guide, [VOICE.md](https://github.com/Desert-Ant
 - US spelling, units against the number (`541MB`, `2ms`), sentence case, no label-colon openers, no exclamation marks in prose. Emoji are model output, never prose.
 - Prose uses contractions; an error or status message uses the full form ("could not reach GitHub", "did not decode").
 - **Release notes (`release-notes/<version>.md`):** Keep bullets short, plain, and focused on what the user can do or what stopped breaking. Avoid internal type names, implementation jargon, or compound multi-clause bullets. One physical line per bullet. Open with the `desert-ant-core` (and Ant Kernels, if bumped) version it follows, and end with the standard install/update line.
-- **Commits and PRs:** Use Conventional Commits (`type(scope): subject`, header under 100 chars). Keep PR bodies short and describe what changed and what you ran. Because `desert-ant-cli` is public, never include internal hostnames, private repos, private PR numbers, customer names, or unreleased models in commits, PRs, docs, or release notes.
+- **Commits and PRs:** Use Conventional Commits (`type(scope): subject`, header under 100 chars). Keep PR bodies short and describe what changed and what you ran. Keep commits, PRs, docs, and release notes focused on public changes, without internal links or private details.
 
 ## Commands and testing
 
