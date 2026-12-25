@@ -26,6 +26,7 @@ let package = Package(
     ],
     products: [
         .executable(name: "desertant", targets: ["DesertAntCLI"]),
+        .library(name: "DesertAntDocuments", targets: ["DesertAntDocuments"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
@@ -33,9 +34,16 @@ let package = Package(
         coreDependency,
     ],
     targets: [
+        // Standalone, zero-CLI document & extension library shared by DesertAntCLI, da serve,
+        // background flows/cron jobs, and native macOS/iOS apps.
+        .target(
+            name: "DesertAntDocuments",
+            dependencies: []
+        ),
         .executableTarget(
             name: "DesertAntCLI",
             dependencies: [
+                .target(name: "DesertAntDocuments"),
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Yams", package: "Yams"),
                 .product(name: "Emo", package: core),
@@ -74,6 +82,10 @@ let package = Package(
         .testTarget(
             name: "DesertAntCLITests",
             dependencies: ["DesertAntCLI"]
+        ),
+        .testTarget(
+            name: "DesertAntDocumentsTests",
+            dependencies: ["DesertAntDocuments"]
         ),
     ]
 )

@@ -1,0 +1,652 @@
+import Foundation
+
+/// Built-in zero-dependency Spreadsheet extension (`.xlsx`, `.xlsm`, `.ods`, `.csv`, `.tsv`).
+///
+/// Preserves untouched ZIP entries (charts, styles, conditional formatting, images, themes, macros)
+/// byte-for-byte during surgical edits, recalculates formulas natively via `FormulaEvaluator`,
+/// and produces structured `CellChange` diffs for both CLI `/diff` and native app tables.
+public struct SpreadsheetExtension: DocumentExtension, Sendable {
+    public let descriptor = DocumentExtensionDescriptor(
+        id: "builtin.spreadsheet",
+        name: "Spreadsheets",
+        version: "1.4.0",
+        summary: "Native OOXML (.xlsx/.xlsm), OpenDocument (.ods), and CSV/TSV reader, surgical editor, formula evaluator, and cell diff engine.",
+        extensions: ["xlsx", "xlsm", "ods", "csv", "tsv"],
+        capabilities: [.read, .outline, .search, .edit, .create, .validate, .diff],
+        priority: 100,
+        source: .builtIn
+    )
+
+    public init() {}
+
+    public func isAvailable() -> DocumentExtensionAvailability {
+        DocumentExtensionAvailability(
+            available: true,
+            backend: "native-ooxml",
+            note: "Native Swift OOXML + FormulaEvaluator."
+        )
+    }
+
+    // MARK: - Internal Workbook Model
+
+    struct SheetCell {
+        var coord: CellCoordinate
+        var rawValue: String?
+        var formula: String?
+        var type: String? // "s", "b", "e", "str", "inlineStr", nil (number)
+        var styleIndex: String?
+
+        var displayValue: String {
+            if type == "b" { return rawValue == "1" ? "TRUE" : "FALSE" }
+            return rawValue ?? ""
+        }
+
+        var formulaValue: FormulaValue {
+            if let t = type {
+                switch t {
+                case "b": return .bool(rawValue == "1")
+                case "e": return .error(rawValue ?? "#ERROR!")
+                case "s", "str", "inlineStr": return .string(rawValue ?? "")
+                default: break
+                }
+            }
+            guard let raw = rawValue, !raw.isEmpty else { return .empty }
+            if let num = Double(raw) { return .number(num) }
+            return .string(raw)
+        }
+    }
+
+    struct SheetData {
+        var name: String
+        var entryPath: String
+        var relID: String
+        var sheetID: String
+        var cells: [CellCoordinate: SheetCell]
+
+        var maxRow: Int { cells.keys.map(\.row).max() ?? 0 }
+        var maxCol: Int { cells.keys.map(\.col).max() ?? 0 }
+
+        var dimension: String {
+            guard maxRow > 0 && maxCol > 0 else { return "empty" }
+            return "A1:\(CellCoordinate.columnLetters(maxCol))\(maxRow)"
+        }
+    }
+
+    struct WorkbookData {
+        var archive: OOXMLArchive
+        var sharedStrings: [String]
+        var sheets: [SheetData]
+    }
+
+    // MARK: - Outline
+
+    public func outline(at url: URL) throws -> DocumentOutline {
+        let ext = url.pathExtension.lowercased()
+        if ext == "csv" || ext == "tsv" {
+            let rows = parseDelimited(try String(contentsOf: url, encoding: .utf8), delimiter: ext == "tsv" ? "\t" : ",")
+            let headers = rows.first ?? []
+            let cols = rows.map(\.count).max() ?? 0
+            let sec = DocumentSection(
+                id: "Sheet1",
+                title: url.deletingPathExtension().lastPathComponent,
+                kind: "sheet",
+                level: 1,
+                location: "A1:\(CellCoordinate.columnLetters(max(1, cols)))\(max(1, rows.count))",
+                itemCount: rows.count,
+                detail: headers.isEmpty ? nil : "Headers: \(headers.prefix(8).joined(separator: ", "))"
+            )
+            return DocumentOutline(
+                format: ext,
+                fileName: url.lastPathComponent,
+                summary: "\(rows.count) rows x \(cols) cols",
+                metadata: ["rows": String(rows.count), "cols": String(cols)],
+                sections: [sec]
+            )
+        }
+        if ext == "ods" {
+            let tables = try parseODS(data: try Data(contentsOf: url))
+            let sections = tables.map { t in
+                DocumentSection(
+                    id: t.name,
+                    title: t.name,
+                    kind: "sheet",
+                    level: 1,
+                    location: "\(t.name)!A1:\(CellCoordinate.columnLetters(max(1, t.headers.count)))\(max(1, t.rows.count + 1))",
+                    itemCount: t.rows.count + (t.headers.isEmpty ? 0 : 1),
+                    detail: t.headers.isEmpty ? nil : "Headers: \(t.headers.prefix(8).joined(separator: ", "))"
+                )
+            }
+            return DocumentOutline(
+                format: "ods",
+                fileName: url.lastPathComponent,
+                summary: "\(tables.count) sheet(s)",
+                metadata: ["sheets": String(tables.count)],
+                sections: sections
+            )
+        }
+
+        let wb = try loadXLSX(data: try Data(contentsOf: url))
+        var sections: [DocumentSection] = []
+        var totalFormulas = 0
+        for sheet in wb.sheets {
+            let formulaCount = sheet.cells.values.filter { $0.formula != nil }.count
+            totalFormulas += formulaCount
+            let headerRow: [String] = sheet.maxCol > 0
+                ? (1...min(sheet.maxCol, 10)).compactMap { col -> String? in
+                    let val = sheet.cells[CellCoordinate(col: col, row: 1)]?.displayValue ?? ""
+                    return val.isEmpty ? nil : val
+                }
+                : []
+            var details: [String] = ["\(sheet.cells.count) cells"]
+            if formulaCount > 0 { details.append("\(formulaCount) formulas") }
+            if !headerRow.isEmpty { details.append("Row 1: \(headerRow.prefix(6).joined(separator: ", "))") }
+            sections.append(DocumentSection(
+                id: sheet.name,
+                title: sheet.name,
+                kind: "sheet",
+                level: 1,
+                location: "\(sheet.name)!\(sheet.dimension)",
+                itemCount: sheet.maxRow,
+                detail: details.joined(separator: " | ")
+            ))
+        }
+        return DocumentOutline(
+            format: ext,
+            fileName: url.lastPathComponent,
+            summary: "\(wb.sheets.count) sheet(s), \(totalFormulas) formula(s)",
+            metadata: ["sheets": String(wb.sheets.count), "formulas": String(totalFormulas)],
+            sections: sections
+        )
+    }
+
+    // MARK: - Read
+
+    public func read(at url: URL, request: DocumentReadRequest) throws -> DocumentReadResult {
+        let ext = url.pathExtension.lowercased()
+        if ext == "csv" || ext == "tsv" {
+            return try readDelimited(url: url, delimiter: ext == "tsv" ? "\t" : ",", format: ext, request: request)
+        }
+        if ext == "ods" {
+            return try readODS(url: url, request: request)
+        }
+
+        let wb = try loadXLSX(data: try Data(contentsOf: url))
+        let (targetSheetName, rangeBounds) = parseSectionAndRange(request.section, sheetNames: wb.sheets.map(\.name))
+        let selectedSheets: [SheetData]
+        if let name = targetSheetName, !name.isEmpty {
+            if let exact = wb.sheets.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) {
+                selectedSheets = [exact]
+            } else {
+                throw DocumentError("Sheet '\(name)' not found. Available sheets: \(wb.sheets.map(\.name).joined(separator: ", ")).")
+            }
+        } else {
+            selectedSheets = wb.sheets
+        }
+
+        let startRowReq = max(1, request.offset ?? rangeBounds?.0.row ?? 1)
+        let rowLimit = request.limit ?? 80
+        var outLines: [String] = []
+        var tables: [DocumentTable] = []
+        var sections: [DocumentSection] = []
+        var truncated = false
+        var totalUnits = 0
+
+        for sheet in selectedSheets {
+            totalUnits += sheet.maxRow
+            let rStart = rangeBounds?.0.row ?? startRowReq
+            let rEndCap = rangeBounds?.1.row ?? min(sheet.maxRow, rStart + rowLimit - 1)
+            let cStart = rangeBounds?.0.col ?? 1
+            let cEnd = min(rangeBounds?.1.col ?? sheet.maxCol, cStart + 40)
+
+            sections.append(DocumentSection(
+                id: sheet.name,
+                title: sheet.name,
+                kind: "sheet",
+                level: 1,
+                location: "\(sheet.name)!\(sheet.dimension)",
+                itemCount: sheet.maxRow
+            ))
+
+            outLines.append("## Sheet: \(sheet.name) (\(sheet.dimension))")
+            guard sheet.maxRow > 0 && sheet.maxCol > 0 && rStart <= rEndCap else {
+                outLines.append("(empty)")
+                continue
+            }
+
+            let colHeaders = (cStart...max(cStart, cEnd)).map { CellCoordinate.columnLetters($0) }
+            outLines.append("| Row | " + colHeaders.joined(separator: " | ") + " |")
+            outLines.append("| --- | " + colHeaders.map { _ in "---" }.joined(separator: " | ") + " |")
+
+            var tableRows: [[String]] = []
+            for r in rStart...rEndCap {
+                var rowVals: [String] = []
+                var hasAny = false
+                for c in cStart...max(cStart, cEnd) {
+                    let coord = CellCoordinate(col: c, row: r)
+                    if let cell = sheet.cells[coord] {
+                        hasAny = true
+                        let valText = cell.displayValue
+                        if request.includeFormulas, let f = cell.formula, !f.isEmpty {
+                            let fText = f.hasPrefix("=") ? f : "=\(f)"
+                            rowVals.append(valText.isEmpty ? "[\(fText)]" : "\(valText) [\(fText)]")
+                        } else {
+                            rowVals.append(valText)
+                        }
+                    } else {
+                        rowVals.append("")
+                    }
+                }
+                if !hasAny && rangeBounds == nil { continue }
+                tableRows.append(rowVals)
+                let escaped = rowVals.map {
+                    $0.replacingOccurrences(of: "|", with: "\\|")
+                        .replacingOccurrences(of: "\r\n", with: " ")
+                        .replacingOccurrences(of: "\r", with: " ")
+                        .replacingOccurrences(of: "\n", with: " ")
+                }
+                outLines.append("| \(r) | " + escaped.joined(separator: " | ") + " |")
+                if outLines.joined(separator: "\n").utf8.count >= request.maxBytes {
+                    truncated = true
+                    break
+                }
+            }
+            if rEndCap < sheet.maxRow { truncated = true }
+            tables.append(DocumentTable(name: sheet.name, headers: colHeaders, rows: tableRows))
+            if truncated { break }
+        }
+
+        let text = outLines.joined(separator: "\n")
+        return DocumentReadResult(
+            format: ext,
+            text: text,
+            returnedRange: request.section ?? "rows \(startRowReq)-\(startRowReq + rowLimit - 1)",
+            totalUnits: totalUnits,
+            truncated: truncated,
+            sections: sections,
+            tables: tables,
+            metadata: ["sheets": String(wb.sheets.count)]
+        )
+    }
+
+    // MARK: - Search
+
+    public func search(at url: URL, query: DocumentSearchQuery) throws -> [DocumentSearchHit] {
+        let ext = url.pathExtension.lowercased()
+        if ext == "csv" || ext == "tsv" || ext == "ods" {
+            let r = try read(at: url, request: DocumentReadRequest(maxBytes: 512 * 1024))
+            return DocumentSearchHelper.searchText(r.text, query: query, defaultSection: nil)
+        }
+        let wb = try loadXLSX(data: try Data(contentsOf: url))
+        var hits: [DocumentSearchHit] = []
+        for sheet in wb.sheets {
+            for coord in sheet.cells.keys.sorted() {
+                guard let cell = sheet.cells[coord] else { continue }
+                let combined: String
+                if let f = cell.formula, !f.isEmpty {
+                    combined = "\(cell.displayValue) [=\(f)]"
+                } else {
+                    combined = cell.displayValue
+                }
+                if let matched = DocumentSearchHelper.matches(combined, query: query) {
+                    hits.append(DocumentSearchHit(
+                        location: "\(sheet.name)!\(coord.a1)",
+                        section: sheet.name,
+                        snippet: combined,
+                        matchText: matched
+                    ))
+                    if hits.count >= query.maxMatches { return hits }
+                }
+            }
+        }
+        return hits
+    }
+
+    // MARK: - Surgical Edit & Create
+
+    public func planEdit(
+        at url: URL,
+        operations: [DocumentOperation],
+        options: DocumentEditOptions
+    ) throws -> DocumentEditPlan {
+        let ext = url.pathExtension.lowercased()
+        let beforeData = try Data(contentsOf: url)
+        if ext == "csv" || ext == "tsv" {
+            return try editDelimited(beforeData: beforeData, url: url, delimiter: ext == "tsv" ? "\t" : ",", operations: operations)
+        }
+        guard ext == "xlsx" || ext == "xlsm" else {
+            throw DocumentError("Surgical editing is supported for .xlsx, .xlsm, .csv, and .tsv (got .\(ext)).")
+        }
+        var wb = try loadXLSX(data: beforeData)
+        let summaries = try applyXLSXOperations(&wb, operations: operations)
+        let afterData = wb.archive.serialize()
+        let semanticDiff = diff(before: beforeData, after: afterData, relativePath: url.lastPathComponent)
+            ?? DocumentSemanticDiff(relativePath: url.lastPathComponent, format: ext, summary: summaries.joined(separator: "; "), unifiedText: summaries.joined(separator: "\n"))
+        return DocumentEditPlan(
+            proposedBytes: afterData,
+            summary: summaries.isEmpty ? "Updated workbook" : summaries.joined(separator: "; "),
+            diff: semanticDiff
+        )
+    }
+
+    public func create(at url: URL, spec: DocumentCreateSpec) throws -> DocumentEditPlan {
+        let ext = url.pathExtension.lowercased()
+        if ext == "csv" || ext == "tsv" {
+            let empty = Data()
+            return try editDelimited(beforeData: empty, url: url, delimiter: ext == "tsv" ? "\t" : ",", operations: spec.operations)
+        }
+        guard ext == "xlsx" || ext == "xlsm" else {
+            throw DocumentError("Creating new spreadsheets is supported for .xlsx, .xlsm, .csv, and .tsv (got .\(ext)).")
+        }
+        let initialSheet = spec.title?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false ? spec.title! : "Sheet1"
+        var wb = try loadXLSX(data: Self.minimalXLSXData(sheetName: initialSheet))
+        let summaries = try applyXLSXOperations(&wb, operations: spec.operations)
+        let bytes = wb.archive.serialize()
+        let semanticDiff = diff(before: Data(), after: bytes, relativePath: url.lastPathComponent)
+            ?? DocumentSemanticDiff(relativePath: url.lastPathComponent, format: "xlsx", summary: "Created \(url.lastPathComponent)", unifiedText: "Created \(url.lastPathComponent)")
+        return DocumentEditPlan(
+            proposedBytes: bytes,
+            summary: summaries.isEmpty ? "Created workbook '\(url.lastPathComponent)'" : "Created workbook: \(summaries.joined(separator: "; "))",
+            diff: semanticDiff
+        )
+    }
+
+    // MARK: - Validate
+
+    public func validate(at url: URL) -> [DocumentValidationIssue] {
+        let ext = url.pathExtension.lowercased()
+        guard ext == "xlsx" || ext == "xlsm" else { return [] }
+        guard let data = try? Data(contentsOf: url) else {
+            return [DocumentValidationIssue(code: "read_error", message: "Could not read workbook bytes.")]
+        }
+        let wb: WorkbookData
+        do {
+            wb = try loadXLSX(data: data)
+        } catch {
+            return [DocumentValidationIssue(code: "corrupt_xlsx", message: error.localizedDescription)]
+        }
+
+        var issues: [DocumentValidationIssue] = []
+        let formulaErrors: Set<String> = ["#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!"]
+
+        for sheet in wb.sheets {
+            for coord in sheet.cells.keys.sorted() {
+                guard let cell = sheet.cells[coord] else { continue }
+                let val = cell.displayValue
+                if formulaErrors.contains(val.uppercased()) {
+                    issues.append(DocumentValidationIssue(
+                        severity: .error,
+                        code: "formula_error",
+                        location: "\(sheet.name)!\(coord.a1)",
+                        message: "Cell \(sheet.name)!\(coord.a1) evaluates to \(val)"
+                    ))
+                    continue
+                }
+                if let formula = cell.formula, !formula.isEmpty {
+                    let evaluated = evaluateFormula(formula, inSheet: sheet.name, workbook: wb)
+                    if case .error(let errCode) = evaluated, errCode != "#NAME?" {
+                        // Skip #NAME? for exotic Excel functions not yet in native evaluator; catch real #DIV/0!, #REF!, #VALUE!.
+                        issues.append(DocumentValidationIssue(
+                            severity: .error,
+                            code: "formula_eval_error",
+                            location: "\(sheet.name)!\(coord.a1)",
+                            message: "Formula =\(formula) in \(sheet.name)!\(coord.a1) evaluates to \(errCode)"
+                        ))
+                    }
+                }
+            }
+        }
+        return issues
+    }
+
+    // MARK: - Semantic Diff
+
+    public func diff(before: Data, after: Data, relativePath: String) -> DocumentSemanticDiff? {
+        let ext = (relativePath as NSString).pathExtension.lowercased()
+        if ext == "csv" || ext == "tsv" {
+            return diffDelimited(before: before, after: after, delimiter: ext == "tsv" ? "\t" : ",", relativePath: relativePath)
+        }
+        guard ext == "xlsx" || ext == "xlsm" else { return nil }
+        let leftWB: WorkbookData?
+        if before.isEmpty {
+            leftWB = nil
+        } else {
+            guard let parsedLeft = try? loadXLSX(data: before) else { return nil }
+            leftWB = parsedLeft
+        }
+        guard let rightWB = try? loadXLSX(data: after) else { return nil }
+
+        var leftMap: [String: [CellCoordinate: SheetCell]] = [:]
+        if let leftWB {
+            for s in leftWB.sheets { leftMap[s.name] = s.cells }
+        }
+        var rightMap: [String: [CellCoordinate: SheetCell]] = [:]
+        for s in rightWB.sheets { rightMap[s.name] = s.cells }
+
+        let allSheetNames = Array(Set(leftMap.keys).union(rightMap.keys)).sorted()
+        var changes: [CellChange] = []
+        var lines: [String] = []
+
+        for sheetName in allSheetNames {
+            let lc = leftMap[sheetName] ?? [:]
+            let rc = rightMap[sheetName] ?? [:]
+            let coords = Array(Set(lc.keys).union(rc.keys)).sorted()
+            for coord in coords {
+                let a = lc[coord]
+                let b = rc[coord]
+                let av = a?.displayValue
+                let bv = b?.displayValue
+                let af = a?.formula
+                let bf = b?.formula
+                if av == bv && af == bf { continue }
+                changes.append(CellChange(
+                    sheet: sheetName,
+                    cell: coord.a1,
+                    before: av,
+                    after: bv,
+                    formulaBefore: af,
+                    formulaAfter: bf
+                ))
+                let leftDesc = formatDiffVal(av, af)
+                let rightDesc = formatDiffVal(bv, bf)
+                lines.append("  \(sheetName)!\(coord.a1): \(leftDesc) -> \(rightDesc)")
+            }
+        }
+
+        let summary = changes.isEmpty ? "No cell changes" : "\(changes.count) cell(s) changed"
+        return DocumentSemanticDiff(
+            relativePath: relativePath,
+            format: ext,
+            summary: summary,
+            cellChanges: changes,
+            unifiedText: lines.prefix(120).joined(separator: "\n")
+        )
+    }
+
+    private func formatDiffVal(_ val: String?, _ formula: String?) -> String {
+        let v = (val ?? "").isEmpty ? "(empty)" : val!
+        if let f = formula, !f.isEmpty {
+            return "\(v) [=\(f)]"
+        }
+        return v
+    }
+
+    // MARK: - XLSX Loader & Surgical Patcher
+
+    private func applyXLSXOperations(_ wb: inout WorkbookData, operations: [DocumentOperation]) throws -> [String] {
+        var summaries: [String] = []
+        var dirtyCellsBySheet: [String: Set<CellCoordinate>] = [:]
+        var newlyAddedSheets: Set<String> = []
+
+        for op in operations {
+            switch op.op.lowercased() {
+            case "set_cells", "set_cell":
+                let sheetName = op.params["sheet"]?.stringValue ?? wb.sheets.first?.name ?? "Sheet1"
+                guard let sheetIdx = wb.sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(sheetName) == .orderedSame }) else {
+                    throw DocumentError("Sheet '\(sheetName)' not found.")
+                }
+                var cellUpdates: [(CellCoordinate, DocumentJSONValue)] = []
+                if let map = op.params["cells"]?.objectValue {
+                    for (k, v) in map {
+                        guard let coord = CellCoordinate.parse(k) else {
+                            throw DocumentError("Invalid cell reference '\(k)'.")
+                        }
+                        cellUpdates.append((coord, v))
+                    }
+                } else if let cellRef = op.params["cell"]?.stringValue, let coord = CellCoordinate.parse(cellRef) {
+                    cellUpdates.append((coord, op.params["value"] ?? .null))
+                } else {
+                    throw DocumentError("Operation '\(op.op)' requires 'cells' object or 'cell' + 'value'.")
+                }
+                cellUpdates.sort { $0.0 < $1.0 }
+                for (coord, val) in cellUpdates {
+                    let existingStyle = wb.sheets[sheetIdx].cells[coord]?.styleIndex
+                    switch val {
+                    case .null:
+                        wb.sheets[sheetIdx].cells.removeValue(forKey: coord)
+                    case .int(let i):
+                        wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: String(i), formula: nil, type: nil, styleIndex: existingStyle)
+                    case .double(let d):
+                        let s = (d.rounded() == d && abs(d) < 1e15) ? String(Int64(d)) : String(d)
+                        wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: s, formula: nil, type: nil, styleIndex: existingStyle)
+                    case .bool(let b):
+                        wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: b ? "1" : "0", formula: nil, type: "b", styleIndex: existingStyle)
+                    case .string(let s):
+                        if s.hasPrefix("=") {
+                            let f = String(s.dropFirst())
+                            wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: nil, formula: f, type: nil, styleIndex: existingStyle)
+                        } else {
+                            wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: s, formula: nil, type: "inlineStr", styleIndex: existingStyle)
+                        }
+                    default:
+                        wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: val.stringValue ?? "", formula: nil, type: "inlineStr", styleIndex: existingStyle)
+                    }
+                    dirtyCellsBySheet[wb.sheets[sheetIdx].name, default: []].insert(coord)
+                }
+                summaries.append("Updated \(cellUpdates.count) cell(s) in \(wb.sheets[sheetIdx].name)")
+
+            case "clear_range":
+                let sheetName = op.params["sheet"]?.stringValue ?? wb.sheets.first?.name ?? "Sheet1"
+                guard let sheetIdx = wb.sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(sheetName) == .orderedSame }),
+                      let rangeStr = op.params["range"]?.stringValue,
+                      let (_, bounds) = Optional(parseSectionAndRange(rangeStr)),
+                      let (start, end) = bounds else {
+                    throw DocumentError("Operation 'clear_range' requires valid 'sheet' and 'range' (e.g. 'A2:D10').")
+                }
+                let r1 = min(start.row, end.row), r2 = max(start.row, end.row)
+                let c1 = min(start.col, end.col), c2 = max(start.col, end.col)
+                var cleared = 0
+                for coord in Array(wb.sheets[sheetIdx].cells.keys) {
+                    if coord.row >= r1 && coord.row <= r2 && coord.col >= c1 && coord.col <= c2 {
+                        wb.sheets[sheetIdx].cells.removeValue(forKey: coord)
+                        dirtyCellsBySheet[wb.sheets[sheetIdx].name, default: []].insert(coord)
+                        cleared += 1
+                    }
+                }
+                summaries.append("Cleared \(cleared) cell(s) in \(wb.sheets[sheetIdx].name)!\(rangeStr)")
+
+            case "add_sheet":
+                guard let name = op.params["name"]?.stringValue, !name.trimmingCharacters(in: .whitespaces).isEmpty else {
+                    throw DocumentError("Operation 'add_sheet' requires 'name'.")
+                }
+                guard !wb.sheets.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
+                    throw DocumentError("Sheet '\(name)' already exists.")
+                }
+                let newRelID = nextWorkbookRelID(in: wb.archive)
+                let nextFileNum = nextWorksheetFileNum(in: wb.archive)
+                let newSheetID = String((wb.sheets.compactMap { Int($0.sheetID) }.max() ?? 0) + 1)
+                let entryPath = "xl/worksheets/sheet\(nextFileNum).xml"
+                wb.sheets.append(SheetData(name: name, entryPath: entryPath, relID: newRelID, sheetID: newSheetID, cells: [:]))
+                try addSheetMetadata(to: &wb, sheet: wb.sheets.last!)
+                newlyAddedSheets.insert(name)
+                summaries.append("Added sheet '\(name)'")
+
+            case "rename_sheet":
+                guard let oldName = op.params["old"]?.stringValue ?? op.params["from"]?.stringValue,
+                      let newName = op.params["new"]?.stringValue ?? op.params["to"]?.stringValue,
+                      let idx = wb.sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(oldName) == .orderedSame }) else {
+                    throw DocumentError("Operation 'rename_sheet' requires existing 'old' and 'new' sheet names.")
+                }
+                let priorName = wb.sheets[idx].name
+                wb.sheets[idx].name = newName
+                try updateWorkbookSheetName(in: &wb, relID: wb.sheets[idx].relID, newName: newName)
+                // Rewrite cross-sheet references in formulas across all sheets so renamed sheets stay valid.
+                let needsQuote = newName.contains(where: { !$0.isLetter && !$0.isNumber && $0 != "_" })
+                let quotedNew = needsQuote ? "'\(newName.replacingOccurrences(of: "'", with: "''"))'!" : "\(newName)!"
+                let candidates = ["'\(priorName.replacingOccurrences(of: "'", with: "''"))'!", "\(priorName)!"]
+                for sIdx in wb.sheets.indices {
+                    for (coord, var cell) in wb.sheets[sIdx].cells {
+                        guard var f = cell.formula, !f.isEmpty else { continue }
+                        var changed = false
+                        for pat in candidates where f.contains(pat) {
+                            f = f.replacingOccurrences(of: pat, with: quotedNew)
+                            changed = true
+                        }
+                        if changed {
+                            cell.formula = f
+                            wb.sheets[sIdx].cells[coord] = cell
+                            dirtyCellsBySheet[wb.sheets[sIdx].name, default: []].insert(coord)
+                        }
+                    }
+                }
+                if let movedDirty = dirtyCellsBySheet.removeValue(forKey: priorName) {
+                    dirtyCellsBySheet[newName, default: []].formUnion(movedDirty)
+                }
+                summaries.append("Renamed sheet '\(priorName)' -> '\(newName)'")
+
+            default:
+                throw DocumentError("Unsupported spreadsheet operation '\(op.op)'.")
+            }
+        }
+
+        // Recalculate all formulas (cycle-safe, memoized across all sheets) and collect cells whose cached <v> changed.
+        let recalcChanged = recalculateAllFormulas(&wb)
+        for (sheetName, coords) in recalcChanged {
+            dirtyCellsBySheet[sheetName, default: []].formUnion(coords)
+        }
+
+        // Invalidate stale xl/calcChain.xml so Excel never shows a repair dialog when formulas change.
+        if !dirtyCellsBySheet.isEmpty || !newlyAddedSheets.isEmpty {
+            removeCalcChain(from: &wb.archive)
+        }
+
+        for sheet in wb.sheets {
+            let dirty = dirtyCellsBySheet[sheet.name] ?? []
+            if !dirty.isEmpty || newlyAddedSheets.contains(sheet.name) {
+                try patchSheetXML(sheet, dirtyCoords: dirty, into: &wb.archive)
+            }
+        }
+        return summaries
+    }
+
+    // MARK: - Section / Range Parsing
+
+    private func parseSectionAndRange(_ raw: String?, sheetNames: [String] = []) -> (String?, (CellCoordinate, CellCoordinate)?) {
+        guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
+            return (nil, nil)
+        }
+        if let bang = raw.lastIndex(of: "!") {
+            let sheet = String(raw[..<bang]).trimmingCharacters(in: CharacterSet(charactersIn: "' "))
+            let rangePart = String(raw[raw.index(after: bang)...])
+            return (sheet.isEmpty ? nil : sheet, parseRangeOnly(rangePart))
+        }
+        let unquoted = raw.trimmingCharacters(in: CharacterSet(charactersIn: "' "))
+        if sheetNames.contains(where: { $0.caseInsensitiveCompare(unquoted) == .orderedSame }) {
+            return (unquoted, nil)
+        }
+        if let r = parseRangeOnly(raw) {
+            return (nil, r)
+        }
+        return (unquoted, nil)
+    }
+
+    private func parseRangeOnly(_ raw: String) -> (CellCoordinate, CellCoordinate)? {
+        let parts = raw.split(separator: ":")
+        if parts.count == 2, let a = CellCoordinate.parse(String(parts[0])), let b = CellCoordinate.parse(String(parts[1])) {
+            return (a, b)
+        }
+        if parts.count == 1, let a = CellCoordinate.parse(String(parts[0])) {
+            return (a, a)
+        }
+        return nil
+    }
+}
