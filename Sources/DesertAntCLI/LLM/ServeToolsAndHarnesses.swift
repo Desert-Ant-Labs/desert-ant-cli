@@ -493,24 +493,6 @@ enum ServeToolCodec {
         }
     }
 
-    /// Exact closing tokens to inject inside a single server generation pass when a model hits
-    /// `max_reasoning_tokens` or a thinking repetition loop, so it immediately emits its tool call
-    /// or answer on the live KV cache with zero re-prefill.
-    static func thinkingCloseSuffix(for chatFormat: LLMChatFormat) -> String? {
-        switch chatFormat {
-        case .qwen4, .chatML:
-            return "\n</think>\n\n"
-        case .inkling:
-            return "<|end_message|>"
-        case .museGlimmer:
-            return "<|eom|><|start|>assistant"
-        case .gemma4:
-            return "<channel|>"
-        default:
-            return nil
-        }
-    }
-
     private static let qwenCallOpening = "<tool_call>\n<function="
 
     /// The part of a reply that the prompt already contains: an open thought, or the start of a tool call.
@@ -636,7 +618,12 @@ enum ServeToolCodec {
                 return started
             }
         }
-        let toolChoice = allowedAutoTools(in: toolChoice) != nil
+        // Formats handled by startingQwenCall/startingNativeCall render their system/history prefix with
+        // toolChoice="auto", so non-generation prefix probes (restore points) must do the same.
+        let usesPrefixAutoChoice = (!addGenerationPrompt || systemPrefixOnly)
+            && (chatFormat == .qwen4 || chatFormat == .chatML || chatFormat == .museGlimmer
+                || chatFormat == .gemma4 || chatFormat == .mistral)
+        let toolChoice = (allowedAutoTools(in: toolChoice) != nil || (usesPrefixAutoChoice && allowedTools(in: toolChoice) != nil))
             ? "auto"
             : (allowedTools(in: toolChoice).map { $0.isEmpty ? "auto" : "required" } ?? toolChoice)
         let resolvedTemplate = template
@@ -1187,9 +1174,19 @@ enum ServeToolCodec {
     ) -> (content: String, toolCalls: [ParsedToolCall]) {
         let parsed = parseToolCalls(from: rawText, allowedToolNames: allowedToolNames, toolDefinitions: toolDefinitions, idPrefix: idPrefix)
         guard parsed.toolCalls.isEmpty, let allowedToolNames, !allowedToolNames.isEmpty else { return parsed }
-        // The parser can take Gemma's end marker off the text it returns.
-        let ends = [rawText, parsed.content].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-        guard nativeCallEndings.contains(where: { end in ends.contains { $0.hasSuffix(end) } }) else { return parsed }
+        // The parser can take turn-end framing markers off the text it returns.
+        let stripTurnEnd: (String) -> String = { s in
+            var t = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            for end in ["<turn|>", "<|end_message|>", "<|im_end|>", "</s>", "<|end|>"] where t.hasSuffix(end) {
+                t = String(t.dropLast(end.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+            }
+            return t
+        }
+        let ends = [rawText, parsed.content].flatMap { [$0.trimmingCharacters(in: .whitespacesAndNewlines), stripTurnEnd($0)] }
+        let looksLikeNativeCall = nativeCallEndings.contains(where: { end in ends.contains { $0.hasSuffix(end) } })
+            || rawText.contains("<|content_invoke_tool_json|>")
+            || (rawText.contains("[TOOL_CALLS]") && rawText.contains("[ARGS]"))
+        guard looksLikeNativeCall else { return parsed }
         let any = parseToolCalls(from: rawText, allowedToolNames: nil, toolDefinitions: toolDefinitions, idPrefix: idPrefix)
         let offered = Set(toolDefinitions.map(\.name))
         guard !any.toolCalls.isEmpty, any.toolCalls.allSatisfy({ !offered.contains($0.name) }) else { return parsed }
@@ -1466,7 +1463,7 @@ enum ServeToolCodec {
                 }
                 searchFrom = afterObj
 
-                if let allowed, !allowed.isEmpty, !allowed.contains(fnName) {
+                if let allowed, !allowed.contains(fnName) {
                     continue
                 }
                 let repaired = ToolCallRepair.repairingJSONObject(rawObj)
@@ -1645,25 +1642,58 @@ enum ServeToolCodec {
         for fnMatch in fnMatches {
             let fnName = ns.substring(with: fnMatch.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
             guard !fnName.isEmpty else { continue }
-            if let allowed, !allowed.isEmpty, !allowed.contains(fnName) {
+            if let allowed, !allowed.contains(fnName) {
                 continue
             }
             var fnBody = ns.substring(with: fnMatch.range(at: 2))
-            // Repair Qwen XML calls where `<parameter=` is dropped at line start (e.g. `content>\n...\n</parameter>`).
-            if fnBody.contains("</parameter>"),
-               let droppedParamRegex = try? NSRegularExpression(pattern: #"(?m)^([a-zA-Z_][a-zA-Z0-9_]*)>\s*$"#) {
-                let r = NSRange(location: 0, length: (fnBody as NSString).length)
-                fnBody = droppedParamRegex.stringByReplacingMatches(in: fnBody, range: r, withTemplate: "<parameter=$1>")
-            }
-            let fnBodyNS = fnBody as NSString
-            let paramMatches = paramRegex.matches(in: fnBody, range: NSRange(location: 0, length: fnBodyNS.length))
+            var fnBodyNS = fnBody as NSString
+            var paramMatches = paramRegex.matches(in: fnBody, range: NSRange(location: 0, length: fnBodyNS.length))
 
             // Reject malformed calls with an unclosed `<parameter=` tag inside `</function>`.
-            let leftover = paramRegex.stringByReplacingMatches(
+            var leftover = paramRegex.stringByReplacingMatches(
                 in: fnBody,
                 range: NSRange(location: 0, length: fnBodyNS.length),
                 withTemplate: ""
             )
+            // Fallback repair: Qwen occasionally drops `<parameter=` at line start (`content>\n...\n</parameter>`).
+            // Only touch unmatched spans outside already-parsed `<parameter=...>...</parameter>` values so valid
+            // file content containing lines like `disabled>` or `Sendable>` is never altered.
+            if leftover.contains("</parameter>"), !leftover.contains("<parameter="),
+               let droppedParamRegex = try? NSRegularExpression(pattern: #"(?m)^([a-zA-Z_][a-zA-Z0-9_]*)>\s*$"#) {
+                var repaired = ""
+                var cursor = 0
+                for pm in paramMatches {
+                    if pm.range.location > cursor {
+                        let gapRange = NSRange(location: cursor, length: pm.range.location - cursor)
+                        let gap = fnBodyNS.substring(with: gapRange)
+                        repaired += droppedParamRegex.stringByReplacingMatches(
+                            in: gap,
+                            range: NSRange(location: 0, length: (gap as NSString).length),
+                            withTemplate: "<parameter=$1>"
+                        )
+                    }
+                    repaired += fnBodyNS.substring(with: pm.range)
+                    cursor = pm.range.location + pm.range.length
+                }
+                if cursor < fnBodyNS.length {
+                    let tail = fnBodyNS.substring(from: cursor)
+                    repaired += droppedParamRegex.stringByReplacingMatches(
+                        in: tail,
+                        range: NSRange(location: 0, length: (tail as NSString).length),
+                        withTemplate: "<parameter=$1>"
+                    )
+                }
+                if repaired != fnBody {
+                    fnBody = repaired
+                    fnBodyNS = fnBody as NSString
+                    paramMatches = paramRegex.matches(in: fnBody, range: NSRange(location: 0, length: fnBodyNS.length))
+                    leftover = paramRegex.stringByReplacingMatches(
+                        in: fnBody,
+                        range: NSRange(location: 0, length: fnBodyNS.length),
+                        withTemplate: ""
+                    )
+                }
+            }
             if leftover.contains("<parameter=") || leftover.contains("</parameter>") {
                 continue
             }
@@ -1923,7 +1953,7 @@ enum ServeToolCodec {
             }
             searchFrom = afterObj
 
-            if let allowed, !allowed.isEmpty, !allowed.contains(fnName) {
+            if let allowed, !allowed.contains(fnName) {
                 continue
             }
             let rawObj = String(text[cursor...objEnd])
@@ -2329,7 +2359,7 @@ enum ServeToolCodec {
                   !name.isEmpty else {
                 continue
             }
-            if let allowed, !allowed.isEmpty, !allowed.contains(name) {
+            if let allowed, !allowed.contains(name) {
                 continue
             }
             let argsVal: ToolJSONValue

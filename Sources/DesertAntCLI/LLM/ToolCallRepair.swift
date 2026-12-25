@@ -6,7 +6,9 @@ enum ToolCallRepair {
     /// The tool a name stands for, or nil when it's none of them. Muse Glimmer writes a namespace in
     /// front of a tool that has none, such as `bash.exec` or `functions.read`.
     static func toolName(_ name: String, allowed: Set<String>?) -> String? {
-        guard let allowed, !allowed.isEmpty, !allowed.contains(name) else { return name }
+        guard let allowed else { return name }
+        if allowed.contains(name) { return name }
+        guard !allowed.isEmpty else { return nil }
         let parts = name.split(separator: ".", maxSplits: 1).map(String.init)
         guard parts.count == 2 else { return nil }
         return [parts[1], parts[0]].first(where: allowed.contains)
@@ -41,25 +43,39 @@ enum ToolCallRepair {
     }
 
     /// Closes an unclosed trailing `<function=...>` or `<atem:invoke ...>` block at the end of a
-    /// reply when all of its parameters already closed cleanly.
+    /// reply when all of its parameters already closed cleanly and no prose follows.
     static func closingTrailingXMLCall(_ text: String) -> String {
         var out = text
         if let fnOpen = out.range(of: "<function=", options: .backwards),
            out.range(of: "</function>", range: fnOpen.upperBound..<out.endIndex) == nil,
-           out.range(of: "</parameter>", range: fnOpen.upperBound..<out.endIndex) != nil {
-            if let toolClose = out.range(of: "</tool_call>", range: fnOpen.upperBound..<out.endIndex) {
-                out.insert(contentsOf: "\n</function>\n", at: toolClose.lowerBound)
-            } else {
-                out += "\n</function>"
+           let lastParamClose = out.range(of: "</parameter>", options: .backwards, range: fnOpen.upperBound..<out.endIndex) {
+            let tail = String(out[lastParamClose.upperBound...])
+            let strippedTail = tail
+                .replacingOccurrences(of: "</tool_call>", with: "")
+                .replacingOccurrences(of: "<|im_end|>", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if strippedTail.isEmpty {
+                if let toolClose = out.range(of: "</tool_call>", range: lastParamClose.upperBound..<out.endIndex) {
+                    out.insert(contentsOf: "\n</function>\n", at: toolClose.lowerBound)
+                } else {
+                    out += "\n</function>"
+                }
             }
         }
         if let atemOpen = out.range(of: "<atem:invoke", options: .backwards),
            out.range(of: "</atem:invoke>", range: atemOpen.upperBound..<out.endIndex) == nil,
-           out.range(of: "</atem:parameter>", range: atemOpen.upperBound..<out.endIndex) != nil {
-            if let fcClose = out.range(of: "</atem:function_calls>", range: atemOpen.upperBound..<out.endIndex) {
-                out.insert(contentsOf: "\n</atem:invoke>\n", at: fcClose.lowerBound)
-            } else {
-                out += "\n</atem:invoke>"
+           let lastParamClose = out.range(of: "</atem:parameter>", options: .backwards, range: atemOpen.upperBound..<out.endIndex) {
+            let tail = String(out[lastParamClose.upperBound...])
+            let strippedTail = tail
+                .replacingOccurrences(of: "</atem:function_calls>", with: "")
+                .replacingOccurrences(of: "<|eot|>", with: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            if strippedTail.isEmpty {
+                if let fcClose = out.range(of: "</atem:function_calls>", range: lastParamClose.upperBound..<out.endIndex) {
+                    out.insert(contentsOf: "\n</atem:invoke>\n", at: fcClose.lowerBound)
+                } else {
+                    out += "\n</atem:invoke>"
+                }
             }
         }
         return out

@@ -2507,15 +2507,15 @@ final class ServeEngine: @unchecked Sendable {
             guard let effort = reasoningEffort else { return nil }
             return effort == "0" ? false : true
         }()
-        if loaded.llm.info.isDiffusion {
+        if loaded.llm.info.isDiffusion || messages.contains(where: { $0.hasMultimodalParts }) {
             let resolvedMax = LLMRuntime.effectiveMaxTokens(
                 requested: maxTokens,
                 sessionContextLength: session.contextLength,
                 promptTokens: 0
             )
-            var resolvedDiffOpts = diffusionOptions ?? .default
+            var resolvedDiffOpts: LLMDiffusionOptions? = loaded.llm.info.isDiffusion ? (diffusionOptions ?? .default) : nil
             if suppressNativeStopsInEngine {
-                resolvedDiffOpts.earlyEosStop = false
+                resolvedDiffOpts?.earlyEosStop = false
             }
             let opts = LLMRuntime.makeOptions(
                 maxTokens: resolvedMax,
@@ -2533,7 +2533,7 @@ final class ServeEngine: @unchecked Sendable {
                 throw ClientCancelledError()
             }
             let tokenizer = loaded.llm.tokenizer
-            let sanitizedOnDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = onDiffusionStep.map { cb in
+            let sanitizedOnDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = loaded.llm.info.isDiffusion ? onDiffusionStep.map { cb in
                 { ev in
                     let cleanCommitted = DiffusionCanvasText.clean(
                         tokens: ev.committedTokens,
@@ -2562,7 +2562,7 @@ final class ServeEngine: @unchecked Sendable {
                     )
                     return cb(cleaned)
                 }
-            }
+            } : nil
             var diffText = ""
             var diffEmittedChunks = 0
             let diffRes = try LLMRuntime.streamTurn(
@@ -2695,9 +2695,12 @@ final class ServeEngine: @unchecked Sendable {
         )
 
         let same = zip(cachedTokens, fullTokens).prefix(while: ==).count
+        var usedSameTextSuffix = false
         if same > 0, same < cachedTokens.count,
-           let rest = Self.sameTextSuffix(cached: cachedTokens[...], prompt: fullTokens[...], tokenizer: tokenizer) {
+           let rest = Self.sameTextSuffix(cached: cachedTokens[...], prompt: fullTokens[...], tokenizer: tokenizer),
+           session.contextLength <= 0 || cachedTokens.count + rest.count <= maxPromptBudget {
             fullTokens = cachedTokens + rest
+            usedSameTextSuffix = true
         }
         let tokensUpTo = { (place: PromptPlace?) in
             LLMRuntime.tokens(
@@ -2712,13 +2715,18 @@ final class ServeEngine: @unchecked Sendable {
         let resetCache = reuse.held == 0
         let suffix = Array(fullTokens.dropFirst(reuse.held))
         let reusedPrefix = reuse.reused
+        // Keep `cachedTokens` aligned with the live session even if this request is cancelled before generate/prefill.
+        cachedTokens = reuse.held > 0 ? Array(fullTokens.prefix(reuse.held)) : []
+        lastReusedPrefixTokens = 0
 
         if promptOnly {
             // The next message goes behind the conversation, so stop before the start of a reply. One token stays
             // behind, because a request has to have something to read.
             let read = fullTokens.count - suffix.count
             let end = tokensUpTo(nil)
-            let count = max(read, min(zip(end ?? fullTokens, fullTokens).prefix(while: ==).count, fullTokens.count - 1))
+            let endMatch = zip(end ?? fullTokens, fullTokens).prefix(while: ==).count
+            let targetEnd = (usedSameTextSuffix && endMatch <= read) ? max(read, fullTokens.count - 1) : endMatch
+            let count = max(read, min(targetEnd, fullTokens.count - 1))
             let start = Date().timeIntervalSinceReferenceDate
             if isCancelled?() == true { throw ClientCancelledError() }
             if count > read {
@@ -3331,7 +3339,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         let syncedHarnesses: [String]
-        if Self.shouldAutoSyncLoopback(
+        if !isPrivate, Self.shouldAutoSyncLoopback(
             bindHost: bindHost,
             tailscale: cfg.tailscale,
             tailscaleHTTPS: cfg.tailscaleHTTPS,
@@ -3409,8 +3417,10 @@ struct Serve: AsyncParsableCommand {
         DownloadState.ActiveRegistry.shared.setExternalSignalOwner(true)
         defer { DownloadState.ActiveRegistry.shared.setExternalSignalOwner(false) }
         #if os(Windows)
-        Self.installWindowsStopHandler(stopBox)
-        defer { Self.removeWindowsStopHandler() }
+        if !isPrivate {
+            Self.installWindowsStopHandler(stopBox)
+        }
+        defer { if !isPrivate { Self.removeWindowsStopHandler() } }
         #else
         let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
         let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
@@ -7371,12 +7381,16 @@ struct Serve: AsyncParsableCommand {
         let declaredTools: Set<String>? = chatReq.tools.map { Set($0.map(\.function.name)) }
         let allowedTools: Set<String>? = {
             guard let declaredTools else { return nil }
+            if chatReq.toolChoice == "none" { return [] }
             if let subset = ServeToolCodec.allowedAutoTools(in: chatReq.toolChoice) {
+                return declaredTools.intersection(subset)
+            }
+            if let subset = ServeToolCodec.allowedTools(in: chatReq.toolChoice) {
                 return declaredTools.intersection(subset)
             }
             return declaredTools
         }()
-        let hasTools = !(chatReq.tools?.isEmpty ?? true)
+        let hasTools = !(chatReq.tools?.isEmpty ?? true) && (allowedTools.map { !$0.isEmpty } ?? true)
         let completionID = "chatcmpl-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12))"
         let created = Int(Date().timeIntervalSince1970)
         let modelName = chatReq.model?.isEmpty == false ? chatReq.model! : snap.loaded.modelID

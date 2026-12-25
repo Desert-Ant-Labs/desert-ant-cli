@@ -106,7 +106,13 @@ final class PrivateServer: @unchecked Sendable {
         DispatchQueue.global().asyncAfter(deadline: .now() + delay) { _ = self.launch() }
     }
 
+    /// True after the server stopped or exhausted all automatic restarts, so reconnect loops fail fast.
+    var isPermanentlyStopped: Bool {
+        lock.withLock { isStopped || (isReady && restartsLeft == 0 && !(process?.isRunning ?? false)) }
+    }
+
     private static func freePort() throws -> UInt16 {
+        try ServeSocket.startup()
         let fd = try ServeSocket.openListening(host: "127.0.0.1", port: 0)
         defer { ServeSocket.close(fd) }
         var address = sockaddr_in()

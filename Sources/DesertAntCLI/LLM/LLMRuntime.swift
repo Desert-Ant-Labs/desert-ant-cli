@@ -1188,6 +1188,7 @@ enum LLMRuntime {
         var reusedPrefix = 0
         var systemPrefillSeconds: Double = 0
         var systemPrefilledTokens: Int = 0
+        var preparedHeldTokens: Int = 0
 
         if let cache = prefixCache, !llm.info.isDiffusion, !isFollowUp {
             let tokensUpTo = { (place: PromptPlace) in
@@ -1201,6 +1202,7 @@ enum LLMRuntime {
                 limit: session.contextLength > 0 ? usableContextBudget(session.contextLength) : .max, tokensUpTo: tokensUpTo
             )
             (reusedPrefix, systemPrefillSeconds, systemPrefilledTokens) = (reuse.reused, reuse.seconds, reuse.held - reuse.reused)
+            preparedHeldTokens = reuse.held
             useSend = reuse.held > 0
             runTokens = Array(promptIDs.dropFirst(reuse.held))
         }
@@ -1268,10 +1270,16 @@ enum LLMRuntime {
                     ? try session.send(tokens: runTokens, options: clampedOptions, onDiffusionStep: onDiffusionStep, onToken: callback)
                     : try session.generate(prompt: runTokens, options: clampedOptions, onDiffusionStep: onDiffusionStep, onToken: callback)
             } catch is CancellationError {
-                // Keep the warm KV prefix cache when core rolled back to preCallPosition cleanly.
+                // Keep the warm KV prefix cache aligned with what the session actually holds after rollback.
                 if let cache = prefixCache {
                     if preCallPosition > 0 && session.position == preCallPosition {
-                        cache.truncate(to: preCallPosition)
+                        if !isFollowUp && preCallPosition == preparedHeldTokens {
+                            cache.record(promptTokens: Array(promptIDs.prefix(preparedHeldTokens)), generatedTokens: [], reusedPrefix: 0)
+                        } else if isFollowUp {
+                            cache.truncate(to: preCallPosition)
+                        } else {
+                            cache.reset()
+                        }
                     } else {
                         cache.reset()
                     }

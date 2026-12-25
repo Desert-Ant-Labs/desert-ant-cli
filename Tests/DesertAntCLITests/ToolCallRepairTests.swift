@@ -68,6 +68,47 @@ final class ToolCallRepairTests: XCTestCase {
         }
     }
 
+    func testQwenDroppedParameterRepairDoesNotCorruptValidFileContent() {
+        let raw = """
+        <tool_call>
+        <function=write>
+        <parameter=path>
+        Component.tsx
+        </parameter>
+        <parameter=content>
+        <button
+        disabled>
+        struct Box<
+        Sendable>
+        </parameter>
+        </function>
+        </tool_call>
+        """
+        let parsed = calls(raw)
+        XCTAssertEqual(parsed.count, 1)
+        if case .object(let fields)? = parsed.first?.arguments,
+           case .string(let content)? = fields["content"] {
+            XCTAssertTrue(content.contains("disabled>"), "must preserve HTML attribute line verbatim: \(content)")
+            XCTAssertTrue(content.contains("Sendable>"), "must preserve generic closing line verbatim: \(content)")
+            XCTAssertFalse(content.contains("<parameter=disabled>"))
+            XCTAssertFalse(content.contains("<parameter=Sendable>"))
+        } else {
+            XCTFail("expected content")
+        }
+    }
+
+    func testEmptyAllowedToolSetDeniesAllToolCalls() {
+        let raw = "<tool_call>\n<function=write>\n<parameter=path>a.txt</parameter>\n</function>\n</tool_call>"
+        XCTAssertEqual(ServeToolCodec.parseToolCalls(from: raw, allowedToolNames: []).toolCalls.count, 0)
+        XCTAssertNil(ToolCallRepair.toolName("write", allowed: []))
+    }
+
+    func testClosingTrailingXMLCallIgnoresProseAfterTruncatedExample() {
+        let raw = "Example truncated call:\n<function=write>\n<parameter=path>a.py</parameter>\nNotice it has no closing tag."
+        XCTAssertEqual(ToolCallRepair.closingTrailingXMLCall(raw), raw)
+        XCTAssertEqual(calls(raw).count, 0)
+    }
+
     func testPreservesMuseAtemArgumentOrder() {
         let raw = "<atem:function_calls>\n<atem:invoke name=\"write\">\n<atem:parameter name=\"path\">a.md</atem:parameter>\n<atem:parameter name=\"content\">hi</atem:parameter>\n</atem:invoke>\n</atem:function_calls>"
         let parsed = calls(raw)

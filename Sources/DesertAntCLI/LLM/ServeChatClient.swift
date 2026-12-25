@@ -451,7 +451,12 @@ enum ServeChatClient {
                 if isCancelledCheck() { cancelFromUser() }
                 finish(error: nil)
             } catch {
-                finish(error: error)
+                if isCancelledCheck() {
+                    cancelFromUser()
+                    finish(error: nil)
+                } else {
+                    finish(error: error)
+                }
             }
         }
 
@@ -658,7 +663,7 @@ enum ServeChatClient {
                     return (c, tm, s, .failure(ConnectionLostError(hadPartialOutput: hadPartial, reason: (err as? RunError)?.description ?? err.localizedDescription)))
                 }
 
-                if !cancelledByUser && !sawStreamEnd && partialToolCalls.isEmpty {
+                if !cancelledByUser && !sawStreamEnd {
                     return (c, tm, s, .failure(ConnectionLostError(hadPartialOutput: hadPartial, reason: "Server closed the connection before finishing the response.")))
                 }
 

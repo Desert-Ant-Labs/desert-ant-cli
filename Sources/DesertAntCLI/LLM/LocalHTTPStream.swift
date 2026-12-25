@@ -86,7 +86,12 @@ enum LocalHTTPStream {
                     let field = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces).lowercased() }
                     guard field.count == 2 else { continue }
                     if field[0] == "transfer-encoding", field[1].contains("chunked") { isChunked = true }
-                    if field[0] == "content-length" { left = Int(field[1]) }
+                    if field[0] == "content-length" {
+                        guard let length = Int(field[1]), length >= 0 else {
+                            throw RunError("The server sent an answer that is not HTTP.")
+                        }
+                        left = length
+                    }
                 }
                 if isChunked { left = nil }
             }
@@ -112,6 +117,7 @@ enum LocalHTTPStream {
             while true {
                 if let size = left {
                     // A line break follows each chunk.
+                    guard size <= Int.max - 2 else { throw RunError("The server sent an answer that is not HTTP.") }
                     guard pending.count >= size + 2 else { return body }
                     body += pending[..<size]
                     pending.removeSubrange(..<(size + 2))
@@ -143,6 +149,7 @@ enum LocalHTTPStream {
         address.sin_family = ADDRESS_FAMILY(AF_INET)
         let fd = WinSDK.socket(AF_INET, SOCK_STREAM, 0)
         guard fd != INVALID_SOCKET else { throw RunError("Could not open socket: \(ServeSocket.lastErrorDescription()).") }
+        _ = SetHandleInformation(HANDLE(bitPattern: UInt(fd)), DWORD(HANDLE_FLAG_INHERIT), 0)
         let result = withUnsafePointer(to: &address) {
             $0.withMemoryRebound(to: SOCKADDR.self, capacity: 1) { WinSDK.connect(fd, $0, Int32(MemoryLayout<sockaddr_in>.size)) }
         }
