@@ -384,7 +384,7 @@ enum SpecialistToolRegistry {
                     slim["energy_curves_omitted"] = curves
                 }
             }
-            if let slimData = try? JSONSerialization.data(withJSONObject: slim, options: [.sortedKeys]),
+            if let slimData = try? JSONSerialization.data(withJSONObject: slim, options: [.sortedKeys, .withoutEscapingSlashes]),
                let slimStr = String(data: slimData, encoding: .utf8),
                slimStr.count <= maxChars {
                 return slimStr

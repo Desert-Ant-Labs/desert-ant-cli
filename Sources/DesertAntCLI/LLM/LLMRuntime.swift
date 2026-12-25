@@ -1267,7 +1267,7 @@ enum LLMRuntime {
         }
 
         var decoder = tokenizer.makeStreamDecoder(skipSpecialTokens: false)
-        let prefilledThinkTag = ThinkStreamFilter.prefilledThinkOpenTag(formatted)
+        let prefilledThinkTag = ServeToolCodec.startedReply(in: formatted, chatFormat: llm.chatFormat)
         var emittedThinkPrefix = false
         var fullText = ""
         let start = Date().timeIntervalSinceReferenceDate

@@ -163,6 +163,9 @@ enum OpenAIFormat {
         let toolChoice: String?
         let reasoningEffort: String?
         let responseFormat: ResponseFormat?
+        let maxReasoningTokens: Int?
+        /// From `da chat`: read the conversation, and write nothing.
+        let promptOnly: Bool?
         let includeDiffusionSteps: Bool?
         let diffusion: DiffusionParams?
 
@@ -175,6 +178,8 @@ enum OpenAIFormat {
             case toolChoice = "tool_choice"
             case reasoningEffort = "reasoning_effort"
             case responseFormat = "response_format"
+            case maxReasoningTokens = "max_reasoning_tokens"
+            case promptOnly = "prompt_only"
             case includeDiffusionSteps = "include_diffusion_steps"
         }
 
@@ -182,6 +187,24 @@ enum OpenAIFormat {
             struct Fn: Decodable { let name: String? }
             let type: String?
             let function: Fn?
+            let allowed_tools: AllowedTools?
+
+            struct AllowedTools: Decodable {
+                struct Tool: Decodable { let function: Fn? }
+                let mode: String?
+                let tools: [Tool]?
+            }
+
+            var resolved: String? {
+                guard let allowed = allowed_tools else { return function?.name ?? type }
+                let names = (allowed.tools ?? []).compactMap { $0.function?.name }
+                // No tool allowed: the reply has to be text, and the prompt keeps its tools so it can be reused.
+                if allowed.mode != "required" {
+                    if names.isEmpty { return ServeToolCodec.textOnlyChoice }
+                    return ServeToolCodec.allowedAutoToolsChoice(names)
+                }
+                return ServeToolCodec.allowedToolsChoice(names)
+            }
         }
 
         private static let effortMap: [String: String] = [
@@ -207,6 +230,8 @@ enum OpenAIFormat {
             seed = try c.decodeIfPresent(UInt64.self, forKey: .seed)
             tools = try c.decodeIfPresent([ToolParam].self, forKey: .tools)
             responseFormat = try c.decodeIfPresent(ResponseFormat.self, forKey: .responseFormat)
+            maxReasoningTokens = try c.decodeIfPresent(Int.self, forKey: .maxReasoningTokens)
+            promptOnly = try c.decodeIfPresent(Bool.self, forKey: .promptOnly)
             includeDiffusionSteps = try c.decodeIfPresent(Bool.self, forKey: .includeDiffusionSteps)
             diffusion = try c.decodeIfPresent(DiffusionParams.self, forKey: .diffusion)
             if c.contains(.reasoningEffort), !(try c.decodeNil(forKey: .reasoningEffort)) {
@@ -247,7 +272,7 @@ enum OpenAIFormat {
             if let tcStr = try? c.decodeIfPresent(String.self, forKey: .toolChoice) {
                 toolChoice = tcStr
             } else if let tcObj = try? c.decodeIfPresent(ToolChoiceObject.self, forKey: .toolChoice) {
-                toolChoice = tcObj.function?.name ?? tcObj.type
+                toolChoice = tcObj.resolved
             } else {
                 toolChoice = nil
             }
@@ -467,7 +492,7 @@ enum OpenAIFormat {
                 if let name = m.name, !name.isEmpty { attrs.append("name=\"\(name)\"") }
                 if let id = m.toolCallId, !id.isEmpty { attrs.append("id=\"\(id)\"") }
                 let attrStr = attrs.isEmpty ? "" : " " + attrs.joined(separator: " ")
-                return .user("<tool_response\(attrStr)>\n\(m.content)\n</tool_response>")
+                return .user("<tool_response\(attrStr)>\n\(ToolBlock.contained(m.content))\n</tool_response>")
             default:
                 if !m.imageURLs.isEmpty {
                     let decoded = m.imageURLs.compactMap { ChatImageAttachments.decodeLLMImage(fromOpenAIURL: $0) }
@@ -911,7 +936,7 @@ enum AnthropicFormat {
                         case .some(let other): bodyStr = other.toCompactJSONString()
                         case .none: bodyStr = b.text ?? ""
                         }
-                        parts.append("<tool_response\(idAttr)>\n\(bodyStr)\n</tool_response>")
+                        parts.append("<tool_response\(idAttr)>\n\(ToolBlock.contained(bodyStr))\n</tool_response>")
                     default:
                         if let t = b.text, !t.isEmpty { parts.append(t) }
                     }
@@ -2384,6 +2409,33 @@ final class ServeEngine: @unchecked Sendable {
 
     /// Returns true when a generated token should terminate decoding in the token callback
     /// because `min_tokens` forced EOS tokens out of the engine's stop set during the prefix.
+    /// Returns what comes after the text the server already holds, when the prompt continues it. The
+    /// tokens can differ for the same text, and a tool call can come back with its keys in another order.
+    static func sameTextSuffix(cached: ArraySlice<Int>, prompt: ArraySlice<Int>, tokenizer: LLMTokenizer) -> [Int]? {
+        func text(_ tokens: ArraySlice<Int>) -> String {
+            var decoder = tokenizer.makeStreamDecoder(skipSpecialTokens: false)
+            return tokens.map { decoder.push($0) }.joined() + decoder.flush()
+        }
+        let held = text(cached), wanted = text(prompt)
+        if let rest = PromptContinuation.rest(of: wanted, after: held), !rest.isEmpty { return tokenizer.encode(rest) }
+        return nil
+    }
+
+    /// The tokens of a conversation without the start of the next reply.
+    private func conversationEnd(
+        of messages: [LLMMessage], tools: [ServeToolDefinition], toolChoice: String?, thinking: Bool?, reasoningEffort: String?
+    ) -> [Int]? {
+        let format = loaded.llm.chatFormat
+        let isNative = ServeToolCodec.usesNativeToolTemplate(for: format) && (format == .inkling || !tools.isEmpty || reasoningEffort != nil)
+        let text = isNative
+            ? try? ServeToolCodec.renderNativePrompt(
+                chatFormat: format, template: loaded.llm.chatTemplate, messages: messages, tools: tools, toolChoice: toolChoice,
+                thinking: thinking, reasoningEffort: reasoningEffort, addGenerationPrompt: false
+            )
+            : try? loaded.llm.formatPrompt(messages: messages, addGenerationPrompt: false, thinking: thinking)
+        return text.flatMap { loaded.llm.tokenizer?.encode($0) }
+    }
+
     static func shouldStopOnNativeToken(
         token: Int,
         emittedCount: Int,
@@ -2420,6 +2472,7 @@ final class ServeEngine: @unchecked Sendable {
         tools: [ServeToolDefinition] = [],
         toolChoice: String? = nil,
         reasoningEffort: String? = nil,
+        promptOnly: Bool = false,
         diffusionOptions: LLMDiffusionOptions? = nil,
         onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = nil,
         isCancelled: (() -> Bool)? = nil,
@@ -2656,7 +2709,12 @@ final class ServeEngine: @unchecked Sendable {
             thinking: requestedThinking
         )
 
-        let lcp = zip(cachedTokens, fullTokens).prefix(while: ==).count
+        var lcp = zip(cachedTokens, fullTokens).prefix(while: ==).count
+        if lcp > 0, lcp < cachedTokens.count,
+           let rest = Self.sameTextSuffix(cached: cachedTokens[...], prompt: fullTokens[...], tokenizer: tokenizer) {
+            fullTokens = cachedTokens + rest
+            lcp = cachedTokens.count
+        }
         var resetCache = true
         var suffix = fullTokens
         var reusedPrefix = 0
@@ -2751,6 +2809,35 @@ final class ServeEngine: @unchecked Sendable {
             }
         }
 
+        if promptOnly {
+            // The next message goes behind the conversation, so stop before the start of a reply. One token stays
+            // behind, because a request has to have something to read.
+            let read = fullTokens.count - suffix.count
+            let end = conversationEnd(of: activeMessages, tools: tools, toolChoice: toolChoice, thinking: requestedThinking, reasoningEffort: reasoningEffort)
+            let count = max(read, min(zip(end ?? fullTokens, fullTokens).prefix(while: ==).count, fullTokens.count - 1))
+            let start = Date().timeIntervalSinceReferenceDate
+            if isCancelled?() == true { throw ClientCancelledError() }
+            if resetCache { systemSnapshot = nil }
+            if count > read {
+                do {
+                    try session.prefill(tokens: Array(fullTokens[read..<count]), resetCache: resetCache)
+                } catch {
+                    (cachedTokens, systemSnapshot, lastReusedPrefixTokens) = ([], nil, 0)
+                    throw LLMRuntime.formatError(error)
+                }
+            }
+            (cachedTokens, lastReusedPrefixTokens) = (Array(fullTokens.prefix(count)), reusedPrefix)
+            let seconds = systemPrefillSeconds + max(0, Date().timeIntervalSinceReferenceDate - start)
+            let memory = LLMMemory.currentMemorySnapshot()
+            markGenerationCompleted()
+            return LLMStreamResult(text: "", metrics: LLMGenerationMetrics(
+                promptTokens: count, generatedTokens: 0, prefillSeconds: seconds, decodeSeconds: 0, ttftMs: seconds * 1000,
+                promptTokPerSec: seconds > 0 ? Double(count - reusedPrefix) / seconds : 0, decodeTokPerSec: 0,
+                dirtyMemoryBytes: memory.dirtyBytes, rssMemoryBytes: memory.rssBytes, cachedPromptTokens: reusedPrefix,
+                stopped: false, speculative: false, backend: session.backend.displayName
+            ))
+        }
+
         if resetCache {
             systemSnapshot = nil
         }
@@ -2764,7 +2851,7 @@ final class ServeEngine: @unchecked Sendable {
         }
 
         var decoder = tokenizer.makeStreamDecoder(skipSpecialTokens: false)
-        let prefilledThinkTag = ThinkStreamFilter.prefilledThinkOpenTag(rendered)
+        let prefilledThinkTag = ServeToolCodec.startedReply(in: rendered, chatFormat: loaded.llm.chatFormat)
         var emittedThinkPrefix = false
         var fullText = ""
         let start = Date().timeIntervalSinceReferenceDate
@@ -2845,6 +2932,14 @@ final class ServeEngine: @unchecked Sendable {
                     _ = trackedOnChunk(step.emit)
                 }
             }
+        }
+
+        let allGenTokens = gen.tokens
+        let totalDecodeSeconds = gen.decodeSeconds
+        let genStopped = gen.stopped
+        let genPromptTokens = gen.promptTokens
+
+        if !stopFilter.didMatch {
             let stopTail = stopFilter.finish()
             if !stopTail.isEmpty {
                 fullText += stopTail
@@ -2858,11 +2953,11 @@ final class ServeEngine: @unchecked Sendable {
             // do not assume KV cache matches the trimmed assistant text on a follow-up request.
             cachedTokens = []
         } else {
-            cachedTokens = fullTokens + gen.tokens
+            cachedTokens = fullTokens + allGenTokens
         }
         lastReusedPrefixTokens = reusedPrefix
 
-        let evaluatedPromptTokens = systemPrefilledTokens + max(gen.promptTokens, suffix.count)
+        let evaluatedPromptTokens = systemPrefilledTokens + max(genPromptTokens, suffix.count)
         let prefillTiming = Self.effectivePromptTokPerSec(
             evaluatedPromptTokens: evaluatedPromptTokens,
             systemPrefillSeconds: systemPrefillSeconds,
@@ -2872,8 +2967,8 @@ final class ServeEngine: @unchecked Sendable {
         let totalPrefillSec = prefillTiming.totalPrefillSeconds
         let ttftSec = totalPrefillSec
         let promptTps = prefillTiming.promptTokPerSec
-        let decodeCount = max(0, gen.tokens.count - (stoppedByNativeEOS ? 1 : 0))
-        let decodeTps = (gen.decodeSeconds > 0 && decodeCount >= 2) ? Double(decodeCount) / gen.decodeSeconds : 0
+        let decodeCount = max(0, allGenTokens.count - (stoppedByNativeEOS ? 1 : 0))
+        let decodeTps = (totalDecodeSeconds > 0 && decodeCount >= 2) ? Double(decodeCount) / totalDecodeSeconds : 0
         let memSnap = LLMMemory.currentMemorySnapshot()
         let genStats = session.lastGenerationStats
         let diff = session.lastDiffusionMetrics
@@ -2885,7 +2980,7 @@ final class ServeEngine: @unchecked Sendable {
             promptTokens: fullTokens.count,
             generatedTokens: decodeCount,
             prefillSeconds: totalPrefillSec,
-            decodeSeconds: gen.decodeSeconds,
+            decodeSeconds: totalDecodeSeconds,
             ttftMs: ttftSec * 1000.0,
             promptTokPerSec: promptTps,
             decodeTokPerSec: decodeTps,
@@ -2894,7 +2989,7 @@ final class ServeEngine: @unchecked Sendable {
             cachedPromptTokens: effectiveCachedPromptTokens,
             draftedTokens: genStats?.draftedTokens ?? 0,
             acceptedDraftTokens: genStats?.acceptedDraftTokens ?? 0,
-            stopped: gen.stopped || matchedStop != nil || stoppedByNativeEOS,
+            stopped: genStopped || matchedStop != nil || stoppedByNativeEOS,
             matchedStopSequence: matchedStop,
             speculative: genStats?.usedSpeculation ?? speculative,
             backend: session.backend.displayName,
@@ -3115,7 +3210,13 @@ struct Serve: AsyncParsableCommand {
         }
 
         let cliLayer = makeCLILayer()
-        var cfg = try ServeConfig.resolve(cli: cliLayer, envFilePath: envFile)
+        let isPrivate = PrivateServer.isCurrentProcess
+        // The chat decides everything about its own server. Saved settings of `serve` could give it
+        // another model, or put it on the network.
+        var cfg = isPrivate
+            ? try ServeConfig.resolve(cli: cliLayer, configURL: URL(fileURLWithPath: "/dev/null/none"), processEnvironment: [:])
+            : try ServeConfig.resolve(cli: cliLayer, envFilePath: envFile)
+        if isPrivate { PrivateServer.stopWithChat() }
 
         if case .exact(let ctx) = cfg.context, ctx < LLMContextOption.minTokens {
             throw RunError("--context must be at least \(LLMContextOption.minTokens).")
@@ -3282,6 +3383,7 @@ struct Serve: AsyncParsableCommand {
         let directURL = ServeDiscovery.directLocalURL(bindHost: bindHost, port: boundPort)
         let startedAtISO = ChatTranscript.formatISO8601()
         func writeServerRegistration(modelID: String, edition: LLMEdition, contextWindow: Int) {
+            guard !isPrivate else { return }
             ServeDiscovery.register(ServeDiscovery.ServerRecord(
                 pid: serverPID,
                 url: baseURL,
@@ -3453,7 +3555,7 @@ struct Serve: AsyncParsableCommand {
             return norm.contains(":") ? "http://[\(norm)]:\(boundPort)" : "http://\(norm):\(boundPort)"
         }()
         let cronTicker = CronServeTicker(serverURL: localServerURL)
-        cronTicker.start()
+        if !isPrivate { cronTicker.start() }
         defer { cronTicker.stop() }
 
         #if !os(Windows)
@@ -6777,6 +6879,7 @@ struct Serve: AsyncParsableCommand {
                 let memory_headroom_bytes: UInt64
                 let keep_warm: Bool
                 let supports_vision: Bool
+                let supports_allowed_tools: Bool
                 let loading: Loading?
                 let warming: Warming?
             }
@@ -6799,6 +6902,7 @@ struct Serve: AsyncParsableCommand {
                 memory_headroom_bytes: headroom,
                 keep_warm: keepWarmEnabled,
                 supports_vision: health.loaded.llm.info.supportsVision,
+                supports_allowed_tools: true,
                 loading: health.loading.map {
                     Loading(model: $0.modelID, display_name: $0.displayName, elapsed_ms: Int(Date().timeIntervalSince($0.startedAt) * 1000))
                 },
@@ -7364,7 +7468,14 @@ struct Serve: AsyncParsableCommand {
             return
         }
         let sendDiffSteps = (chatReq.includeDiffusionSteps == true) && snap.loaded.llm.info.isDiffusion
-        let allowedTools: Set<String>? = chatReq.tools.map { Set($0.map(\.function.name)) }
+        let declaredTools: Set<String>? = chatReq.tools.map { Set($0.map(\.function.name)) }
+        let allowedTools: Set<String>? = {
+            guard let declaredTools else { return nil }
+            if let subset = ServeToolCodec.allowedAutoTools(in: chatReq.toolChoice) {
+                return declaredTools.intersection(subset)
+            }
+            return declaredTools
+        }()
         let hasTools = !(chatReq.tools?.isEmpty ?? true)
         let completionID = "chatcmpl-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12))"
         let created = Int(Date().timeIntervalSince1970)
@@ -7434,6 +7545,7 @@ struct Serve: AsyncParsableCommand {
                 // Disable loop detection when callers force fixed token counts (benchmarks with ignore_eos / min_tokens).
                 let loopDetector: GenerationLoopDetector? = (ignoreEOS || (minTokens ?? 0) > 0) ? nil : GenerationLoopDetector()
                 var streamedAnswerChars = 0
+                var reasoningLimit = ReasoningLimit(tokens: chatReq.maxReasoningTokens)
                 let clientStillConnected = ServeSocket.keepAliveCheck(fd)
 
                 let emitSegments: ([OpenAIFormat.ReasoningStreamSplitter.Segment]) -> Bool = { segs in
@@ -7457,6 +7569,7 @@ struct Serve: AsyncParsableCommand {
                         if !writeAll(fd: fd, data: Data(event.utf8)) {
                             return false
                         }
+                        if let r = seg.reasoning, reasoningLimit.isReached(after: r) { return false }
                     }
                     return true
                 }
@@ -7472,6 +7585,7 @@ struct Serve: AsyncParsableCommand {
                     tools: usesNativeTools ? toolDefs : [],
                     toolChoice: chatReq.toolChoice,
                     reasoningEffort: chatReq.reasoningEffort,
+                    promptOnly: chatReq.promptOnly == true,
                     diffusionOptions: diffusionOpts,
                     onDiffusionStep: onStep,
                     isCancelled: { ServeSocket.peerHasClosed(fd) },
@@ -7489,13 +7603,14 @@ struct Serve: AsyncParsableCommand {
                 let m = result.metrics
                 let detectedLoop = loopDetector?.detection
                 var finishReason = (detectedLoop != nil || m.stopped) ? "stop" : "length"
+                if reasoningLimit.hit { finishReason = ReasoningLimit.finishReason }
                 var emittedToolCalls = 0
 
                 if let det = detectedLoop {
                     _ = gate.finish(suppressFlush: true)
                     _ = writeAll(fd: fd, data: Data(GenerationLoopDetector.encodeSSEComment(det).utf8))
                 } else if hasTools {
-                    let parsed = ServeToolCodec.parseToolCalls(
+                    let parsed = ServeToolCodec.parseClientToolCalls(
                         from: result.text,
                         allowedToolNames: allowedTools,
                         toolDefinitions: toolDefs,
@@ -7595,6 +7710,7 @@ struct Serve: AsyncParsableCommand {
                 tools: usesNativeTools ? toolDefs : [],
                 toolChoice: chatReq.toolChoice,
                 reasoningEffort: chatReq.reasoningEffort,
+                promptOnly: chatReq.promptOnly == true,
                 diffusionOptions: diffusionOpts,
                 isCancelled: { ServeSocket.peerHasClosed(fd) }
             ) { chunk in
@@ -7616,7 +7732,7 @@ struct Serve: AsyncParsableCommand {
 
             let rawSplit = OpenAIFormat.splitReasoningAndAnswer(result.text)
             let parsed: (content: String, toolCalls: [ParsedToolCall]) = hasTools
-                ? ServeToolCodec.parseToolCalls(
+                ? ServeToolCodec.parseClientToolCalls(
                     from: result.text,
                     allowedToolNames: allowedTools,
                     toolDefinitions: toolDefs,
@@ -7758,7 +7874,7 @@ struct Serve: AsyncParsableCommand {
                         _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStop(index: 0).utf8))
                     }
                 } else if hasTools {
-                    let parsed = ServeToolCodec.parseToolCalls(
+                    let parsed = ServeToolCodec.parseClientToolCalls(
                         from: result.text,
                         allowedToolNames: allowedTools,
                         toolDefinitions: toolDefs,
@@ -7844,7 +7960,7 @@ struct Serve: AsyncParsableCommand {
             ) { [clientStillConnected = ServeSocket.keepAliveCheck(fd)] _ in clientStillConnected() }
 
             let parsed: (content: String, toolCalls: [ParsedToolCall]) = hasTools
-                ? ServeToolCodec.parseToolCalls(
+                ? ServeToolCodec.parseClientToolCalls(
                     from: result.text,
                     allowedToolNames: allowedTools,
                     toolDefinitions: toolDefs,

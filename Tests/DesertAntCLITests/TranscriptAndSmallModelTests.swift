@@ -159,6 +159,8 @@ final class TranscriptAndSmallModelTests: XCTestCase {
         let trickyFile = dir.appendingPathComponent("Screenshot 2026-12-23 (2) #1.png")
         try pngData.write(to: trickyFile)
 
+        // Windows separates folders with backslashes, so a terminal there does not escape with them.
+        #if !os(Windows)
         let escapedPath = trickyFile.path
             .replacingOccurrences(of: " ", with: "\\ ")
             .replacingOccurrences(of: "(", with: "\\(")
@@ -167,6 +169,7 @@ final class TranscriptAndSmallModelTests: XCTestCase {
         let extracted = ChatImageAttachments.extract(from: "Describe \(escapedPath) please")
         XCTAssertEqual(extracted.count, 1)
         XCTAssertEqual(extracted.first?.path, trickyFile.resolvingSymlinksInPath().standardizedFileURL.path)
+        #endif
 
         // Test file:// URL drag-and-drop
         let fileURLString = trickyFile.absoluteString

@@ -50,7 +50,7 @@ final class WorkspaceGitTests: XCTestCase {
             }
         )
 
-        XCTAssertTrue(executor.definitions().contains { $0.name == WorkspaceGit.toolName })
+        XCTAssertTrue(executor.allowedToolNames().contains(WorkspaceGit.toolName))
         XCTAssertEqual(WorkspaceGit.currentBranch(in: ws), "main")
 
         let status = await executor.execute(call(["action": .string("status")]))

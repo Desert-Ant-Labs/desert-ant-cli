@@ -41,7 +41,7 @@ enum ServeContextAPI {
                 if trimmed.hasPrefix("<tool_response") {
                     return .user(content)
                 }
-                return .user("<tool_response>\n\(content)\n</tool_response>")
+                return .user("<tool_response>\n\(ToolBlock.contained(content))\n</tool_response>")
             default: return .user(content)
             }
         }

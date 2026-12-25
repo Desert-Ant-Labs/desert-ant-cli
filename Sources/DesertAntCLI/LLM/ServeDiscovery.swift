@@ -110,6 +110,8 @@ enum ServeDiscovery {
         let weightBytes: UInt64?
         let loading: LoadingInfo?
         let warming: WarmingInfo?
+        /// Nil on servers from before 1.4, which only take a plain tool choice.
+        let supportsAllowedTools: Bool?
 
         /// True only when the server is actively loading/swapping weights, running its
         /// initial background warm-up, or warming GPU memory on its first cold turn.
@@ -137,14 +139,16 @@ enum ServeDiscovery {
             case contextNote = "context_note"
             case contextMode = "context_mode"
             case weightBytes = "weight_bytes"
+            case supportsAllowedTools = "supports_allowed_tools"
         }
     }
 
     struct LiveServer: Equatable, Sendable {
         /// Base URL used for API calls (prefers direct local address when available).
         let url: String
-        /// User-facing URL (for example the Tailscale HTTPS URL or explicit `--server` URL).
+        /// User-facing URL (for example the Tailscale HTTPS URL or explicit `--server` URL). Empty for a chat's own server.
         let displayURL: String
+        var place: String { displayURL.isEmpty ? "started by this chat" : displayURL }
         let modelID: String
         let displayName: String
         let edition: String
@@ -314,6 +318,7 @@ enum ServeDiscovery {
         requireDesertAntHeader: Bool = true
     ) async -> HealthResponse? {
         guard let url = URL(string: "\(baseURL)/health") else { return nil }
+        let timeout = timeout.asURLTimeout
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")
@@ -413,6 +418,7 @@ enum ServeDiscovery {
         guard let url = URL(string: "\(baseURL)/v1/context") else {
             throw ContextUpdateError.serverError("Invalid server URL: \(baseURL)")
         }
+        let timeout = timeout.asURLTimeout
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -465,7 +471,7 @@ enum ServeDiscovery {
         return "http://\(bindHost):\(port)"
     }
 
-    private static func makeLiveServer(
+    static func makeLiveServer(
         url: String,
         displayURL: String,
         health: HealthResponse,
@@ -488,5 +494,17 @@ enum ServeDiscovery {
             contextMode: health.contextMode,
             pid: pid
         )
+    }
+}
+
+extension TimeInterval {
+    /// Foundation on Linux and Windows drops the fraction of a web request timeout, and a
+    /// timeout of 0 seconds fails at once. Rounds up to whole seconds there.
+    var asURLTimeout: TimeInterval {
+        #if canImport(FoundationNetworking)
+        return max(1, rounded(.up))
+        #else
+        return self
+        #endif
     }
 }

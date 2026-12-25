@@ -743,6 +743,7 @@ struct WorkspaceScope: Sendable, Equatable {
                     let totalMatched: Int
                     let truncated: Bool
                     let topDirs: [WorkspaceSearch.DirectorySummary]?
+                    let folders: [WorkspaceSearch.DirectorySummary]?
                     let files: [FileEntry]
                 }
                 let payload = encodeJSON(ListPayload(
@@ -752,6 +753,7 @@ struct WorkspaceScope: Sendable, Equatable {
                     totalMatched: listed.totalMatched,
                     truncated: listed.truncated,
                     topDirs: listed.truncated || listed.topDirs.count > 1 ? listed.topDirs : nil,
+                    folders: HarnessEngine.isHarnessEnabled ? listed.folders : nil,
                     files: listed.entries
                 ))
                 let summaryCount = listed.truncated ? "\(listed.entries.count) of \(listed.totalMatched)" : "\(listed.entries.count)"
@@ -1212,7 +1214,13 @@ struct WorkspaceScope: Sendable, Equatable {
                     let removedLines: Int
                     let matchedBy: String
                     let contextWindow: String
+                    let words: Int?
+                    let problems: [String]?
                 }
+                let after = String(decoding: plan.finalBytes, as: UTF8.self)
+                let before = String(decoding: plan.originalBytes, as: UTF8.self)
+                let problems = !HarnessEngine.isHarnessEnabled ? [] : WorkspaceFileValidators.newProblems(before: before, after: after, path: result.relativePath, workspaceRoot: rootURL)
+                let words = !HarnessEngine.isHarnessEnabled ? nil : WorkspaceFileValidators.wordCount(after, path: result.relativePath)
                 let payload = encodeJSON(EditPayload(
                     path: result.relativePath,
                     bytes: result.bytes,
@@ -1221,7 +1229,9 @@ struct WorkspaceScope: Sendable, Equatable {
                     addedLines: result.addedLines,
                     removedLines: result.removedLines,
                     matchedBy: result.matchedBy,
-                    contextWindow: result.contextWindow
+                    contextWindow: result.contextWindow,
+                    words: words,
+                    problems: problems.isEmpty ? nil : problems
                 ))
                 return ToolExecutionResult(
                     toolName: toolName,
@@ -1239,12 +1249,20 @@ struct WorkspaceScope: Sendable, Equatable {
                     let bytes: Int
                     let created: Bool
                     let appended: Bool
+                    let words: Int?
+                    let problems: [String]?
                 }
+                let after = String(decoding: plan.finalBytes, as: UTF8.self)
+                let before = String(decoding: plan.originalBytes ?? Data(), as: UTF8.self)
+                let problems = !HarnessEngine.isHarnessEnabled ? [] : WorkspaceFileValidators.newProblems(before: before, after: after, path: result.relativePath, workspaceRoot: rootURL)
+                let words = !HarnessEngine.isHarnessEnabled ? nil : WorkspaceFileValidators.wordCount(after, path: result.relativePath)
                 let payload = encodeJSON(WritePayload(
                     path: result.relativePath,
                     bytes: result.bytes,
                     created: result.created,
-                    appended: result.appended
+                    appended: result.appended,
+                    words: words,
+                    problems: problems.isEmpty ? nil : problems
                 ))
                 let verb = result.appended ? "appended" : (result.created ? "created" : "updated")
                 return ToolExecutionResult(
@@ -1372,6 +1390,37 @@ struct WorkspaceScope: Sendable, Equatable {
         else { return data }
         let actual = continuations + 1
         return actual < expected ? data.prefix(end - 1) : data
+    }
+
+    /// Reads a workspace UTF-8 text file for automatic context inclusion,
+    /// enforcing every `WorkspaceScope` safety check (containment, symlinks, hidden paths, denied
+    /// secret/ignored names, regular-file & size bounds, UTF-8 text). Locked files are readable and
+    /// allowed here; locks only block edits.
+    func readTextForContext(
+        path rawPath: String,
+        maxBytes: Int = 512_000
+    ) -> (relativePath: String, content: String)? {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, !Self.isAbsolute(trimmed) else { return nil }
+        let rawParts = trimmed.split(whereSeparator: { $0 == "/" || $0 == "\\" }).map(String.init)
+        guard !rawParts.isEmpty,
+              !rawParts.contains(where: { $0 == ".." || $0.hasPrefix(".") || Self.isDeniedPathComponent($0) }) else {
+            return nil
+        }
+        guard let url = try? resolve(trimmed) else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
+            return nil
+        }
+        guard let data = try? Self.readBounded(from: url, maxBytes: maxBytes, limitLabel: "context"),
+              !data.isEmpty,
+              !data.prefix(2048).contains(0),
+              let text = String(data: data, encoding: .utf8) else {
+            return nil
+        }
+        let rel = relativePath(for: url)
+        guard !rel.isEmpty, rel != "." else { return nil }
+        return (relativePath: rel, content: text)
     }
 
     /// Streams `rawPath` in 64KB chunks so multi-megabyte files can be sliced at any `offset`/`limit`
@@ -2256,7 +2305,8 @@ struct WorkspaceScope: Sendable, Equatable {
 
     private func encodeJSON<T: Encodable>(_ value: T) -> String {
         let enc = JSONEncoder()
-        enc.outputFormatting = [.sortedKeys]
+        // The model reads this as text, so `//` must not turn into `\/\/`.
+        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         guard let data = try? enc.encode(value), let s = String(data: data, encoding: .utf8) else {
             return "{}"
         }

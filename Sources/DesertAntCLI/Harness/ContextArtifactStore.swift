@@ -167,6 +167,30 @@ final class ContextArtifactStore: @unchecked Sendable {
         }
     }
 
+    func descriptorList() -> [HarnessEngine.ArtifactDescriptor] {
+        list().map {
+            HarnessEngine.ArtifactDescriptor(
+                id: $0.id,
+                tool: $0.tool,
+                label: $0.label,
+                bytes: $0.bytes,
+                lines: $0.lines,
+                contentHash: $0.contentHash,
+                preview: $0.preview
+            )
+        }
+    }
+
+    @discardableResult
+    func persist(_ pending: [HarnessEngine.PendingArtifact]) -> [Entry] {
+        var created: [Entry] = []
+        created.reserveCapacity(pending.count)
+        for item in pending {
+            created.append(store(tool: item.tool, label: item.label, content: item.content))
+        }
+        return created
+    }
+
     var count: Int {
         lock.withLock {
             loadExistingIndexLocked()
@@ -568,7 +592,7 @@ final class ContextArtifactStore: @unchecked Sendable {
     }
 
     private static func encodeJSONObject(_ dict: [String: Any]) -> String {
-        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys]),
+        guard let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys, .withoutEscapingSlashes]),
               let str = String(data: data, encoding: .utf8) else {
             return "{}"
         }

@@ -6,8 +6,13 @@ enum WorkspaceStateDirectory {
     static func rootDirectory() -> URL {
         let base: URL
         #if os(macOS)
-        base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        if let envHome = ProcessInfo.processInfo.environment["HOME"], !envHome.isEmpty {
+            base = URL(fileURLWithPath: envHome, isDirectory: true)
+                .appendingPathComponent("Library/Application Support", isDirectory: true)
+        } else {
+            base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+                ?? URL(fileURLWithPath: NSTemporaryDirectory())
+        }
         #elseif os(Windows)
         if let local = ProcessInfo.processInfo.environment["LOCALAPPDATA"], !local.isEmpty {
             base = URL(fileURLWithPath: local, isDirectory: true)
@@ -65,6 +70,7 @@ final class WorkspaceEditHistory: @unchecked Sendable {
         let addedLines: Int
         let removedLines: Int
         let timestamp: Date
+        let turnId: String?
     }
 
     /// Lightweight metadata returned to CLI `/history` and Web Chat History drawer.
@@ -91,6 +97,16 @@ final class WorkspaceEditHistory: @unchecked Sendable {
         let safetyRecordId: String?
     }
 
+    struct TurnUndoResult: Sendable {
+        let restored: [RevertResult]
+        let removed: [RevertResult]
+        let skippedModified: [String]
+        let skippedChangedOutside: [String]
+        let skippedMissingBackup: [String]
+
+        var hasAnyChange: Bool { !restored.isEmpty || !removed.isEmpty }
+    }
+
     private struct StoredEntry: Codable {
         let id: String
         let relativePath: String
@@ -102,10 +118,12 @@ final class WorkspaceEditHistory: @unchecked Sendable {
         let beforeBytesCount: Int
         let afterBytesCount: Int
         let timestamp: Date
+        let turnId: String?
     }
 
     private let lock = NSLock()
     private var records: [Record] = []
+    private var activeTurnId: String? = nil
     private let maxRecords: Int
     private let historyDir: URL?
     private let blobsDir: URL?
@@ -139,8 +157,107 @@ final class WorkspaceEditHistory: @unchecked Sendable {
         }
     }
 
+    func setActiveTurnId(_ turnId: String?) {
+        lock.withLock {
+            activeTurnId = turnId
+        }
+    }
+
+    func hasRecords(forTurnId turnId: String) -> Bool {
+        lock.withLock {
+            records.contains { $0.turnId == turnId }
+        }
+    }
+
+    /// Returns ordered unique relative paths modified by `da`'s own tools during `turnId`.
+    func changedPaths(forTurnId turnId: String?) -> [String] {
+        guard let turnId else { return [] }
+        return lock.withLock {
+            var seen: Set<String> = []
+            var out: [String] = []
+            for rec in records where rec.turnId == turnId {
+                if seen.insert(rec.relativePath).inserted {
+                    out.append(rec.relativePath)
+                }
+            }
+            return out
+        }
+    }
+
+    /// Returns the earliest pre-turn bytes for each pre-existing file edited by `da` during `turnId`,
+    /// so `WorkspaceSnapshot.cloneToPrivateCopy` can reconstruct pre-turn state in large folders
+    /// where `WorkspaceSnapshot.contents` was not loaded in RAM.
+    func preTurnBytesByPath(forTurnId turnId: String?) -> [String: Data] {
+        guard let turnId else { return [:] }
+        return lock.withLock {
+            var out: [String: Data] = [:]
+            for rec in records where rec.turnId == turnId {
+                guard out[rec.relativePath] == nil else { continue }
+                if rec.existedBefore, let before = rec.beforeBytes {
+                    out[rec.relativePath] = before
+                }
+            }
+            return out
+        }
+    }
+
+    /// Summarizes applied workspace edits directly from `WorkspaceEditHistory` (never from model
+    /// prose), for the note about finished work after a fold.
+    func workStateEntries(maxFiles: Int = 30) -> [String] {
+        lock.withLock {
+            struct FileAgg {
+                var existedBefore: Bool
+                var editCount: Int
+                var added: Int
+                var removed: Int
+                var latestSummary: String
+            }
+            var order: [String] = []
+            var byPath: [String: FileAgg] = [:]
+            for rec in records {
+                if var existing = byPath[rec.relativePath] {
+                    existing.editCount += 1
+                    existing.added += rec.addedLines
+                    existing.removed += rec.removedLines
+                    existing.latestSummary = rec.summary
+                    byPath[rec.relativePath] = existing
+                } else {
+                    order.append(rec.relativePath)
+                    byPath[rec.relativePath] = FileAgg(
+                        existedBefore: rec.existedBefore,
+                        editCount: 1,
+                        added: rec.addedLines,
+                        removed: rec.removedLines,
+                        latestSummary: rec.summary
+                    )
+                }
+            }
+            let selected = order.suffix(max(1, maxFiles))
+            return selected.compactMap { path in
+                guard let agg = byPath[path] else { return nil }
+                let action = agg.existedBefore
+                    ? "\(agg.editCount) \(agg.editCount == 1 ? "edit" : "edits")"
+                    : (agg.editCount == 1 ? "created" : "created + \(agg.editCount - 1) \(agg.editCount == 2 ? "edit" : "edits")")
+                let cleanSummary = agg.latestSummary
+                    .replacingOccurrences(of: "\n", with: " ")
+                    .trimmingCharacters(in: .whitespacesAndNewlines)
+                let shortSummary = cleanSummary.count > 90 ? String(cleanSummary.prefix(87)) + "..." : cleanSummary
+                if shortSummary.isEmpty {
+                    return "- \(path) (\(action), +\(agg.added)/-\(agg.removed) lines)"
+                }
+                return "- \(path) (\(action), +\(agg.added)/-\(agg.removed) lines; latest: \(shortSummary))"
+            }
+        }
+    }
+
     @discardableResult
-    func record(mutation: WorkspaceScope.PlannedMutation, toolName: String, summary: String) -> Record {
+    func record(
+        mutation: WorkspaceScope.PlannedMutation,
+        toolName: String,
+        summary: String,
+        turnId: String? = nil
+    ) -> Record {
+        let effectiveTurnId = turnId ?? lock.withLock { activeTurnId }
         let entry: Record
         switch mutation {
         case .edit(let plan):
@@ -155,7 +272,8 @@ final class WorkspaceEditHistory: @unchecked Sendable {
                 afterBytes: plan.finalBytes,
                 addedLines: plan.preview.added,
                 removedLines: plan.preview.removed,
-                timestamp: Date()
+                timestamp: Date(),
+                turnId: effectiveTurnId
             )
         case .write(let plan):
             entry = Record(
@@ -169,7 +287,8 @@ final class WorkspaceEditHistory: @unchecked Sendable {
                 afterBytes: plan.finalBytes,
                 addedLines: plan.preview.added,
                 removedLines: plan.preview.removed,
-                timestamp: Date()
+                timestamp: Date(),
+                turnId: effectiveTurnId
             )
         }
         return appendAndPersist(entry)
@@ -185,8 +304,10 @@ final class WorkspaceEditHistory: @unchecked Sendable {
         beforeBytes: Data?,
         afterBytes: Data,
         addedLines: Int,
-        removedLines: Int
+        removedLines: Int,
+        turnId: String? = nil
     ) -> Record {
+        let effectiveTurnId = turnId ?? lock.withLock { activeTurnId }
         let entry = Record(
             id: "edit_\(UUID().uuidString.prefix(8))",
             url: url,
@@ -198,8 +319,13 @@ final class WorkspaceEditHistory: @unchecked Sendable {
             afterBytes: afterBytes,
             addedLines: addedLines,
             removedLines: removedLines,
-            timestamp: Date()
+            timestamp: Date(),
+            turnId: effectiveTurnId
         )
+        if existedBefore && beforeBytes == nil {
+            // Never persist an un-revertable record with missing backup bytes.
+            return entry
+        }
         return appendAndPersist(entry)
     }
 
@@ -277,7 +403,7 @@ final class WorkspaceEditHistory: @unchecked Sendable {
                 }
                 return found
             }
-            guard let last = records.last else {
+            guard let last = records.last(where: { !($0.existedBefore && $0.beforeBytes == nil) }) else {
                 throw RunError("No edits to revert.")
             }
             return last
@@ -318,6 +444,151 @@ final class WorkspaceEditHistory: @unchecked Sendable {
             restoredText: restoredText,
             previousText: previousText,
             safetyRecordId: nil
+        )
+    }
+
+    var count: Int {
+        lock.withLock { records.count }
+    }
+
+    /// Reverts every file written by `da` during `turnId` (file tools and background corrections).
+    /// Checks all files first, restores each file whose on-disk bytes still match the turn's final
+    /// bytes, skips and names any file that changed externally or lacks backup bytes, and never
+    /// stops halfway.
+    func revertTurn(turnId: String, in workspace: WorkspaceScope) -> TurnUndoResult {
+        let turnRecords: [Record] = lock.withLock {
+            records.filter { $0.turnId == turnId }
+        }
+        guard !turnRecords.isEmpty else {
+            return TurnUndoResult(restored: [], removed: [], skippedModified: [], skippedChangedOutside: [], skippedMissingBackup: [])
+        }
+
+        // Group records for this turn by normalized relative path in chronological order.
+        var order: [String] = []
+        var grouped: [String: [Record]] = [:]
+        for rec in turnRecords {
+            let key = WorkspaceScope.normalizedPathKey(rec.relativePath)
+            if grouped[key] == nil {
+                order.append(key)
+            }
+            grouped[key, default: []].append(rec)
+        }
+
+        struct PlannedFileUndo {
+            let relativePath: String
+            let url: URL
+            let earliest: Record
+            let latest: Record
+            let currentText: String?
+            let recordIDs: [String]
+        }
+
+        var planned: [PlannedFileUndo] = []
+        var skippedModified: [String] = []
+        var skippedChangedOutside: [String] = []
+        var skippedMissingBackup: [String] = []
+
+        // Phase 1: check all files before writing or deleting anything.
+        for key in order {
+            guard let recs = grouped[key], let earliest = recs.first, let latest = recs.last else { continue }
+            guard let resolved = try? workspace.resolveForWrite(latest.relativePath) else {
+                skippedModified.append(latest.relativePath)
+                continue
+            }
+            // Verify an unbroken chain across all edits of this file in the turn.
+            // If a user or command edited, replaced, or deleted the file between two of da's edits,
+            // leave the file as it is rather than discarding the outside change.
+            var chainBroken = false
+            for idx in 1..<recs.count {
+                let prev = recs[idx - 1]
+                let cur = recs[idx]
+                if !cur.existedBefore || cur.beforeBytes != prev.afterBytes {
+                    chainBroken = true
+                    break
+                }
+            }
+            if chainBroken {
+                skippedChangedOutside.append(latest.relativePath)
+                continue
+            }
+            guard let currentBytes = try? Data(contentsOf: resolved), currentBytes == latest.afterBytes else {
+                skippedModified.append(latest.relativePath)
+                continue
+            }
+            if earliest.existedBefore && earliest.beforeBytes == nil {
+                skippedMissingBackup.append(latest.relativePath)
+                continue
+            }
+            planned.append(PlannedFileUndo(
+                relativePath: latest.relativePath,
+                url: resolved,
+                earliest: earliest,
+                latest: latest,
+                currentText: String(data: currentBytes, encoding: .utf8),
+                recordIDs: recs.map(\.id)
+            ))
+        }
+
+        // Phase 2: apply each verified file reversion independently so one failure cannot stop the rest.
+        let fm = FileManager.default
+        var restored: [RevertResult] = []
+        var removed: [RevertResult] = []
+        var revertedRecordIDs: Set<String> = []
+
+        for item in planned {
+            if item.earliest.existedBefore {
+                guard let before = item.earliest.beforeBytes else {
+                    skippedMissingBackup.append(item.relativePath)
+                    continue
+                }
+                do {
+                    try WorkspaceScope.writeAtomically(before, to: item.url)
+                    restored.append(RevertResult(
+                        id: item.earliest.id,
+                        relativePath: item.relativePath,
+                        removedCreatedFile: false,
+                        restoredText: String(data: before, encoding: .utf8),
+                        previousText: item.currentText,
+                        safetyRecordId: nil
+                    ))
+                    revertedRecordIDs.formUnion(item.recordIDs)
+                } catch {
+                    skippedModified.append(item.relativePath)
+                }
+            } else {
+                do {
+                    try fm.removeItem(at: item.url)
+                    removed.append(RevertResult(
+                        id: item.earliest.id,
+                        relativePath: item.relativePath,
+                        removedCreatedFile: true,
+                        restoredText: nil,
+                        previousText: item.currentText,
+                        safetyRecordId: nil
+                    ))
+                    revertedRecordIDs.formUnion(item.recordIDs)
+                } catch {
+                    skippedModified.append(item.relativePath)
+                }
+            }
+        }
+
+        if !revertedRecordIDs.isEmpty {
+            lock.withLock {
+                records.removeAll { revertedRecordIDs.contains($0.id) }
+                for id in revertedRecordIDs {
+                    removeBlobsLocked(id: id)
+                }
+                saveIndexLocked(removedIDs: revertedRecordIDs)
+            }
+        }
+
+        return TurnUndoResult(
+            restored: restored,
+            removed: removed,
+            skippedModified: skippedModified.sorted(),
+            skippedChangedOutside: skippedChangedOutside.sorted(),
+            skippedMissingBackup: skippedMissingBackup.sorted()
         )
     }
 
@@ -497,7 +768,8 @@ final class WorkspaceEditHistory: @unchecked Sendable {
                 removedLines: r.removedLines,
                 beforeBytesCount: r.beforeBytes?.count ?? 0,
                 afterBytesCount: r.afterBytes.count,
-                timestamp: r.timestamp
+                timestamp: r.timestamp,
+                turnId: r.turnId
             )
         }
         let iso = ISO8601DateFormatter()
@@ -529,6 +801,9 @@ final class WorkspaceEditHistory: @unchecked Sendable {
                 dict["beforeBytesCount"] = item.beforeBytesCount
                 dict["afterBytesCount"] = item.afterBytesCount
                 dict["timestamp"] = iso.string(from: item.timestamp)
+                if let turnId = item.turnId {
+                    dict["turnId"] = turnId
+                }
                 return dict
             }
 
@@ -608,7 +883,8 @@ final class WorkspaceEditHistory: @unchecked Sendable {
                 afterBytes: afterBytes,
                 addedLines: item.addedLines,
                 removedLines: item.removedLines,
-                timestamp: item.timestamp
+                timestamp: item.timestamp,
+                turnId: item.turnId
             ))
         }
         return loaded

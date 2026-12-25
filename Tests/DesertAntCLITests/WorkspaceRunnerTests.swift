@@ -223,7 +223,7 @@ final class WorkspaceRunnerTests: XCTestCase {
     }
 
     func testToolLoopGuardEpochResetsAfterEditAndPreservesValidJSON() throws {
-        let guardObj = ToolLoopGuard()
+        let guardObj = BasicToolLoopGuard()
         let testCall = ParsedToolCall(id: "t1", name: WorkspaceRunner.toolName, arguments: .object(["command": .string("swift test")]))
         let editCall = ParsedToolCall(id: "e1", name: "workspace_edit_file", arguments: .object(["path": .string("App.swift")]))
         let failRes = ToolExecutionResult(toolName: WorkspaceRunner.toolName, specialistID: WorkspaceRunner.toolName, summary: "failed", jsonPayload: #"{"exitCode":1}"#, elapsedMs: 1, isError: true)
@@ -238,7 +238,7 @@ final class WorkspaceRunnerTests: XCTestCase {
         XCTAssertNotNil(hint)
 
         // Attaching loop notice keeps JSON strictly valid!
-        let merged = ToolLoopGuard.attachLoopNotice(hint, to: #"{"error":"failed"}"#)
+        let merged = BasicToolLoopGuard.attachLoopNotice(hint, to: #"{"error":"failed"}"#)
         let parsed = try JSONSerialization.jsonObject(with: Data(merged.utf8)) as? [String: Any]
         XCTAssertEqual(parsed?["error"] as? String, "failed")
         XCTAssertNotNil(parsed?["loopNotice"] as? String)
@@ -279,9 +279,9 @@ final class WorkspaceRunnerTests: XCTestCase {
         XCTAssertNil(childEnv["GITHUB_TOKEN"])
         XCTAssertNil(childEnv["DESERT_ANT_API_KEY"])
 
-        // 4. ToolLoopGuard decimal & `-small-24b` tier inference
-        XCTAssertEqual(ToolLoopGuard.inferTier(modelID: "qwen3.5-2.5b", contextWindow: 65_536), .small)
-        XCTAssertEqual(ToolLoopGuard.inferTier(modelID: "mistral-small-24b", contextWindow: 65_536), .medium)
+        // 4. BasicToolLoopGuard decimal & `-small-24b` tier inference
+        XCTAssertEqual(BasicToolLoopGuard.inferTier(modelID: "qwen3.5-2.5b", contextWindow: 65_536), .small)
+        XCTAssertEqual(BasicToolLoopGuard.inferTier(modelID: "mistral-small-24b", contextWindow: 65_536), .medium)
     }
 
     func testMissingFileErrorSuggestsClosestWorkspacePathsAndTimeoutReturnsRecoveryHint() throws {

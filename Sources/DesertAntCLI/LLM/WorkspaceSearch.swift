@@ -53,6 +53,7 @@ enum WorkspaceSearch {
         let truncated: Bool
         let topDirs: [DirectorySummary]
         let engine: String
+        var folders: [DirectorySummary]? = nil
     }
 
     static let maxSearchDepth = 20
@@ -352,8 +353,37 @@ enum WorkspaceSearch {
             totalMatched: total,
             truncated: true,
             topDirs: topDirs,
-            engine: engine
+            engine: engine,
+            folders: activeGlob == nil ? folderOverview(for: allEntries.map(\.path), under: startRelative(startURL, in: workspace)) : nil
         )
+    }
+
+    private static func startRelative(_ url: URL, in workspace: WorkspaceScope) -> String {
+        let rel = workspace.relativePath(for: url)
+        return rel == "." || rel.isEmpty ? "" : rel + "/"
+    }
+
+    /// The folders under `prefix` with the number of files in them. The largest ones open up first,
+    /// for as long as everything fits in `limit` lines.
+    static func folderOverview(for paths: [String], under prefix: String, limit: Int = 80) -> [DirectorySummary] {
+        func children(of folder: String) -> [String: Int] {
+            var counts: [String: Int] = [:]
+            for path in paths where path.hasPrefix(folder) {
+                let rest = path.dropFirst(folder.count)
+                if let slash = rest.firstIndex(of: "/") { counts[folder + rest[...slash], default: 0] += 1 }
+            }
+            return counts
+        }
+        var shown = children(of: prefix)
+        var closed = shown
+        while let next = closed.max(by: { ($0.value, $1.key) < ($1.value, $0.key) }), next.value >= 20, shown.count < limit {
+            closed[next.key] = nil
+            let inside = children(of: next.key)
+            guard shown.count + inside.count <= limit else { continue }
+            shown.merge(inside) { a, _ in a }
+            closed.merge(inside) { a, _ in a }
+        }
+        return shown.sorted { $0.key < $1.key }.prefix(limit * 2).map { DirectorySummary(path: $0.key, files: $0.value) }
     }
 
     /// Scores how well `path` matches a user/agent filter query (exact name > prefix > substring > fuzzy subsequence).

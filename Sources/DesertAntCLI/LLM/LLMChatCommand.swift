@@ -89,6 +89,9 @@ struct Chat: AsyncParsableCommand {
     @Flag(name: [.customLong("allow-all"), .customLong("yolo")], help: "Approve all file edits, Git actions, shell commands, and web requests without asking, even without a terminal. Never saved.")
     var allowAll = false
 
+    @Flag(name: .customLong("no-check"), help: "Turn off the check after answers.")
+    var noCheck = false
+
     @Option(name: .customLong("allow"), help: "Allow matching file or web patterns for this session (e.g. docs/*.md, src/**, web:docs.swift.org). Repeat for multiple rules.")
     var allow: [String] = []
 
@@ -125,7 +128,7 @@ struct Chat: AsyncParsableCommand {
     @Option(name: .long, help: "Connect to a running `da serve` URL so multiple sessions share one loaded model.")
     var server: String?
 
-    @Flag(name: .customLong("no-server"), help: "Load the model in-process instead of attaching to a running `da serve`.")
+    @Flag(name: .customLong("no-server"), help: "Load the model in this process, without a server.")
     var noServer = false
 
     @Flag(name: .customLong("list-commands"), help: "Print available slash commands (combine with --json for machine-readable output) and exit.")
@@ -334,10 +337,11 @@ struct Chat: AsyncParsableCommand {
                 entropyBound: entropyBound,
                 maxSteps: maxSteps,
                 liveCanvas: !noLiveCanvas,
-                enableTools: tools || workspace != nil,
+                enableTools: tools,
                 enableWeb: web || allowWeb,
                 autoEdit: autoEdit,
                 allowAll: allowAll,
+                noCheck: noCheck,
                 allowWeb: allowWeb,
                 allowRules: try allow.map { try PermissionStore.parseRule($0) },
                 maxRounds: maxRounds > 0 ? maxRounds : nil,
@@ -348,6 +352,7 @@ struct Chat: AsyncParsableCommand {
                 sessionName: name,
                 explicitSessionId: sessionId.flatMap(ChatTranscript.sanitizeSessionID),
                 connectedServer: discoveredServer,
+                inProcess: noServer,
                 workspace: workspace,
                 conversational: true
             ),

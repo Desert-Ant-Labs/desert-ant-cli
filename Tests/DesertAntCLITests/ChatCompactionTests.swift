@@ -336,6 +336,20 @@ final class ChatCompactionTests: XCTestCase {
         XCTAssertTrue(plan.keptTurns.isEmpty)
     }
 
+    func testThinkingStaysWithItsToolCallUntilItIsDropped() {
+        let call = "<tool_call>\n{\"id\":\"c1\",\"name\":\"workspace_run\",\"arguments\":{\"command\":\"ls\"}}\n</tool_call>"
+        let kept = ChatCompaction.withThinking("Look at the files first.", call)
+        XCTAssertEqual(ServeToolCodec.extractThinkingText(from: kept), "Look at the files first.")
+        XCTAssertEqual(ServeToolCodec.parseToolCalls(from: kept).toolCalls.map(\.name), ["workspace_run"])
+        XCTAssertEqual(ChatCompaction.withThinking("", call), call)
+
+        var convo: [LLMMessage] = [.system("s"), .user("<think>not mine</think>"), .assistant(kept)]
+        XCTAssertGreaterThan(ChatCompaction.dropThinking(in: &convo), 0)
+        XCTAssertEqual(convo[1].content, "<think>not mine</think>")
+        XCTAssertEqual(convo[2].content, call)
+        XCTAssertEqual(ChatCompaction.dropThinking(in: &convo), 0)
+    }
+
     func testReadByteBudgetScalesToRemainingContextAndParallelCalls() {
         // 32K window, 3K already used -> ~23.2K usable remaining after 20% reserve -> 1/4 share * 2 bytes/tok ~= 11.6 KB.
         let fresh32K = ChatCompaction.readByteBudget(contextWindow: 32768, usedTokens: 3000, toolCount: 1)

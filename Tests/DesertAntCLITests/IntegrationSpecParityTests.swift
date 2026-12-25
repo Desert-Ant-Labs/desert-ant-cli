@@ -34,6 +34,18 @@ final class IntegrationSpecParityTests: XCTestCase {
         XCTAssertTrue(jsonStr.contains("\"workspace\":null"))
     }
 
+    func testCheckEndListsWhatTheCheckIsNotSureAbout() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("da-check-end-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let writer = ChatTranscript.Writer(sessionId: "check123", cwd: "/tmp/check", sessionsDirectory: dir.path)
+        let long = String(repeating: "x", count: 500)
+        let unsure = writer.writeCheckEnd(turnId: "t_1", outcome: "unsure", files: ["out.json"], unsure: [.init(file: "out.json", key: "total", values: ["1", long])])
+        XCTAssertEqual(unsure.unsure?.first?.key, "total")
+        XCTAssertEqual(unsure.unsure?.first?.values.first, "1")
+        XCTAssertLessThanOrEqual(unsure.unsure?.first?.values.last?.count ?? 0, 200)
+        XCTAssertNil(writer.writeCheckEnd(turnId: "t_2", outcome: "stopped", files: ["out.json"], reason: "declined").unsure)
+    }
+
     func testLocksEnvelopeUnknownFieldPreservationAndContentAnchoredMatching() throws {
         let stateDir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: stateDir) }

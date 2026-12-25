@@ -136,6 +136,25 @@ final class ChatStatusFileTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: writer.path))
     }
 
+    func testARunningCheckLeavesTheChatIdle() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let writer = ChatStatusFile.Writer(pid: 42425, directory: dir.path, minStreamingIntervalMs: 0, heartbeatSeconds: 0, installSignalCleanup: false)
+        writer.updateMetadata(checkEnabled: true)
+        writer.setIdle()
+        XCTAssertNil(try readSnapshot(at: writer.path).check)
+
+        writer.setCheck(ChatStatusFile.ActiveCheck(turnId: "t_1", files: ["out.json"], phase: "running"))
+        let running = try readSnapshot(at: writer.path)
+        XCTAssertEqual(running.check, ChatStatusFile.ActiveCheck(turnId: "t_1", files: ["out.json"], phase: "running"))
+        XCTAssertEqual(running.checkEnabled, true)
+        XCTAssertEqual(running.state, .idle)
+        XCTAssertFalse(running.working)
+
+        writer.setCheck(nil)
+        XCTAssertNil(try readSnapshot(at: writer.path).check)
+    }
+
     func testCapabilitiesAndDoctorExposeStatusFileAndStatusDirectory() {
         let caps = ChatSlashCommands.capabilities()
         XCTAssertTrue(caps.features.statusFile)

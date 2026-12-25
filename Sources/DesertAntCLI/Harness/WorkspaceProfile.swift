@@ -43,7 +43,15 @@ enum WorkspaceProfile {
         let isObsidianVault: Bool
         let detectedCommands: [DetectedCommand]
         let notableNotes: [NoteBrief]
+        /// Every file, when there are few enough to name them all.
+        var allFiles: [String] = []
+        /// What the top-level folders hold, when they have folders of their own.
+        var folders: [String] = []
+        /// How many notes the sample has, because `notableNotes` stops at six.
+        var noteCount = 0
     }
+
+    static let maxListedFiles = 40
 
     private static let codeMarkerFiles: Set<String> = [
         "Package.swift", "Cargo.toml", "pyproject.toml", "pytest.ini", "setup.py",
@@ -51,11 +59,7 @@ enum WorkspaceProfile {
         "build.gradle", "build.gradle.kts", "Gemfile", "mix.exs", "pubspec.yaml",
     ]
 
-    private static let codeExtensions: Set<String> = [
-        "swift", "ts", "tsx", "js", "jsx", "mjs", "cjs", "py", "rs", "go", "c", "cc", "cpp",
-        "h", "hpp", "m", "mm", "metal", "cu", "cuh", "comp", "java", "kt", "kts", "rb", "php",
-        "cs", "zig", "sh", "bash", "zsh", "sql", "html", "css", "scss", "vue", "svelte",
-    ]
+    static var codeExtensions: Set<String> { FileKind.codeExtensions }
 
     private static let writingExtensions: Set<String> = [
         "md", "markdown", "mdx", "txt", "org", "rst", "adoc", "tex",
@@ -127,8 +131,9 @@ enum WorkspaceProfile {
 
         // Fast bounded shallow sample (depth <= 2, max 120 files, deterministic alphabetical order).
         var sampledFiles: [(rel: String, url: URL, bytes: Int)] = []
+        var isComplete = true
         func sampleDirectory(_ dirURL: URL, relPrefix: String, depth: Int) {
-            guard sampledFiles.count < 120 else { return }
+            guard sampledFiles.count < 120 else { isComplete = false; return }
             let items = (try? fm.contentsOfDirectory(
                 at: dirURL,
                 includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .isSymbolicLinkKey],
@@ -138,7 +143,7 @@ enum WorkspaceProfile {
                 .filter { !WorkspaceScope.isDeniedPathComponent($0.lastPathComponent) }
                 .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
             for item in ordered {
-                if sampledFiles.count >= 120 { return }
+                if sampledFiles.count >= 120 { isComplete = false; return }
                 let vals = try? item.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .isSymbolicLinkKey])
                 if vals?.isSymbolicLink == true { continue }
                 let name = item.lastPathComponent
@@ -146,6 +151,8 @@ enum WorkspaceProfile {
                 if vals?.isDirectory == true {
                     if depth < 2 && !skipDirs.contains(name) {
                         sampleDirectory(item, relPrefix: rel, depth: depth + 1)
+                    } else {
+                        isComplete = false
                     }
                 } else {
                     sampledFiles.append((rel: rel, url: item, bytes: vals?.fileSize ?? 0))
@@ -186,11 +193,23 @@ enum WorkspaceProfile {
         var notes: [NoteBrief] = []
         if includeNotes && (kind == .writing || isObsidian) {
             for item in mdCandidates.filter({ $0.bytes <= 128 * 1024 }).prefix(6) {
-                if let data = try? Data(contentsOf: item.url),
+                if let url = try? workspace.resolve(item.rel),
+                   let data = try? WorkspaceScope.readBounded(from: url, maxBytes: 128 * 1024, limitLabel: "128KB"),
                    let text = String(data: data, encoding: .utf8) {
                     notes.append(NoteBrief(path: item.rel, words: WorkspaceOutline.countWords(text)))
                 }
             }
+        }
+
+        var folders: [String] = []
+        for url in sortedTop.prefix(18) where !skipDirs.contains(url.lastPathComponent) {
+            guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
+            let inside = ((try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? [])
+                .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true && !WorkspaceScope.isDeniedPathComponent($0.lastPathComponent) }
+                .map(\.lastPathComponent).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
+            guard inside.count > 1 else { continue }
+            let names = inside.prefix(maxListedFiles).joined(separator: ", ") + (inside.count > maxListedFiles ? ", and \(inside.count - maxListedFiles) more" : "")
+            folders.append("\(url.lastPathComponent)/ has \(inside.count) folders: \(names)")
         }
 
         return Summary(
@@ -201,11 +220,14 @@ enum WorkspaceProfile {
             totalSampledFiles: sampledFiles.count,
             isObsidianVault: isObsidian,
             detectedCommands: detectedCommands,
-            notableNotes: notes
+            notableNotes: notes,
+            allFiles: isComplete && sampledFiles.count <= maxListedFiles ? sampledFiles.map(\.rel) : [],
+            folders: Array(folders.prefix(4)),
+            noteCount: mdCandidates.count
         )
     }
 
-    /// Renders a compact, deterministic Turn-1 context block (~150-250 tokens) from a cached summary.
+    /// Renders the first turn's context block for builds without Ant Stride from a cached summary.
     static func formatPromptBlock(from summary: Summary) -> String {
         var lines: [String] = []
         let vaultNote = summary.isObsidianVault ? " (Obsidian vault)" : ""
@@ -232,7 +254,31 @@ enum WorkspaceProfile {
         return lines.joined(separator: "\n")
     }
 
-    static func promptBlock(for workspace: WorkspaceScope) -> String {
-        formatPromptBlock(from: inspect(workspace: workspace, includeNotes: true))
+    static func promptBlock(
+        from summary: Summary,
+        useHarness: Bool = HarnessEngine.isHarnessEnabled
+    ) -> String {
+        guard useHarness else {
+            return formatPromptBlock(from: summary)
+        }
+        return HarnessEngine.formatWorkspaceProfile(
+            kindDisplayLabel: summary.kind.displayLabel,
+            isCode: summary.kind == .code,
+            isObsidianVault: summary.isObsidianVault,
+            topEntries: summary.topEntries,
+            allFiles: summary.allFiles,
+            folders: summary.folders,
+            detectedCommands: summary.detectedCommands.map { ($0.label, $0.command) },
+            notableNotes: summary.notableNotes.map { ($0.path, $0.words) },
+            noteCount: summary.noteCount,
+            totalSampledFiles: summary.totalSampledFiles
+        ) ?? formatPromptBlock(from: summary)
+    }
+
+    static func promptBlock(
+        for workspace: WorkspaceScope,
+        useHarness: Bool = HarnessEngine.isHarnessEnabled
+    ) -> String {
+        promptBlock(from: inspect(workspace: workspace, includeNotes: true), useHarness: useHarness)
     }
 }

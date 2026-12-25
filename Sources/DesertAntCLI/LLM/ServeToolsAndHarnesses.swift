@@ -62,7 +62,7 @@ enum ToolJSONValue: Codable, Equatable, Sendable {
         }
     }
 
-    func toCompactJSONString() -> String {
+    func toCompactJSONString(keyOrder: [String] = []) -> String {
         switch self {
         case .null:
             return "null"
@@ -85,14 +85,15 @@ enum ToolJSONValue: Codable, Equatable, Sendable {
         case .array(let arr):
             return "[" + arr.map { $0.toCompactJSONString() }.joined(separator: ",") + "]"
         case .object(let dict):
-            let pairs = dict.keys.sorted().map { k -> String in
+            let orderedKeys = Self.orderedKeys(for: dict, preference: keyOrder)
+            let pairs = orderedKeys.map { k -> String in
                 ToolJSONValue.string(k).toCompactJSONString() + ":" + dict[k]!.toCompactJSONString()
             }
             return "{" + pairs.joined(separator: ",") + "}"
         }
     }
 
-    func toJinjaValue() -> LLMJinjaValue {
+    func toJinjaValue(keyOrder: [String] = []) -> LLMJinjaValue {
         switch self {
         case .null: return .null
         case .bool(let b): return .bool(b)
@@ -109,8 +110,24 @@ enum ToolJSONValue: Codable, Equatable, Sendable {
         case .string(let s): return .string(s)
         case .array(let arr): return .array(arr.map { $0.toJinjaValue() })
         case .object(let dict):
-            return .object(dict.keys.sorted().map { ($0, dict[$0]!.toJinjaValue()) })
+            return .object(Self.orderedKeys(for: dict, preference: keyOrder).map { ($0, dict[$0]!.toJinjaValue()) })
         }
+    }
+
+    private static func orderedKeys(for dict: [String: ToolJSONValue], preference: [String]) -> [String] {
+        guard !preference.isEmpty else { return dict.keys.sorted() }
+        var seen: Set<String> = []
+        var out: [String] = []
+        out.reserveCapacity(dict.count)
+        for k in preference where dict[k] != nil && seen.insert(k).inserted {
+            out.append(k)
+        }
+        if out.count < dict.count {
+            for k in dict.keys.sorted() where seen.insert(k).inserted {
+                out.append(k)
+            }
+        }
+        return out
     }
 
     /// Parses raw JSON bytes while preserving exact float lexemes such as `1.0` so tool schemas
@@ -120,6 +137,13 @@ enum ToolJSONValue: Codable, Equatable, Sendable {
         guard let value = parser.parseValue() else { return nil }
         parser.skipWS()
         return parser.atEnd ? value : nil
+    }
+
+    /// Extracts top-level JSON object keys in their exact source order so re-rendered tool calls
+    /// stay token-identical to what the model generated and preserve the KV prefix cache.
+    static func parseOrderedTopLevelKeys(_ data: Data) -> [String] {
+        var parser = RawJSONParser(Array(data))
+        return parser.parseTopLevelObjectKeys() ?? []
     }
 }
 
@@ -246,6 +270,30 @@ private struct RawJSONParser {
         }
         return nil
     }
+
+    mutating func parseTopLevelObjectKeys() -> [String]? {
+        skipWS()
+        guard i < bytes.count, bytes[i] == 0x7B else { return nil }
+        i += 1
+        skipWS()
+        var keys: [String] = []
+        if i < bytes.count && bytes[i] == 0x7D { i += 1; return keys }
+        while i < bytes.count {
+            skipWS()
+            guard let key = parseString() else { return nil }
+            keys.append(key)
+            skipWS()
+            guard i < bytes.count && bytes[i] == 0x3A else { return nil }
+            i += 1
+            guard parseValue() != nil else { return nil }
+            skipWS()
+            guard i < bytes.count else { return nil }
+            if bytes[i] == 0x7D { i += 1; return keys }
+            guard bytes[i] == 0x2C else { return nil }
+            i += 1
+        }
+        return nil
+    }
 }
 
 // MARK: - Unified Tool Definition & Parsed Tool Call
@@ -260,13 +308,240 @@ struct ParsedToolCall: Equatable, Sendable {
     let id: String
     let name: String
     let arguments: ToolJSONValue
+    let argumentOrder: [String]
+
+    init(id: String, name: String, arguments: ToolJSONValue, argumentOrder: [String] = []) {
+        self.id = id
+        self.name = name
+        self.arguments = arguments
+        self.argumentOrder = argumentOrder
+    }
+
+    static func == (lhs: ParsedToolCall, rhs: ParsedToolCall) -> Bool {
+        lhs.id == rhs.id && lhs.name == rhs.name && lhs.arguments == rhs.arguments
+    }
 
     var argumentsJSONString: String {
-        arguments.toCompactJSONString()
+        arguments.toCompactJSONString(keyOrder: argumentOrder)
+    }
+
+    /// Accepts argument names other coding tools use (`file_path`/`filePath`/`filename`, `cmd`,
+    /// `text`/`file_content`, `pattern`) while preserving parameter order.
+    func withStandardPathArgument() -> ParsedToolCall {
+        guard case .object(var fields) = arguments else { return self }
+        var order = argumentOrder
+        var changed = false
+        func remap(_ target: String, from aliases: [String]) {
+            guard fields[target] == nil, let key = aliases.first(where: { fields[$0] != nil }) else { return }
+            fields[target] = fields.removeValue(forKey: key)
+            order = order.map { $0 == key ? target : $0 }
+            changed = true
+        }
+        if name.hasPrefix("workspace_"), name.hasSuffix("_file") {
+            remap("path", from: ["file_path", "filePath", "filename"])
+        }
+        if name == "workspace_write_file" {
+            remap("content", from: ["text", "file_content"])
+        } else if name == WorkspaceRunner.toolName {
+            remap("command", from: ["cmd"])
+        } else if name == "workspace_search_files" {
+            remap("query", from: ["pattern"])
+        }
+        guard changed else { return self }
+        return ParsedToolCall(id: id, name: name, arguments: .object(fields), argumentOrder: order)
     }
 }
 
 enum ServeToolCodec {
+    private static let allowedToolsMarker = "allowed_tools:"
+    private static let allowedAutoToolsMarker = "allowed_tools_auto:"
+
+    /// The wire form of OpenAI's `allowed_tools` choice in `required` mode, kept as one string.
+    static var textOnlyChoice: String { allowedToolsMarker }
+
+    static func allowedToolsChoice(_ names: [String]) -> String {
+        names.isEmpty ? "required" : allowedToolsMarker + names.joined(separator: ",")
+    }
+
+    /// The wire form of OpenAI's `allowed_tools` choice in `auto` mode with a non-empty subset of tools:
+    /// keeps the full `tools` declaration in message 0 (preserving KV cache) while restricting tool
+    /// calls to `names` and still allowing a plain final text reply.
+    static func allowedAutoToolsChoice(_ names: [String]) -> String {
+        names.isEmpty ? textOnlyChoice : allowedAutoToolsMarker + names.joined(separator: ",")
+    }
+
+    static func allowedTools(in toolChoice: String?) -> [String]? {
+        guard let toolChoice, toolChoice.hasPrefix(allowedToolsMarker) else { return nil }
+        return toolChoice.dropFirst(allowedToolsMarker.count).split(separator: ",").map(String.init)
+    }
+
+    static func allowedAutoTools(in toolChoice: String?) -> [String]? {
+        guard let toolChoice, toolChoice.hasPrefix(allowedAutoToolsMarker) else { return nil }
+        let names = toolChoice.dropFirst(allowedAutoToolsMarker.count).split(separator: ",").map(String.init)
+        return names.isEmpty ? nil : names
+    }
+
+    /// The start of a tool call that every allowed tool shares, so the model can only continue with one of them.
+    static func inklingCallStart(for names: [String]) -> String? {
+        guard var start = names.first else { return "<|message_model|><|content_text|>" }
+        if names.count == 1 { return "<|message_model|>\(start)<|content_invoke_tool_json|>" }
+        for name in names.dropFirst() { start = start.commonPrefix(with: name) }
+        // Stop at a whole word, so the model never has to finish half of one.
+        guard let end = start.lastIndex(of: "_"), end > start.startIndex else { return nil }
+        return "<|message_model|>\(start[..<end])"
+    }
+
+    /// The part of an Inkling reply the server wrote itself, which belongs at the front of the generated text.
+    static func inklingPrefilledReply(in prompt: String) -> String? {
+        guard let end = prompt.range(of: "<|end_message|>", options: .backwards) else { return nil }
+        let tail = String(prompt[end.upperBound...])
+        return tail.hasPrefix("<|message_model|>") ? tail : nil
+    }
+
+    /// The start of a Qwen tool call, after the model's own thoughts. The prompt before it is the one the
+    /// model already read, so the server can reuse all of it.
+    static func startingQwenCall(names: [String], messages: [LLMMessage], render: ([LLMMessage]) throws -> String) rethrows -> String? {
+        var earlier = messages, thought = ""
+        if let last = earlier.last, last.role == .assistant {
+            thought = extractThinkingText(from: last.content)
+            guard ThinkStreamFilter.stripThinkBlocks(last.content).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            earlier.removeLast()
+        }
+        // Empty `names` means `textOnlyChoice`: close thinking and let the model write a text reply
+        // without mutating message 0 or stripping tools from the cached prefix.
+        if names.isEmpty {
+            var prompt = try render(earlier)
+            if ThinkStreamFilter.promptPrefillsThink(prompt) {
+                prompt += thought + (prompt.hasSuffix("\n") ? "\n</think>\n\n" : "</think>\n\n")
+            }
+            return prompt
+        }
+        guard var name = names.first else { return nil }
+        for other in names.dropFirst() { name = name.commonPrefix(with: other) }
+        if names.count > 1 {
+            guard let end = name.lastIndex(of: "_"), end > name.startIndex else { return nil }
+            name = String(name[..<end])
+        }
+        var prompt = try render(earlier)
+        if ThinkStreamFilter.promptPrefillsThink(prompt) {
+            prompt += thought + (prompt.hasSuffix("\n") ? "\n</think>\n\n" : "</think>\n\n")
+        }
+        return prompt + qwenCallOpening + name + (names.count == 1 ? ">\n" : "")
+    }
+
+    /// Starts a forced tool call or text-only reply for Muse Glimmer, Gemma 4, and Ministral 3
+    /// without mutating message 0, preserving the KV prefix cache.
+    static func startingNativeCall(
+        chatFormat: LLMChatFormat,
+        names: [String],
+        messages: [LLMMessage],
+        render: ([LLMMessage]) throws -> String
+    ) rethrows -> String? {
+        guard chatFormat == .museGlimmer || chatFormat == .gemma4 || chatFormat == .mistral else { return nil }
+        var earlier = messages, thought = ""
+        if let last = earlier.last, last.role == .assistant {
+            thought = extractThinkingText(from: last.content)
+            guard ThinkStreamFilter.stripThinkBlocks(last.content).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+            earlier.removeLast()
+        }
+        let sharedName: String? = {
+            guard var name = names.first else { return nil }
+            for other in names.dropFirst() { name = name.commonPrefix(with: other) }
+            if names.count > 1 {
+                guard let end = name.lastIndex(of: "_"), end > name.startIndex else { return nil }
+                name = String(name[..<end])
+            }
+            return name
+        }()
+        var prompt = try render(earlier)
+        switch chatFormat {
+        case .museGlimmer:
+            if !thought.isEmpty {
+                prompt += " to=self<|message|>\(thought)<|eom|><|start|>assistant"
+            }
+            if names.isEmpty {
+                return prompt + " to=user<|message|>"
+            }
+            if names.count == 1, let single = names.first {
+                return prompt + " to=\(single)<|message|><atem:function_calls>\n<atem:invoke name=\"\(single)\">\n"
+            }
+            guard let shared = sharedName else { return nil }
+            return prompt + " to=\(shared)"
+        case .gemma4:
+            if !thought.isEmpty {
+                if !prompt.hasSuffix("<|channel>thought\n") && !prompt.hasSuffix("<|channel>thought") {
+                    prompt += "<|channel>thought\n"
+                }
+                prompt += thought + "<channel|>"
+            } else if prompt.hasSuffix("<|channel>thought\n") || prompt.hasSuffix("<|channel>thought") {
+                prompt += "<channel|>"
+            }
+            if names.isEmpty { return prompt }
+            if names.count == 1, let single = names.first {
+                return prompt + "<|tool_call>call:\(single){"
+            }
+            guard let shared = sharedName else { return nil }
+            return prompt + "<|tool_call>call:\(shared)"
+        case .mistral:
+            if names.isEmpty { return prompt }
+            if names.count == 1, let single = names.first {
+                return prompt + "[TOOL_CALLS]\(single)[ARGS]{"
+            }
+            return prompt + "[TOOL_CALLS]"
+        default:
+            return nil
+        }
+    }
+
+    /// Exact closing tokens to inject inside a single server generation pass when a model hits
+    /// `max_reasoning_tokens` or a thinking repetition loop, so it immediately emits its tool call
+    /// or answer on the live KV cache with zero re-prefill.
+    static func thinkingCloseSuffix(for chatFormat: LLMChatFormat) -> String? {
+        switch chatFormat {
+        case .qwen4, .chatML:
+            return "\n</think>\n\n"
+        case .inkling:
+            return "<|end_message|>"
+        case .museGlimmer:
+            return "<|eom|><|start|>assistant"
+        case .gemma4:
+            return "<channel|>"
+        default:
+            return nil
+        }
+    }
+
+    private static let qwenCallOpening = "<tool_call>\n<function="
+
+    /// The part of a reply that the prompt already contains: an open thought, or the start of a tool call.
+    static func startedReply(in prompt: String, chatFormat: LLMChatFormat) -> String? {
+        if chatFormat == .inkling { return inklingPrefilledReply(in: prompt) }
+        if let tag = ThinkStreamFilter.prefilledThinkOpenTag(prompt) { return tag }
+        if chatFormat == .qwen4 || chatFormat == .chatML,
+           let start = prompt.range(of: qwenCallOpening, options: .backwards) {
+            let tail = String(prompt[start.lowerBound...])
+            return tail.contains("</function>") || tail.contains("<|im_end|>") ? nil : tail
+        }
+        if chatFormat == .museGlimmer,
+           let start = prompt.range(of: "<|start|>assistant to=", options: .backwards) {
+            let tail = String(prompt[start.upperBound...])
+            guard !tail.contains("<|eot|>") && !tail.contains("<|eom|>") else { return nil }
+            if tail == "user<|message|>" { return nil }
+            return " to=" + tail
+        }
+        if chatFormat == .gemma4,
+           let start = prompt.range(of: "<|tool_call>call:", options: .backwards) {
+            let tail = String(prompt[start.lowerBound...])
+            return tail.contains("<tool_call|>") || tail.contains("<turn|>") ? nil : tail
+        }
+        if chatFormat == .mistral,
+           let start = prompt.range(of: "[TOOL_CALLS]", options: .backwards) {
+            let tail = String(prompt[start.lowerBound...])
+            return tail.contains("</s>") ? nil : tail
+        }
+        return nil
+    }
+
     /// Prepends compact tool definitions and `<tool_call>` instructions into the system prompt
     /// so `ServeEngine`'s prefix snapshot caches the tool schema across multi-turn agent loops.
     static func injectTools(
@@ -276,6 +551,9 @@ enum ServeToolCodec {
     ) -> [LLMMessage] {
         guard !tools.isEmpty else { return messages }
         if toolChoice == "none" { return messages }
+        let toolChoice = allowedAutoTools(in: toolChoice) != nil
+            ? "auto"
+            : (allowedTools(in: toolChoice).map { $0.isEmpty ? "auto" : "required" } ?? toolChoice)
 
         var block = """
         # Tools
@@ -341,6 +619,25 @@ enum ServeToolCodec {
         }
 
         let includeTools = !tools.isEmpty && toolChoice != "none"
+        if includeTools, addGenerationPrompt, !systemPrefixOnly,
+           let names = allowedTools(in: toolChoice) {
+            if chatFormat == .qwen4 || chatFormat == .chatML,
+               let started = try startingQwenCall(names: names, messages: messages, render: {
+                   try renderNativePrompt(chatFormat: chatFormat, template: template, messages: $0, tools: tools, toolChoice: "auto",
+                                          thinking: thinking, reasoningEffort: reasoningEffort)
+               }) {
+                return started
+            }
+            if let started = try startingNativeCall(chatFormat: chatFormat, names: names, messages: messages, render: {
+                try renderNativePrompt(chatFormat: chatFormat, template: template, messages: $0, tools: tools, toolChoice: "auto",
+                                       thinking: thinking, reasoningEffort: reasoningEffort)
+            }) {
+                return started
+            }
+        }
+        let toolChoice = allowedAutoTools(in: toolChoice) != nil
+            ? "auto"
+            : (allowedTools(in: toolChoice).map { $0.isEmpty ? "auto" : "required" } ?? toolChoice)
         let resolvedTemplate = template
             ?? LLMChatTemplate.bundled(for: chatFormat)
             ?? (chatFormat == .museGlimmer ? MuseGlimmerTemplateFallback.template : nil)
@@ -646,7 +943,7 @@ enum ServeToolCodec {
                     let jinjaCalls: [LLMJinjaValue] = parsed.toolCalls.map { tc in
                         let argsObj: LLMJinjaValue
                         if case .object = tc.arguments {
-                            argsObj = tc.arguments.toJinjaValue()
+                            argsObj = tc.arguments.toJinjaValue(keyOrder: tc.argumentOrder)
                         } else {
                             argsObj = .object([])
                         }
@@ -694,6 +991,9 @@ enum ServeToolCodec {
             out += "<|end_message|>"
         }
 
+        // The guidance stays the same for `allowed_tools`, so the server can reuse the prompt it already read.
+        let callStart = includeTools ? allowedTools(in: toolChoice).flatMap(inklingCallStart) : nil
+        let toolChoice = (allowedTools(in: toolChoice) == nil && allowedAutoTools(in: toolChoice) == nil) ? toolChoice : "auto"
         var toolGuidance = ""
         if includeTools {
             if let choice = toolChoice, choice == "required" || choice == "any" {
@@ -730,7 +1030,7 @@ enum ServeToolCodec {
         var lastInvokedNames: [String] = []
         var nextInvokedIndex = 0
 
-        for m in effectiveMessages {
+        for (index, m) in effectiveMessages.enumerated() {
             if !effortEmitted && m.role != .system {
                 out += effortMsg
                 effortEmitted = true
@@ -773,17 +1073,20 @@ enum ServeToolCodec {
                 }
                 for tc in parsed.toolCalls {
                     let nameJSON = ToolJSONValue.string(tc.name).toCompactJSONString()
-                    let argsJSON = tc.arguments.toCompactJSONString()
+                    let argsJSON = tc.arguments.toCompactJSONString(keyOrder: tc.argumentOrder)
                     out += "<|message_model|>\(tc.name)<|content_invoke_tool_json|>{\"name\":\(nameJSON),\"args\":\(argsJSON)}<|end_message|>"
                 }
-                out += "<|content_model_end_sampling|>"
+                // A forced call continues the last reply instead of starting a new one.
+                if callStart == nil || index < effectiveMessages.count - 1 { out += "<|content_model_end_sampling|>" }
             }
         }
 
         if !effortEmitted {
             out += effortMsg
         }
-        if thinking == false && includeTools {
+        if let callStart {
+            out += callStart
+        } else if thinking == false && includeTools {
             // An empty closed thinking block, so a tool call comes first. Without tools nothing is prefilled: Inkling
             // reasons at effort 0 and its reasoning is hidden, since opening the answer channel early made it answer
             // before reasoning and then reason after the answer.
@@ -868,6 +1171,29 @@ enum ServeToolCodec {
         return chunks.joined(separator: "\n\n")
     }
 
+    /// How a call in a model's own format ends. JSON fences don't count: those can be part of an answer.
+    private static let nativeCallEndings = ["</tool_call>", "</function>", gemma4ToolCallClose, "</atem:function_calls>", "</atem:invoke>"]
+
+    /// `parseToolCalls` for a client. A reply that ends on a native call to a tool the client never offered
+    /// comes back as that call, so the client can answer that there is no such tool. As text it would look
+    /// like the final answer. A tool that was offered but isn't allowed right now stays text.
+    static func parseClientToolCalls(
+        from rawText: String,
+        allowedToolNames: Set<String>?,
+        toolDefinitions: [ServeToolDefinition],
+        idPrefix: String
+    ) -> (content: String, toolCalls: [ParsedToolCall]) {
+        let parsed = parseToolCalls(from: rawText, allowedToolNames: allowedToolNames, toolDefinitions: toolDefinitions, idPrefix: idPrefix)
+        guard parsed.toolCalls.isEmpty, let allowedToolNames, !allowedToolNames.isEmpty else { return parsed }
+        // The parser can take Gemma's end marker off the text it returns.
+        let ends = [rawText, parsed.content].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+        guard nativeCallEndings.contains(where: { end in ends.contains { $0.hasSuffix(end) } }) else { return parsed }
+        let any = parseToolCalls(from: rawText, allowedToolNames: nil, toolDefinitions: toolDefinitions, idPrefix: idPrefix)
+        let offered = Set(toolDefinitions.map(\.name))
+        guard !any.toolCalls.isEmpty, any.toolCalls.allSatisfy({ !offered.contains($0.name) }) else { return parsed }
+        return any
+    }
+
     /// Extracts tool calls from assistant text in each model's native format, then from JSON fences and
     /// bare JSON objects when tools were requested. Returns the remaining text alongside the calls.
     static func parseToolCalls(
@@ -877,7 +1203,9 @@ enum ServeToolCodec {
         idPrefix: String = "call_",
         preserveExplicitIDs: Bool = false
     ) -> (content: String, toolCalls: [ParsedToolCall]) {
-        let stripped = ThinkStreamFilter.stripThinkBlocks(rawText)
+        let stripped = ToolCallRepair.closingTrailingXMLCall(
+            ThinkStreamFilter.stripThinkBlocks(ToolCallRepair.closingThoughtBeforeCall(rawText))
+        )
         let paramTypes = buildParameterTypeMap(from: toolDefinitions)
         var calls: [ParsedToolCall] = []
         var remainder = stripped
@@ -1120,28 +1448,43 @@ enum ServeToolCodec {
                 guard !fnName.isEmpty,
                       !fnName.contains(where: { $0.isWhitespace || $0 == "[" || $0 == "]" }),
                       cursor < text.endIndex,
-                      text[cursor] == "{",
-                      let objEnd = findBalancedJSONObjectEnd(in: text, from: cursor) else {
+                      text[cursor] == "{" else {
                     searchFrom = argsTag.upperBound
                     continue
                 }
-                let afterObj = text.index(after: objEnd)
+                let nextCallStart = text.range(of: "[TOOL_CALLS]", range: cursor..<text.endIndex)?.lowerBound ?? text.endIndex
+                let rawObj: String
+                let afterObj: String.Index
+                if let objEnd = findBalancedJSONObjectEnd(in: text, from: cursor), objEnd < nextCallStart {
+                    rawObj = String(text[cursor...objEnd])
+                    afterObj = text.index(after: objEnd)
+                } else {
+                    rawObj = String(text[cursor..<nextCallStart]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    afterObj = nextCallStart
+                }
                 searchFrom = afterObj
 
                 if let allowed, !allowed.isEmpty, !allowed.contains(fnName) {
                     continue
                 }
-                let rawObj = String(text[cursor...objEnd])
-                guard let data = rawObj.data(using: .utf8),
-                      let parsedVal = ToolJSONValue.parsePreservingNumbers(data),
-                      case .object = parsedVal else {
+                let repaired = ToolCallRepair.repairingJSONObject(rawObj)
+                let parsedData: Data
+                let parsedVal: ToolJSONValue
+                if let direct = ToolJSONValue.parsePreservingNumbers(Data(rawObj.utf8)), case .object = direct {
+                    parsedData = Data(rawObj.utf8)
+                    parsedVal = direct
+                } else if let fixed = ToolJSONValue.parsePreservingNumbers(Data(repaired.utf8)), case .object = fixed {
+                    parsedData = Data(repaired.utf8)
+                    parsedVal = fixed
+                } else {
                     continue
                 }
                 let uid = UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12)
                 calls.append(ParsedToolCall(
                     id: "\(idPrefix)\(uid)_\(baseIndex + calls.count)",
                     name: fnName,
-                    arguments: parsedVal
+                    arguments: parsedVal,
+                    argumentOrder: ToolJSONValue.parseOrderedTopLevelKeys(parsedData)
                 ))
                 removals.append(open.lowerBound..<afterObj)
             }
@@ -1190,11 +1533,8 @@ enum ServeToolCodec {
         var matchedRanges: [NSRange] = []
 
         for m in matches {
-            let fnName = unescapeAtemAttr(ns.substring(with: m.range(at: 1))).trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !fnName.isEmpty else { continue }
-            if let allowed, !allowed.isEmpty, !allowed.contains(fnName) {
-                continue
-            }
+            let written = unescapeAtemAttr(ns.substring(with: m.range(at: 1))).trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !written.isEmpty, let fnName = ToolCallRepair.toolName(written, allowed: allowed) else { continue }
             let body = ns.substring(with: m.range(at: 2))
             let bodyNS = body as NSString
             let pMatches = paramRegex.matches(in: body, range: NSRange(location: 0, length: bodyNS.length))
@@ -1207,6 +1547,7 @@ enum ServeToolCodec {
                 continue
             }
             var args: [String: ToolJSONValue] = [:]
+            var argOrder: [String] = []
             let schemaTypes = parameterTypes[fnName] ?? [:]
             var valid = true
             for pm in pMatches {
@@ -1214,6 +1555,7 @@ enum ServeToolCodec {
                 guard !key.isEmpty else { valid = false; break }
                 // Upstream Muse Glimmer template explicitly preserves spaces inside parameter strings.
                 let rawVal = bodyNS.substring(with: pm.range(at: 2))
+                if args[key] == nil { argOrder.append(key) }
                 args[key] = decodeXMLParameterValue(rawVal, expectedType: schemaTypes[key])
             }
             guard valid else { continue }
@@ -1221,7 +1563,8 @@ enum ServeToolCodec {
             calls.append(ParsedToolCall(
                 id: "\(idPrefix)\(uid)_\(baseIndex + calls.count)",
                 name: fnName,
-                arguments: .object(args)
+                arguments: .object(args),
+                argumentOrder: argOrder
             ))
             matchedRanges.append(m.range)
         }
@@ -1318,6 +1661,7 @@ enum ServeToolCodec {
             }
 
             var args: [String: ToolJSONValue] = [:]
+            var argOrder: [String] = []
             let schemaTypes = parameterTypes[fnName] ?? [:]
             var validParams = true
             for pm in paramMatches {
@@ -1327,6 +1671,7 @@ enum ServeToolCodec {
                     break
                 }
                 let rawVal = stripSingleEdgeNewlines(fnBodyNS.substring(with: pm.range(at: 2)))
+                if args[paramName] == nil { argOrder.append(paramName) }
                 args[paramName] = decodeXMLParameterValue(rawVal, expectedType: schemaTypes[paramName])
             }
             guard validParams else { continue }
@@ -1335,7 +1680,8 @@ enum ServeToolCodec {
             calls.append(ParsedToolCall(
                 id: "\(idPrefix)\(uid)_\(baseIndex + calls.count)",
                 name: fnName,
-                arguments: .object(args)
+                arguments: .object(args),
+                argumentOrder: argOrder
             ))
             matchedRanges.append(fnMatch.range)
         }
@@ -1800,13 +2146,21 @@ enum ServeToolCodec {
             while jsonStart < text.endIndex, text[jsonStart].isWhitespace {
                 jsonStart = text.index(after: jsonStart)
             }
-            guard jsonStart < text.endIndex, text[jsonStart] == "{",
-                  let end = findBalancedJSONObjectEnd(in: text, from: jsonStart) else {
+            let rawJSON: String
+            let spanEnd: String.Index
+            if jsonStart < text.endIndex, text[jsonStart] == "{",
+               let end = findBalancedJSONObjectEnd(in: text, from: jsonStart) {
+                rawJSON = String(text[jsonStart...end])
+                spanEnd = text.index(after: end)
+            } else if jsonStart < text.endIndex, text[jsonStart] == "{" {
+                let nextMarker = text.range(of: inklingInvokeMarker, range: jsonStart..<text.endIndex)?.lowerBound ?? text.endIndex
+                rawJSON = String(text[jsonStart..<nextMarker]).trimmingCharacters(in: .whitespacesAndNewlines)
+                spanEnd = nextMarker
+            } else {
                 removals.append(nameStart..<marker.upperBound)
                 searchFrom = marker.upperBound
                 continue
             }
-            let rawJSON = String(text[jsonStart...end])
             var found = decodeCalls(fromJSON: rawJSON, allowed: allowed, idPrefix: idPrefix, baseIndex: calls.count)
             // Inkling sometimes puts the offered tool name before `<|content_invoke_tool_json|>` and repeats
             // the first parameter name in JSON `"name"`. Recover the prefix name when it matches an offered tool.
@@ -1817,7 +2171,7 @@ enum ServeToolCodec {
                 if let recoveredName {
                     let unfiltered = decodeCalls(fromJSON: rawJSON, allowed: nil, idPrefix: idPrefix, baseIndex: calls.count)
                     found = unfiltered.map {
-                        ParsedToolCall(id: $0.id, name: recoveredName, arguments: $0.arguments)
+                        ParsedToolCall(id: $0.id, name: recoveredName, arguments: $0.arguments, argumentOrder: $0.argumentOrder)
                     }
                 }
             }
@@ -1835,8 +2189,8 @@ enum ServeToolCodec {
             }
             // Remove the native invocation span even when an unoffered tool is rejected so raw
             // `<|content_invoke_tool_json|>` markers never leak into assistant prose.
-            removals.append(removeStart..<text.index(after: end))
-            searchFrom = text.index(after: end)
+            removals.append(removeStart..<spanEnd)
+            searchFrom = spanEnd
         }
         guard !removals.isEmpty else { return (text, []) }
         var rebuilt = text
@@ -1926,16 +2280,39 @@ enum ServeToolCodec {
         allowFlatArguments: Bool = false,
         preserveExplicitIDs: Bool = false
     ) -> [ParsedToolCall] {
-        guard let data = raw.data(using: .utf8),
-              let val = ToolJSONValue.parsePreservingNumbers(data) ?? (try? JSONDecoder().decode(ToolJSONValue.self, from: data)) else {
-            return []
+        let parsedVal: ToolJSONValue
+        let sourceText: String
+        if let data = raw.data(using: .utf8),
+           let direct = ToolJSONValue.parsePreservingNumbers(data) ?? (try? JSONDecoder().decode(ToolJSONValue.self, from: data)) {
+            parsedVal = direct
+            sourceText = raw
+        } else {
+            let repaired = ToolCallRepair.repairingJSONObject(raw)
+            guard let data = repaired.data(using: .utf8),
+                  let fixed = ToolJSONValue.parsePreservingNumbers(data) ?? (try? JSONDecoder().decode(ToolJSONValue.self, from: data)) else {
+                return []
+            }
+            parsedVal = fixed
+            sourceText = repaired
         }
         var items: [ToolJSONValue] = []
-        switch val {
+        switch parsedVal {
         case .array(let arr): items = arr
-        case .object: items = [val]
+        case .object: items = [parsedVal]
         default: return []
         }
+
+        // Preserve argument key order for single-object tool calls (standard in `<tool_call>` and Inkling).
+        let singleObjectArgOrder: [String] = {
+            guard items.count == 1 else { return [] }
+            if let range = sourceText.range(of: #""(?:arguments|args|input|parameters)"\s*:\s*\{"#, options: .regularExpression) {
+                let braceStart = sourceText.index(before: range.upperBound)
+                if let braceEnd = findBalancedJSONObjectEnd(in: sourceText, from: braceStart) {
+                    return ToolJSONValue.parseOrderedTopLevelKeys(Data(sourceText[braceStart...braceEnd].utf8))
+                }
+            }
+            return ToolJSONValue.parseOrderedTopLevelKeys(Data(sourceText.utf8))
+        }()
 
         var out: [ParsedToolCall] = []
         for (offset, item) in items.enumerated() {
@@ -1948,11 +2325,20 @@ enum ServeToolCodec {
                 continue
             }
             let argsVal: ToolJSONValue
+            var argOrder = items.count == 1 ? singleObjectArgOrder : []
             if let rawArgs = obj["arguments"] ?? obj["args"] ?? obj["input"] ?? obj["parameters"] {
-                if case .string(let argStr) = rawArgs,
-                   let argData = argStr.data(using: .utf8),
-                   let parsedObj = ToolJSONValue.parsePreservingNumbers(argData) ?? (try? JSONDecoder().decode(ToolJSONValue.self, from: argData)) {
-                    argsVal = parsedObj
+                if case .string(let argStr) = rawArgs {
+                    let argData = Data(argStr.utf8)
+                    let repairedArgStr = ToolCallRepair.repairingJSONObject(argStr)
+                    if let parsedObj = ToolJSONValue.parsePreservingNumbers(argData) ?? (try? JSONDecoder().decode(ToolJSONValue.self, from: argData)) {
+                        argsVal = parsedObj
+                        argOrder = ToolJSONValue.parseOrderedTopLevelKeys(argData)
+                    } else if let fixedObj = ToolJSONValue.parsePreservingNumbers(Data(repairedArgStr.utf8)) {
+                        argsVal = fixedObj
+                        argOrder = ToolJSONValue.parseOrderedTopLevelKeys(Data(repairedArgStr.utf8))
+                    } else {
+                        argsVal = rawArgs
+                    }
                 } else {
                     argsVal = rawArgs
                 }
@@ -1964,6 +2350,7 @@ enum ServeToolCodec {
                     return true
                 }
                 argsVal = .object(extraKeys)
+                argOrder = argOrder.filter { extraKeys[$0] != nil }
             } else if obj.count == 1 {
                 argsVal = .object([:])
             } else {
@@ -1977,7 +2364,8 @@ enum ServeToolCodec {
             out.append(ParsedToolCall(
                 id: explicitID ?? "\(idPrefix)\(uid)_\(baseIndex + offset)",
                 name: name,
-                arguments: argsVal
+                arguments: argsVal,
+                argumentOrder: argOrder
             ))
         }
         return out
@@ -2284,6 +2672,21 @@ struct ToolCallStreamGate {
 
             case .framing(let r):
                 let matched = String(buffer[r])
+                // A call after some text is `<|message_model|>name<|content_invoke_tool_json|>`: hold the
+                // name until it's clear, or it ends up in the reply.
+                if enableToolHoldback, !isFinal, matched == "<|message_model|>" {
+                    let after = buffer[r.upperBound...]
+                    let name = after.prefix { $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == "." }
+                    let rest = after[name.endIndex...]
+                    let marker = "<|content_invoke_tool_json|>"
+                    if name.count <= 96, marker.hasPrefix(rest) || rest.hasPrefix(marker) {
+                        guard rest.hasPrefix(marker) else { return nil }
+                        suppressedForToolCall = true
+                        heldJSON = buffer
+                        buffer = ""
+                        return false
+                    }
+                }
                 buffer.removeSubrange(..<r.upperBound)
                 if matched == "<|start|>assistant" || matched == "<|eom|>" {
                     atMessageBoundary = true
@@ -2626,6 +3029,7 @@ enum HarnessConfig {
 
     static func isLoopbackDesertAntServerAlive(_ rawURL: String, timeout: TimeInterval = 0.25) -> Bool {
         guard let url = healthURL(forLoopbackURL: rawURL) else { return false }
+        let timeout = timeout.asURLTimeout
         var request = URLRequest(url: url, timeoutInterval: timeout)
         request.httpMethod = "GET"
         request.setValue("application/json", forHTTPHeaderField: "Accept")

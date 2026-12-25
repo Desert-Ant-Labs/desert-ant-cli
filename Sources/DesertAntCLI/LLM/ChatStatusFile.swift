@@ -80,6 +80,14 @@ enum ChatStatusFile {
         let diff: [DiffLine]?
     }
 
+    /// The check of the last answer. The chat is `idle` meanwhile, because the person can type.
+    struct ActiveCheck: Codable, Equatable, Sendable {
+        let turnId: String?
+        let files: [String]
+        /// `"running"`, or `"waiting"` for a correction that asks once the input line is empty.
+        let phase: String
+    }
+
     struct StatusLock: Codable, Equatable, Sendable {
         let id: String
         let relativePath: String
@@ -159,6 +167,8 @@ enum ChatStatusFile {
         var tool: ActiveTool?
         var prompt: ActivePrompt?
         var notice: String?
+        var checkEnabled: Bool?
+        var check: ActiveCheck?
 
         enum CodingKeys: String, CodingKey {
             case schemaVersion, schema, cliVersion, capabilities, pid, sessionId, transcript, transcriptPath
@@ -167,7 +177,7 @@ enum ChatStatusFile {
             case contextUsed, contextWindow, maxContextWindow, contextMode, contextNote
             case thinking, hasSystemPrompt, webEnabled, toolsEnabled, maxTokens, temperature
             case autoEdit, autoEditScope, mode, webAlwaysAllow, projectAllowCount, projectAllowRules
-            case protectedPaths, locks, skills, queued, tool, prompt, notice
+            case protectedPaths, locks, skills, queued, tool, prompt, notice, checkEnabled, check
         }
 
         init(
@@ -314,6 +324,8 @@ enum ChatStatusFile {
             self.temperature = try c.decodeIfPresent(Double.self, forKey: .temperature)
             self.autoEdit = try c.decodeIfPresent(Bool.self, forKey: .autoEdit)
             self.autoEditScope = try c.decodeIfPresent(String.self, forKey: .autoEditScope)
+            self.checkEnabled = try c.decodeIfPresent(Bool.self, forKey: .checkEnabled)
+            self.check = try c.decodeIfPresent(ActiveCheck.self, forKey: .check)
             self.mode = try c.decodeIfPresent(String.self, forKey: .mode)
             self.webAlwaysAllow = try c.decodeIfPresent(Bool.self, forKey: .webAlwaysAllow)
             self.projectAllowCount = try c.decodeIfPresent(Int.self, forKey: .projectAllowCount)
@@ -597,6 +609,11 @@ enum ChatStatusFile {
                     src.setEventHandler { [weak self] in
                         self?.remove()
                         signal(sig, SIG_DFL)
+                        // Dispatch blocks signals on its threads on Linux, and the chat would never end.
+                        var own = sigset_t()
+                        sigemptyset(&own)
+                        sigaddset(&own, sig)
+                        pthread_sigmask(SIG_UNBLOCK, &own, nil)
                         raise(sig)
                     }
                     src.resume()
@@ -652,7 +669,8 @@ enum ChatStatusFile {
             projectAllowRules: [String]? = nil,
             protectedPaths: [String]? = nil,
             locks: [StatusLock]? = nil,
-            skills: [SkillRegistry.SkillSummary]? = nil
+            skills: [SkillRegistry.SkillSummary]? = nil,
+            checkEnabled: Bool? = nil
         ) {
             mutate(immediate: true) { s, _ in
                 if let sessionId { s.sessionId = sessionId }
@@ -687,6 +705,7 @@ enum ChatStatusFile {
                 if let protectedPaths { s.protectedPaths = protectedPaths }
                 if let locks { s.locks = locks }
                 if let skills { s.skills = skills }
+                if let checkEnabled { s.checkEnabled = checkEnabled }
             }
         }
 
@@ -888,6 +907,14 @@ enum ChatStatusFile {
             guard changed else { return }
             mutate(immediate: true) { s, _ in
                 s.queued = items
+            }
+        }
+
+        func setCheck(_ check: ActiveCheck?) {
+            let changed = lock.withLock { snapshot.check != check }
+            guard changed else { return }
+            mutate(immediate: true) { s, _ in
+                s.check = check
             }
         }
 

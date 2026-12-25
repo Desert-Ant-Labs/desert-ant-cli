@@ -53,7 +53,7 @@ enum IntegrationFileIO {
         let deadline = Date().timeIntervalSinceReferenceDate + max(0.05, timeoutSeconds)
 
         #if os(Windows)
-        let widePath = Array(lockURL.path.utf16) + [0]
+        let widePath = lockURL.path.widePath
         let handle = widePath.withUnsafeBufferPointer { ptr in
             CreateFileW(
                 ptr.baseAddress,
@@ -166,8 +166,8 @@ enum IntegrationFileIO {
         let tmpName = ".\(url.lastPathComponent).tmp.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString.prefix(8))"
         let tmpURL = dir.appendingPathComponent(tmpName)
         try data.write(to: tmpURL, options: [])
-        let src = Array(tmpURL.path.utf16) + [0]
-        let dst = Array(url.path.utf16) + [0]
+        let src = tmpURL.path.widePath
+        let dst = url.path.widePath
         var moved = false
         for _ in 0..<5 {
             moved = src.withUnsafeBufferPointer { s in

@@ -362,7 +362,7 @@ enum CronRunner {
                     elapsedMs: exec.elapsedMs,
                     edit: exec.editMetadata
                 )
-                responses.append("<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(exec.jsonPayload)\n</tool_response>")
+                responses.append(ToolBlock.text(call, exec.jsonPayload))
             }
             convo.append(.user(responses.joined(separator: "\n")))
         }
@@ -493,7 +493,7 @@ enum CronRunner {
                     elapsedMs: exec.elapsedMs,
                     edit: exec.editMetadata
                 )
-                responses.append("<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(exec.jsonPayload)\n</tool_response>")
+                responses.append(ToolBlock.text(call, exec.jsonPayload))
             }
             convo.append(.user(responses.joined(separator: "\n")))
         }

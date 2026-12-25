@@ -17,35 +17,11 @@ import LLM
 ///     a crisp `<context-ledger>` while keeping recent turns verbatim.
 ///   - Stage 3 (`semantic`): optional LLM distillation (`/compact [focus]` or `mode: "semantic"`).
 enum LocalContextEngine {
-    enum Stage: String, Codable, Equatable, Sendable {
-        case none
-        case offload
-        case micro
-        case ledger
-        case semantic
-    }
-
-    enum CompactMode: String, Codable, Equatable, Sendable {
-        case auto
-        case micro
-        case fast
-        case ledger
-        case semantic
-
-        static func parse(_ raw: String?) -> CompactMode {
-            switch raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-            case "micro": return .micro
-            case "fast": return .fast
-            case "ledger": return .ledger
-            case "semantic", "llm": return .semantic
-            default: return .auto
-            }
-        }
-    }
+    typealias Stage = HarnessEngine.FoldStage
+    typealias CompactMode = HarnessEngine.FoldMode
 
     /// Attention sweet-spot budgets tuned by model parameter tier and active context window.
-    /// Small models lose instruction accuracy long before hitting a 128K physical window, so
-    /// keeping active context inside the sweet spot improves both latency and answer quality.
+    /// The limits of builds without Ant Stride. The library has its own.
     struct SweetSpot: Codable, Equatable, Sendable {
         let modelTier: String // "small", "medium", "large"
         let contextWindow: Int
@@ -55,9 +31,29 @@ enum LocalContextEngine {
         let offloadThresholdBytes: Int
         let prefersDeterministicRollup: Bool
 
-        static func forModel(modelID: String, contextWindow: Int) -> SweetSpot {
+        static func forModel(
+            modelID: String,
+            contextWindow: Int,
+            useHarness: Bool = HarnessEngine.isHarnessEnabled
+        ) -> SweetSpot {
+            if useHarness, let spot = HarnessEngine.foldingBudget(modelID: modelID, contextWindow: contextWindow) {
+                return SweetSpot(
+                    modelTier: spot.modelTier,
+                    contextWindow: spot.contextWindow,
+                    sweetSpotTokens: spot.sweetSpotTokens,
+                    keepRecentTokens: spot.keepRecentTokens,
+                    reserveTokens: spot.reserveTokens,
+                    offloadThresholdBytes: spot.offloadThresholdBytes,
+                    prefersDeterministicRollup: spot.prefersDeterministicRollup
+                )
+            }
             let win = max(4096, contextWindow)
-            let tier = ToolLoopGuard.inferTier(modelID: modelID, contextWindow: win)
+            let tier = BasicToolLoopGuard.inferTier(modelID: modelID, contextWindow: win)
+            return forModel130(tier: tier, contextWindow: win)
+        }
+
+        /// Folding thresholds of builds without Ant Stride.
+        private static func forModel130(tier: BasicToolLoopGuard.ModelTier, contextWindow win: Int) -> SweetSpot {
             let reserve = min(16_384, max(1_536, Int(Double(win) * 0.18)))
             let hardUsable = max(2_048, win - reserve)
 
@@ -102,345 +98,12 @@ enum LocalContextEngine {
         }
     }
 
-    struct CommandRecord: Codable, Equatable, Sendable {
-        let command: String
-        let outcome: String
-    }
+    typealias CommandRecord = HarnessEngine.FoldCommandRecord
+    typealias TurnNote = HarnessEngine.FoldTurnNote
+    typealias ContextLedger = HarnessEngine.FoldLedger
 
-    struct TurnNote: Codable, Equatable, Sendable {
-        let user: String
-        let assistant: String
-    }
-
-    /// Deterministic working-set state extracted purely in Swift (< 1ms, 0 LLM calls).
-    struct ContextLedger: Codable, Equatable, Sendable {
-        var activeRequest: String?
-        var filesRead: [String]
-        var filesModified: [String]
-        var recentCommands: [CommandRecord]
-        var artifacts: [String]
-        var earlierTurns: [TurnNote]
-
-        init(
-            activeRequest: String? = nil,
-            filesRead: [String] = [],
-            filesModified: [String] = [],
-            recentCommands: [CommandRecord] = [],
-            artifacts: [String] = [],
-            earlierTurns: [TurnNote] = []
-        ) {
-            self.activeRequest = activeRequest
-            self.filesRead = filesRead
-            self.filesModified = filesModified
-            self.recentCommands = recentCommands
-            self.artifacts = artifacts
-            self.earlierTurns = earlierTurns
-        }
-
-        static let ledgerAckText = "Context ledger loaded. Continuing with the active request."
-
-        /// Extracts a structured working-set ledger from a list of conversation messages,
-        /// carrying forward prior `<context-ledger>` history across repeated deterministic compactions.
-        static func extract(
-            from messages: [LLMMessage],
-            previousSummary: String? = nil,
-            previousReadFiles: [String] = [],
-            previousModifiedFiles: [String] = [],
-            artifactEntries: [ContextArtifactStore.Entry] = [],
-            activeRequestOverride: String? = nil
-        ) -> ContextLedger {
-            var fileOps = ChatCompaction.FileOperations()
-            fileOps.merge(readFiles: previousReadFiles, modifiedFiles: previousModifiedFiles)
-
-            var commands: [CommandRecord] = []
-            var turnNotes: [TurnNote] = []
-            var latestUserPrompt: String? = nil
-            var pendingUser: String? = nil
-            var pendingAssistantParts: [String] = []
-
-            let artifactRegex = try? NSRegularExpression(pattern: #"\[artifact:(a\d{1,6})\b[^\]]*\]"#)
-            var referencedArtifacts: [String] = []
-            var seenArtifacts: Set<String> = []
-            var seenTurnKeys: Set<String> = []
-            var seenCommandKeys: Set<String> = []
-
-            func scanArtifactHandles(in text: String) {
-                guard let regex = artifactRegex else { return }
-                let ns = text as NSString
-                for m in regex.matches(in: text, range: NSRange(location: 0, length: ns.length)) {
-                    let full = ns.substring(with: m.range)
-                    let id = ns.substring(with: m.range(at: 1))
-                    if seenArtifacts.insert(id).inserted {
-                        referencedArtifacts.append(full)
-                    }
-                }
-            }
-
-            func mergePriorLedgerText(_ text: String) {
-                guard text.contains("<context-ledger>") else { return }
-                let parsed = parsePriorLedger(from: text)
-                fileOps.merge(readFiles: parsed.filesRead, modifiedFiles: parsed.filesModified)
-                for note in parsed.earlierTurns {
-                    let key = note.user + "\u{0}" + note.assistant
-                    if seenTurnKeys.insert(key).inserted {
-                        turnNotes.append(note)
-                    }
-                }
-                for cmd in parsed.recentCommands {
-                    let key = cmd.command + "\u{0}" + cmd.outcome
-                    if seenCommandKeys.insert(key).inserted {
-                        commands.append(cmd)
-                    }
-                }
-                for handle in parsed.artifacts {
-                    scanArtifactHandles(in: handle)
-                }
-                if latestUserPrompt == nil, let prevActive = parsed.activeRequest, !prevActive.isEmpty {
-                    latestUserPrompt = prevActive
-                }
-            }
-
-            if let prev = previousSummary {
-                mergePriorLedgerText(prev)
-            }
-
-            func flushPendingTurn() {
-                defer {
-                    pendingUser = nil
-                    pendingAssistantParts.removeAll()
-                }
-                guard let u = pendingUser else { return }
-                let a = pendingAssistantParts
-                    .joined(separator: " ")
-                    .trimmingCharacters(in: .whitespacesAndNewlines)
-                let note = TurnNote(
-                    user: clipOneLine(u, maxChars: 180),
-                    assistant: clipOneLine(a.isEmpty ? "(tool steps completed)" : a, maxChars: 200)
-                )
-                let key = note.user + "\u{0}" + note.assistant
-                if seenTurnKeys.insert(key).inserted {
-                    turnNotes.append(note)
-                }
-            }
-
-            for msg in messages {
-                switch msg.role {
-                case .system:
-                    continue
-                case .user:
-                    scanArtifactHandles(in: msg.content)
-                    if ChatCompaction.isToolResponseMessage(msg) {
-                        // Extract command outcome if a tool_response followed workspace_run / workspace_git.
-                        if let last = commands.last, last.outcome == "ran" {
-                            let summary = summarizeToolOutcome(msg.content)
-                            commands[commands.count - 1] = CommandRecord(command: last.command, outcome: summary)
-                        }
-                        continue
-                    }
-                    if msg.content.contains("<context-ledger>") {
-                        flushPendingTurn()
-                        mergePriorLedgerText(msg.content)
-                        continue
-                    }
-                    if msg.content.contains("<conversation-summary>") {
-                        flushPendingTurn()
-                        continue
-                    }
-                    flushPendingTurn()
-                    let cleaned = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if !cleaned.isEmpty {
-                        pendingUser = cleaned
-                        latestUserPrompt = cleaned
-                    }
-                case .assistant:
-                    let stripped = ThinkStreamFilter.stripThinkBlocks(msg.content)
-                    let parsed = ServeToolCodec.parseToolCalls(from: stripped)
-                    for call in parsed.toolCalls {
-                        fileOps.recordToolCall(name: call.name, arguments: call.arguments)
-                        if case .object(let map) = call.arguments {
-                            if call.name == "workspace_run", case .string(let cmd)? = map["command"] {
-                                commands.append(CommandRecord(command: clipOneLine(cmd, maxChars: 120), outcome: "ran"))
-                            } else if call.name == "workspace_git", case .string(let act)? = map["action"] {
-                                commands.append(CommandRecord(command: "git \(act)", outcome: "ran"))
-                            }
-                        }
-                    }
-                    let visible = ServeToolCodec.stripFramingTokens(from: parsed.content)
-                        .trimmingCharacters(in: .whitespacesAndNewlines)
-                    // Never treat synthetic ledger/summary acknowledgements as real assistant turns.
-                    let isSyntheticAck = visible == ledgerAckText
-                        || (visible.contains("I have the prior context") && visible.count < 160)
-                    if !visible.isEmpty && !isSyntheticAck {
-                        pendingAssistantParts.append(visible)
-                    }
-                }
-            }
-            flushPendingTurn()
-
-            for entry in artifactEntries {
-                if seenArtifacts.insert(entry.id).inserted {
-                    referencedArtifacts.append(ContextArtifactStore.handleString(for: entry))
-                }
-            }
-
-            let lists = fileOps.computeLists()
-            let active = activeRequestOverride?.trimmingCharacters(in: .whitespacesAndNewlines)
-            let resolvedActive: String? = (active?.isEmpty == false)
-                ? clipOneLine(active!, maxChars: 320)
-                : latestUserPrompt.map { clipOneLine($0, maxChars: 320) }
-
-            return ContextLedger(
-                activeRequest: resolvedActive,
-                filesRead: Array(lists.readFiles.prefix(24)),
-                filesModified: Array(lists.modifiedFiles.prefix(24)),
-                recentCommands: Array(commands.suffix(8)),
-                artifacts: Array(referencedArtifacts.suffix(12)),
-                earlierTurns: Array(turnNotes.suffix(12))
-            )
-        }
-
-        /// Parses a previously rendered `<context-ledger>` Markdown block so repeated Stage 2
-        /// compactions carry forward earlier turns, commands, file lists, and artifact handles.
-        private static func parsePriorLedger(from text: String) -> ContextLedger {
-            var activeRequest: String? = nil
-            var filesRead: [String] = []
-            var filesModified: [String] = []
-            var recentCommands: [CommandRecord] = []
-            var artifacts: [String] = []
-            var earlierTurns: [TurnNote] = []
-
-            var section = ""
-            var pendingTurnUser: String? = nil
-
-            for rawLine in text.split(separator: "\n", omittingEmptySubsequences: false) {
-                let line = String(rawLine)
-                let trimmed = line.trimmingCharacters(in: .whitespaces)
-                if trimmed == "<context-ledger>" || trimmed == "</context-ledger>" {
-                    continue
-                }
-                if trimmed.hasPrefix("## ") {
-                    if let u = pendingTurnUser {
-                        earlierTurns.append(TurnNote(user: u, assistant: "(tool steps completed)"))
-                        pendingTurnUser = nil
-                    }
-                    section = String(trimmed.dropFirst(3)).trimmingCharacters(in: .whitespaces)
-                    continue
-                }
-                guard !trimmed.isEmpty else { continue }
-                switch section {
-                case "Active Request":
-                    if activeRequest == nil { activeRequest = trimmed }
-                case "Earlier Turns":
-                    if let range = trimmed.range(of: #"^\d+\.\s+User:\s+"#, options: .regularExpression) {
-                        if let u = pendingTurnUser {
-                            earlierTurns.append(TurnNote(user: u, assistant: "(tool steps completed)"))
-                        }
-                        pendingTurnUser = String(trimmed[range.upperBound...]).trimmingCharacters(in: .whitespaces)
-                    } else if trimmed.hasPrefix("Outcome:"), let u = pendingTurnUser {
-                        let outcome = String(trimmed.dropFirst("Outcome:".count)).trimmingCharacters(in: .whitespaces)
-                        earlierTurns.append(TurnNote(user: u, assistant: outcome))
-                        pendingTurnUser = nil
-                    }
-                case "Modified Files":
-                    if trimmed.hasPrefix("- ") {
-                        let path = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                        if !path.isEmpty { filesModified.append(path) }
-                    }
-                case "Read Files":
-                    if trimmed.hasPrefix("- ") {
-                        let path = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                        if !path.isEmpty { filesRead.append(path) }
-                    }
-                case "Recent Commands":
-                    if trimmed.hasPrefix("- `"),
-                       let sep = trimmed.range(of: "` -> ") {
-                        let cmdStart = trimmed.index(trimmed.startIndex, offsetBy: 3)
-                        let cmd = String(trimmed[cmdStart..<sep.lowerBound])
-                        let outcome = String(trimmed[sep.upperBound...]).trimmingCharacters(in: .whitespaces)
-                        if !cmd.isEmpty {
-                            recentCommands.append(CommandRecord(command: cmd, outcome: outcome))
-                        }
-                    }
-                case "Archived Tool Outputs":
-                    if trimmed.hasPrefix("- ") {
-                        let item = String(trimmed.dropFirst(2)).trimmingCharacters(in: .whitespaces)
-                        if item.contains("[artifact:") {
-                            artifacts.append(item)
-                        }
-                    }
-                default:
-                    break
-                }
-            }
-            if let u = pendingTurnUser {
-                earlierTurns.append(TurnNote(user: u, assistant: "(tool steps completed)"))
-            }
-            return ContextLedger(
-                activeRequest: activeRequest,
-                filesRead: filesRead,
-                filesModified: filesModified,
-                recentCommands: recentCommands,
-                artifacts: artifacts,
-                earlierTurns: earlierTurns
-            )
-        }
-
-        /// Renders a compact, deterministic Markdown checkpoint inside `<context-ledger>` tags.
-        func renderMarkdown(previousSummary: String? = nil) -> String {
-            var sections: [String] = ["<context-ledger>"]
-            if let active = activeRequest, !active.isEmpty {
-                sections.append("## Active Request\n\(active)")
-            }
-            if let prev = previousSummary?.trimmingCharacters(in: .whitespacesAndNewlines),
-               !prev.isEmpty,
-               !prev.contains("<context-ledger>") {
-                let clippedPrev = prev.count > 1200 ? String(prev.prefix(1200)) + "\n..." : prev
-                sections.append("## Prior Context\n\(clippedPrev)")
-            }
-            if !earlierTurns.isEmpty {
-                let lines = earlierTurns.enumerated().map { idx, note in
-                    "\(idx + 1). User: \(note.user)\n   Outcome: \(note.assistant)"
-                }.joined(separator: "\n")
-                sections.append("## Earlier Turns\n\(lines)")
-            }
-            if !filesModified.isEmpty {
-                sections.append("## Modified Files\n" + filesModified.map { "- \($0)" }.joined(separator: "\n"))
-            }
-            if !filesRead.isEmpty {
-                sections.append("## Read Files\n" + filesRead.map { "- \($0)" }.joined(separator: "\n"))
-            }
-            if !recentCommands.isEmpty {
-                let lines = recentCommands.map { "- `\($0.command)` -> \($0.outcome)" }.joined(separator: "\n")
-                sections.append("## Recent Commands\n\(lines)")
-            }
-            if !artifacts.isEmpty {
-                let lines = artifacts.map { "- \($0)" }.joined(separator: "\n")
-                sections.append("## Archived Tool Outputs\nCall `context_expand(id: \"a001\")` when you need exact lines from any item below.\n\(lines)")
-            }
-            sections.append("</context-ledger>")
-            return sections.joined(separator: "\n\n")
-        }
-
-        private static func clipOneLine(_ text: String, maxChars: Int) -> String {
-            let single = text
-                .replacingOccurrences(of: "\r", with: " ")
-                .replacingOccurrences(of: "\n", with: " ")
-                .split(whereSeparator: \.isWhitespace)
-                .joined(separator: " ")
-            guard single.count > maxChars else { return single }
-            return String(single.prefix(max(1, maxChars - 3))) + "..."
-        }
-
-        private static func summarizeToolOutcome(_ payload: String) -> String {
-            let trimmed = payload.trimmingCharacters(in: .whitespacesAndNewlines)
-            if trimmed.contains("\"isError\":true") || trimmed.contains("\"error\":") {
-                return "error"
-            }
-            if let range = trimmed.range(of: #""exit_code"\s*:\s*(-?\d+)"#, options: .regularExpression) {
-                return String(trimmed[range]).replacingOccurrences(of: "\"", with: "")
-            }
-            return "ok"
-        }
+    static func isSyntheticSummaryMessage(_ content: String) -> Bool {
+        content.contains("<context-ledger>") || content.contains("<conversation-summary>")
     }
 
     /// Categorized live context breakdown for `/context`, `GET /v1/context`, and `GET /v1/sessions/:id/context`.
@@ -537,7 +200,7 @@ enum LocalContextEngine {
             case .user:
                 if ChatCompaction.isToolResponseMessage(msg) {
                     toolPayloadsTokens += est
-                } else if msg.content.contains("<context-ledger>") || msg.content.contains("<conversation-summary>") {
+                } else if isSyntheticSummaryMessage(msg.content) {
                     ledgerTokens += est
                 } else {
                     turnsTokens += est
@@ -603,7 +266,8 @@ enum LocalContextEngine {
         modelID: String,
         contextWindow: Int,
         maxInlineBytes: Int,
-        artifactStore: ContextArtifactStore?
+        artifactStore: ContextArtifactStore?,
+        useHarness: Bool = HarnessEngine.isHarnessEnabled
     ) -> (payload: String, artifact: ContextArtifactStore.Entry?) {
         guard let store = artifactStore else {
             let (trimmed, _) = ChatCompaction.trimToolPayload(payload, toolName: toolName, maxBytes: maxInlineBytes)
@@ -615,23 +279,31 @@ enum LocalContextEngine {
             return (trimmed, nil)
         }
 
-        let spot = SweetSpot.forModel(modelID: modelID, contextWindow: contextWindow)
         let bytes = payload.utf8.count
         let effectiveCap = max(512, maxInlineBytes)
-        // Offload whenever the payload exceeds the inline cap OR is significantly larger than the
-        // model's sweet-spot offload threshold (2x) so long outputs remain expandable even after folding.
-        guard bytes > effectiveCap || bytes >= spot.offloadThresholdBytes * 2 else {
+        if !useHarness {
+            let spot = SweetSpot.forModel(modelID: modelID, contextWindow: contextWindow, useHarness: false)
+            guard bytes > effectiveCap || bytes >= spot.offloadThresholdBytes * 2 else {
+                return (payload, nil)
+            }
+            let entry = store.store(tool: toolName, label: label, content: payload)
+            if bytes <= effectiveCap {
+                let tagged = payload + "\n" + ContextArtifactStore.handleString(for: entry)
+                return (tagged, entry)
+            }
+            let handle = ContextArtifactStore.handleString(for: entry)
+            let previewCap = max(512, effectiveCap - handle.utf8.count - 32)
+            let (trimmed, _) = ChatCompaction.trimToolPayload(payload, toolName: toolName, maxBytes: previewCap)
+            return (trimmed + "\n" + handle, entry)
+        }
+
+        // Only offload live when the payload does not fit the step's inline cap; never turn small
+        // results into artifacts while there is still room in the window.
+        guard bytes > effectiveCap else {
             return (payload, nil)
         }
 
         let entry = store.store(tool: toolName, label: label, content: payload)
-        if bytes <= effectiveCap {
-            // Keep inline payload intact for the current round, just tag its artifact handle so
-            // later micro-compaction can fold it cleanly without losing a single byte.
-            let tagged = payload + "\n" + ContextArtifactStore.handleString(for: entry)
-            return (tagged, entry)
-        }
-
         let handle = ContextArtifactStore.handleString(for: entry)
         let previewCap = max(512, effectiveCap - handle.utf8.count - 32)
         let (trimmed, _) = ChatCompaction.trimToolPayload(payload, toolName: toolName, maxBytes: previewCap)
@@ -700,11 +372,101 @@ enum LocalContextEngine {
 
     // MARK: - Stage 1 + Stage 2: Deterministic Fast Compaction (< 5ms, 0 LLM calls)
 
-    /// Runs deterministic compaction (Stage 1 micro-fold -> Stage 2 Ledger Rollup) without calling
-    /// the LLM. Preserves every folded tool body in `artifactStore` when provided, and never
-    /// mutates the leading `.system` message (Tier 0 immutable prefix).
+    /// Compacts the conversation without a call to the model.
     @discardableResult
     static func compactDeterministic(
+        messages: inout [LLMMessage],
+        modelID: String,
+        contextWindow: Int,
+        mode: CompactMode = .auto,
+        previousSummary: String? = nil,
+        previousReadFiles: [String] = [],
+        previousModifiedFiles: [String] = [],
+        activeRequest: String? = nil,
+        omitActiveRequest: Bool = false,
+        workspace: WorkspaceScope? = nil,
+        workspaceRoot: URL? = nil,
+        editHistoryEntries: [String] = [],
+        commandChangedByCallId: [String: [String]] = [:],
+        artifactStore: ContextArtifactStore? = nil,
+        overheadTokens: Int = 0,
+        force: Bool = false,
+        useHarness: Bool = HarnessEngine.isHarnessEnabled
+    ) -> CompactionOutcome {
+        if !useHarness {
+            return compactDeterministic130(
+                messages: &messages,
+                modelID: modelID,
+                contextWindow: contextWindow,
+                mode: mode,
+                previousSummary: previousSummary,
+                previousReadFiles: previousReadFiles,
+                previousModifiedFiles: previousModifiedFiles,
+                activeRequest: activeRequest,
+                artifactStore: artifactStore,
+                overheadTokens: overheadTokens,
+                force: force
+            )
+        }
+        let resolvedScope: WorkspaceScope? = workspace ?? workspaceRoot.flatMap {
+            try? WorkspaceScope(directory: $0.path, writable: false)
+        }
+        guard let ans = HarnessEngine.compactDeterministic(
+            messages: messages.map(HarnessEngine.Message.init),
+            modelID: modelID,
+            contextWindow: contextWindow,
+            mode: mode,
+            previousSummary: previousSummary,
+            previousReadFiles: previousReadFiles,
+            previousModifiedFiles: previousModifiedFiles,
+            activeRequest: activeRequest,
+            omitActiveRequest: omitActiveRequest,
+            editHistoryEntries: editHistoryEntries,
+            commandChangedByCallId: commandChangedByCallId,
+            existingArtifacts: artifactStore?.descriptorList() ?? [],
+            hasArtifactStore: artifactStore != nil,
+            overheadTokens: overheadTokens,
+            force: force,
+            messageOrigins: ChatMessageOrigin.shared.snapshot(),
+            workspace: resolvedScope
+        ) else {
+            return compactDeterministic130(
+                messages: &messages,
+                modelID: modelID,
+                contextWindow: contextWindow,
+                mode: mode,
+                previousSummary: previousSummary,
+                previousReadFiles: previousReadFiles,
+                previousModifiedFiles: previousModifiedFiles,
+                activeRequest: activeRequest,
+                artifactStore: artifactStore,
+                overheadTokens: overheadTokens,
+                force: force
+            )
+        }
+        let outcome = ans.outcome
+        if outcome.didCompact {
+            messages = ans.messages.map(\.llmMessage)
+        }
+        let persisted = artifactStore?.persist(outcome.artifactsToStore) ?? []
+        return CompactionOutcome(
+            stage: outcome.stage,
+            didCompact: outcome.didCompact,
+            tokensBefore: outcome.tokensBefore,
+            tokensAfter: outcome.tokensAfter,
+            tokensSaved: outcome.tokensSaved,
+            foldedToolResults: outcome.foldedToolResults,
+            foldedTurns: outcome.foldedTurns,
+            elapsedMs: outcome.elapsedMs,
+            ledger: outcome.ledger,
+            summaryMarkdown: outcome.summaryMarkdown,
+            artifactsCreated: persisted,
+            keptStartIndex: outcome.keptStartIndex
+        )
+    }
+
+    /// Deterministic compaction of builds without Ant Stride.
+    private static func compactDeterministic130(
         messages: inout [LLMMessage],
         modelID: String,
         contextWindow: Int,
@@ -718,7 +480,7 @@ enum LocalContextEngine {
         force: Bool = false
     ) -> CompactionOutcome {
         let started = Date().timeIntervalSinceReferenceDate
-        let spot = SweetSpot.forModel(modelID: modelID, contextWindow: contextWindow)
+        let spot = SweetSpot.forModel(modelID: modelID, contextWindow: contextWindow, useHarness: false)
         let tokensBefore = ChatCompaction.estimateTokens(for: messages) + max(0, overheadTokens)
         let targetTokens = spot.sweetSpotTokens
 
@@ -741,8 +503,6 @@ enum LocalContextEngine {
         var createdArtifacts: [ContextArtifactStore.Entry] = []
         var foldedToolCount = 0
 
-        // Stage 1: Archive large older tool responses into artifacts (preserving per-block attributes),
-        // then fold stale tool payloads.
         let toolIndices = messages.indices.filter { idx in
             ChatCompaction.isToolResponseMessage(messages[idx])
         }
@@ -776,7 +536,8 @@ enum LocalContextEngine {
             keepRecentToolRounds: force ? 1 : 2,
             settings: settings,
             overheadTokens: overheadTokens,
-            force: force || mode == .micro
+            force: force || mode == .micro,
+            chronologicalStaleOrder: true
         ) {
             foldedToolCount += micro.clearedCount
         }
@@ -799,8 +560,6 @@ enum LocalContextEngine {
             )
         }
 
-        // Stage 2: Deterministic Ledger Rollup (folds older non-system messages into <context-ledger>,
-        // keeping Tier 0 system prompt untouched and recent turns/rounds verbatim).
         let hasSystem = messages.first?.role == .system
         let startIdx = hasSystem ? 1 : 0
         guard messages.count > startIdx + 2 else {
@@ -820,9 +579,6 @@ enum LocalContextEngine {
             )
         }
 
-        // Walk backwards from the newest message to keep up to `keepRecentTokens`, preferring
-        // a non-tool user turn boundary first, and falling back to an `.assistant` boundary
-        // (never cutting directly before a `<tool_response>`) so single huge tool turns still compact.
         var keptTokens = 0
         var cutIdx = messages.count
         for idx in stride(from: messages.count - 1, through: startIdx, by: -1) {
@@ -837,14 +593,11 @@ enum LocalContextEngine {
             }
         }
         if cutIdx <= startIdx || cutIdx >= messages.count {
-            // Try the newest non-tool user message strictly after startIdx.
             if let lastUser = (startIdx + 1..<messages.count).reversed().first(where: {
                 messages[$0].role == .user && !ChatCompaction.isToolResponseMessage(messages[$0])
             }) {
                 cutIdx = lastUser
             } else {
-                // Single long tool turn: cut on an `.assistant` boundary (so the kept slice starts with
-                // `.assistant(tool_call)` followed by its `.user(<tool_response>)` intact).
                 var assistantTokens = 0
                 var assistantCut: Int? = nil
                 for idx in stride(from: messages.count - 1, through: startIdx + 1, by: -1) {
@@ -886,8 +639,6 @@ enum LocalContextEngine {
 
         var olderSlice = Array(messages[startIdx..<cutIdx])
         let keptSlice = Array(messages[cutIdx...])
-        // Archive any remaining large un-archived tool responses inside `olderSlice` before folding
-        // so zero tool output is ever dropped without an expandable artifact handle.
         if let store = artifactStore {
             for idx in olderSlice.indices where ChatCompaction.isToolResponseMessage(olderSlice[idx]) {
                 let res = archiveToolResponseBlocks(
@@ -903,7 +654,6 @@ enum LocalContextEngine {
                 }
             }
         }
-        // Count only genuine user turns folded away (exclude synthetic ledger/summary messages).
         let foldedUserTurns = olderSlice.filter {
             $0.role == .user
                 && !ChatCompaction.isToolResponseMessage($0)
@@ -911,7 +661,7 @@ enum LocalContextEngine {
                 && !$0.content.contains("<conversation-summary>")
         }.count
 
-        let ledger = ContextLedger.extract(
+        var ledger = ContextLedger.extract(
             from: olderSlice,
             previousSummary: previousSummary,
             previousReadFiles: previousReadFiles,
@@ -919,6 +669,11 @@ enum LocalContextEngine {
             artifactEntries: artifactStore?.list() ?? [],
             activeRequestOverride: activeRequest ?? keptSlice.last(where: { $0.role == .user && !ChatCompaction.isToolResponseMessage($0) })?.content
         )
+        // This ledger holds no blocks of its own for messages, documents, or finished work.
+        ledger.userMessages = []
+        ledger.archivedUserTurns = []
+        ledger.pinnedDocumentsMarkdown = ""
+        ledger.workStateMarkdown = ""
         let rendered = ledger.renderMarkdown(previousSummary: previousSummary)
 
         var rebuilt: [LLMMessage] = []
@@ -963,7 +718,7 @@ enum LocalContextEngine {
             foldedToolResults: foldedToolCount,
             foldedTurns: 0,
             elapsedMs: elapsedMs,
-            ledger: ledger,
+            ledger: nil,
             summaryMarkdown: nil,
             artifactsCreated: createdArtifacts
         )

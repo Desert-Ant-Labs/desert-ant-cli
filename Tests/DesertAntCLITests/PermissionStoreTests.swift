@@ -390,11 +390,11 @@ final class PermissionStoreTests: XCTestCase {
             XCTAssertNotEqual(msgs[idx - 1].role, msgs[idx].role, "Compacted messages must preserve strict role alternation")
         }
 
-        // 4. ToolLoopGuard hard circuit breaker trips at 8 identical repeats and resets after a successful edit.
-        let guardObj = ToolLoopGuard()
+        // 4. BasicToolLoopGuard hard circuit breaker trips at 8 identical repeats and resets after a successful edit.
+        let guardObj = BasicToolLoopGuard()
         let readCall = ParsedToolCall(id: "r1", name: "workspace_read_file", arguments: .object(["path": .string("note.txt")]))
         let okRead = ToolExecutionResult(toolName: "workspace_read_file", specialistID: "workspace_read_file", summary: "ok", jsonPayload: #"{"content":"hello"}"#, elapsedMs: 1, isError: false)
-        for _ in 1..<(ToolLoopGuard.hardRepeatLimit) {
+        for _ in 1..<(BasicToolLoopGuard.hardRepeatLimit) {
             _ = guardObj.recordAndEvaluate(call: readCall, result: okRead)
             XCTAssertNil(guardObj.hardLoopReason)
         }
