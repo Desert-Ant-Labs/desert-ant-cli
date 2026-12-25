@@ -3783,6 +3783,17 @@ Local language models work faster and stay sharper when they read only what they
 
 Before an approved edit writes to disk, desertant checks that the file was not modified externally while you were reviewing the diff. If it changed, the apply is aborted and nothing is overwritten.
 
+## Ant Stride
+
+`da chat` runs its tools with Ant Stride, a precompiled part of the release that decides what happens between the steps of a task:
+
+- **Long tasks:** When the conversation gets too long for the context window, the model first writes down what's left to do and which rules apply. Older results then make room, and the model goes on with your messages, the files it changed, and those notes.
+- **Loops:** A model that repeats a step is told so, and after the third time it only sees the last result. A model that keeps reading without getting further is stopped.
+- **Large output:** The model sees up to 22,000 characters of a command's output, and the numbers of the lines that were left out. A list of a large folder ends with the number of files in each subfolder.
+- **The check:** After an answer that changed files, the model checks its work in a private copy of the folder. When something was wrong, `da` corrects the files or tells you what it isn't sure about. The first answer stays on screen while the check runs. On Windows, the check runs before the turn ends. The check stops when you start typing a new message, so the model is ready for it. Small models, Plan mode, and turns with commands that may have changed something outside the folder have no check. Pass `--no-check` to turn it off, or type `/check off` in the chat.
+
+Ant Stride opens no files and no connections. The open-source CLI does the reading, the editing, and the asking, so every permission, lock, and backup on this page applies. A CLI you build from source works without it.
+
 ## Modes, `@` mentions, protected paths, and slash skills
 
 - **Modes (`Ask` / `Plan` / `Auto-edit`):** Press `Shift+Tab` (or run `/mode` / `/plan`, or click the composer mode pill in Web Chat) to switch between **Ask** (confirm each edit), **Plan** (read-only planning with mutating tools omitted), and **Auto-edit** (apply edits to unlocked, unprotected files without asking).
@@ -5079,7 +5090,7 @@ Settings resolve in order from lowest to highest priority:
 
 | Route | Purpose |
 | --- | --- |
-| `POST /v1/chat/completions` | OpenAI chat completions (streaming SSE, tool calling, `ignore_eos`, `min_tokens`, `usage.prompt_tokens_details.cached_tokens`, `timings.draft_n`/`draft_n_accepted`, cached model auto-swap) |
+| `POST /v1/chat/completions` | OpenAI chat completions (streaming SSE, tool calling, `tool_choice` with `allowed_tools`, `max_reasoning_tokens`, `ignore_eos`, `min_tokens`, `usage.prompt_tokens_details.cached_tokens`, `timings.draft_n`/`draft_n_accepted`, cached model auto-swap) |
 | `POST /v1/messages` | Anthropic Messages API (Claude Code compatible) |
 | `POST /v1/audio/transcriptions` | Local speech transcription with Voz |
 | `POST /v1/specialists/<id>` | Direct specialist model execution |
@@ -5094,7 +5105,7 @@ Settings resolve in order from lowest to highest priority:
 | `POST /v1/context/compact`, `GET/POST /v1/sessions/<id>/context[/compact]` | Stateless and session-level 3-tier context compaction (fast deterministic ledger rollup or semantic distillation) |
 | `GET /v1/context/artifacts[/<id>]`, `GET /v1/sessions/<id>/context/artifacts[/<id>]` | List, slice, or search archived tool outputs stored by the local context engine |
 | `GET /v1/workspace/suggest`, `POST /v1/workspace/mentions`, `POST /v1/workspace/run/*` | `@file#Heading` mention resolution and sandboxed command runner |
-| `GET /v1/tools`, `GET /health` | Active tool schemas and server health |
+| `GET /v1/tools`, `GET /health` | Active tool schemas and server health (`supports_allowed_tools`) |
 
 Connect Pi, Goose, Claude Code, or OpenAI clients:
 
@@ -5174,6 +5185,7 @@ da chat --list-commands --json
     "--auto-edit",
     "--allow-all",
     "--yolo",
+    "--no-check",
     "--allow-web",
     "--allow",
     "--max-rounds",
@@ -5198,6 +5210,8 @@ da chat --list-commands --json
     "approval_response",
     "tool_result",
     "turn_end",
+    "check_start",
+    "check_end",
     "context_compaction",
     "context_compaction_rollback",
     "history_rewind"
@@ -5393,6 +5407,24 @@ Written at the end of every turn, including stopped turns and errors.
 - `usage`: `{ promptTokens, completionTokens, totalTokens, contextUsed, contextWindow }`
 - `metrics` (optional): `{ decodeTokPerSec, promptTokPerSec, ttftMs, dirtyMemoryBytes }`
 
+### `check_start`
+
+Written before `turn_end` when the check of the answer starts in the background.
+
+- `turnId`: the turn whose files are being checked
+- `files`: list of workspace-relative paths under check
+
+### `check_end`
+
+Written when a background check completes, stops, or is skipped after a turn that changed files.
+
+- `turnId`: the turn that was checked or skipped
+- `outcome`: `"agreed"`, `"corrected"`, `"unsure"`, `"stopped"`, or `"skipped"`
+- `reason` (optional string): short code when `outcome` is `"skipped"` or `"stopped"`: `"too_big"`, `"not_callable"`, `"interrupted"`, `"no_guidance"`, `"failed"`, `"budget"`, or `"declined"` when the person kept the first version
+- `files`: list of workspace-relative paths checked, updated, or skipped
+- `changes`: array of `{ file, key, before, after }` (`key` is `null` for plain text; `before` and `after` are strings of at most 200 characters)
+- `unsure` (optional array): `{ file, key, values }` for each value the check isn't sure about, with the values it found, at most 200 characters each
+
 ### `context_compaction`
 
 Written when older conversation turns are compacted (automatically near ~80% of the active context window, mid-turn between tool rounds, or manually via `/compact [instructions]`). Compaction is non-destructive: all earlier records stay intact in the `.jsonl` file, and `--resume` replays from the latest compaction summary plus kept and subsequent turns.
@@ -5405,7 +5437,7 @@ Written when older conversation turns are compacted (automatically near ~80% of 
 
 ### `history_rewind`
 
-Written on `/undo` or `/retry`.
+Written on `/undo` or `/retry`. `/undo` removes the last turn from conversation history and restores files that `da` wrote with its own file tools or background corrections during that turn (leaving files changed by shell commands untouched and naming them). `/retry` rewinds conversation history and regenerates the reply without modifying files on disk.
 
 - `reason`: `"undo"` or `"retry"`
 - `removedTurns`, `remainingTurns`
@@ -5432,6 +5464,7 @@ Key fields in schema version `1`:
 
 - **Process and session:** `schema`, `pid`, `sessionId`, `transcript`, `dir`, `name`, `server` (`"local"` or shared server URL), `workspaceKind` (`"writing"`, `"code"`, `"mixed"`)
 - **Live activity:** `state` (`idle`, `downloading`, `waiting_for_server`, `loading_model`, `reading_prompt`, `reading_results`, `thinking`, `responding`, `running_tool`, `compacting`, `awaiting_approval`, `error`), `working`, `label`, `detail`, `progress`, `tokens`, `turnStartedAt`, `phaseStartedAt`, `lastProgressAt`, `updatedAt`, `queued`, `tool`, `prompt` (with `options` and untruncated `diff`), `notice`
+- **Check:** `checkEnabled` says if the check after answers is on. `check` is `{ turnId, files, phase }` while a check runs (`"running"`) or a correction waits for an empty input line (`"waiting"`), and is absent otherwise. `state` stays `idle`, because the person can type; a new message stops the check.
 - **Model and context:** `model`, `displayName`, `edition`, `contextUsed`, `contextWindow`, `maxContextWindow`, `contextMode` (`"auto"`, `"32k"`, `"64k"`, `"128k"`, `"256k"`, `"1m"`, `"max"`), `contextNote`
 - **Live session settings:** `mode` (`"ask"`, `"plan"`, `"auto-edit"`), `webEnabled`, `webAlwaysAllow`, `toolsEnabled`, `maxTokens` (`null` means auto/uncapped), `temperature`, `autoEdit`, `autoEditScope` (`"off"`, `"session"`, `"project"`), `projectAllowCount`, `projectAllowRules` (display rules such as `"edit:docs/*.md"`, `"git:stage"`, `"run:swift test"`, `"web:docs.swift.org"`), `protectedPaths`, `skills`
 
@@ -5441,6 +5474,7 @@ When `da serve` runs (on loopback, LAN, or Tailscale), it writes `~/.cache/deser
 
 - `da chat --server <url>` connects explicitly to that server.
 - Without `--server` (and without `--no-server`), `da chat` probes running `da serve` instances on this machine and attaches automatically when the server already holds the requested model (or when no model was named), so multiple terminal chats share one model copy in memory.
+- When no server is running and the chat has a working folder, `da chat` starts a server of its own on a free loopback port. That server isn't listed in `servers/`, and it stops when the chat ends. Pass `--no-server` to load the model inside `da chat`.
 - All tools, workspace edits, approvals, and JSONL transcript writes still run locally in `da chat`.
 
 ## Model download progress

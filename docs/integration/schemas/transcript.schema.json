@@ -20,6 +20,8 @@
     { "$ref": "#/$defs/approvalResponseRecord" },
     { "$ref": "#/$defs/toolResultRecord" },
     { "$ref": "#/$defs/turnEndRecord" },
+    { "$ref": "#/$defs/checkStartRecord" },
+    { "$ref": "#/$defs/checkEndRecord" },
     { "$ref": "#/$defs/contextCompactionRecord" },
     { "$ref": "#/$defs/contextCompactionRollbackRecord" },
     { "$ref": "#/$defs/historyRewindRecord" }
@@ -346,6 +348,7 @@
         "stopReason": { "type": "string", "enum": ["done", "stopped", "repetition", "error", "length"] },
         "phase": { "type": ["string", "null"], "enum": ["thinking", "output", null] },
         "kept": { "type": ["boolean", "null"] },
+        "priorCheck": { "type": ["string", "null"] },
         "error": { "type": ["string", "null"] },
         "usage": {
           "type": "object",
@@ -368,6 +371,60 @@
             "promptTokPerSec": { "type": "number", "minimum": 0 },
             "ttftMs": { "type": "number", "minimum": 0 },
             "dirtyMemoryBytes": { "type": "integer", "minimum": 0 }
+          }
+        }
+      }
+    },
+    "checkStartRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "files"],
+      "properties": {
+        "type": { "const": "check_start" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "files": { "type": "array", "items": { "type": "string" } }
+      }
+    },
+    "checkEndRecord": {
+      "type": "object",
+      "additionalProperties": true,
+      "required": ["type", "id", "timestamp", "outcome", "files", "changes"],
+      "properties": {
+        "type": { "const": "check_end" },
+        "id": { "type": "string", "minLength": 1 },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "turnId": { "type": ["string", "null"] },
+        "outcome": { "type": "string", "enum": ["agreed", "corrected", "unsure", "stopped", "skipped"] },
+        "reason": { "type": ["string", "null"], "enum": ["too_big", "not_callable", "interrupted", "no_guidance", "failed", "budget", "declined", null] },
+        "files": { "type": "array", "items": { "type": "string" } },
+        "changes": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": ["file", "before", "after"],
+            "properties": {
+              "file": { "type": "string" },
+              "key": { "type": ["string", "null"] },
+              "before": { "type": "string", "maxLength": 200 },
+              "after": { "type": "string", "maxLength": 200 }
+            }
+          }
+        },
+        "firstStepTtftMs": { "type": ["number", "null"], "minimum": 0 },
+        "unsure": {
+          "type": ["array", "null"],
+          "items": {
+            "type": "object",
+            "additionalProperties": true,
+            "required": ["file", "values"],
+            "properties": {
+              "file": { "type": "string" },
+              "key": { "type": ["string", "null"] },
+              "values": { "type": "array", "items": { "type": "string", "maxLength": 200 } }
+            }
           }
         }
       }

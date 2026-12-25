@@ -60,6 +60,7 @@ da chat --list-commands --json
     "--auto-edit",
     "--allow-all",
     "--yolo",
+    "--no-check",
     "--allow-web",
     "--allow",
     "--max-rounds",
@@ -84,6 +85,8 @@ da chat --list-commands --json
     "approval_response",
     "tool_result",
     "turn_end",
+    "check_start",
+    "check_end",
     "context_compaction",
     "context_compaction_rollback",
     "history_rewind"
@@ -279,6 +282,24 @@ Written at the end of every turn, including stopped turns and errors.
 - `usage`: `{ promptTokens, completionTokens, totalTokens, contextUsed, contextWindow }`
 - `metrics` (optional): `{ decodeTokPerSec, promptTokPerSec, ttftMs, dirtyMemoryBytes }`
 
+### `check_start`
+
+Written before `turn_end` when the check of the answer starts in the background.
+
+- `turnId`: the turn whose files are being checked
+- `files`: list of workspace-relative paths under check
+
+### `check_end`
+
+Written when a background check completes, stops, or is skipped after a turn that changed files.
+
+- `turnId`: the turn that was checked or skipped
+- `outcome`: `"agreed"`, `"corrected"`, `"unsure"`, `"stopped"`, or `"skipped"`
+- `reason` (optional string): short code when `outcome` is `"skipped"` or `"stopped"`: `"too_big"`, `"not_callable"`, `"interrupted"`, `"no_guidance"`, `"failed"`, `"budget"`, or `"declined"` when the person kept the first version
+- `files`: list of workspace-relative paths checked, updated, or skipped
+- `changes`: array of `{ file, key, before, after }` (`key` is `null` for plain text; `before` and `after` are strings of at most 200 characters)
+- `unsure` (optional array): `{ file, key, values }` for each value the check isn't sure about, with the values it found, at most 200 characters each
+
 ### `context_compaction`
 
 Written when older conversation turns are compacted (automatically near ~80% of the active context window, mid-turn between tool rounds, or manually via `/compact [instructions]`). Compaction is non-destructive: all earlier records stay intact in the `.jsonl` file, and `--resume` replays from the latest compaction summary plus kept and subsequent turns.
@@ -291,7 +312,7 @@ Written when older conversation turns are compacted (automatically near ~80% of 
 
 ### `history_rewind`
 
-Written on `/undo` or `/retry`.
+Written on `/undo` or `/retry`. `/undo` removes the last turn from conversation history and restores files that `da` wrote with its own file tools or background corrections during that turn (leaving files changed by shell commands untouched and naming them). `/retry` rewinds conversation history and regenerates the reply without modifying files on disk.
 
 - `reason`: `"undo"` or `"retry"`
 - `removedTurns`, `remainingTurns`
@@ -318,6 +339,7 @@ Key fields in schema version `1`:
 
 - **Process and session:** `schema`, `pid`, `sessionId`, `transcript`, `dir`, `name`, `server` (`"local"` or shared server URL), `workspaceKind` (`"writing"`, `"code"`, `"mixed"`)
 - **Live activity:** `state` (`idle`, `downloading`, `waiting_for_server`, `loading_model`, `reading_prompt`, `reading_results`, `thinking`, `responding`, `running_tool`, `compacting`, `awaiting_approval`, `error`), `working`, `label`, `detail`, `progress`, `tokens`, `turnStartedAt`, `phaseStartedAt`, `lastProgressAt`, `updatedAt`, `queued`, `tool`, `prompt` (with `options` and untruncated `diff`), `notice`
+- **Check:** `checkEnabled` says if the check after answers is on. `check` is `{ turnId, files, phase }` while a check runs (`"running"`) or a correction waits for an empty input line (`"waiting"`), and is absent otherwise. `state` stays `idle`, because the person can type; a new message stops the check.
 - **Model and context:** `model`, `displayName`, `edition`, `contextUsed`, `contextWindow`, `maxContextWindow`, `contextMode` (`"auto"`, `"32k"`, `"64k"`, `"128k"`, `"256k"`, `"1m"`, `"max"`), `contextNote`
 - **Live session settings:** `mode` (`"ask"`, `"plan"`, `"auto-edit"`), `webEnabled`, `webAlwaysAllow`, `toolsEnabled`, `maxTokens` (`null` means auto/uncapped), `temperature`, `autoEdit`, `autoEditScope` (`"off"`, `"session"`, `"project"`), `projectAllowCount`, `projectAllowRules` (display rules such as `"edit:docs/*.md"`, `"git:stage"`, `"run:swift test"`, `"web:docs.swift.org"`), `protectedPaths`, `skills`
 
@@ -327,6 +349,7 @@ When `da serve` runs (on loopback, LAN, or Tailscale), it writes `~/.cache/deser
 
 - `da chat --server <url>` connects explicitly to that server.
 - Without `--server` (and without `--no-server`), `da chat` probes running `da serve` instances on this machine and attaches automatically when the server already holds the requested model (or when no model was named), so multiple terminal chats share one model copy in memory.
+- When no server is running and the chat has a working folder, `da chat` starts a server of its own on a free loopback port. That server isn't listed in `servers/`, and it stops when the chat ends. Pass `--no-server` to load the model inside `da chat`.
 - All tools, workspace edits, approvals, and JSONL transcript writes still run locally in `da chat`.
 
 ## Model download progress

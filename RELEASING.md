@@ -48,9 +48,9 @@ Discovery reads the bundled manifest, so a new model becomes visible in the CLI 
 
 ## Ant Stride
 
-macOS and Linux releases link [Ant Stride](https://github.com/Desert-Ant-Labs/stride), a precompiled static library. `stride.lock.json` pins its version and the SHA-256 of each archive. `Tools/package` downloads the archive with `Tools/vendor-antstride`, stops when the checksum differs, and checks that `desertant --version` names that version, also for a library in `ANTSTRIDE_LIB`. Homebrew, Scoop, and the install scripts need nothing extra, because the library is inside `desertant`.
+Every release links [Ant Stride](https://github.com/Desert-Ant-Labs/stride), a precompiled static library. `stride.lock.json` pins its version and the SHA-256 of each archive. `Tools/package` downloads the archive with `Tools/vendor-antstride`, stops when the checksum differs, and checks that `desertant --version` names that version, also for a library in `ANTSTRIDE_LIB`. Homebrew, Scoop, and the install scripts need nothing extra, because the library is inside `desertant`.
 
-To move to a new version, copy `stride.lock.json` from that release, and `antstride.h` when it changed. On Linux the library must come from the same Swift version as `Tools/linux.Dockerfile`; the lock file names it.
+To move to a new version, copy `stride.lock.json` from that release, and `antstride.h` when it changed. On Linux and Windows the library must come from the same Swift version as the release build; the lock file names it.
 
 `STRIDE=0 Tools/package <target>` builds without the library, and so does `swift build`. `Tools/check` tests that build. Set `ANTSTRIDE_LIB` to a library to build or test with it.
 

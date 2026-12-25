@@ -65,6 +65,7 @@
       "schemaVersion": 1,
       "cliVersion": "1.3.0",
       "capabilities": [
+        "background-check",
         "content-anchored-locks",
         "context-noop-skip",
         "direct-locks-write",
@@ -72,7 +73,8 @@
         "live-file-watch",
         "paths-discovery",
         "status-locks",
-        "transcript-mentions"
+        "transcript-mentions",
+        "undo-restores-files"
       ],
       "commands": [
         {
