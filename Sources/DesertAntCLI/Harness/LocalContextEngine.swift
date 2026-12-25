@@ -71,8 +71,8 @@ enum LocalContextEngine {
                     prefersDeterministicRollup: true
                 )
             case .medium:
-                let sweet = min(hardUsable, min(Int(Double(win) * 0.78), 32_768))
-                let keep = min(max(1_536, sweet / 2), min(Int(Double(win) * 0.30), 8_192))
+                let sweet = min(hardUsable, min(Int(Double(win) * 0.78), 128_000))
+                let keep = max(1_536, min(sweet * 3 / 5, Int(Double(win) * 0.45)))
                 return SweetSpot(
                     modelTier: "medium",
                     contextWindow: win,
@@ -83,8 +83,8 @@ enum LocalContextEngine {
                     prefersDeterministicRollup: true
                 )
             case .large:
-                let sweet = min(hardUsable, min(Int(Double(win) * 0.82), 65_536))
-                let keep = min(max(2_048, sweet / 2), min(Int(Double(win) * 0.32), 16_384))
+                let sweet = min(hardUsable, Int(Double(win) * 0.80))
+                let keep = max(2_048, min(sweet * 3 / 5, Int(Double(win) * 0.45)))
                 return SweetSpot(
                     modelTier: "large",
                     contextWindow: win,

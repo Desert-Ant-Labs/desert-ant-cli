@@ -997,7 +997,8 @@ final class LLMTests: XCTestCase {
     }
 
     func testLLMCatalogHygieneHasNoPersonalPathsOrInternalFilenames() {
-        let searchDirs = LLMCatalog.searchDirectories(extraDir: nil, env: [:])
+        // Pass an explicit DESERTANT_CACHE so the developer's own saved cache location does not pollute default-path hygiene checks.
+        let searchDirs = LLMCatalog.searchDirectories(extraDir: nil, env: ["DESERTANT_CACHE": "/tmp/da-hygiene-test"])
         for dir in searchDirs {
             XCTAssertFalse(dir.contains("/Volumes/PV-2TB"), "Personal volume path leaked into searchDirectories: \(dir)")
             XCTAssertFalse(dir.contains("eagle3-tmp"), "Internal temp path leaked into searchDirectories: \(dir)")

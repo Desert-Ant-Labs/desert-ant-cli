@@ -712,6 +712,15 @@ enum ChatStatusFile {
             }
         }
 
+        /// Updates the live context token count mid-turn (after each model step or compaction)
+        /// without altering the active working phase.
+        func setContext(used: Int, window: Int? = nil) {
+            mutate(immediate: true) { s, _ in
+                s.contextUsed = max(0, used)
+                if let window, window > 0 { s.contextWindow = window }
+            }
+        }
+
         /// Updates cold-start download or weight loading progress from `Progress.update`.
         func updateStartupProgress(fraction: Double?, rawLabel: String) {
             let trimmed = rawLabel.trimmingCharacters(in: .whitespacesAndNewlines)

@@ -227,4 +227,31 @@ final class ChatStatusFileTests: XCTestCase {
         XCTAssertEqual(decoded.maxContextWindow, 1_048_576)
         XCTAssertEqual(decoded.contextNote, note)
     }
+
+    func testSetContextUpdatesLiveContextUsedMidTurnWithoutLeavingWorkingState() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let writer = ChatStatusFile.Writer(
+            pid: 4242,
+            directory: dir.path,
+            minStreamingIntervalMs: 0,
+            heartbeatSeconds: 0,
+            installSignalCleanup: false
+        )
+        writer.setPhase(.thinking, label: "Thinking")
+        writer.setContext(used: 18_500, window: 1_048_576)
+        let midTurn = try readSnapshot(at: writer.path)
+        XCTAssertEqual(midTurn.state, ChatStatusFile.State.thinking)
+        XCTAssertTrue(midTurn.working)
+        XCTAssertEqual(midTurn.contextUsed, 18_500)
+        XCTAssertEqual(midTurn.contextWindow, 1_048_576)
+
+        writer.setPhase(.compacting, label: "Compacting")
+        writer.setContext(used: 9_200, window: 1_048_576)
+        let postCompact = try readSnapshot(at: writer.path)
+        XCTAssertEqual(postCompact.state, ChatStatusFile.State.compacting)
+        XCTAssertTrue(postCompact.working)
+        XCTAssertEqual(postCompact.contextUsed, 9_200)
+    }
 }

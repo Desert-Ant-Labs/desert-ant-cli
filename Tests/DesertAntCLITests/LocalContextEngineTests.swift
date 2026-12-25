@@ -64,7 +64,7 @@ final class LocalContextEngineTests: XCTestCase {
         XCTAssertTrue(small.prefersDeterministicRollup)
 
         XCTAssertEqual(medium.modelTier, "medium")
-        XCTAssertLessThanOrEqual(medium.sweetSpotTokens, 32_768)
+        XCTAssertLessThanOrEqual(medium.sweetSpotTokens, 128_000)
         XCTAssertGreaterThan(medium.sweetSpotTokens, small.sweetSpotTokens)
         XCTAssertTrue(medium.prefersDeterministicRollup)
 

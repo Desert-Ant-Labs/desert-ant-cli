@@ -185,6 +185,7 @@ Defined capability identifiers for schema version 1:
 | `direct-permissions-write` | CLI locks, re-reads before check/write, and preserves unknown fields on `permissions.json` |
 | `live-file-watch` | Running `da chat` watches `locks.json`, `permissions.json`, and `commands/` and refreshes `status/<pid>.json` |
 | `paths-discovery` | `da paths --json [--dir <folder>]` is available |
+| `queue-recall` | Pressing Up with an empty draft during a turn recalls all queued messages into the draft and clears `queued` |
 | `status-locks` | `status/<pid>.json` includes the active `locks` array |
 | `transcript-mentions` | Transcript `user` records include resolved `mentions` |
 | `undo-restores-files` | `/undo` restores the files that `da` wrote in the last turn |

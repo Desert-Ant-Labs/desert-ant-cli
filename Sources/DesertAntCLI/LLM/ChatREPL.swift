@@ -1601,6 +1601,7 @@ enum ChatREPL {
                         r.estimatedPosition = outcome.tokensAfter
                         backend = .remote(r)
                     }
+                    status.setContext(used: activePosition(), window: ctxWin)
 
                     transcript.writeContextCompaction(
                         tokensBefore: outcome.tokensBefore,
@@ -1685,6 +1686,7 @@ enum ChatREPL {
                     r.estimatedPosition = outcome.tokensAfter
                     backend = .remote(r)
                 }
+                status.setContext(used: activePosition(), window: ctxWin)
 
                 transcript.writeContextCompaction(
                     tokensBefore: outcome.tokensBefore,
@@ -1829,6 +1831,7 @@ enum ChatREPL {
                 r.estimatedPosition = tokensAfter
                 backend = .remote(r)
             }
+            status.setContext(used: activePosition(), window: ctxWin)
 
             transcript.writeContextCompaction(
                 tokensBefore: plan.tokensBefore,
@@ -1876,6 +1879,7 @@ enum ChatREPL {
                 r.estimatedPosition = snapshot.estimatedPosition
                 backend = .remote(r)
             }
+            status.setContext(used: activePosition(), window: activeContextLength())
             if let reason {
                 transcript.writeContextCompactionRollback(
                     turnId: turnId,
@@ -1951,6 +1955,7 @@ enum ChatREPL {
                         r.estimatedPosition = estPos
                         backend = .remote(r)
                     }
+                    status.setContext(used: outcome.estimatedPositionAfter ?? activePosition(), window: ctxWin)
                 }
                 if outcome.wroteLedger, let summaryText = outcome.summaryMarkdown {
                     wroteLedger = true
@@ -2031,6 +2036,7 @@ enum ChatREPL {
                         r.estimatedPosition = detOutcome.tokensAfter
                         backend = .remote(r)
                     }
+                    status.setContext(used: detOutcome.tokensAfter, window: ctxWin)
                     if detOutcome.stage == .ledger, let summaryText = detOutcome.summaryMarkdown {
                         didMutateHistory = true
                         compactionSummary = summaryText
@@ -2096,6 +2102,7 @@ enum ChatREPL {
                     r.estimatedPosition = trimmed.tokensAfter
                     backend = .remote(r)
                 }
+                status.setContext(used: trimmed.tokensAfter, window: ctxWin)
                 if !out.options.quiet {
                     let beforeStr = ChatChrome.formatCompactCount(trimmed.tokensBefore)
                     let afterStr = ChatChrome.formatCompactCount(trimmed.tokensAfter)
@@ -2235,6 +2242,7 @@ enum ChatREPL {
                 r.estimatedPosition = tokensAfter
                 backend = .remote(r)
             }
+            status.setContext(used: tokensAfter, window: ctxWin)
 
             transcript.writeContextCompaction(
                 tokensBefore: plan.tokensBefore,
@@ -2652,15 +2660,19 @@ enum ChatREPL {
             status.setQueued(pendingQueuedInputs.map(TavilyAuth.redactSlashInput))
 
             let activeCancelBox = TurnCancellationBox()
-            let existingPendingQueue = pendingQueuedInputs
             let inputMonitor = TurnInputMonitor(
+                initialQueued: pendingQueuedInputs,
                 onQueued: { queuedText, count in
                     let safeQueued = TavilyAuth.redactSlashInput(queuedText)
                     let preview = safeQueued.replacingOccurrences(of: "\n", with: " ")
                     let clipped = preview.count > 64 ? String(preview.prefix(61)) + "..." : preview
                     turnHooks.notifyQueued(preview: clipped, count: count, palette: p)
-                    let cur = turnHooks.monitor?.snapshotQueued() ?? [queuedText]
-                    status.setQueued((existingPendingQueue + cur).map(TavilyAuth.redactSlashInput))
+                    let allQueued = turnHooks.monitor?.snapshotAllQueued() ?? [queuedText]
+                    status.setQueued(allQueued.map(TavilyAuth.redactSlashInput))
+                },
+                onQueueRecalled: { _ in
+                    turnHooks.spinner?.setQueuedCount(0)
+                    status.setQueued([])
                 },
                 onCancel: {
                     activeCancelBox.cancel()
@@ -2677,9 +2689,23 @@ enum ChatREPL {
                 turnHooks.isStreamingStdout = false
                 turnHooks.flushPendingQueuedNotices(palette: p)
                 inputMonitor.finish()
-                // Drain any input typed or pasted right as the turn ended (after the reader thread stops)
-                // so commands like `/compact` sent immediately on turn completion are never dropped.
-                if !inputMonitor.isCancelled && turnIdleNotice == nil {
+                if inputMonitor.didRecallInitialQueue {
+                    pendingQueuedInputs.removeAll()
+                }
+                if inputMonitor.isCancelled {
+                    _ = inputMonitor.clearAllQueued()
+                    pendingQueuedInputs.removeAll()
+                    _ = inputMonitor.takePendingDraft()
+                    let dropped = inputMonitor.totalClearedCount
+                    if dropped > 0 && !out.options.quiet {
+                        let note = dropped == 1
+                            ? "1 queued message was not sent."
+                            : "\(dropped) queued messages were not sent."
+                        Terminal.writeError("  \(p.dim(note))\n")
+                    }
+                } else if turnIdleNotice == nil {
+                    // Drain any input typed or pasted right as the turn ended (after the reader thread stops)
+                    // so commands like `/compact` sent immediately on turn completion are never dropped.
                     while let nextQ = inputMonitor.dequeueNext() {
                         pendingQueuedInputs.append(nextQ)
                     }
@@ -3162,6 +3188,7 @@ enum ChatREPL {
                         if lastPromptTokens > 0 {
                             remote.estimatedPosition = lastPromptTokens + lastRoundCompletionTokens
                             backend = .remote(remote)
+                            status.setContext(used: remote.estimatedPosition, window: activeContextLength())
                         }
                         liveTokenCounter.syncAtLeast(stepStartTokens + streamResult.metrics.generatedTokens)
 
@@ -4064,6 +4091,7 @@ enum ChatREPL {
                             if streamResult.metrics.promptTokens > 0 {
                                 remote.estimatedPosition = streamResult.metrics.promptTokens + streamResult.metrics.generatedTokens
                                 backend = .remote(remote)
+                                status.setContext(used: remote.estimatedPosition, window: activeContextLength())
                             }
                             liveTokenCounter.syncAtLeast(uiState.stepStartTokens + streamResult.metrics.generatedTokens)
                             uiState.stepDisplay?.finish()
@@ -4886,6 +4914,9 @@ enum ChatREPL {
                         finalResult = stepResult
                         lastPromptTokensSeen = stepResult.metrics.promptTokens
                         totalTurnGenerated += stepResult.metrics.generatedTokens
+                        if lastPromptTokensSeen > 0 {
+                            status.setContext(used: lastPromptTokensSeen + stepResult.metrics.generatedTokens, window: activeContextLength())
+                        }
                         liveTokenCounter.syncAtLeast(stepStartTokens + stepResult.metrics.generatedTokens)
 
                         let extractedThink = ServeToolCodec.extractThinkingText(from: LLMRun.normalizedThinking(stepResult.text))

@@ -9,6 +9,7 @@
     "direct-permissions-write",
     "live-file-watch",
     "paths-discovery",
+    "queue-recall",
     "status-locks",
     "transcript-mentions",
     "undo-restores-files"
