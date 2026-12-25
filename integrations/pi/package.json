@@ -1,6 +1,6 @@
 {
   "name": "@desert-ant-labs/pi-desertant",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Connect Pi to local Desert Ant Labs open-weight LLMs through da serve and run on-device specialist models through the desertant CLI.",
   "type": "module",
   "keywords": [
