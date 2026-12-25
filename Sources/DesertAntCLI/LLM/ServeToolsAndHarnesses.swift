@@ -1648,7 +1648,13 @@ enum ServeToolCodec {
             if let allowed, !allowed.isEmpty, !allowed.contains(fnName) {
                 continue
             }
-            let fnBody = ns.substring(with: fnMatch.range(at: 2))
+            var fnBody = ns.substring(with: fnMatch.range(at: 2))
+            // Repair Qwen XML calls where `<parameter=` is dropped at line start (e.g. `content>\n...\n</parameter>`).
+            if fnBody.contains("</parameter>"),
+               let droppedParamRegex = try? NSRegularExpression(pattern: #"(?m)^([a-zA-Z_][a-zA-Z0-9_]*)>\s*$"#) {
+                let r = NSRange(location: 0, length: (fnBody as NSString).length)
+                fnBody = droppedParamRegex.stringByReplacingMatches(in: fnBody, range: r, withTemplate: "<parameter=$1>")
+            }
             let fnBodyNS = fnBody as NSString
             let paramMatches = paramRegex.matches(in: fnBody, range: NSRange(location: 0, length: fnBodyNS.length))
 

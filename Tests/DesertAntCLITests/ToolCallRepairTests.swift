@@ -53,6 +53,21 @@ final class ToolCallRepairTests: XCTestCase {
         XCTAssertEqual(parsed.first?.argumentsJSONString, #"{"path":"a.py","content":"print(1)"}"#)
     }
 
+    func testRepairsQwenDroppedParameterPrefix() {
+        let raw = "<tool_call>\n<function=write>\ncontent>\n# Memo\nHello\n</parameter>\n<parameter=path>\nmemo.md\n</parameter>\n</function>\n</tool_call>"
+        let parsed = calls(raw)
+        XCTAssertEqual(parsed.count, 1)
+        XCTAssertEqual(parsed.first?.name, "write")
+        if case .object(let fields)? = parsed.first?.arguments,
+           case .string(let path)? = fields["path"],
+           case .string(let content)? = fields["content"] {
+            XCTAssertEqual(path, "memo.md")
+            XCTAssertEqual(content, "# Memo\nHello")
+        } else {
+            XCTFail("expected path and content")
+        }
+    }
+
     func testPreservesMuseAtemArgumentOrder() {
         let raw = "<atem:function_calls>\n<atem:invoke name=\"write\">\n<atem:parameter name=\"path\">a.md</atem:parameter>\n<atem:parameter name=\"content\">hi</atem:parameter>\n</atem:invoke>\n</atem:function_calls>"
         let parsed = calls(raw)
