@@ -1,0 +1,44 @@
+#!/usr/bin/env python3
+"""Download the Ant Stride library that stride.lock.json pins, check its SHA-256, and unpack it.
+
+    Tools/vendor-antstride <darwin-arm64|linux-x86_64|linux-arm64|windows-x86_64>
+
+Writes Vendor/antstride/<target>/ and prints the path of the library. Does nothing when that copy is current.
+"""
+import hashlib
+import io
+import json
+import pathlib
+import shutil
+import sys
+import tarfile
+import urllib.request
+import zipfile
+
+if len(sys.argv) != 2:
+    sys.exit(__doc__)
+target, root = sys.argv[1], pathlib.Path(__file__).resolve().parent.parent
+extension = "zip" if target.startswith("windows") else "tar.gz"
+name = f"antstride-{target}.{extension}"
+pin = json.loads((root / "stride.lock.json").read_text())["artifacts"].get(name)
+if not pin:
+    sys.exit(f"error: stride.lock.json has no {name}")
+
+folder = root / "Vendor" / "antstride" / target
+stamp = folder / ".sha256"
+if not stamp.is_file() or stamp.read_text() != pin["sha256"]:
+    print(f"Downloading {pin['url']}", file=sys.stderr)
+    with urllib.request.urlopen(pin["url"], timeout=60) as response:
+        data = response.read()
+    digest = hashlib.sha256(data).hexdigest()
+    if digest != pin["sha256"]:
+        sys.exit(f"error: {name} has SHA-256 {digest}, and stride.lock.json has {pin['sha256']}")
+    shutil.rmtree(folder, ignore_errors=True)
+    folder.mkdir(parents=True)
+    if extension == "zip":
+        zipfile.ZipFile(io.BytesIO(data)).extractall(folder)
+    else:
+        with tarfile.open(fileobj=io.BytesIO(data)) as archive:
+            archive.extractall(folder, filter="data")
+    stamp.write_text(pin["sha256"])
+print(next(p for p in (folder / "lib").iterdir()))

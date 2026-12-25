@@ -57,7 +57,7 @@ echo "desertant: $da"
 echo "platform:  $os $(uname -m), ffmpeg $([[ $has_ffmpeg == 1 ]] && echo found || echo missing)"
 
 # Discovery.
-check "version" 0 "^[0-9]+\.[0-9]+\.[0-9]+ \(desert-ant-core [0-9.]+\)$" "$da" --version
+check "version" 0 "^[0-9]+\.[0-9]+\.[0-9]+ \(desert-ant-core [0-9.]+(, ant-stride [0-9.]+)?\)$" "$da" --version
 [[ -f "$here/VERSION" ]] && check "version matches VERSION" 0 "^$(cat "$here/VERSION") " "$da" --version
 check "doctor" 0 '"version"' "$da" doctor --json
 check "doctor reports ffmpeg" 0 "\"ffmpeg\" : $([[ $has_ffmpeg == 1 ]] && echo true || echo false)" "$da" doctor --json

@@ -46,6 +46,14 @@ Discovery reads the bundled manifest, so a new model becomes visible in the CLI 
 
 `desertant` and what the binary needs beside it: the SwiftPM resource bundles (Tongue's weights among them), `fonts/` with the caption font and its license, `THIRD_PARTY_NOTICES.md`, nothing more on macOS or Linux, and the Swift runtime DLLs on Windows. The script and the formula keep them together in a private directory (`~/.local/share/desertant`, Homebrew's `libexec`) and symlink `desertant` and `da` into `bin`.
 
+## Ant Stride
+
+macOS and Linux releases link [Ant Stride](https://github.com/Desert-Ant-Labs/stride), a precompiled static library. `stride.lock.json` pins its version and the SHA-256 of each archive. `Tools/package` downloads the archive with `Tools/vendor-antstride`, stops when the checksum differs, and checks that `desertant --version` names that version, also for a library in `ANTSTRIDE_LIB`. Homebrew, Scoop, and the install scripts need nothing extra, because the library is inside `desertant`.
+
+To move to a new version, copy `stride.lock.json` from that release, and `antstride.h` when it changed. On Linux the library must come from the same Swift version as `Tools/linux.Dockerfile`; the lock file names it.
+
+`STRIDE=0 Tools/package <target>` builds without the library, and so does `swift build`. `Tools/check` tests that build. Set `ANTSTRIDE_LIB` to a library to build or test with it.
+
 ## Linux
 
 The Linux binary links the Swift runtime and Foundation statically, so a machine needs no Swift toolchain. Core's kernels link in statically too. At run time it needs only system libraries: glibc 2.35 or later, libstdc++ from GCC 12 or later, libgcc_s, and libcurl. It uses Vulkan when the machine has it, and the CPU otherwise. The glibc floor comes from the build image, `swift:6.2-jammy` (`Tools/linux.Dockerfile`). `install.sh` refuses an older glibc or a musl system with a message instead of installing a binary that cannot start.
