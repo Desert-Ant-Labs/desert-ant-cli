@@ -3,6 +3,7 @@ import Foundation
 import Darwin
 #elseif canImport(Glibc)
 import Glibc
+import CGlibcCompat
 #endif
 
 /// Sandboxed build, test, and lint command runner (`workspace_run`) scoped to the connected
@@ -27,6 +28,8 @@ enum WorkspaceRunner {
     static let maxTimeoutSeconds = 600
     static let maxCapturedBytes = 256 * 1024
     static let maxCondensedChars = 8_000
+    /// Room for output that fits the window, just under what a tool result may take in total.
+    static let maxWholeChars = 22_000
 
     struct PlannedCommand: Equatable, Sendable {
         let command: String
@@ -75,7 +78,7 @@ enum WorkspaceRunner {
         let effectiveDefault = max(1, min(maxTimeoutSeconds, defaultTimeoutSeconds))
         return ServeToolDefinition(
             name: toolName,
-            description: "Run a build, test, or lint command in '\(workspace.displayName)' (approval-gated; prefer single commands without shell chaining).",
+            description: "Run a build, test, or lint command in '\(workspace.displayName)' (approval-gated; prefer single commands without shell chaining)." + WindowsShell.note,
             parameters: .object([
                 "type": .string("object"),
                 "properties": .object([
@@ -339,11 +342,25 @@ enum WorkspaceRunner {
     static func isReadOnlySafeCommand(_ tokens: [String]) -> Bool {
         guard let rawFirst = tokens.first, !rawFirst.isEmpty else { return false }
         let bin = normalizeBinaryName(rawFirst)
-        // Reject any argument referencing parent traversal (`..`) or absolute paths outside the workspace.
+        // Reject any argument referencing parent traversal (`..`), absolute/drive paths, or flag-attached paths.
         for arg in tokens.dropFirst() {
-            if arg.hasPrefix("/") || arg.hasPrefix("~") || arg.hasPrefix("\\") {
+            if arg.hasPrefix("/") || arg.hasPrefix("~") || arg.hasPrefix("\\")
+                || WorkspaceScope.isAbsolute(arg)
+                || arg.contains("=/") || arg.contains("=~") || arg.contains("=\\") {
                 return false
             }
+            if arg.hasPrefix("-"), arg.dropFirst().contains(where: { $0 == "/" || $0 == "~" || $0 == "\\" }) {
+                return false
+            }
+            #if os(Windows)
+            if arg.contains(":") { return false }
+            #else
+            if arg.count >= 2 {
+                let first = arg[arg.startIndex]
+                let second = arg[arg.index(after: arg.startIndex)]
+                if first.isASCII && first.isLetter && second == ":" { return false }
+            }
+            #endif
             if arg.split(separator: "/").contains("..") || arg.split(separator: "\\").contains("..") {
                 return false
             }
@@ -414,8 +431,8 @@ enum WorkspaceRunner {
         guard !command.unicodeScalars.contains("\0") else {
             throw RunError("Command cannot contain NUL bytes.")
         }
-        guard command.count <= 2_000 else {
-            throw RunError("Command is too long (max 2,000 characters).")
+        guard command.count <= 16_000 else {
+            throw RunError("Command is too long (max 16,000 characters). Save it as a file and run the file.")
         }
         let purpose: String? = {
             if case .string(let p) = obj["purpose"] {
@@ -467,6 +484,7 @@ enum WorkspaceRunner {
         plan: PlannedCommand,
         in workspace: WorkspaceScope,
         callName: String = toolName,
+        maxOutputBytes: Int? = nil,
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) -> ToolExecutionResult {
         let start = Date().timeIntervalSinceReferenceDate
@@ -477,7 +495,7 @@ enum WorkspaceRunner {
             isCancelled: isCancelled
         )
         let elapsedMs = (Date().timeIntervalSinceReferenceDate - start) * 1000.0
-        let (condensed, truncated) = condenseOutput(run.rawOutput, exitCode: run.exitCode, maxChars: maxCondensedChars)
+        let (condensed, truncated) = condenseOutput(run.rawOutput, exitCode: run.exitCode, wholeChars: maxOutputBytes ?? 0)
 
         struct RunPayload: Encodable {
             let command: String
@@ -500,10 +518,14 @@ enum WorkspaceRunner {
             if run.exitCode != 0 && truncated {
                 return "Output condensed to key error lines and tail. Read the cited file/line with workspace_read_file."
             }
+            if truncated, maxOutputBytes != nil {
+                return "The output was too long, so its middle is missing where it says NOT SHOWN. You haven't seen those lines. If they can matter, read them in smaller parts before you go on, for example one file at a time."
+            }
             return nil
         }()
         let payloadObj = RunPayload(
-            command: plan.command,
+            // The model wrote the command itself, so a long script doesn't have to fill the window twice.
+            command: plan.command.count > 300 ? plan.command.prefix(200) + " [...]" : plan.command,
             exitCode: run.exitCode,
             timedOut: run.timedOut,
             cancelled: run.cancelled,
@@ -513,7 +535,7 @@ enum WorkspaceRunner {
             hint: recoveryHint
         )
         let enc = JSONEncoder()
-        enc.outputFormatting = [.sortedKeys]
+        enc.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         let payload = (try? enc.encode(payloadObj)).flatMap { String(data: $0, encoding: .utf8) }
             ?? #"{"error":"Could not encode command output."}"#
 
@@ -565,6 +587,10 @@ enum WorkspaceRunner {
         env["TERM"] = "dumb"
         env["NO_COLOR"] = "1"
         env["GIT_TERMINAL_PROMPT"] = "0"
+        #if os(Windows)
+        // Python on Windows otherwise reads and writes text in an old code page.
+        env["PYTHONUTF8"] = env["PYTHONUTF8"] ?? "1"
+        #endif
         return env
     }
 
@@ -589,7 +615,7 @@ enum WorkspaceRunner {
             execPath = "/bin/sh"
             argv = ["sh", "-c", plan.command]
         }
-        #if canImport(Darwin)
+        #if canImport(Darwin) || canImport(Glibc)
         return runPOSIXSpawn(
             executable: execPath,
             argv: argv,
@@ -613,12 +639,14 @@ enum WorkspaceRunner {
         #endif
     }
 
-    #if canImport(Darwin)
+    #if canImport(Darwin) || canImport(Glibc)
     /// Uses `posix_spawn` with `POSIX_SPAWN_SETPGROUP` (pgroup = 0 -> pid == pgid) and
     /// non-blocking `poll` + `read` on a raw pipe fd so:
     /// 1. Timeout or Esc kills the ENTIRE process tree (`kill(-pid, ...)`).
     /// 2. Zero Foundation `FileHandle`/`Process` captures across `@Sendable` closures (Swift 6 safe).
     /// 3. Zero FD use-after-close races on failure or timeout.
+    /// 4. A command that leaves a background process behind returns when its shell ends. On Linux,
+    ///    `Process` reports the shell as running until the background process ends too.
     private static func runPOSIXSpawn(
         executable: String,
         argv: [String],
@@ -641,7 +669,13 @@ enum WorkspaceRunner {
         _ = fcntl(writeFd, F_SETFD, FD_CLOEXEC)
         if devNull >= 0 { _ = fcntl(devNull, F_SETFD, FD_CLOEXEC) }
 
+        #if canImport(Darwin)
         var fileActions: posix_spawn_file_actions_t? = nil
+        var attrs: posix_spawnattr_t? = nil
+        #else
+        var fileActions = posix_spawn_file_actions_t()
+        var attrs = posix_spawnattr_t()
+        #endif
         posix_spawn_file_actions_init(&fileActions)
         defer { posix_spawn_file_actions_destroy(&fileActions) }
         if devNull >= 0 {
@@ -652,9 +686,19 @@ enum WorkspaceRunner {
         posix_spawn_file_actions_adddup2(&fileActions, writeFd, STDERR_FILENO)
         posix_spawn_file_actions_addclose(&fileActions, readFd)
         posix_spawn_file_actions_addclose(&fileActions, writeFd)
-        posix_spawn_file_actions_addchdir_np(&fileActions, cwd)
+        #if canImport(Darwin)
+        let chdirErr = posix_spawn_file_actions_addchdir_np(&fileActions, cwd)
+        #else
+        let chdirErr = desertant_spawn_chdir(&fileActions, cwd)
+        #endif
+        guard chdirErr == 0 else {
+            _ = close(readFd)
+            _ = close(writeFd)
+            if devNull >= 0 { _ = close(devNull) }
+            let msg = String(cString: strerror(chdirErr))
+            return (127, false, false, "Could not set working directory '\(cwd)': \(msg)")
+        }
 
-        var attrs: posix_spawnattr_t? = nil
         posix_spawnattr_init(&attrs)
         defer { posix_spawnattr_destroy(&attrs) }
         posix_spawnattr_setflags(&attrs, Int16(POSIX_SPAWN_SETPGROUP))
@@ -689,7 +733,7 @@ enum WorkspaceRunner {
 
         func drainPipe() {
             while !readEOF {
-                let n = Darwin.read(readFd, &buf, buf.count)
+                let n = read(readFd, &buf, buf.count)
                 if n > 0 {
                     if captured.count < maxCapturedBytes {
                         let remaining = maxCapturedBytes - captured.count
@@ -710,7 +754,8 @@ enum WorkspaceRunner {
             }
         }
 
-        while !(childExited && readEOF) {
+        var outputDeadline = TimeInterval.infinity
+        while !(childExited && readEOF) && ProcessInfo.processInfo.systemUptime < outputDeadline {
             if !childExited {
                 let waited = waitpid(childPid, &waitStatus, WNOHANG)
                 if waited == childPid {
@@ -718,6 +763,8 @@ enum WorkspaceRunner {
                 } else if waited < 0 && errno == ECHILD {
                     childExited = true
                 }
+                // A background process can keep the output open for as long as it lives.
+                if childExited { outputDeadline = ProcessInfo.processInfo.systemUptime + 1 }
             }
 
             let cancelledNow = isCancelled()
@@ -728,7 +775,8 @@ enum WorkspaceRunner {
                     timedOut = true
                 }
                 _ = kill(-childPid, SIGTERM)
-                let killDeadline = ProcessInfo.processInfo.systemUptime + 1.5
+                let graceSeconds = cancelledNow ? 0.8 : 1.5
+                let killDeadline = ProcessInfo.processInfo.systemUptime + graceSeconds
                 while ProcessInfo.processInfo.systemUptime < killDeadline {
                     drainPipe()
                     if waitpid(childPid, &waitStatus, WNOHANG) == childPid {
@@ -854,12 +902,12 @@ enum WorkspaceRunner {
         while proc.isRunning {
             if isCancelled() {
                 cancelled = true
-                proc.terminate()
+                stop(proc)
                 break
             }
             if ProcessInfo.processInfo.systemUptime >= deadline {
                 timedOut = true
-                proc.terminate()
+                stop(proc)
                 break
             }
             Thread.sleep(forTimeInterval: 0.05)
@@ -888,6 +936,19 @@ enum WorkspaceRunner {
         return (code, timedOut, cancelled, text)
     }
 
+    /// On Windows a shell doesn't take the programs that it started with it.
+    private static func stop(_ process: Process) {
+        #if os(Windows)
+        let killer = Process()
+        let sysRoot = ProcessInfo.processInfo.environment.first { $0.key.uppercased() == "SYSTEMROOT" }?.value ?? "C:\\Windows"
+        killer.executableURL = URL(fileURLWithPath: sysRoot + "\\System32\\taskkill.exe")
+        killer.arguments = ["/T", "/F", "/PID", String(process.processIdentifier)]
+        (killer.standardInput, killer.standardOutput, killer.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice, FileHandle.nullDevice)
+        if (try? killer.run()) != nil { killer.waitUntilExit() }
+        #endif
+        if process.isRunning { process.terminate() }
+    }
+
     #if os(Windows)
     private static func runWindowsProcess(
         plan: PlannedCommand,
@@ -900,7 +961,10 @@ enum WorkspaceRunner {
             ?? "C:\\Windows\\System32\\cmd.exe"
         let exec: String
         let argv: [String]
-        if let direct = plan.directArgv, !plan.useShell, let first = direct.first {
+        if let bash = WindowsShell.bash {
+            exec = bash
+            argv = [bash, "-c", WindowsShell.prelude + plan.command]
+        } else if let direct = plan.directArgv, !plan.useShell, let first = direct.first {
             guard let resolved = SearchPath.find(first) else {
                 return (127, false, false, "Command not found on PATH: \(first)")
             }
@@ -918,10 +982,18 @@ enum WorkspaceRunner {
 
     /// Condenses long command output so smaller models immediately see failure lines and tail
     /// without burning context on hundreds of passing build/test lines.
-    static func condenseOutput(_ raw: String, exitCode: Int32, maxChars: Int = maxCondensedChars) -> (text: String, truncated: Bool) {
+    /// Output of up to `wholeChars` stays whole. Longer output of a command that worked gets that much room too,
+    /// and longer output of one that failed is condensed to `maxChars`.
+    static func condenseOutput(
+        _ raw: String,
+        exitCode: Int32,
+        maxChars: Int = maxCondensedChars,
+        wholeChars: Int = 0
+    ) -> (text: String, truncated: Bool) {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        let safeMax = max(128, maxChars)
-        guard trimmed.count > safeMax else { return (trimmed, false) }
+        let whole = max(128, maxChars, min(maxWholeChars, wholeChars))
+        guard trimmed.count > whole else { return (trimmed, false) }
+        let safeMax = exitCode == 0 ? whole : max(128, maxChars)
 
         let lines = trimmed.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         if exitCode != 0 {
@@ -957,10 +1029,24 @@ enum WorkspaceRunner {
         let usable = max(64, safeMax - reserve)
         let headBudget = max(32, Int(Double(usable) * 0.35))
         let tailBudget = max(32, usable - headBudget)
-        let head = trimmed.prefix(headBudget)
-        let tail = trimmed.suffix(tailBudget)
-        let omitted = max(0, trimmed.count - headBudget - tailBudget)
-        return ("\(head)\n...(\(omitted) chars omitted)...\n\(tail)", true)
+        guard wholeChars > 0 else {
+            let head = trimmed.prefix(headBudget)
+            let tail = trimmed.suffix(tailBudget)
+            let omitted = max(0, trimmed.count - headBudget - tailBudget)
+            return ("\(head)\n...(\(omitted) chars omitted)...\n\(tail)", true)
+        }
+
+        // Whole lines on both sides, and the line numbers of what is missing, so the model can ask for them.
+        var first = 0, used = 0
+        while first < lines.count, used + lines[first].count + 1 <= headBudget { used += lines[first].count + 1; first += 1 }
+        var last = lines.count, usedTail = 0
+        while last > first, usedTail + lines[last - 1].count + 1 <= tailBudget { usedTail += lines[last - 1].count + 1; last -= 1 }
+        guard first > 0 || last < lines.count, last > first else {
+            let omitted = max(0, trimmed.count - headBudget - tailBudget)
+            return ("\(trimmed.prefix(headBudget))\n[NOT SHOWN: \(omitted) characters]\n\(trimmed.suffix(tailBudget))", true)
+        }
+        let gap = "[NOT SHOWN: lines \(first + 1)-\(last) of \(lines.count)]"
+        return ((lines[..<first] + [gap] + lines[last...]).joined(separator: "\n"), true)
     }
 
     /// Thread-safe, bounded, single-use plan store for Web Chat `workspace_run` approvals.

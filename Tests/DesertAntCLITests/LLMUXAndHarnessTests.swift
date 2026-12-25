@@ -1433,7 +1433,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertEqual(parsed.toolCalls[0].name, "update_record")
         XCTAssertEqual(
             parsed.toolCalls[0].argumentsJSONString,
-            #"{"active":true,"count":42,"meta":{"dry_run":false,"retries":2},"note":"  line 1\n    indented line 2\n\n  line 4","ratio":1.0,"tags":["alpha","beta"],"zip":"02138"}"#
+            #"{"zip":"02138","count":42,"ratio":1.0,"active":true,"note":"  line 1\n    indented line 2\n\n  line 4","tags":["alpha","beta"],"meta":{"dry_run":false,"retries":2}}"#
         )
 
         // 2. Schema-guided string parameter stays a string even when the text looks numeric.
@@ -1466,7 +1466,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
             toolDefinitions: [stringSchemaTool]
         )
         XCTAssertEqual(schemaParsed.toolCalls.count, 1)
-        XCTAssertEqual(schemaParsed.toolCalls[0].argumentsJSONString, #"{"limit":5,"zip_code":"90210"}"#)
+        XCTAssertEqual(schemaParsed.toolCalls[0].argumentsJSONString, #"{"zip_code":"90210","limit":5}"#)
 
         // 3. Multiple parallel calls (across multiple <tool_call> blocks and multiple <function> blocks),
         // zero-argument calls, and unclosed </tool_call>.
@@ -1841,7 +1841,7 @@ final class LLMUXAndHarnessTests: XCTestCase {
         XCTAssertEqual(parsed.toolCalls[0].name, "run_bash")
         XCTAssertEqual(
             parsed.toolCalls[0].argumentsJSONString,
-            #"{"cmd":"ls -la /tmp\n  echo \"hi\"","env":{"A":1},"timeout":30}"#
+            #"{"cmd":"ls -la /tmp\n  echo \"hi\"","timeout":30,"env":{"A":1}}"#
         )
 
         // 3. Streaming 4 chars at a time splits `to=self` into reasoning, streams `to=commentary`,

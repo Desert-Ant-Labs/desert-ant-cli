@@ -36,6 +36,17 @@ Local language models work faster and stay sharper when they read only what they
 
 Before an approved edit writes to disk, desertant checks that the file was not modified externally while you were reviewing the diff. If it changed, the apply is aborted and nothing is overwritten.
 
+## Ant Stride
+
+`da chat` runs its tools with Ant Stride, a precompiled part of the release that decides what happens between the steps of a task:
+
+- **Long tasks:** When the conversation gets too long for the context window, the model first writes down what's left to do and which rules apply. Older results then make room, and the model goes on with your messages, the files it changed, and those notes.
+- **Loops:** A model that repeats a step is told so, and after the third time it only sees the last result. A model that keeps reading without getting further is stopped.
+- **Large output:** The model sees up to 22,000 characters of a command's output, and the numbers of the lines that were left out. A list of a large folder ends with the number of files in each subfolder.
+- **The check:** After an answer that changed files, the model checks its work in a private copy of the folder. When something was wrong, `da` corrects the files or tells you what it isn't sure about. The first answer stays on screen while the check runs. On Windows, the check runs before the turn ends. The check stops when you start typing a new message, so the model is ready for it. Small models, Plan mode, and turns with commands that may have changed something outside the folder have no check. Pass `--no-check` to turn it off, or type `/check off` in the chat.
+
+Ant Stride opens no files and no connections. The open-source CLI does the reading, the editing, and the asking, so every permission, lock, and backup on this page applies. A CLI you build from source works without it.
+
 ## Modes, `@` mentions, protected paths, and slash skills
 
 - **Modes (`Ask` / `Plan` / `Auto-edit`):** Press `Shift+Tab` (or run `/mode` / `/plan`, or click the composer mode pill in Web Chat) to switch between **Ask** (confirm each edit), **Plan** (read-only planning with mutating tools omitted), and **Auto-edit** (apply edits to unlocked, unprotected files without asking).
@@ -106,6 +117,7 @@ Snapshots survive restarts and browser reloads.
 /diff                 Show the latest applied diff
 /history              List recent snapshots across the folder
 /history draft.md     List snapshots for one file
+/undo                 Undo the last turn and restore files da wrote in it
 /revert               Undo the latest applied edit (verifies file has not diverged)
 /restore <id>         Restore any older snapshot (saves a safety backup of current file first)
 ```

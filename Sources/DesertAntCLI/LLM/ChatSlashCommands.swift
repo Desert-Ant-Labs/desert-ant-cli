@@ -15,14 +15,17 @@ enum ChatSlashCommands {
     /// Sorted integration capability identifiers advertised across `status/<pid>.json`,
     /// `da chat --list-commands --json`, and `da chat --capabilities --json`.
     static let integrationCapabilities: [String] = [
+        "background-check",
         "content-anchored-locks",
         "context-noop-skip",
         "direct-locks-write",
         "direct-permissions-write",
         "live-file-watch",
         "paths-discovery",
+        "queue-recall",
         "status-locks",
         "transcript-mentions",
+        "undo-restores-files",
     ]
 
     struct CommandsPayload: Encodable, Equatable, Sendable {
@@ -114,6 +117,7 @@ enum ChatSlashCommands {
         Command(name: "/web", arguments: "[on|off|always|ask|status|login|key|logout]", description: "Toggle web search & fetch, approvals, or Tavily sign-in", aliases: nil, category: "tools"),
         Command(name: "/mode", arguments: "[plan|ask|auto-edit]", description: "Switch between Plan first, Ask before editing, and Auto-edit (Shift+Tab)", aliases: ["/plan"], category: "workspace"),
         Command(name: "/auto-edit", arguments: "[on|off|save]", description: "Auto-approve unlocked edits and safe build/test commands (locked lines and Git still ask)", aliases: ["/autoedit"], category: "workspace"),
+        Command(name: "/check", arguments: "[on|off]", description: "Turn the check after answers on or off", aliases: nil, category: "workspace"),
         Command(name: "/allow", arguments: "[list|add <pattern>|rm <n|pattern>|clear]", description: "Manage project allowlist rules and approval settings", aliases: ["/permissions"], category: "workspace"),
         Command(name: "/protect", arguments: "[list|add <pattern>|rm <n|pattern>|clear]", description: "Manage files and folders that always ask for confirmation", aliases: ["/warn-list"], category: "workspace"),
         Command(name: "/dir", arguments: "[path|pick|off]", description: "Pick, connect, or detach the local working folder", aliases: nil, category: "workspace"),
@@ -133,8 +137,8 @@ enum ChatSlashCommands {
         Command(name: "/temp", arguments: "[0.0..2.0]", description: "Inspect or set sampling temperature", aliases: nil, category: "model"),
         Command(name: "/max-tokens", arguments: "[n|auto]", description: "Set per-reply token limit or auto (uncapped)", aliases: nil, category: "model"),
         Command(name: "/system", arguments: "[prompt|clear]", description: "Inspect, update, or clear the system prompt", aliases: nil, category: "session"),
-        Command(name: "/retry", arguments: nil, description: "Regenerate the last reply", aliases: ["/regen"], category: "editing"),
-        Command(name: "/undo", arguments: nil, description: "Remove the last turn from conversation history", aliases: nil, category: "editing"),
+        Command(name: "/retry", arguments: nil, description: "Regenerate the last reply without changing files on disk", aliases: ["/regen"], category: "editing"),
+        Command(name: "/undo", arguments: nil, description: "Remove the last turn and restore files da wrote in it", aliases: nil, category: "editing"),
         Command(name: "/copy", arguments: "[code]", description: "Copy the last reply or fenced code block to clipboard", aliases: nil, category: "editing"),
         Command(name: "/save", arguments: "[path.md]", description: "Export the conversation to a Markdown file", aliases: nil, category: "session"),
         Command(name: "/stats", arguments: nil, description: "Show speed, token usage, context, and memory stats", aliases: nil, category: "session"),
@@ -184,6 +188,8 @@ enum ChatSlashCommands {
                 "approval_response",
                 "tool_result",
                 "turn_end",
+                "check_start",
+                "check_end",
                 "context_compaction",
                 "context_compaction_rollback",
                 "history_rewind",
@@ -201,6 +207,7 @@ enum ChatSlashCommands {
                 "--auto-edit",
                 "--allow-all",
                 "--yolo",
+                "--no-check",
                 "--allow-web",
                 "--allow",
                 "--max-rounds",

@@ -49,7 +49,12 @@ struct ToolExecutor {
     /// The tools offered to the model, in the order it sees them.
     /// Uses progressive disclosure (`run_specialist`) by default so small local models see ~7 tools
     /// instead of 26, while keeping direct `desertant_<id>` names accepted in `allowedToolNames()`.
-    func definitions() -> [ServeToolDefinition] {
+    func definitions(useHarness: Bool = HarnessEngine.isHarnessEnabled) -> [ServeToolDefinition] {
+        let full = allDefinitions()
+        return useHarness ? HarnessEngine.shortenedTools(full) : full
+    }
+
+    private func allDefinitions() -> [ServeToolDefinition] {
         var defs: [ServeToolDefinition] = []
         if let workspace {
             let wsDefs = WorkspaceScope.toolDefinitions(for: workspace)
@@ -81,7 +86,10 @@ struct ToolExecutor {
 
     /// Names the parser accepts. Specialists also answer to `run_specialist`, `desertant_<id>`, and bare ids.
     func allowedToolNames() -> Set<String> {
-        var names = Set(definitions().map(\.name))
+        var names = Set(allDefinitions().map(\.name))
+        if let workspace, workspace.writable, mode != .plan {
+            names.insert(DocumentWorkspaceBridge.editToolName)
+        }
         if artifactStore != nil {
             names.insert(ContextArtifactStore.toolName)
         }
@@ -98,14 +106,15 @@ struct ToolExecutor {
     /// What a call would do that needs a yes, or nil when it only reads.
     /// Throws when the call can never run, such as a URL on the local network or an invalid edit.
     func action(for call: ParsedToolCall) throws -> ToolAction? {
+        if WorkspaceScope.isMutatingWorkspaceTool(call.name) {
+            guard let workspace else { return nil }
+            return try workspace.planMutation(for: call, locks: lockStore)?.action
+        }
         switch call.name {
         case WebSearchTool.name:
             return try WebSearchTool.action(for: call)
         case WebFetchTool.name:
             return try WebFetchTool.action(for: call)
-        case "workspace_edit_file", "workspace_write_file":
-            guard let workspace else { return nil }
-            return try workspace.planMutation(for: call, locks: lockStore)?.action
         case WorkspaceGit.toolName:
             guard let workspace else { return nil }
             return try WorkspaceGit.approvalAction(for: call, in: workspace)
@@ -144,6 +153,9 @@ struct ToolExecutor {
         willRun: () -> Void = {},
         didRun: () -> Void = {}
     ) async -> ToolExecutionResult {
+        // Rename arguments first, so the plan, lock, and approval checks all see the real path.
+        let call = call.withStandardPathArgument()
+
         // Fail-closed Plan mode enforcement runs first so even if a model attempts a muted tool
         // during Plan mode, it gets a clear explanation to finish planning first.
         if mode == .plan, let blocked = HarnessMode.blockedReasonInPlanMode(for: call) {
@@ -251,6 +263,7 @@ struct ToolExecutor {
                 plan: plannedCommand,
                 in: workspace,
                 callName: call.name,
+                maxOutputBytes: HarnessEngine.isHarnessEnabled ? maxReadBytes : nil,
                 isCancelled: isCancelled
             )
         }
@@ -275,7 +288,9 @@ struct ToolExecutor {
         summary: String? = nil,
         declined: Bool = false
     ) -> ToolExecutionResult {
-        let data = (try? JSONEncoder().encode(["error": message])) ?? Data("{}".utf8)
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.withoutEscapingSlashes]
+        let data = (try? encoder.encode(["error": message])) ?? Data("{}".utf8)
         return ToolExecutionResult(
             toolName: call.name,
             specialistID: call.name,

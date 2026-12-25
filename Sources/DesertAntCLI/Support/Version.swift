@@ -8,7 +8,7 @@ enum Version {
 
     static var core: String { Manifest.shared.sdkVersion }
 
-    static var full: String { "\(cli) (desert-ant-core \(core))" }
+    static var full: String { "\(cli) (desert-ant-core \(core)\(StrideLibrary.version.map { ", ant-stride \($0)" } ?? ""))" }
 
     static func isNewer(_ candidate: String, than current: String) -> Bool {
         func parts(_ s: String) -> [Int] {

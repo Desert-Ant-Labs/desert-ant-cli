@@ -73,16 +73,37 @@ print(find(json.load(sys.stdin)) or "")
   (cd "$pkgcore" && source Tools/dal.sh && dal_vendor_antkernels "$win_kernels_arch") >&2
 fi
 [[ "$(uname -s)" == "Darwin" ]] && linker+=(--build-system swiftbuild --arch arm64)
+# Ant Stride links in as a static library too. STRIDE=0 builds without it.
+if [[ "${STRIDE:-1}" != 0 ]]; then
+  ANTSTRIDE_LIB="${ANTSTRIDE_LIB:-$("${py:-python3}" Tools/vendor-antstride "$target")}"
+  [[ $windows == 0 ]] || ANTSTRIDE_LIB="$(cygpath -m "$ANTSTRIDE_LIB")"
+  export ANTSTRIDE_LIB
+else
+  unset ANTSTRIDE_LIB
+fi
 swift build -c release ${linker[@]+"${linker[@]}"}
 binary="$(swift build -c release --show-bin-path ${linker[@]+"${linker[@]}"})/desertant$exe"
 
 stage="dist/stage-$target"
 rm -rf "$stage" && mkdir -p "$stage" dist
 install -m 755 "$binary" "$stage/desertant$exe"
+if [[ -n "${ANTSTRIDE_LIB:-}" ]]; then
+  want="$("${py:-python3}" -c 'import json; print(json.load(open("stride.lock.json"))["version"])')"
+  have="$("$binary" --version)"
+  if [[ "$have" != *"ant-stride $want)"* ]]; then
+    echo "stride.lock.json pins Ant Stride $want, and this build is $have." >&2
+    exit 1
+  fi
+fi
 install -m 644 THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"
 # Burned-in captions look for fonts/ beside the binary.
 mkdir -p "$stage/fonts"
 install -m 644 fonts/*.ttf fonts/OFL.txt "$stage/fonts/"
+if [[ "$(uname -s)" == "Darwin" ]]; then
+  # Local symbols are a third of the binary. Changing it breaks the linker's ad hoc signature, so sign again.
+  strip -x "$stage/desertant"
+  codesign --force --sign - "$stage/desertant"
+fi
 if [[ $linux == 1 ]]; then
   # The static Swift runtime brings its debug info along; a download does not need it.
   strip "$stage/desertant"

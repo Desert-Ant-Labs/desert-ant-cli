@@ -80,10 +80,11 @@ if swift test ${scratch[@]+"${scratch[@]}"} >"$test_log" 2>&1; then
   grep -E "error:|Executed .* tests" "$test_log" | tail -1 || true
 else
   # A crash ends the run without a summary, so name the test that was running.
-  grep -E "error:|Fatal error" "$test_log" | head -20 || true
+  grep -E "error:|Fatal error" "$test_log" | grep -v "error: SwiftCompile" | head -20 || true
   grep -E "Executed .* tests" "$test_log" | tail -1 || true
   grep -E "Test Case .* started" "$test_log" | tail -1 | sed 's/^/Last test started: /' || true
-  if ! grep -Eq "error:|Fatal error|Executed .* tests" "$test_log"; then
+  # Without an error line above, the end of the log is all there is to go by.
+  if ! grep -Eq "error:|Fatal error" "$test_log"; then
     tail -20 "$test_log" || true
   fi
   fail=1

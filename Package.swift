@@ -15,6 +15,10 @@ let core = localCorePath.map {
 let coreDependency: Package.Dependency = localCorePath.map { .package(path: $0) }
     ?? .package(url: "https://github.com/desert-ant-labs/desert-ant-core.git", exact: "7.1.1")
 
+// Ant Stride runs the tools in chat and comes as a precompiled static library, pinned in stride.lock.json.
+// Tools/package downloads it and sets ANTSTRIDE_LIB to its path. Without it the CLI builds and works on its own.
+let strideLibrary = Context.environment["ANTSTRIDE_LIB"] ?? ""
+
 let package = Package(
     name: "desert-ant-cli",
     platforms: [
@@ -22,6 +26,7 @@ let package = Package(
     ],
     products: [
         .executable(name: "desertant", targets: ["DesertAntCLI"]),
+        .library(name: "DesertAntDocuments", targets: ["DesertAntDocuments"]),
     ],
     dependencies: [
         .package(url: "https://github.com/apple/swift-argument-parser.git", from: "1.5.0"),
@@ -29,9 +34,16 @@ let package = Package(
         coreDependency,
     ],
     targets: [
+        // Standalone, zero-CLI document & extension library shared by DesertAntCLI, da serve,
+        // background flows/cron jobs, and native macOS/iOS apps.
+        .target(
+            name: "DesertAntDocuments",
+            dependencies: []
+        ),
         .executableTarget(
             name: "DesertAntCLI",
             dependencies: [
+                .target(name: "DesertAntDocuments"),
                 .product(name: "ArgumentParser", package: "swift-argument-parser"),
                 .product(name: "Yams", package: "Yams"),
                 .product(name: "Emo", package: core),
@@ -57,14 +69,23 @@ let package = Package(
                 .product(name: "ModelStore", package: core),
                 .product(name: "Usage", package: core),
                 .target(name: "CGlibcCompat", condition: .when(platforms: [.linux])),
-            ],
-            swiftSettings: [.define("TITLE")]
+            ] + (strideLibrary.isEmpty ? [] : [.target(name: "CAntStride")]),
+            swiftSettings: [.define("TITLE")] + (strideLibrary.isEmpty ? [] : [.define("ANTSTRIDE")])
+        ),
+        // The C header of Ant Stride, and the library behind it.
+        .target(
+            name: "CAntStride",
+            linkerSettings: strideLibrary.isEmpty ? [] : [.unsafeFlags([strideLibrary])]
         ),
         // Two glibc 2.38 symbols the Ant Kernels libraries ask for; see glibc_compat.c.
         .target(name: "CGlibcCompat"),
         .testTarget(
             name: "DesertAntCLITests",
             dependencies: ["DesertAntCLI"]
+        ),
+        .testTarget(
+            name: "DesertAntDocumentsTests",
+            dependencies: ["DesertAntDocuments"]
         ),
     ]
 )

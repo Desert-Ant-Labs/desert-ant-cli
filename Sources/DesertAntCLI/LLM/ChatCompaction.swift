@@ -51,7 +51,7 @@ enum ChatCompaction {
             switch name {
             case "workspace_read_file", "workspace_list_files":
                 read.insert(path)
-            case "workspace_edit_file":
+            case "workspace_edit_file", DocumentWorkspaceBridge.editToolName:
                 edited.insert(path)
             case "workspace_write_file":
                 written.insert(path)
@@ -204,26 +204,44 @@ enum ChatCompaction {
         messages.reduce(0) { $0 + estimateTokens(for: $1) + 4 }
     }
 
+    // MARK: - Thinking in the conversation
+
+    static func withThinking(_ thinking: String, _ text: String) -> String {
+        thinking.isEmpty ? text : "<think>\n\(thinking)\n</think>\n\(text)"
+    }
+
+    /// Removes earlier thinking and returns roughly how many tokens that frees.
+    static func dropThinking(in messages: inout [LLMMessage]) -> Int {
+        var bytes = 0
+        for i in messages.indices where messages[i].role == .assistant && messages[i].content.hasPrefix("<think>") {
+            let visible = ThinkStreamFilter.stripThinkBlocks(messages[i].content).trimmingCharacters(in: .whitespacesAndNewlines)
+            bytes += messages[i].content.utf8.count - visible.utf8.count
+            messages[i] = LLMMessage(role: .assistant, content: visible)
+        }
+        return bytes / 4
+    }
+
     // MARK: - Context-Aware Tool & Read Budgets
 
     /// Computes how many raw file bytes `workspace_read_file` may return so a single read
-    /// takes at most a quarter of the remaining usable context (or less when multiple tools
-    /// run in the same round), while leaving headroom below `toolResponseByteBudget` for
+    /// takes at most half of the remaining usable context (or less when more tools are
+    /// still to run in the same round), while leaving headroom below `toolResponseByteBudget` for
     /// line numbers, JSON escaping, and pagination/lock metadata.
     static func readByteBudget(
         contextWindow: Int,
         usedTokens: Int,
         toolCount: Int = 1,
-        maxCapBytes: Int = WorkspaceScope.maxReadBytes
+        maxCapBytes: Int = WorkspaceScope.maxReadBytes,
+        useHarness: Bool = HarnessEngine.isHarnessEnabled
     ) -> Int {
         let cap = max(256, maxCapBytes)
         let window = max(4096, contextWindow)
         let effective = Settings.defaults(forContextWindow: window)
         let usableRemaining = max(0, window - effective.reserveTokens - max(0, usedTokens))
-        let divisor = max(4, max(1, toolCount) * 2)
+        let divisor = useHarness ? (max(1, toolCount) + 1) : max(4, max(1, toolCount) * 2)
         let shareTokens = max(512, usableRemaining / divisor)
         // Dense tables, numbers, line-number prefixes, and JSON escaping tokenize around ~2 bytes/token.
-        let respCap = toolResponseByteBudget(contextWindow: window, usedTokens: usedTokens, toolCount: toolCount)
+        let respCap = toolResponseByteBudget(contextWindow: window, usedTokens: usedTokens, toolCount: toolCount, useHarness: useHarness)
         let rawBudget = min(shareTokens * 2, (respCap * 62) / 100)
         return min(cap, max(1024, rawBudget))
     }
@@ -233,14 +251,22 @@ enum ChatCompaction {
     static func toolResponseByteBudget(
         contextWindow: Int,
         usedTokens: Int,
-        toolCount: Int = 1
+        toolCount: Int = 1,
+        useHarness: Bool = HarnessEngine.isHarnessEnabled
     ) -> Int {
         let window = max(4096, contextWindow)
         let effective = Settings.defaults(forContextWindow: window)
         let usableRemaining = max(0, window - effective.reserveTokens - max(0, usedTokens))
-        let divisor = max(3, max(1, toolCount) * 2)
+        let divisor = useHarness ? (max(1, toolCount) + 1) : max(3, max(1, toolCount) * 2)
         let shareTokens = max(768, usableRemaining / divisor)
         return max(1536, min(80 * 1024, shareTokens * 2))
+    }
+
+    /// What a result gets at least in a chat, where a fold makes room right after it. Without this, results
+    /// shrink to a few lines just before a fold, and the model needs many steps to read one file.
+    /// The results of one round share a quarter of the window, which fits after a fold.
+    static func roomAfterFold(contextWindow: Int, roundTokens: Int, toolCount: Int = 1) -> Int {
+        HarnessEngine.roomAfterFold(contextWindow: contextWindow, roundTokens: roundTokens, toolCount: toolCount)
     }
 
     /// Trims a single tool payload to `maxBytes` on a UTF-8/line boundary when a tool's
@@ -330,15 +356,19 @@ enum ChatCompaction {
     static func microCompact(
         in messages: inout [LLMMessage],
         contextWindow: Int,
-        keepRecentToolRounds: Int = 2,
+        keepRecentToolRounds: Int = 3,
         settings: Settings? = nil,
         overheadTokens: Int = 0,
-        force: Bool = false
+        targetTokensOverride: Int? = nil,
+        protectedPaths: Set<String> = [],
+        commandChangedByCallId: [String: [String]] = [:],
+        force: Bool = false,
+        chronologicalStaleOrder: Bool = false
     ) -> MicroCompactResult? {
         let window = max(4096, contextWindow)
         let effective = settings ?? Settings.defaults(forContextWindow: window)
         let extraOverhead = max(0, overheadTokens)
-        let targetMaxTokens = max(1024, window - effective.reserveTokens)
+        let targetMaxTokens = targetTokensOverride ?? max(1024, window - effective.reserveTokens)
         let tokensBefore = estimateTokens(for: messages) + extraOverhead
         guard force || tokensBefore > targetMaxTokens else { return nil }
 
@@ -370,11 +400,15 @@ enum ChatCompaction {
         func responseSucceeded(_ body: String) -> Bool {
             let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return false }
-            if let data = trimmed.data(using: .utf8),
-               let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+            if let json = LocalContextEngine.parseToolResultJSON(trimmed) {
                 if let err = json["error"] as? String, !err.isEmpty { return false }
                 if let ok = json["ok"] as? Bool, !ok { return false }
                 if let declined = json["declined"] as? Bool, declined { return false }
+                if let skipped = json["skipped"] as? Bool, skipped { return false }
+                if let isError = json["isError"] as? Bool, isError { return false }
+                if let timedOut = json["timedOut"] as? Bool, timedOut { return false }
+                if let cancelled = json["cancelled"] as? Bool, cancelled { return false }
+                if let code = json["exitCode"] as? Int, code != 0 { return false }
             }
             return true
         }
@@ -425,10 +459,11 @@ enum ChatCompaction {
                 let normPath = path.map(normalizedPath)
                 let readKey: String? = {
                     guard tc.name == "workspace_read_file", let p = normPath else { return nil }
+                    let sec = stringField("section", in: obj) ?? ""
                     let off = intField("offset", in: obj) ?? 1
                     let lim = intField("limit", in: obj) ?? 0
                     let outl = (obj["outline"] == .bool(true)) ? 1 : 0
-                    return "\(p)#\(off)#\(lim)#\(outl)"
+                    return "\(p)#\(sec)#\(off)#\(lim)#\(outl)"
                 }()
                 let eid = pos < alignedIDs.count ? alignedIDs[pos] : nil
                 let callSucceeded: Bool = {
@@ -442,8 +477,13 @@ enum ChatCompaction {
                     return false
                 }()
                 if callSucceeded {
-                    if (tc.name == "workspace_edit_file" || tc.name == "workspace_write_file"), let p = normPath {
+                    if WorkspaceScope.isMutatingWorkspaceTool(tc.name), let p = normPath {
                         latestMutatedMsgByPath[p] = idx
+                    } else if tc.name == WorkspaceRunner.toolName,
+                              let changed = commandChangedByCallId[eid ?? tc.id] {
+                        for changedPath in changed {
+                            latestMutatedMsgByPath[normalizedPath(changedPath)] = idx
+                        }
                     }
                     if let rk = readKey {
                         latestReadMsgByKey[rk] = idx
@@ -483,14 +523,12 @@ enum ChatCompaction {
             return "[Cleared earlier \(resolvedName)\(detail) output (\(kb)KB) to free context; re-run if needed]"
         }
 
+        let normalizedProtected = Set(protectedPaths.map(normalizedPath))
         var supersededCount = 0
         var clearedCount = 0
 
-        for (pos, idx) in toolIndices.enumerated() {
-            let isStaleRound = pos < protectedStart
-            let currentTotal = estimateTokens(for: messages) + extraOverhead
-            let needMaskMore = force || currentTotal > targetMaxTokens
-
+        // Pass 1: Clear superseded reads (files edited or re-read with the same slice later).
+        for idx in toolIndices {
             let original = messages[idx].content
             let blocks = extractToolResponseBlocks(from: original)
             guard !blocks.isEmpty else { continue }
@@ -509,9 +547,7 @@ enum ChatCompaction {
                     if !block.id.isEmpty, let matched = pairedCalls.first(where: { $0.id == block.id }) {
                         return matched.meta
                     }
-                    if blockIdx < pairedCalls.count {
-                        return pairedCalls[blockIdx].meta
-                    }
+                    if blockIdx < pairedCalls.count { return pairedCalls[blockIdx].meta }
                     return nil
                 }()
                 let isSuperseded: Bool = {
@@ -524,15 +560,79 @@ enum ChatCompaction {
                     }
                     return false
                 }()
-                let shouldClear = isSuperseded || (isStaleRound && needMaskMore)
-                if shouldClear {
-                    let stub = formatStub(name: block.name, meta: meta, body: block.body, superseded: isSuperseded)
+                if isSuperseded {
+                    let stub = formatStub(name: block.name, meta: meta, body: block.body, superseded: true)
                     if stub.utf8.count < block.body.utf8.count {
                         changed = true
-                        if isSuperseded { supersededCount += 1 }
+                        supersededCount += 1
                         clearedCount += 1
                         return "\(openTag)\n\(stub)\n</tool_response>"
                     }
+                }
+                return "\(openTag)\n\(block.body)\n</tool_response>"
+            }
+            if changed {
+                messages[idx] = .user(rebuiltParts.joined(separator: "\n"))
+            }
+        }
+
+        // Pass 2: If still over targetMaxTokens (or unconditionally when force == true without a target override),
+        // clear stale rounds older than `keepRecentToolRounds`, oldest and largest first, never clearing
+        // reads of protected instruction documents, and stop as soon as we reach `targetMaxTokens`.
+        let alwaysClearStale = force && targetTokensOverride == nil
+        var staleCandidates: [(pos: Int, msgIdx: Int, bytes: Int)] = []
+        for pos in 0..<protectedStart {
+            let idx = toolIndices[pos]
+            let sz = messages[idx].content.utf8.count
+            if sz > 340 {
+                staleCandidates.append((pos: pos, msgIdx: idx, bytes: sz))
+            }
+        }
+        if !chronologicalStaleOrder {
+            staleCandidates.sort { lhs, rhs in
+                let lhsScore = Double(protectedStart - lhs.pos) * Double(lhs.bytes)
+                let rhsScore = Double(protectedStart - rhs.pos) * Double(rhs.bytes)
+                if lhsScore != rhsScore { return lhsScore > rhsScore }
+                return lhs.pos < rhs.pos
+            }
+        }
+
+        for cand in staleCandidates {
+            let currentTotal = estimateTokens(for: messages) + extraOverhead
+            if !alwaysClearStale && currentTotal <= targetMaxTokens { break }
+
+            let idx = cand.msgIdx
+            let original = messages[idx].content
+            let blocks = extractToolResponseBlocks(from: original)
+            guard !blocks.isEmpty else { continue }
+            let pairedCalls = (idx > 0) ? (callsByMsgIndex[idx - 1] ?? []) : []
+
+            var changed = false
+            let rebuiltParts: [String] = blocks.enumerated().map { (blockIdx, block) in
+                var attrs: [String] = []
+                if !block.name.isEmpty { attrs.append("name=\"\(block.name)\"") }
+                if !block.id.isEmpty { attrs.append("id=\"\(block.id)\"") }
+                let openTag = attrs.isEmpty ? "<tool_response>" : "<tool_response \(attrs.joined(separator: " "))>"
+                guard block.body.utf8.count > 300 else {
+                    return "\(openTag)\n\(block.body)\n</tool_response>"
+                }
+                let meta: CallMeta? = {
+                    if !block.id.isEmpty, let matched = pairedCalls.first(where: { $0.id == block.id }) {
+                        return matched.meta
+                    }
+                    if blockIdx < pairedCalls.count { return pairedCalls[blockIdx].meta }
+                    return nil
+                }()
+                if let meta, meta.name == "workspace_read_file",
+                   let p = meta.path.map(normalizedPath),
+                   normalizedProtected.contains(p) {
+                    return "\(openTag)\n\(block.body)\n</tool_response>"
+                }
+                let stub = formatStub(name: block.name, meta: meta, body: block.body, superseded: false)
+                if stub.utf8.count < block.body.utf8.count {
+                    changed = true
+                    clearedCount += 1
+                    return "\(openTag)\n\(stub)\n</tool_response>"
                 }
                 return "\(openTag)\n\(block.body)\n</tool_response>"
             }
@@ -857,9 +957,10 @@ enum ChatCompaction {
                         }
                     }
                 } else {
-                    let text = msg.content.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let written = ChatMessageOrigin.shared.userText(of: msg.content)
+                    let text = (written ?? msg.content).trimmingCharacters(in: .whitespacesAndNewlines)
                     if !text.isEmpty {
-                        blocks.append("[User]: \(text)")
+                        blocks.append("\(written == nil ? "[Reminder]" : "[User]"): \(text)")
                     }
                 }
             case .assistant:
@@ -956,10 +1057,10 @@ enum ChatCompaction {
         return "\n\n" + sections.joined(separator: "\n\n")
     }
 
-    /// Strips any existing `<read-files>` / `<modified-files>` tags before appending fresh deterministic ones.
+    /// Strips any existing `<read-files>`, `<modified-files>`, `<user-messages>`, `<pinned-documents>`, or `<work-state>` tags before appending fresh deterministic ones.
     static func stripFileOperationsXML(from text: String) -> String {
         var cleaned = text
-        for tag in ["read-files", "modified-files"] {
+        for tag in ["read-files", "modified-files", "user-messages", "pinned-documents", "work-state"] {
             if let regex = try? NSRegularExpression(pattern: #"\s*<\#(tag)>[\s\S]*?</\#(tag)>"#, options: []) {
                 cleaned = regex.stringByReplacingMatches(
                     in: cleaned,
@@ -1006,11 +1107,14 @@ enum ChatCompaction {
         ]
     }
 
-    /// Cleans the model's raw summary output and appends deterministic `<read-files>` / `<modified-files>` lists.
+    /// Cleans the model's raw summary output and appends deterministic `<user-messages>`, `<pinned-documents>`, `<work-state>`, `<read-files>`, and `<modified-files>` blocks.
     static func finalizeSummary(
         rawModelOutput: String,
         previousSummary: String?,
-        fileOps: FileOperations
+        fileOps: FileOperations,
+        userMessagesBlock: String? = nil,
+        pinnedDocumentsBlock: String? = nil,
+        workStateBlock: String? = nil
     ) -> (summary: String, readFiles: [String], modifiedFiles: [String]) {
         let stripped = ServeToolCodec.stripFramingTokens(
             from: ThinkStreamFilter.stripThinkBlocks(rawModelOutput)
@@ -1020,11 +1124,18 @@ enum ChatCompaction {
             if let prev = previousSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !prev.isEmpty {
                 base = stripFileOperationsXML(from: prev)
             } else {
-                base = "## Active Request\nContinue the active conversation from the recent messages below."
+                base = "## Earlier Completed Work\nContinue the active conversation from the recent messages below."
             }
         }
+        var extraBlocks: [String] = []
+        for rawBlock in [userMessagesBlock, pinnedDocumentsBlock, workStateBlock] {
+            if let block = rawBlock?.trimmingCharacters(in: .whitespacesAndNewlines), !block.isEmpty {
+                extraBlocks.append(block)
+            }
+        }
+        let extraSuffix = extraBlocks.isEmpty ? "" : "\n\n" + extraBlocks.joined(separator: "\n\n")
         let (readFiles, modifiedFiles) = fileOps.computeLists()
-        let full = base + formatFileOperationsXML(readFiles: readFiles, modifiedFiles: modifiedFiles)
+        let full = base + extraSuffix + formatFileOperationsXML(readFiles: readFiles, modifiedFiles: modifiedFiles)
         return (full, readFiles, modifiedFiles)
     }
 

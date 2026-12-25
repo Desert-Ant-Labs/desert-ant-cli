@@ -53,7 +53,7 @@ enum ChatSessionLock {
             defer { lock.unlock() }
             #if canImport(WinSDK)
             if let h = fileHandle, h != INVALID_HANDLE_VALUE {
-                var overlapped = OVERLAPPED()
+                var overlapped = ChatSessionLock.lockRegion()
                 _ = UnlockFileEx(h, 0, 1, 0, &overlapped)
                 CloseHandle(h)
                 fileHandle = nil
@@ -153,7 +153,7 @@ enum ChatSessionLock {
         try? FileManager.default.createDirectory(atPath: parentDir, withIntermediateDirectories: true)
 
         #if canImport(WinSDK)
-        let wide = Array(lockPath.utf16) + [0]
+        let wide = lockPath.widePath
         let handle = wide.withUnsafeBufferPointer { ptr in
             CreateFileW(
                 ptr.baseAddress,
@@ -168,7 +168,7 @@ enum ChatSessionLock {
         guard let handle, handle != INVALID_HANDLE_VALUE else {
             return .alreadyOpen(pid: readLockPID(at: lockPath) ?? -1)
         }
-        var overlapped = OVERLAPPED()
+        var overlapped = lockRegion()
         let locked = LockFileEx(
             handle,
             DWORD(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY),
@@ -201,12 +201,21 @@ enum ChatSessionLock {
         #endif
     }
 
+    #if canImport(WinSDK)
+    /// A byte past the end of the file. Windows doesn't let others read a locked byte, and they have to read the PID.
+    fileprivate static func lockRegion() -> OVERLAPPED {
+        var region = OVERLAPPED()
+        region.OffsetHigh = 1
+        return region
+    }
+    #endif
+
     /// Non-blocking probe to check whether another process currently holds `<filePath>.session.lock`.
     static func probeLockHolder(forTranscriptPath filePath: String) -> Int32? {
         let lockPath = lockFilePath(forTranscriptPath: filePath)
         guard FileManager.default.fileExists(atPath: lockPath) else { return nil }
         #if canImport(WinSDK)
-        let wide = Array(lockPath.utf16) + [0]
+        let wide = lockPath.widePath
         let handle = wide.withUnsafeBufferPointer { ptr in
             CreateFileW(
                 ptr.baseAddress,
@@ -224,7 +233,7 @@ enum ChatSessionLock {
             }
             return nil
         }
-        var overlapped = OVERLAPPED()
+        var overlapped = lockRegion()
         let locked = LockFileEx(
             handle,
             DWORD(LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY),

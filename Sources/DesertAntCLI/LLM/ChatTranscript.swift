@@ -398,6 +398,7 @@ enum ChatTranscript {
         let stopReason: String // "done", "stopped", "repetition", "error", "length"
         var phase: String? = nil // "thinking" or "output" when stopReason == "repetition"
         var kept: Bool? = nil
+        var priorCheck: String? = nil
         let error: String?
         let usage: Usage
         let metrics: TurnMetrics?
@@ -458,6 +459,46 @@ enum ChatTranscript {
         }
     }
 
+    struct CheckValueChange: Codable, Equatable, Sendable {
+        let file: String
+        let key: String?
+        let before: String
+        let after: String
+
+        static func clipped(_ value: String, maxChars: Int = 200) -> String {
+            guard value.count > maxChars else { return value }
+            return String(value.prefix(max(0, maxChars - 3))) + "..."
+        }
+    }
+
+    struct CheckStartRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let turnId: String?
+        let files: [String]
+    }
+
+    /// A value the check isn't sure about, with the values it found.
+    struct CheckUnsureValue: Codable, Equatable, Sendable {
+        let file: String
+        let key: String?
+        let values: [String]
+    }
+
+    struct CheckEndRecord: Codable, Equatable, Sendable {
+        let type: String
+        let id: String
+        let timestamp: String
+        let turnId: String?
+        let outcome: String // "agreed", "corrected", "unsure", "stopped", "skipped"
+        let files: [String]
+        let changes: [CheckValueChange]
+        var firstStepTtftMs: Double? = nil
+        var reason: String? = nil
+        var unsure: [CheckUnsureValue]? = nil
+    }
+
     struct HistoryRewindRecord: Codable, Equatable, Sendable {
         let type: String
         let id: String
@@ -484,6 +525,8 @@ enum ChatTranscript {
         case approvalResponse(ApprovalResponseRecord)
         case toolResult(ToolResultRecord)
         case turnEnd(TurnEndRecord)
+        case checkStart(CheckStartRecord)
+        case checkEnd(CheckEndRecord)
         case contextCompaction(ContextCompactionRecord)
         case contextCompactionRollback(ContextCompactionRollbackRecord)
         case historyRewind(HistoryRewindRecord)
@@ -505,6 +548,8 @@ enum ChatTranscript {
             case .approvalResponse(let r): return r.type
             case .toolResult(let r): return r.type
             case .turnEnd(let r): return r.type
+            case .checkStart(let r): return r.type
+            case .checkEnd(let r): return r.type
             case .contextCompaction(let r): return r.type
             case .contextCompactionRollback(let r): return r.type
             case .historyRewind(let r): return r.type
@@ -528,6 +573,8 @@ enum ChatTranscript {
             case .approvalResponse(let r): return r.timestamp
             case .toolResult(let r): return r.timestamp
             case .turnEnd(let r): return r.timestamp
+            case .checkStart(let r): return r.timestamp
+            case .checkEnd(let r): return r.timestamp
             case .contextCompaction(let r): return r.timestamp
             case .contextCompactionRollback(let r): return r.timestamp
             case .historyRewind(let r): return r.timestamp
@@ -964,6 +1011,7 @@ enum ChatTranscript {
             stopReason: String,
             phase: String? = nil,
             kept: Bool? = nil,
+            priorCheck: String? = nil,
             error: String? = nil,
             usage: Usage,
             metrics: TurnMetrics? = nil
@@ -976,9 +1024,60 @@ enum ChatTranscript {
                 stopReason: stopReason,
                 phase: normalizedOptional(phase),
                 kept: kept,
+                priorCheck: normalizedOptional(priorCheck),
                 error: normalizedOptional(error),
                 usage: usage,
                 metrics: metrics
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeCheckStart(
+            turnId: String? = nil,
+            files: [String]
+        ) -> CheckStartRecord {
+            let rec = CheckStartRecord(
+                type: "check_start",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: turnId ?? currentTurnID(),
+                files: files
+            )
+            appendRecord(rec)
+            return rec
+        }
+
+        @discardableResult
+        func writeCheckEnd(
+            turnId: String? = nil,
+            outcome: String,
+            files: [String],
+            changes: [CheckValueChange] = [],
+            firstStepTtftMs: Double? = nil,
+            reason: String? = nil,
+            unsure: [CheckUnsureValue] = []
+        ) -> CheckEndRecord {
+            let clippedChanges = changes.map {
+                CheckValueChange(
+                    file: $0.file,
+                    key: $0.key,
+                    before: CheckValueChange.clipped($0.before),
+                    after: CheckValueChange.clipped($0.after)
+                )
+            }
+            let rec = CheckEndRecord(
+                type: "check_end",
+                id: nextRecordID(),
+                timestamp: ChatTranscript.formatISO8601(),
+                turnId: turnId ?? currentTurnID(),
+                outcome: outcome,
+                files: files,
+                changes: clippedChanges,
+                firstStepTtftMs: firstStepTtftMs,
+                reason: reason,
+                unsure: unsure.isEmpty ? nil : unsure.map { CheckUnsureValue(file: $0.file, key: $0.key, values: $0.values.map { CheckValueChange.clipped($0) }) }
             )
             appendRecord(rec)
             return rec
@@ -1225,6 +1324,10 @@ enum ChatTranscript {
                 if let r = try? decoder.decode(ToolResultRecord.self, from: lineData) { out.append(.toolResult(r)) }
             case "turn_end":
                 if let r = try? decoder.decode(TurnEndRecord.self, from: lineData) { out.append(.turnEnd(r)) }
+            case "check_start":
+                if let r = try? decoder.decode(CheckStartRecord.self, from: lineData) { out.append(.checkStart(r)) }
+            case "check_end":
+                if let r = try? decoder.decode(CheckEndRecord.self, from: lineData) { out.append(.checkEnd(r)) }
             case "context_compaction":
                 if let r = try? decoder.decode(ContextCompactionRecord.self, from: lineData) { out.append(.contextCompaction(r)) }
             case "context_compaction_rollback":
@@ -1410,7 +1513,7 @@ enum ChatTranscript {
                     flushToolBatchIntoMessages()
                 }
                 let body = tr.payload ?? tr.text
-                pendingToolResponses.append("<tool_response name=\"\(tr.tool)\" id=\"\(tr.callId)\">\n\(body)\n</tool_response>")
+                pendingToolResponses.append("<tool_response name=\"\(tr.tool)\" id=\"\(tr.callId)\">\n\(ToolBlock.contained(body))\n</tool_response>")
 
             case .turnEnd(let te):
                 let aborted = te.stopReason == "stopped" || te.stopReason == "repetition" || te.stopReason == "error"
@@ -1469,7 +1572,7 @@ enum ChatTranscript {
                     }
                 }
 
-            case .approvalRequest, .approvalResponse, .unknown:
+            case .approvalRequest, .approvalResponse, .checkStart, .checkEnd, .unknown:
                 break
             }
         }

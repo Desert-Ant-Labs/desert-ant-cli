@@ -2,14 +2,17 @@
   "schemaVersion": 1,
   "cliVersion": "1.3.0",
   "capabilities": [
+    "background-check",
     "content-anchored-locks",
     "context-noop-skip",
     "direct-locks-write",
     "direct-permissions-write",
     "live-file-watch",
     "paths-discovery",
+    "queue-recall",
     "status-locks",
-    "transcript-mentions"
+    "transcript-mentions",
+    "undo-restores-files"
   ],
   "commands": [
     {

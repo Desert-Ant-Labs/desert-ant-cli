@@ -241,6 +241,7 @@ def main():
         ("history-index.json", "history-index.schema.json"),
         ("skill.parsed.json", "skill.schema.json"),
         ("server.json", "server.schema.json"),
+        ("document-extension.json", "document-extension.schema.json"),
     ]
 
     for fx_name, sc_name in fixture_pairs:

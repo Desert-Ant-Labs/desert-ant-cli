@@ -144,15 +144,15 @@ final class HarnessIntelligenceTests: XCTestCase {
     }
 
     func testToolLoopGuardDetectsRepeatsAndScalesBudgetsForSmallModels() {
-        XCTAssertEqual(ToolLoopGuard.inferTier(modelID: "qwen3.5-4b", contextWindow: 65_536), .small)
-        XCTAssertEqual(ToolLoopGuard.inferTier(modelID: "gemma-4-e4b", contextWindow: 131_072), .small)
-        XCTAssertEqual(ToolLoopGuard.inferTier(modelID: "qwen4-35b-a3b", contextWindow: 131_072), .medium)
+        XCTAssertEqual(BasicToolLoopGuard.inferTier(modelID: "qwen3.5-4b", contextWindow: 65_536), .small)
+        XCTAssertEqual(BasicToolLoopGuard.inferTier(modelID: "gemma-4-e4b", contextWindow: 131_072), .small)
+        XCTAssertEqual(BasicToolLoopGuard.inferTier(modelID: "qwen4-35b-a3b", contextWindow: 131_072), .medium)
 
-        let smallBudget = ToolLoopGuard.effectiveReadBytes(modelID: "qwen3.5-4b", contextWindow: 32_768, contextUsed: 4_000)
-        let largeBudget = ToolLoopGuard.effectiveReadBytes(modelID: "qwen4-35b-a3b", contextWindow: 131_072, contextUsed: 4_000)
+        let smallBudget = BasicToolLoopGuard.effectiveReadBytes(modelID: "qwen3.5-4b", contextWindow: 32_768, contextUsed: 4_000)
+        let largeBudget = BasicToolLoopGuard.effectiveReadBytes(modelID: "qwen4-35b-a3b", contextWindow: 131_072, contextUsed: 4_000)
         XCTAssertLessThan(smallBudget, largeBudget)
 
-        let guardObj = ToolLoopGuard()
+        let guardObj = BasicToolLoopGuard()
         let call = ParsedToolCall(
             id: "c1",
             name: "workspace_edit_file",

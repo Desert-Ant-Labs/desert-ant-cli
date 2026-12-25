@@ -1,3 +1,4 @@
+import DesertAntDocuments
 import Foundation
 
 /// Fast `@file` and `@file#Heading` suggestion engine and safe prompt mention resolver shared
@@ -121,10 +122,11 @@ enum MentionResolver {
             entries = (try? workspace.listFilesDetailed(filter: filterArg, limit: cappedLimit * 2))?.entries ?? []
         }
 
+        let richExts = DocumentWorkspaceBridge.richBinaryDocumentExtensions(workspaceRoot: workspace.rootURL)
         var out: [Suggestion] = []
         for entry in entries {
             let ext = (entry.path as NSString).pathExtension.lowercased()
-            if WorkspaceSearch.binaryExtensions.contains(ext) { continue }
+            if WorkspaceSearch.binaryExtensions.contains(ext) && !richExts.contains(ext) { continue }
             let insert = entry.path.contains(" ") ? "\"\(entry.path)\"" : entry.path
             let kb = max(1, (entry.bytes + 512) / 1024)
             let detail = entry.bytes < 1024 ? "\(entry.bytes)B" : "\(kb)KB"
@@ -231,16 +233,39 @@ enum MentionResolver {
             }
             guard !pathPart.isEmpty else { continue }
 
-            // Strictly validate inside workspace sandbox and reject binaries AFTER symlink resolution.
+            // Strictly validate inside workspace sandbox and reject unhandled binaries AFTER symlink resolution.
             guard let url = try? workspace.resolve(pathPart) else { continue }
             let resolvedExt = url.pathExtension.lowercased()
-            if WorkspaceSearch.binaryExtensions.contains(resolvedExt) { continue }
+            let isRichDoc = DocumentWorkspaceBridge.isRichDocument(url: url, workspaceRoot: workspace.rootURL)
+            if WorkspaceSearch.binaryExtensions.contains(resolvedExt) && !isRichDoc { continue }
             var isDir: ObjCBool = false
             guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else {
                 continue
             }
             let rel = workspace.relativePath(for: url)
             let perItemBudget = min(remaining, max(2048, maxTotalBytes / 2))
+
+            if isRichDoc,
+               let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .read, workspaceRoot: workspace.rootURL) {
+                let req = DocumentReadRequest(section: headingPart, maxBytes: perItemBudget)
+                if let res = try? handler.read(at: url, request: req) {
+                    let body = sanitizeFencedContent(res.text)
+                    let bytesUsed = body.utf8.count
+                    remaining = max(0, remaining - bytesUsed)
+                    resolved.append(ResolvedMention(
+                        token: "@\(token)",
+                        path: rel,
+                        heading: headingPart,
+                        lineRange: res.returnedRange,
+                        bytes: bytesUsed,
+                        truncated: res.truncated
+                    ))
+                    let secAttr = headingPart.map { " section=\"\(escapeAttr($0))\"" } ?? ""
+                    let truncNote = res.truncated ? "\n(truncated; call workspace_read_file with section/offset for more)" : ""
+                    blocks.append("<attached_file path=\"\(escapeAttr(rel))\" format=\"\(escapeAttr(res.format))\"\(secAttr) range=\"\(escapeAttr(res.returnedRange))\">\n\(body)\(truncNote)\n</attached_file>")
+                }
+                continue
+            }
 
             if let headingPart {
                 // Bounded read (max 4MB) prevents OOM on huge files.

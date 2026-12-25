@@ -349,4 +349,16 @@ final class WorkspaceSearchTests: XCTestCase {
         XCTAssertTrue(allListed.topDirs.contains { $0.path == "Sources/" && $0.files == 2 })
         XCTAssertTrue(allListed.topDirs.contains { $0.path == "Tests/" && $0.files == 1 })
     }
+
+    func testFolderOverviewCountsEveryFolderAndOpensTheLargest() {
+        var paths = ["README.md", "small/a.md"]
+        paths += (1...30).map { "big/one/f\($0).txt" } + (1...30).map { "big/two/f\($0).txt" }
+        let all = WorkspaceSearch.folderOverview(for: paths, under: "")
+        XCTAssertEqual(all.map(\.path), ["big/", "big/one/", "big/two/", "small/"])
+        XCTAssertEqual(all.map(\.files), [60, 30, 30, 1])
+        XCTAssertEqual(WorkspaceSearch.folderOverview(for: paths, under: "big/").map(\.path), ["big/one/", "big/two/"])
+        // A folder with too many subfolders stays closed.
+        let wide = (1...300).map { "wide/d\($0)/f.txt" }
+        XCTAssertEqual(WorkspaceSearch.folderOverview(for: wide, under: "").map(\.path), ["wide/"])
+    }
 }

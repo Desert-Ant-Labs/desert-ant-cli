@@ -47,8 +47,26 @@ final class LineEditor {
     enum Result: Equatable {
         case line(String)
         case cycleMode(draft: String) // Shift+Tab cycles Plan / Ask / Auto-edit while keeping draft text
+        case backgroundCheckReady(draft: String, lastKeypressAt: Double?) // Background check finished or pending correction is now safe to prompt
+        case cancelBackgroundCheck(draft: String) // Bare Esc pressed while a background check or pending correction is active
+        case startedMessage(draft: String) // The next message is being typed while a background check runs
         case interrupted(wasEmpty: Bool) // Ctrl-C on current prompt line
         case eof         // Ctrl-D on empty line or closed stdin
+    }
+
+    /// Long enough to be a message, and not a command such as `/check`.
+    static func isMessageStart(_ chars: [Character]) -> Bool {
+        chars.count >= 6 && chars.first != "/"
+    }
+
+    /// Discards unread bytes buffered on stdin right before an Ask-mode approval prompt so
+    /// keystrokes typed while a background check finished can never approve a diff unseen.
+    static func flushPendingInput() {
+        #if !os(Windows)
+        if Terminal.isTTY(STDIN_FILENO) {
+            _ = tcflush(STDIN_FILENO, TCIFLUSH)
+        }
+        #endif
     }
 
     /// Tracks consecutive Ctrl-C presses on an empty prompt so double Ctrl-C exits chat cleanly
@@ -109,7 +127,12 @@ final class LineEditor {
         prompt: String,
         continuationPrompt: String = "  ",
         chrome: ComposerChrome? = nil,
-        initialText: String = ""
+        initialText: String = "",
+        initialLastKeypressAt: Double? = nil,
+        backgroundStatusLine: String? = nil,
+        pollBackgroundReady: (() -> Bool)? = nil,
+        hasActiveBackgroundCheck: Bool = false,
+        hasPendingCorrection: Bool = false
     ) -> Result {
         #if os(Windows)
         return readFallback(prompt: prompt, continuationPrompt: continuationPrompt)
@@ -121,7 +144,12 @@ final class LineEditor {
             prompt: prompt,
             continuationPrompt: continuationPrompt,
             chrome: chrome,
-            initialText: initialText
+            initialText: initialText,
+            initialLastKeypressAt: initialLastKeypressAt,
+            backgroundStatusLine: backgroundStatusLine,
+            pollBackgroundReady: pollBackgroundReady,
+            hasActiveBackgroundCheck: hasActiveBackgroundCheck,
+            hasPendingCorrection: hasPendingCorrection
         )
         #endif
     }
@@ -159,13 +187,33 @@ final class LineEditor {
         prompt: String,
         continuationPrompt: String,
         chrome: ComposerChrome?,
-        initialText: String = ""
+        initialText: String = "",
+        initialLastKeypressAt: Double? = nil,
+        backgroundStatusLine: String? = nil,
+        pollBackgroundReady: (() -> Bool)? = nil,
+        hasActiveBackgroundCheck: Bool = false,
+        hasPendingCorrection: Bool = false
     ) -> Result {
-        switch readSingleRawLine(prompt: prompt, chrome: chrome, initialText: initialText) {
+        switch readSingleRawLine(
+            prompt: prompt,
+            chrome: chrome,
+            initialText: initialText,
+            initialLastKeypressAt: initialLastKeypressAt,
+            backgroundStatusLine: backgroundStatusLine,
+            pollBackgroundReady: pollBackgroundReady,
+            hasActiveBackgroundCheck: hasActiveBackgroundCheck,
+            hasPendingCorrection: hasPendingCorrection
+        ) {
         case .eof:
             return .eof
         case .cycleMode(let draft):
             return .cycleMode(draft: draft)
+        case .backgroundCheckReady(let draft, let lastKeypressAt):
+            return .backgroundCheckReady(draft: draft, lastKeypressAt: lastKeypressAt)
+        case .cancelBackgroundCheck(let draft):
+            return .cancelBackgroundCheck(draft: draft)
+        case .startedMessage(let draft):
+            return .startedMessage(draft: draft)
         case .interrupted(let wasEmpty):
             return .interrupted(wasEmpty: wasEmpty)
         case .line(var text):
@@ -177,6 +225,9 @@ final class LineEditor {
                     case .eof:
                         return .line(blocks.joined(separator: "\n"))
                     case .cycleMode(let draft):
+                        contDraft = draft
+                        continue
+                    case .backgroundCheckReady(let draft, _), .cancelBackgroundCheck(let draft), .startedMessage(let draft):
                         contDraft = draft
                         continue
                     case .interrupted:
@@ -200,6 +251,9 @@ final class LineEditor {
                     case .cycleMode(let draft):
                         contDraft = draft
                         continue contLoop
+                    case .backgroundCheckReady(let draft, _), .cancelBackgroundCheck(let draft), .startedMessage(let draft):
+                        contDraft = draft
+                        continue contLoop
                     case .interrupted:
                         return .interrupted(wasEmpty: false)
                     case .line(let next):
@@ -212,7 +266,16 @@ final class LineEditor {
         }
     }
 
-    private func readSingleRawLine(prompt: String, chrome: ComposerChrome?, initialText: String = "") -> Result {
+    private func readSingleRawLine(
+        prompt: String,
+        chrome: ComposerChrome?,
+        initialText: String = "",
+        initialLastKeypressAt: Double? = nil,
+        backgroundStatusLine: String? = nil,
+        pollBackgroundReady: (() -> Bool)? = nil,
+        hasActiveBackgroundCheck: Bool = false,
+        hasPendingCorrection: Bool = false
+    ) -> Result {
         var original = termios()
         guard tcgetattr(STDIN_FILENO, &original) == 0 else {
             return readFallback(prompt: prompt, continuationPrompt: "  ")
@@ -238,6 +301,7 @@ final class LineEditor {
 
         var chars: [Character] = Array(initialText)
         var cursor = chars.count
+        var lastKeypressAt: Double? = initialLastKeypressAt
         var historyIndex = history.count
         var savedDraft: [Character] = []
         var inPaste = false
@@ -422,6 +486,9 @@ final class LineEditor {
                 }
             } else {
                 belowLines.append(chrome.statusLine)
+                if let bg = backgroundStatusLine, !bg.isEmpty {
+                    belowLines.append(bg)
+                }
             }
 
             writeRaw("\r\u{1B}[2K\(prompt)\(visibleText)")
@@ -449,15 +516,45 @@ final class LineEditor {
         redraw()
 
         while true {
-            guard let byte = readByte() else {
+            let pollCheck: (() -> Bool)? = {
+                if let pollBackgroundReady {
+                    return pollBackgroundReady
+                }
+                if hasPendingCorrection {
+                    return {
+                        AskModeDeliveryGate.canPromptNow(
+                            draft: String(chars),
+                            lastKeypressAt: lastKeypressAt
+                        )
+                    }
+                }
+                return nil
+            }()
+            // A paste has to arrive whole, or its next lines are sent as messages of their own.
+            let pollOutcome = readNextByte(pollBackgroundReady: inPaste ? nil : pollCheck)
+            let byte: UInt8
+            switch pollOutcome {
+            case .backgroundReady:
+                let draft = String(chars)
+                clearChrome(submittedText: nil)
+                return .backgroundCheckReady(draft: draft, lastKeypressAt: lastKeypressAt)
+            case .eof:
                 clearChrome(submittedText: chars.isEmpty ? nil : String(chars))
                 return chars.isEmpty ? .eof : .line(String(chars))
+            case .byte(let b):
+                lastKeypressAt = Date().timeIntervalSinceReferenceDate
+                byte = b
             }
 
             if inPaste {
                 if byte == 0x1B {
                     if let seq = readEscapeSequence(), seq == "[201~" {
                         inPaste = false
+                        pasteLastByteWasCR = false
+                        if hasActiveBackgroundCheck, Self.isMessageStart(chars) {
+                            clearChrome(submittedText: nil)
+                            return .startedMessage(draft: String(chars))
+                        }
                         redraw()
                     }
                     continue
@@ -507,6 +604,11 @@ final class LineEditor {
                 return .line(text)
 
             case 0x03: // Ctrl-C
+                if hasActiveBackgroundCheck || hasPendingCorrection {
+                    let draft = String(chars)
+                    clearChrome(submittedText: nil)
+                    return .cancelBackgroundCheck(draft: draft)
+                }
                 let wasEmpty = chars.isEmpty
                 clearChrome(submittedText: nil)
                 return .interrupted(wasEmpty: wasEmpty)
@@ -575,7 +677,14 @@ final class LineEditor {
                 redraw()
 
             case 0x1B: // Escape sequence
-                guard let seq = readEscapeSequence() else { continue }
+                guard let seq = readEscapeSequence() else {
+                    if hasActiveBackgroundCheck || hasPendingCorrection {
+                        let draft = String(chars)
+                        clearChrome(submittedText: nil)
+                        return .cancelBackgroundCheck(draft: draft)
+                    }
+                    continue
+                }
                 switch seq {
                 case "[Z": // Shift+Tab cycles interaction mode (Plan / Ask / Auto-edit)
                     let draft = String(chars)
@@ -583,6 +692,7 @@ final class LineEditor {
                     return .cycleMode(draft: draft)
                 case "[200~":
                     inPaste = true
+                    pasteLastByteWasCR = false
                 case "[A", "OA": // Up (older history)
                     if !history.isEmpty && historyIndex > 0 {
                         if historyIndex == history.count {
@@ -630,8 +740,35 @@ final class LineEditor {
                 if let ch = readUTF8Character(firstByte: byte) {
                     chars.insert(ch, at: cursor)
                     cursor += 1
+                    if hasActiveBackgroundCheck, cursor == chars.count, Self.isMessageStart(chars) {
+                        clearChrome(submittedText: nil)
+                        return .startedMessage(draft: String(chars))
+                    }
                     redraw()
                 }
+            }
+        }
+    }
+
+    private enum ReadBytePollOutcome {
+        case byte(UInt8)
+        case eof
+        case backgroundReady
+    }
+
+    private func readNextByte(pollBackgroundReady: (() -> Bool)?) -> ReadBytePollOutcome {
+        guard let pollBackgroundReady else {
+            return readByte().map(ReadBytePollOutcome.byte) ?? .eof
+        }
+        while true {
+            if pollBackgroundReady() { return .backgroundReady }
+            var pfd = pollfd(fd: STDIN_FILENO, events: Int16(POLLIN), revents: 0)
+            let rc = poll(&pfd, 1, 50)
+            if rc > 0 {
+                return readByte().map(ReadBytePollOutcome.byte) ?? .eof
+            }
+            if rc < 0 && errno != EINTR {
+                return .eof
             }
         }
     }

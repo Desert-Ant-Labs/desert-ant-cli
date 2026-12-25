@@ -171,6 +171,7 @@ final class InitTests: XCTestCase {
             updateCacheFile: updateCache,
             onboardingFile: tmp.appendingPathComponent("onboarded"),
             workspaceConfigFile: tmp.appendingPathComponent("workspace.json"),
+            cacheConfigFile: tmp.appendingPathComponent("cache.json"),
             modelCacheRoot: modelCache.path,
             skillPaths: [
                 ("Claude Code skill", claudeSkill.path, false),
@@ -197,6 +198,7 @@ final class InitTests: XCTestCase {
             updateCacheFile: updateCache,
             onboardingFile: tmp.appendingPathComponent("onboarded"),
             workspaceConfigFile: tmp.appendingPathComponent("workspace.json"),
+            cacheConfigFile: tmp.appendingPathComponent("cache.json"),
             modelCacheRoot: modelCache.path,
             skillPaths: [
                 ("Claude Code skill", claudeSkill.path, false),

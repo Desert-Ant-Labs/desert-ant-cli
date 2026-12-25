@@ -13,6 +13,7 @@ struct TurnInputState: Sendable {
         case cancelled
         case queued(String)
         case draftChanged(String)
+        case recallQueue
     }
 
     private(set) var draft: String = ""
@@ -22,6 +23,12 @@ struct TurnInputState: Sendable {
 
     mutating func resetDraft() {
         draft = ""
+        utf8Pending.removeAll()
+        expectedUTF8Count = 0
+    }
+
+    mutating func setDraft(_ text: String) {
+        draft = text
         utf8Pending.removeAll()
         expectedUTF8Count = 0
     }
@@ -125,17 +132,23 @@ struct TurnInputState: Sendable {
         return nil
     }
 
-    mutating func handleEscapeSequence(_ sequence: [UInt8]) {
+    @discardableResult
+    mutating func handleEscapeSequence(_ sequence: [UInt8]) -> Event? {
         // Bracketed paste start: ESC [ 2 0 0 ~
         if sequence == [0x5B, 0x32, 0x30, 0x30, 0x7E] {
             inBracketedPaste = true
-            return
+            return nil
         }
         // Bracketed paste end: ESC [ 2 0 1 ~
         if sequence == [0x5B, 0x32, 0x30, 0x31, 0x7E] {
             inBracketedPaste = false
-            return
+            return nil
         }
+        // Up arrow (CSI A or SS3 A) with an empty draft recalls queued messages into the draft.
+        if (sequence == [0x5B, 0x41] || sequence == [0x4F, 0x41]) && draft.isEmpty {
+            return .recallQueue
+        }
+        return nil
     }
 }
 
@@ -157,10 +170,14 @@ final class TurnInputMonitor: @unchecked Sendable {
     private let lock = NSLock()
     private var cancelled = false
     private var state = TurnInputState()
+    private var initialQueue: [String]
+    private var recalledInitialQueue = false
     private var queue: [String] = []
+    private var clearedCount = 0
     private var running = false
     private var paused = false
     private var onQueuedCallback: ((String, Int) -> Void)?
+    private var onQueueRecalledCallback: (([String]) -> Void)?
     private var onCancelCallback: (() -> Void)?
 
     #if !os(Windows)
@@ -172,10 +189,14 @@ final class TurnInputMonitor: @unchecked Sendable {
     #endif
 
     init(
+        initialQueued: [String] = [],
         onQueued: ((String, Int) -> Void)? = nil,
+        onQueueRecalled: (([String]) -> Void)? = nil,
         onCancel: (() -> Void)? = nil
     ) {
+        self.initialQueue = initialQueued
         self.onQueuedCallback = onQueued
+        self.onQueueRecalledCallback = onQueueRecalled
         self.onCancelCallback = onCancel
     }
 
@@ -189,11 +210,23 @@ final class TurnInputMonitor: @unchecked Sendable {
     }
 
     var queuedCount: Int {
-        lock.withLock { queue.count }
+        lock.withLock { initialQueue.count + queue.count }
+    }
+
+    var didRecallInitialQueue: Bool {
+        lock.withLock { recalledInitialQueue }
+    }
+
+    var totalClearedCount: Int {
+        lock.withLock { clearedCount }
     }
 
     func snapshotQueued() -> [String] {
         lock.withLock { queue }
+    }
+
+    func snapshotAllQueued() -> [String] {
+        lock.withLock { initialQueue + queue }
     }
 
     func dequeueNext() -> String? {
@@ -207,7 +240,37 @@ final class TurnInputMonitor: @unchecked Sendable {
         lock.withLock {
             let n = queue.count
             queue.removeAll()
+            clearedCount += n
             return n
+        }
+    }
+
+    func clearAllQueued() -> Int {
+        lock.withLock {
+            let n = initialQueue.count + queue.count
+            if !initialQueue.isEmpty {
+                initialQueue.removeAll()
+                recalledInitialQueue = true
+            }
+            queue.removeAll()
+            clearedCount += n
+            return n
+        }
+    }
+
+    /// Feeds a non-escape byte directly through the input state machine (also used by tests).
+    func processByte(_ byte: UInt8) {
+        let event = lock.withLock { state.handleByte(byte) }
+        if let event {
+            dispatchEvent(event)
+        }
+    }
+
+    /// Feeds an ANSI escape sequence payload (bytes after ESC) through the state machine.
+    func processEscapeSequence(_ sequence: [UInt8]) {
+        let event = lock.withLock { state.handleEscapeSequence(sequence) }
+        if let event {
+            dispatchEvent(event)
         }
     }
 
@@ -398,8 +461,8 @@ final class TurnInputMonitor: @unchecked Sendable {
                     let r = read(STDIN_FILENO, &b, 1)
                     guard r == 1 else { break }
                     seq.append(b)
-                    // CSI terminates on 0x40..0x7E (after '[')
-                    if seq.count >= 2 && seq[0] == 0x5B && b >= 0x40 && b <= 0x7E {
+                    // CSI (ESC [ ...) and SS3 (ESC O ...) terminate on 0x40..0x7E
+                    if seq.count >= 2 && (seq[0] == 0x5B || seq[0] == 0x4F) && b >= 0x40 && b <= 0x7E {
                         break
                     }
                     if seq.count == 1 && b != 0x5B && b != 0x4F {
@@ -410,19 +473,15 @@ final class TurnInputMonitor: @unchecked Sendable {
                     let event = lock.withLock { state.handleBareEscape() }
                     dispatchEvent(event)
                 } else {
-                    lock.withLock {
-                        state.handleEscapeSequence(seq)
-                    }
+                    processEscapeSequence(seq)
                 }
                 continue
             }
 
-            let event = lock.withLock { state.handleByte(byte) }
-            if let event {
-                dispatchEvent(event)
-            }
+            processByte(byte)
         }
     }
+    #endif
 
     private func dispatchEvent(_ event: TurnInputState.Event) {
         switch event {
@@ -431,12 +490,28 @@ final class TurnInputMonitor: @unchecked Sendable {
         case .queued(let text):
             let count = lock.withLock { () -> Int in
                 queue.append(text)
-                return queue.count
+                return initialQueue.count + queue.count
             }
             onQueuedCallback?(text, count)
+        case .recallQueue:
+            let recalled: [String]? = lock.withLock {
+                guard state.draft.isEmpty, (!initialQueue.isEmpty || !queue.isEmpty) else {
+                    return nil
+                }
+                let all = initialQueue + queue
+                if !initialQueue.isEmpty {
+                    initialQueue.removeAll()
+                    recalledInitialQueue = true
+                }
+                queue.removeAll()
+                state.setDraft(all.joined(separator: "\n"))
+                return all
+            }
+            if let recalled {
+                onQueueRecalledCallback?(recalled)
+            }
         case .draftChanged:
             break
         }
     }
-    #endif
 }

@@ -722,6 +722,51 @@ final class ChatTranscriptAndSwarmTests: XCTestCase {
         XCTAssertEqual(state.handleByte(0x0D), .queued("line 1\nline 2"))
     }
 
+    func testTurnInputMonitorUpRecallsQueuedMessagesIntoDraftAndClearsQueue() {
+        var recalledPayloads: [[String]] = []
+        var queuedEvents: [(String, Int)] = []
+        let monitor = TurnInputMonitor(
+            initialQueued: ["first"],
+            onQueued: { text, count in queuedEvents.append((text, count)) },
+            onQueueRecalled: { recalled in recalledPayloads.append(recalled) }
+        )
+
+        // Queue a second message during the active turn.
+        for b in Array("second".utf8) { monitor.processByte(b) }
+        monitor.processByte(0x0D)
+        XCTAssertEqual(monitor.snapshotAllQueued(), ["first", "second"])
+        XCTAssertEqual(queuedEvents.last?.1, 2)
+
+        // Up with non-empty draft does nothing.
+        monitor.processByte(UInt8(ascii: "x"))
+        monitor.processEscapeSequence([0x5B, 0x41])
+        XCTAssertEqual(monitor.snapshotAllQueued(), ["first", "second"])
+        XCTAssertTrue(recalledPayloads.isEmpty)
+
+        // Clear draft with backspace, then Up recalls both messages joined by newline and clears queue.
+        monitor.processByte(0x7F)
+        monitor.processEscapeSequence([0x5B, 0x41])
+        XCTAssertEqual(recalledPayloads, [["first", "second"]])
+        XCTAssertEqual(monitor.snapshotAllQueued(), [])
+        XCTAssertTrue(monitor.didRecallInitialQueue)
+
+        // Up again with nothing queued does nothing.
+        monitor.processEscapeSequence([0x4F, 0x41])
+        XCTAssertEqual(recalledPayloads.count, 1)
+
+        // Ctrl-U clears the recalled draft, then typing + Enter queues only the new message.
+        monitor.processByte(0x15)
+        for b in Array("kept".utf8) { monitor.processByte(b) }
+        monitor.processByte(0x0D)
+        XCTAssertEqual(monitor.snapshotAllQueued(), ["kept"])
+        XCTAssertEqual(monitor.takePendingDraft(), "")
+
+        // Recall again via SS3 Up and verify draft holds the recalled message.
+        monitor.processEscapeSequence([0x4F, 0x41])
+        XCTAssertEqual(monitor.snapshotAllQueued(), [])
+        XCTAssertEqual(monitor.takePendingDraft(), "kept")
+    }
+
     // MARK: - 7. Shared Server Registry, Auto-Discovery & SSE Streaming Client
 
     func testServeDiscoveryRegistryAndDeadPIDPruning() {

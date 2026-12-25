@@ -238,6 +238,7 @@ final class ServeUITests: XCTestCase {
             updateCacheFile: dir.appendingPathComponent("missing-cache"),
             onboardingFile: marker,
             workspaceConfigFile: dir.appendingPathComponent("missing-workspace.json"),
+            cacheConfigFile: dir.appendingPathComponent("missing-cache.json"),
             modelCacheRoot: dir.appendingPathComponent("missing-models").path,
             skillPaths: []
         )
@@ -318,6 +319,7 @@ final class ServeUITests: XCTestCase {
             updateCacheFile: base.appendingPathComponent("missing-cache"),
             onboardingFile: base.appendingPathComponent("missing-onboard"),
             workspaceConfigFile: cfgURL,
+            cacheConfigFile: base.appendingPathComponent("missing-cache.json"),
             modelCacheRoot: base.appendingPathComponent("missing-models").path,
             skillPaths: []
         )

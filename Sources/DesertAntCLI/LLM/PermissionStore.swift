@@ -366,7 +366,7 @@ enum PermissionStore {
             }
             // Git rules never match file edits, and bare `*`/`**` matches unlocked file edits only.
             if pattern.lowercased().hasPrefix("git:") { return false }
-            if !tool.isEmpty && tool != "workspace_edit_file" && tool != "workspace_write_file" {
+            if !tool.isEmpty && !WorkspaceScope.isMutatingWorkspaceTool(tool) {
                 return false
             }
             var p = pattern.replacingOccurrences(of: "\\", with: "/")
@@ -398,7 +398,7 @@ enum PermissionStore {
     static func isAutoEditEligible(_ action: ToolAction) -> Bool {
         guard !action.forcePrompt else { return false }
         if action.kind == .write {
-            return action.tool == "workspace_edit_file" || action.tool == "workspace_write_file"
+            return WorkspaceScope.isMutatingWorkspaceTool(action.tool)
         }
         if action.kind == .command {
             return action.tool == WorkspaceRunner.toolName

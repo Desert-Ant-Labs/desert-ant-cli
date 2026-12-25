@@ -136,6 +136,25 @@ final class ChatStatusFileTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: writer.path))
     }
 
+    func testARunningCheckLeavesTheChatIdle() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let writer = ChatStatusFile.Writer(pid: 42425, directory: dir.path, minStreamingIntervalMs: 0, heartbeatSeconds: 0, installSignalCleanup: false)
+        writer.updateMetadata(checkEnabled: true)
+        writer.setIdle()
+        XCTAssertNil(try readSnapshot(at: writer.path).check)
+
+        writer.setCheck(ChatStatusFile.ActiveCheck(turnId: "t_1", files: ["out.json"], phase: "running"))
+        let running = try readSnapshot(at: writer.path)
+        XCTAssertEqual(running.check, ChatStatusFile.ActiveCheck(turnId: "t_1", files: ["out.json"], phase: "running"))
+        XCTAssertEqual(running.checkEnabled, true)
+        XCTAssertEqual(running.state, .idle)
+        XCTAssertFalse(running.working)
+
+        writer.setCheck(nil)
+        XCTAssertNil(try readSnapshot(at: writer.path).check)
+    }
+
     func testCapabilitiesAndDoctorExposeStatusFileAndStatusDirectory() {
         let caps = ChatSlashCommands.capabilities()
         XCTAssertTrue(caps.features.statusFile)
@@ -207,5 +226,32 @@ final class ChatStatusFileTests: XCTestCase {
         XCTAssertEqual(decoded.contextWindow, 139_264)
         XCTAssertEqual(decoded.maxContextWindow, 1_048_576)
         XCTAssertEqual(decoded.contextNote, note)
+    }
+
+    func testSetContextUpdatesLiveContextUsedMidTurnWithoutLeavingWorkingState() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let writer = ChatStatusFile.Writer(
+            pid: 4242,
+            directory: dir.path,
+            minStreamingIntervalMs: 0,
+            heartbeatSeconds: 0,
+            installSignalCleanup: false
+        )
+        writer.setPhase(.thinking, label: "Thinking")
+        writer.setContext(used: 18_500, window: 1_048_576)
+        let midTurn = try readSnapshot(at: writer.path)
+        XCTAssertEqual(midTurn.state, ChatStatusFile.State.thinking)
+        XCTAssertTrue(midTurn.working)
+        XCTAssertEqual(midTurn.contextUsed, 18_500)
+        XCTAssertEqual(midTurn.contextWindow, 1_048_576)
+
+        writer.setPhase(.compacting, label: "Compacting")
+        writer.setContext(used: 9_200, window: 1_048_576)
+        let postCompact = try readSnapshot(at: writer.path)
+        XCTAssertEqual(postCompact.state, ChatStatusFile.State.compacting)
+        XCTAssertTrue(postCompact.working)
+        XCTAssertEqual(postCompact.contextUsed, 9_200)
     }
 }

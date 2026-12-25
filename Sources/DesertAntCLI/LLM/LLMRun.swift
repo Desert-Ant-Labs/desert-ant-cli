@@ -283,10 +283,10 @@ enum LLMRun {
     }
 
     struct Request {
-        let modelQuery: String?
-        let modelPath: String?
+        var modelQuery: String?
+        var modelPath: String?
         let modelDir: String?
-        let editionPreference: LLMEditionPreference?
+        var editionPreference: LLMEditionPreference?
         let promptParts: [String]
         let explicitInput: String?
         let attachedFiles: [String]
@@ -294,7 +294,7 @@ enum LLMRun {
         let maxTokens: Int?
         let temperature: Float
         let seed: UInt64
-        let context: LLMContextOption?
+        var context: LLMContextOption?
         let noSpec: Bool
         let backend: LLMBackendPreference
         let checkHardware: Bool
@@ -312,6 +312,7 @@ enum LLMRun {
         let enableWeb: Bool
         let autoEdit: Bool
         let allowAll: Bool
+        let noCheck: Bool
         let allowWeb: Bool
         let allowRules: [PermissionStore.Rule]
         let maxRounds: Int?
@@ -322,8 +323,10 @@ enum LLMRun {
         let sessionName: String?
         let explicitSessionId: String?
         let connectedServer: ServeDiscovery.LiveServer?
+        /// `--no-server`: load the model in this process.
+        let inProcess: Bool
         let jsonSchema: String?
-        let workspace: WorkspaceScope?
+        var workspace: WorkspaceScope?
         /// `chat`: piped stdin is a conversation read line by line, not one prompt.
         let conversational: Bool
 
@@ -356,6 +359,7 @@ enum LLMRun {
             enableWeb: Bool = false,
             autoEdit: Bool = false,
             allowAll: Bool = false,
+            noCheck: Bool = false,
             allowWeb: Bool = false,
             allowRules: [PermissionStore.Rule] = [],
             maxRounds: Int? = nil,
@@ -366,6 +370,7 @@ enum LLMRun {
             sessionName: String? = nil,
             explicitSessionId: String? = nil,
             connectedServer: ServeDiscovery.LiveServer? = nil,
+            inProcess: Bool = false,
             jsonSchema: String? = nil,
             workspace: WorkspaceScope? = nil,
             conversational: Bool = false
@@ -398,6 +403,7 @@ enum LLMRun {
             self.enableWeb = enableWeb
             self.autoEdit = autoEdit
             self.allowAll = allowAll
+            self.noCheck = noCheck
             self.allowWeb = allowWeb
             self.allowRules = allowRules
             self.maxRounds = maxRounds
@@ -408,6 +414,7 @@ enum LLMRun {
             self.sessionName = sessionName
             self.explicitSessionId = explicitSessionId
             self.connectedServer = connectedServer
+            self.inProcess = inProcess
             self.jsonSchema = jsonSchema
             self.workspace = workspace
             self.conversational = conversational
@@ -416,6 +423,8 @@ enum LLMRun {
 
     /// Compacts long single-turn `da run` tool loops while preserving the immutable `.system`
     /// message AND the full original `.user` prompt (including any `-f` file attachments).
+    /// Returns true when any message or tool result was dropped or shortened.
+    @discardableResult
     static func compactSingleTurnMessages(
         _ turnMessages: inout [LLMMessage],
         modelID: String,
@@ -423,33 +432,35 @@ enum LLMRun {
         prompt: String,
         artifactStore: ContextArtifactStore?,
         overheadTokens: Int
-    ) {
+    ) -> Bool {
         guard ChatCompaction.shouldCompact(
             contextTokens: ChatCompaction.estimateTokens(for: turnMessages) + overheadTokens,
             contextWindow: contextWindow
-        ) else { return }
+        ) else { return false }
 
-        _ = ChatCompaction.microCompact(in: &turnMessages, contextWindow: contextWindow, overheadTokens: overheadTokens)
+        var didDropOrTrim = ChatCompaction.microCompact(in: &turnMessages, contextWindow: contextWindow, overheadTokens: overheadTokens) != nil
         if ChatCompaction.shouldCompact(
             contextTokens: ChatCompaction.estimateTokens(for: turnMessages) + overheadTokens,
             contextWindow: contextWindow
         ) {
-            _ = ChatCompaction.trimOversizedToolResponses(
+            if ChatCompaction.trimOversizedToolResponses(
                 in: &turnMessages,
                 contextWindow: contextWindow,
                 overheadTokens: overheadTokens
-            )
+            ) != nil {
+                didDropOrTrim = true
+            }
         }
         guard ChatCompaction.shouldCompact(
             contextTokens: ChatCompaction.estimateTokens(for: turnMessages) + overheadTokens,
             contextWindow: contextWindow
-        ) else { return }
+        ) else { return didDropOrTrim }
 
         // Keep leading .system (if present) and the first non-tool .user prompt verbatim;
         // only fold the intermediate tool rounds after it.
         let hasSystem = turnMessages.first?.role == .system
         let promptIdx = hasSystem ? 1 : 0
-        guard turnMessages.count > promptIdx + 4, turnMessages[promptIdx].role == .user else { return }
+        guard turnMessages.count > promptIdx + 4, turnMessages[promptIdx].role == .user else { return didDropOrTrim }
         let pinnedPrompt = turnMessages[promptIdx]
         let promptOverhead = overheadTokens + ChatCompaction.estimateTokens(for: pinnedPrompt)
         var compactable: [LLMMessage] = hasSystem ? [turnMessages[0]] : []
@@ -464,6 +475,7 @@ enum LLMRun {
             overheadTokens: promptOverhead
         )
         if outcome.didCompact {
+            didDropOrTrim = true
             let afterSystem = hasSystem ? Array(compactable.dropFirst()) : compactable
             var rebuilt: [LLMMessage] = hasSystem ? [compactable[0]] : []
             rebuilt.append(pinnedPrompt)
@@ -473,6 +485,7 @@ enum LLMRun {
             rebuilt.append(contentsOf: afterSystem)
             turnMessages = rebuilt
         }
+        return didDropOrTrim
     }
 
     static func shouldHandle(model: String?, modelPath: String?) -> Bool {
@@ -601,6 +614,31 @@ enum LLMRun {
         let loaded: LoadedLLM
         let session: LLMSession
         do {
+            if combined == nil, PrivateServer.isNeeded(for: req), let entry = req.modelQuery.flatMap({ LLMCatalog.resolve(LLMCatalog.parseModelSpec($0).query) }) {
+                _ = try await LLMRuntime.ensureDownloaded(
+                    entry: entry,
+                    editionPreference: req.editionPreference ?? req.modelQuery.flatMap { LLMCatalog.parseModelSpec($0).edition },
+                    modelDir: req.modelDir,
+                    backend: req.backend,
+                    checkHardware: req.checkHardware,
+                    progress: progress,
+                    quiet: out.options.quiet,
+                    palette: out.palette
+                )
+                progress.update(nil, label: "Loading \(initialDisplayName)")
+                if let own = await PrivateServer.start(for: req) {
+                    progress.finish()
+                    try await ChatREPL.run(
+                        req: req,
+                        initialFiles: loadedFiles,
+                        initialBackend: .remote(ChatREPL.makeRemoteState(server: own.live, req: req)),
+                        privateServer: own.server,
+                        statusWriter: statusWriter,
+                        out: out
+                    )
+                    return
+                }
+            }
             loaded = try await LLMRuntime.load(
                 modelQuery: req.modelQuery,
                 modelPath: req.modelPath,
@@ -901,7 +939,7 @@ enum LLMRun {
         } else {
             let maxToolRounds: Int? = req.maxRounds.flatMap { $0 > 0 ? $0 : nil }
             let prefixCache = SessionPrefixCache()
-            let loopGuard = ToolLoopGuard()
+            let loopGuard = BasicToolLoopGuard()
             var turnMessages = messages
             var lastTurn: LLMStreamResult?
             var forceSynthesisNext = false
@@ -1010,7 +1048,7 @@ enum LLMRun {
                 var pendingResponseTokens = 0
                 let roundCtxWin = max(4096, session.contextLength)
                 let roundBaseUsed = ChatCompaction.estimateTokens(for: turnMessages) + lastPromptOverhead
-                let runTier = ToolLoopGuard.inferTier(modelID: loaded.modelID, contextWindow: roundCtxWin)
+                let runTier = BasicToolLoopGuard.inferTier(modelID: loaded.modelID, contextWindow: roundCtxWin)
                 for call in parsed.toolCalls {
                     let usedForCall = roundBaseUsed + pendingResponseTokens
                     let readBudget = min(
@@ -1019,7 +1057,7 @@ enum LLMRun {
                             usedTokens: usedForCall,
                             toolCount: parsed.toolCalls.count
                         ),
-                        ToolLoopGuard.effectiveReadBytes(
+                        BasicToolLoopGuard.effectiveReadBytes(
                             modelID: loaded.modelID,
                             contextWindow: roundCtxWin,
                             contextUsed: usedForCall
@@ -1043,23 +1081,26 @@ enum LLMRun {
                         maxBytes: respBudget
                     )
                     let hint = loopGuard.recordAndEvaluate(call: call, result: exec)
-                    let boundedPayload = ToolLoopGuard.attachLoopNotice(hint, to: rawBounded)
-                    let responseXML = "<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(boundedPayload)\n</tool_response>"
+                    let boundedPayload = BasicToolLoopGuard.attachLoopNotice(hint, to: rawBounded)
+                    let responseXML = ToolBlock.text(call, boundedPayload)
                     responses.append(responseXML)
                     pendingResponseTokens += ChatCompaction.estimateTokens(for: .user(responseXML))
                 }
-                turnMessages.append(.user(responses.joined(separator: "\n")))
+                let joinedResponses = responses.joined(separator: "\n")
+                turnMessages.append(.user(joinedResponses))
                 if loopGuard.hardLoopReason != nil {
                     forceSynthesisNext = true
                 }
-                Self.compactSingleTurnMessages(
+                if Self.compactSingleTurnMessages(
                     &turnMessages,
                     modelID: loaded.modelID,
                     contextWindow: roundCtxWin,
                     prompt: prompt,
                     artifactStore: oneShotArtifacts,
                     overheadTokens: lastPromptOverhead
-                )
+                ) {
+                    loopGuard.forgetSeenReads()
+                }
                 step += 1
             }
             guard let finalTurn = lastTurn else {

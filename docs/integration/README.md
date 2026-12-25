@@ -178,14 +178,17 @@ Defined capability identifiers for schema version 1:
 
 | Capability | Meaning |
 | --- | --- |
+| `background-check` | `check_start` and `check_end` records, and `check` and `checkEnabled` in the status file |
 | `content-anchored-locks` | Locks track `lockedText` across line shifts rather than pinning fixed line numbers |
 | `context-noop-skip` | `/context <size>` skips reloading the model when the active context window already matches |
 | `direct-locks-write` | CLI locks, re-reads before check/write, and preserves unknown fields on `locks.json` |
 | `direct-permissions-write` | CLI locks, re-reads before check/write, and preserves unknown fields on `permissions.json` |
 | `live-file-watch` | Running `da chat` watches `locks.json`, `permissions.json`, and `commands/` and refreshes `status/<pid>.json` |
 | `paths-discovery` | `da paths --json [--dir <folder>]` is available |
+| `queue-recall` | Pressing Up with an empty draft during a turn recalls all queued messages into the draft and clears `queued` |
 | `status-locks` | `status/<pid>.json` includes the active `locks` array |
 | `transcript-mentions` | Transcript `user` records include resolved `mentions` |
+| `undo-restores-files` | `/undo` restores the files that `da` wrote in the last turn |
 
 ### Compatibility policy
 
@@ -210,7 +213,7 @@ Once `direct-locks-write`, `direct-permissions-write`, and `live-file-watch` app
   - Reading live state (`status/<pid>.json`, `servers/<pid>.json`, `sessions/.../*.jsonl`)
 - Slash commands for conversational or runtime actions:
   - Switching active chat mode temporarily (`/mode plan`, `/mode ask`, `/plan`)
-  - Compacting, rewinding, or clearing conversation history (`/compact`, `/undo`, `/clear`)
+  - Compacting, rewinding, or clearing conversation history (`/compact`, `/undo`, `/retry`, `/clear`; `/undo` also restores files written by `da`'s file tools or background corrections during that turn while leaving command-changed files untouched, and `/retry` rewinds conversation only without touching files)
   - Running skills (`/proofread`, `/tighten`, `/review`, custom `/<skill>`)
   - Switching models, editions, or context windows (`/model`, `/edition`, `/context`)
 

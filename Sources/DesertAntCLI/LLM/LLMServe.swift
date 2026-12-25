@@ -1,4 +1,5 @@
 import ArgumentParser
+import DesertAntDocuments
 import Foundation
 import LLM
 #if canImport(Darwin)
@@ -163,6 +164,9 @@ enum OpenAIFormat {
         let toolChoice: String?
         let reasoningEffort: String?
         let responseFormat: ResponseFormat?
+        let maxReasoningTokens: Int?
+        /// From `da chat`: read the conversation, and write nothing.
+        let promptOnly: Bool?
         let includeDiffusionSteps: Bool?
         let diffusion: DiffusionParams?
 
@@ -175,6 +179,8 @@ enum OpenAIFormat {
             case toolChoice = "tool_choice"
             case reasoningEffort = "reasoning_effort"
             case responseFormat = "response_format"
+            case maxReasoningTokens = "max_reasoning_tokens"
+            case promptOnly = "prompt_only"
             case includeDiffusionSteps = "include_diffusion_steps"
         }
 
@@ -182,6 +188,24 @@ enum OpenAIFormat {
             struct Fn: Decodable { let name: String? }
             let type: String?
             let function: Fn?
+            let allowed_tools: AllowedTools?
+
+            struct AllowedTools: Decodable {
+                struct Tool: Decodable { let function: Fn? }
+                let mode: String?
+                let tools: [Tool]?
+            }
+
+            var resolved: String? {
+                guard let allowed = allowed_tools else { return function?.name ?? type }
+                let names = (allowed.tools ?? []).compactMap { $0.function?.name }
+                // No tool allowed: the reply has to be text, and the prompt keeps its tools so it can be reused.
+                if allowed.mode != "required" {
+                    if names.isEmpty { return ServeToolCodec.textOnlyChoice }
+                    return ServeToolCodec.allowedAutoToolsChoice(names)
+                }
+                return ServeToolCodec.allowedToolsChoice(names)
+            }
         }
 
         private static let effortMap: [String: String] = [
@@ -207,6 +231,8 @@ enum OpenAIFormat {
             seed = try c.decodeIfPresent(UInt64.self, forKey: .seed)
             tools = try c.decodeIfPresent([ToolParam].self, forKey: .tools)
             responseFormat = try c.decodeIfPresent(ResponseFormat.self, forKey: .responseFormat)
+            maxReasoningTokens = try c.decodeIfPresent(Int.self, forKey: .maxReasoningTokens)
+            promptOnly = try c.decodeIfPresent(Bool.self, forKey: .promptOnly)
             includeDiffusionSteps = try c.decodeIfPresent(Bool.self, forKey: .includeDiffusionSteps)
             diffusion = try c.decodeIfPresent(DiffusionParams.self, forKey: .diffusion)
             if c.contains(.reasoningEffort), !(try c.decodeNil(forKey: .reasoningEffort)) {
@@ -247,7 +273,7 @@ enum OpenAIFormat {
             if let tcStr = try? c.decodeIfPresent(String.self, forKey: .toolChoice) {
                 toolChoice = tcStr
             } else if let tcObj = try? c.decodeIfPresent(ToolChoiceObject.self, forKey: .toolChoice) {
-                toolChoice = tcObj.function?.name ?? tcObj.type
+                toolChoice = tcObj.resolved
             } else {
                 toolChoice = nil
             }
@@ -467,7 +493,7 @@ enum OpenAIFormat {
                 if let name = m.name, !name.isEmpty { attrs.append("name=\"\(name)\"") }
                 if let id = m.toolCallId, !id.isEmpty { attrs.append("id=\"\(id)\"") }
                 let attrStr = attrs.isEmpty ? "" : " " + attrs.joined(separator: " ")
-                return .user("<tool_response\(attrStr)>\n\(m.content)\n</tool_response>")
+                return .user("<tool_response\(attrStr)>\n\(ToolBlock.contained(m.content))\n</tool_response>")
             default:
                 if !m.imageURLs.isEmpty {
                     let decoded = m.imageURLs.compactMap { ChatImageAttachments.decodeLLMImage(fromOpenAIURL: $0) }
@@ -911,7 +937,7 @@ enum AnthropicFormat {
                         case .some(let other): bodyStr = other.toCompactJSONString()
                         case .none: bodyStr = b.text ?? ""
                         }
-                        parts.append("<tool_response\(idAttr)>\n\(bodyStr)\n</tool_response>")
+                        parts.append("<tool_response\(idAttr)>\n\(ToolBlock.contained(bodyStr))\n</tool_response>")
                     default:
                         if let t = b.text, !t.isEmpty { parts.append(t) }
                     }
@@ -1925,7 +1951,7 @@ final class ServeEngine: @unchecked Sendable {
         let startedAt: Date
     }
     private var cachedTokens: [Int] = []
-    private var systemSnapshot: (tokens: [Int], snapshot: LLMSession.PrefixSnapshot)? = nil
+    private var restorePoints = RestorePoints<LLMSession.PrefixSnapshot>()
     private(set) var lastReusedPrefixTokens: Int = 0
 
     init(
@@ -2118,7 +2144,7 @@ final class ServeEngine: @unchecked Sendable {
         guard stillIdle, !loaded.llm.info.isDiffusion else { return false }
         Self.warmUp(loaded.llm, session: session)
         cachedTokens = []
-        systemSnapshot = nil
+        restorePoints.clear()
         lastReusedPrefixTokens = 0
         snapshotLock.withLock {
             warmed = true
@@ -2222,7 +2248,7 @@ final class ServeEngine: @unchecked Sendable {
         swapHandler?(self.loaded.modelID, self.loaded.edition, newSession.contextLength)
         startBackgroundWarmUp(reason: "swap")
         self.cachedTokens = []
-        self.systemSnapshot = nil
+        self.restorePoints.clear()
         self.lastReusedPrefixTokens = 0
         if !quiet {
             let seconds = Date().timeIntervalSince(started)
@@ -2358,7 +2384,7 @@ final class ServeEngine: @unchecked Sendable {
         swapHandler?(self.loaded.modelID, self.loaded.edition, newSession.contextLength)
         startBackgroundWarmUp(reason: "context")
         self.cachedTokens = []
-        self.systemSnapshot = nil
+        self.restorePoints.clear()
         self.lastReusedPrefixTokens = 0
 
         if !quiet {
@@ -2384,6 +2410,18 @@ final class ServeEngine: @unchecked Sendable {
 
     /// Returns true when a generated token should terminate decoding in the token callback
     /// because `min_tokens` forced EOS tokens out of the engine's stop set during the prefix.
+    /// Returns what comes after the text the server already holds, when the prompt continues it. The
+    /// tokens can differ for the same text, and a tool call can come back with its keys in another order.
+    static func sameTextSuffix(cached: ArraySlice<Int>, prompt: ArraySlice<Int>, tokenizer: LLMTokenizer) -> [Int]? {
+        func text(_ tokens: ArraySlice<Int>) -> String {
+            var decoder = tokenizer.makeStreamDecoder(skipSpecialTokens: false)
+            return tokens.map { decoder.push($0) }.joined() + decoder.flush()
+        }
+        let held = text(cached), wanted = text(prompt)
+        if let rest = PromptContinuation.rest(of: wanted, after: held), !rest.isEmpty { return tokenizer.encode(rest) }
+        return nil
+    }
+
     static func shouldStopOnNativeToken(
         token: Int,
         emittedCount: Int,
@@ -2420,6 +2458,7 @@ final class ServeEngine: @unchecked Sendable {
         tools: [ServeToolDefinition] = [],
         toolChoice: String? = nil,
         reasoningEffort: String? = nil,
+        promptOnly: Bool = false,
         diffusionOptions: LLMDiffusionOptions? = nil,
         onDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = nil,
         isCancelled: (() -> Bool)? = nil,
@@ -2469,15 +2508,15 @@ final class ServeEngine: @unchecked Sendable {
             guard let effort = reasoningEffort else { return nil }
             return effort == "0" ? false : true
         }()
-        if loaded.llm.info.isDiffusion {
+        if loaded.llm.info.isDiffusion || messages.contains(where: { $0.hasMultimodalParts }) {
             let resolvedMax = LLMRuntime.effectiveMaxTokens(
                 requested: maxTokens,
                 sessionContextLength: session.contextLength,
                 promptTokens: 0
             )
-            var resolvedDiffOpts = diffusionOptions ?? .default
+            var resolvedDiffOpts: LLMDiffusionOptions? = loaded.llm.info.isDiffusion ? (diffusionOptions ?? .default) : nil
             if suppressNativeStopsInEngine {
-                resolvedDiffOpts.earlyEosStop = false
+                resolvedDiffOpts?.earlyEosStop = false
             }
             let opts = LLMRuntime.makeOptions(
                 maxTokens: resolvedMax,
@@ -2489,13 +2528,13 @@ final class ServeEngine: @unchecked Sendable {
                 thinking: requestedThinking
             )
             cachedTokens = []
-            systemSnapshot = nil
+            restorePoints.clear()
             lastReusedPrefixTokens = 0
             if isCancelled?() == true {
                 throw ClientCancelledError()
             }
             let tokenizer = loaded.llm.tokenizer
-            let sanitizedOnDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = onDiffusionStep.map { cb in
+            let sanitizedOnDiffusionStep: ((LLMDiffusionEvent) -> Bool)? = loaded.llm.info.isDiffusion ? onDiffusionStep.map { cb in
                 { ev in
                     let cleanCommitted = DiffusionCanvasText.clean(
                         tokens: ev.committedTokens,
@@ -2524,7 +2563,7 @@ final class ServeEngine: @unchecked Sendable {
                     )
                     return cb(cleaned)
                 }
-            }
+            } : nil
             var diffText = ""
             var diffEmittedChunks = 0
             let diffRes = try LLMRuntime.streamTurn(
@@ -2656,103 +2695,60 @@ final class ServeEngine: @unchecked Sendable {
             thinking: requestedThinking
         )
 
-        let lcp = zip(cachedTokens, fullTokens).prefix(while: ==).count
-        var resetCache = true
-        var suffix = fullTokens
-        var reusedPrefix = 0
-
-        if lcp > 0 && lcp < fullTokens.count {
-            if lcp == cachedTokens.count {
-                // The cached tokens are a prefix of the new prompt: prefill only what follows.
-                resetCache = false
-                suffix = Array(fullTokens.dropFirst(lcp))
-                reusedPrefix = lcp
-            } else if session.supportsRewind, (try? session.rewind(to: lcp)) != nil {
-                // KV-only engines (dense, Gemma 4, GPT-OSS) rewind to the shared prefix. The rewind
-                // fails once a sliding window has wrapped, and the next branch takes over.
-                resetCache = false
-                suffix = Array(fullTokens.dropFirst(lcp))
-                reusedPrefix = lcp
-            } else if let sys = systemSnapshot,
-                      fullTokens.count > sys.tokens.count,
-                      fullTokens.starts(with: sys.tokens),
-                      (try? session.restorePrefixSnapshot(sys.snapshot)) != nil {
-                // Hybrid DeltaNet and SSM engines cannot rewind, so restore the snapshot of the
-                // system prefix (system prompt and tool schemas).
-                resetCache = false
-                suffix = Array(fullTokens.dropFirst(sys.tokens.count))
-                reusedPrefix = sys.tokens.count
-            }
-        } else if lcp == fullTokens.count && lcp > 1 && session.supportsRewind,
-                  (try? session.rewind(to: lcp - 1)) != nil {
-            resetCache = false
-            suffix = [fullTokens[lcp - 1]]
-            reusedPrefix = lcp - 1
-        } else if let sys = systemSnapshot,
-                  fullTokens.count > sys.tokens.count,
-                  fullTokens.starts(with: sys.tokens),
-                  (try? session.restorePrefixSnapshot(sys.snapshot)) != nil {
-            resetCache = false
-            suffix = Array(fullTokens.dropFirst(sys.tokens.count))
-            reusedPrefix = sys.tokens.count
+        let same = zip(cachedTokens, fullTokens).prefix(while: ==).count
+        var usedSameTextSuffix = false
+        if same > 0, same < cachedTokens.count,
+           let rest = Self.sameTextSuffix(cached: cachedTokens[...], prompt: fullTokens[...], tokenizer: tokenizer),
+           session.contextLength <= 0 || cachedTokens.count + rest.count <= maxPromptBudget {
+            fullTokens = cachedTokens + rest
+            usedSameTextSuffix = true
         }
+        let tokensUpTo = { (place: PromptPlace?) in
+            LLMRuntime.tokens(
+                upTo: place, of: activeMessages, llm: self.loaded.llm, tools: tools, toolChoice: toolChoice,
+                thinking: requestedThinking, reasoningEffort: reasoningEffort
+            )
+        }
+        let reuse = PromptReuse.prepare(
+            session, cached: cachedTokens, prompt: fullTokens, points: &restorePoints,
+            limit: session.contextLength > 0 ? usableContext : .max, tokensUpTo: tokensUpTo
+        )
+        let resetCache = reuse.held == 0
+        let suffix = Array(fullTokens.dropFirst(reuse.held))
+        let reusedPrefix = reuse.reused
+        // Keep `cachedTokens` aligned with the live session even if this request is cancelled before generate/prefill.
+        cachedTokens = reuse.held > 0 ? Array(fullTokens.prefix(reuse.held)) : []
+        lastReusedPrefixTokens = 0
 
-        var systemPrefillSeconds: Double = 0
-        var systemPrefilledTokens: Int = 0
-        // On first turn (or after cache reset) with a system message on a hybrid engine,
-        // prefill the system prefix once and snapshot it for future branched turns.
-        if resetCache, !session.supportsRewind, (activeMessages.first?.role == .system || (usesNativeTools && !tools.isEmpty)) {
-            let sysRendered: String? = {
-                if usesNativeTools && (loaded.llm.chatFormat == .inkling || !tools.isEmpty || reasoningEffort != nil) {
-                    let p = try? ServeToolCodec.renderNativePrompt(
-                        chatFormat: loaded.llm.chatFormat,
-                        template: loaded.llm.chatTemplate,
-                        messages: activeMessages,
-                        tools: tools,
-                        toolChoice: toolChoice,
-                        thinking: opts.thinking,
-                        reasoningEffort: reasoningEffort,
-                        addGenerationPrompt: false,
-                        systemPrefixOnly: true
-                    )
-                    return (p?.isEmpty == false) ? p : nil
-                }
-                guard let first = activeMessages.first, first.role == .system else { return nil }
-                return try? loaded.llm.formatPrompt(
-                    messages: [first],
-                    addGenerationPrompt: false,
-                    thinking: opts.thinking
-                )
-            }()
-            if let sysRendered {
-                let sysTokens = tokenizer.encode(sysRendered)
-                if !sysTokens.isEmpty && sysTokens.count < fullTokens.count && fullTokens.starts(with: sysTokens) {
-                    let sysStart = Date().timeIntervalSinceReferenceDate
-                    if (try? session.prefill(tokens: sysTokens, resetCache: true)) != nil,
-                       let snap = session.savePrefixSnapshot() {
-                        systemPrefillSeconds = max(0, Date().timeIntervalSinceReferenceDate - sysStart)
-                        systemPrefilledTokens = sysTokens.count
-                        systemSnapshot = (sysTokens, snap)
-                        resetCache = false
-                        suffix = Array(fullTokens.dropFirst(sysTokens.count))
-                    }
+        if promptOnly {
+            // The next message goes behind the conversation, so stop before the start of a reply. One token stays
+            // behind, because a request has to have something to read.
+            let read = fullTokens.count - suffix.count
+            let end = tokensUpTo(nil)
+            let endMatch = zip(end ?? fullTokens, fullTokens).prefix(while: ==).count
+            let targetEnd = (usedSameTextSuffix && endMatch <= read) ? max(read, fullTokens.count - 1) : endMatch
+            let count = max(read, min(targetEnd, fullTokens.count - 1))
+            let start = Date().timeIntervalSinceReferenceDate
+            if isCancelled?() == true { throw ClientCancelledError() }
+            if count > read {
+                do {
+                    try session.prefill(tokens: Array(fullTokens[read..<count]), resetCache: resetCache)
+                } catch {
+                    restorePoints.clear()
+                    (cachedTokens, lastReusedPrefixTokens) = ([], 0)
+                    throw LLMRuntime.formatError(error)
                 }
             }
-        }
-
-        if !resetCache && session.contextLength > 0 {
-            let projectedPrompt = session.position + suffix.count
-            if projectedPrompt >= usableContext {
-                resetCache = true
-                suffix = fullTokens
-                reusedPrefix = 0
-                systemPrefillSeconds = 0
-                systemPrefilledTokens = 0
-            }
-        }
-
-        if resetCache {
-            systemSnapshot = nil
+            (cachedTokens, lastReusedPrefixTokens) = (Array(fullTokens.prefix(count)), reusedPrefix)
+            let seconds = reuse.seconds + max(0, Date().timeIntervalSinceReferenceDate - start)
+            let memory = LLMMemory.currentMemorySnapshot()
+            markGenerationCompleted()
+            return LLMStreamResult(text: "", metrics: LLMGenerationMetrics(
+                promptTokens: count, generatedTokens: 0, prefillSeconds: seconds, decodeSeconds: 0, ttftMs: seconds * 1000,
+                promptTokPerSec: seconds > 0 ? Double(count - reusedPrefix) / seconds : 0, decodeTokPerSec: 0,
+                dirtyMemoryBytes: memory.dirtyBytes, rssMemoryBytes: memory.rssBytes, cachedPromptTokens: reusedPrefix,
+                stopped: false, speculative: false, backend: session.backend.displayName
+            ))
         }
 
         if session.contextLength > 0 {
@@ -2764,7 +2760,7 @@ final class ServeEngine: @unchecked Sendable {
         }
 
         var decoder = tokenizer.makeStreamDecoder(skipSpecialTokens: false)
-        let prefilledThinkTag = ThinkStreamFilter.prefilledThinkOpenTag(rendered)
+        let prefilledThinkTag = ServeToolCodec.startedReply(in: rendered, chatFormat: loaded.llm.chatFormat)
         var emittedThinkPrefix = false
         var fullText = ""
         let start = Date().timeIntervalSinceReferenceDate
@@ -2828,7 +2824,7 @@ final class ServeEngine: @unchecked Sendable {
                     : try session.send(tokens: suffix, options: opts, onToken: callback)
             } catch {
                 cachedTokens = []
-                systemSnapshot = nil
+                restorePoints.clear()
                 lastReusedPrefixTokens = 0
                 throw LLMRuntime.formatError(error)
             }
@@ -2845,6 +2841,14 @@ final class ServeEngine: @unchecked Sendable {
                     _ = trackedOnChunk(step.emit)
                 }
             }
+        }
+
+        let allGenTokens = gen.tokens
+        let totalDecodeSeconds = gen.decodeSeconds
+        let genStopped = gen.stopped
+        let genPromptTokens = gen.promptTokens
+
+        if !stopFilter.didMatch {
             let stopTail = stopFilter.finish()
             if !stopTail.isEmpty {
                 fullText += stopTail
@@ -2858,22 +2862,22 @@ final class ServeEngine: @unchecked Sendable {
             // do not assume KV cache matches the trimmed assistant text on a follow-up request.
             cachedTokens = []
         } else {
-            cachedTokens = fullTokens + gen.tokens
+            cachedTokens = fullTokens + allGenTokens
         }
         lastReusedPrefixTokens = reusedPrefix
 
-        let evaluatedPromptTokens = systemPrefilledTokens + max(gen.promptTokens, suffix.count)
+        let evaluatedPromptTokens = reuse.held - reuse.reused + max(genPromptTokens, suffix.count)
         let prefillTiming = Self.effectivePromptTokPerSec(
             evaluatedPromptTokens: evaluatedPromptTokens,
-            systemPrefillSeconds: systemPrefillSeconds,
+            systemPrefillSeconds: reuse.seconds,
             genPrefillSeconds: gen.prefillSeconds,
             firstTokenSeconds: firstTokenSeconds
         )
         let totalPrefillSec = prefillTiming.totalPrefillSeconds
         let ttftSec = totalPrefillSec
         let promptTps = prefillTiming.promptTokPerSec
-        let decodeCount = max(0, gen.tokens.count - (stoppedByNativeEOS ? 1 : 0))
-        let decodeTps = (gen.decodeSeconds > 0 && decodeCount >= 2) ? Double(decodeCount) / gen.decodeSeconds : 0
+        let decodeCount = max(0, allGenTokens.count - (stoppedByNativeEOS ? 1 : 0))
+        let decodeTps = (totalDecodeSeconds > 0 && decodeCount >= 2) ? Double(decodeCount) / totalDecodeSeconds : 0
         let memSnap = LLMMemory.currentMemorySnapshot()
         let genStats = session.lastGenerationStats
         let diff = session.lastDiffusionMetrics
@@ -2885,7 +2889,7 @@ final class ServeEngine: @unchecked Sendable {
             promptTokens: fullTokens.count,
             generatedTokens: decodeCount,
             prefillSeconds: totalPrefillSec,
-            decodeSeconds: gen.decodeSeconds,
+            decodeSeconds: totalDecodeSeconds,
             ttftMs: ttftSec * 1000.0,
             promptTokPerSec: promptTps,
             decodeTokPerSec: decodeTps,
@@ -2894,7 +2898,7 @@ final class ServeEngine: @unchecked Sendable {
             cachedPromptTokens: effectiveCachedPromptTokens,
             draftedTokens: genStats?.draftedTokens ?? 0,
             acceptedDraftTokens: genStats?.acceptedDraftTokens ?? 0,
-            stopped: gen.stopped || matchedStop != nil || stoppedByNativeEOS,
+            stopped: genStopped || matchedStop != nil || stoppedByNativeEOS,
             matchedStopSequence: matchedStop,
             speculative: genStats?.usedSpeculation ?? speculative,
             backend: session.backend.displayName,
@@ -3115,7 +3119,13 @@ struct Serve: AsyncParsableCommand {
         }
 
         let cliLayer = makeCLILayer()
-        var cfg = try ServeConfig.resolve(cli: cliLayer, envFilePath: envFile)
+        let isPrivate = PrivateServer.isCurrentProcess
+        // The chat decides everything about its own server. Saved settings of `serve` could give it
+        // another model, or put it on the network.
+        var cfg = isPrivate
+            ? try ServeConfig.resolve(cli: cliLayer, configURL: URL(fileURLWithPath: "/dev/null/none"), processEnvironment: [:])
+            : try ServeConfig.resolve(cli: cliLayer, envFilePath: envFile)
+        if isPrivate { PrivateServer.stopWithChat() }
 
         if case .exact(let ctx) = cfg.context, ctx < LLMContextOption.minTokens {
             throw RunError("--context must be at least \(LLMContextOption.minTokens).")
@@ -3282,6 +3292,7 @@ struct Serve: AsyncParsableCommand {
         let directURL = ServeDiscovery.directLocalURL(bindHost: bindHost, port: boundPort)
         let startedAtISO = ChatTranscript.formatISO8601()
         func writeServerRegistration(modelID: String, edition: LLMEdition, contextWindow: Int) {
+            guard !isPrivate else { return }
             ServeDiscovery.register(ServeDiscovery.ServerRecord(
                 pid: serverPID,
                 url: baseURL,
@@ -3329,7 +3340,7 @@ struct Serve: AsyncParsableCommand {
         }
 
         let syncedHarnesses: [String]
-        if Self.shouldAutoSyncLoopback(
+        if !isPrivate, Self.shouldAutoSyncLoopback(
             bindHost: bindHost,
             tailscale: cfg.tailscale,
             tailscaleHTTPS: cfg.tailscaleHTTPS,
@@ -3407,8 +3418,10 @@ struct Serve: AsyncParsableCommand {
         DownloadState.ActiveRegistry.shared.setExternalSignalOwner(true)
         defer { DownloadState.ActiveRegistry.shared.setExternalSignalOwner(false) }
         #if os(Windows)
-        Self.installWindowsStopHandler(stopBox)
-        defer { Self.removeWindowsStopHandler() }
+        if !isPrivate {
+            Self.installWindowsStopHandler(stopBox)
+        }
+        defer { if !isPrivate { Self.removeWindowsStopHandler() } }
         #else
         let sigInt = DispatchSource.makeSignalSource(signal: SIGINT, queue: .global())
         let sigTerm = DispatchSource.makeSignalSource(signal: SIGTERM, queue: .global())
@@ -3453,7 +3466,7 @@ struct Serve: AsyncParsableCommand {
             return norm.contains(":") ? "http://[\(norm)]:\(boundPort)" : "http://\(norm):\(boundPort)"
         }()
         let cronTicker = CronServeTicker(serverURL: localServerURL)
-        cronTicker.start()
+        if !isPrivate { cronTicker.start() }
         defer { cronTicker.stop() }
 
         #if !os(Windows)
@@ -6670,6 +6683,121 @@ struct Serve: AsyncParsableCommand {
             return
         }
 
+        if req.method == "GET", path == "/v1/documents/extensions", uiEnabled {
+            let rawExts = DocumentExtensionRegistry.shared.listExtensions(workspaceRoot: workspace?.rootURL)
+            // Redact host filesystem manifest paths when queried by remote clients.
+            let exts: [DocumentExtensionInfo] = allowWorkspaceSwitch ? rawExts : rawExts.map { info in
+                let d = info.descriptor
+                let safeSource: DocumentExtensionSource
+                switch d.source {
+                case .builtIn: safeSource = .builtIn
+                case .userGlobal: safeSource = .userGlobal(manifestPath: "<user-extension>")
+                case .workspaceLocal: safeSource = .workspaceLocal(manifestPath: "<workspace-extension>")
+                }
+                let safeDesc = DocumentExtensionDescriptor(
+                    id: d.id, name: d.name, version: d.version, summary: d.summary,
+                    extensions: d.extensions, capabilities: d.capabilities, priority: d.priority, source: safeSource
+                )
+                return DocumentExtensionInfo(descriptor: safeDesc, enabled: info.enabled, trusted: info.trusted, availability: info.availability)
+            }
+            struct DocExtResp: Encodable { let extensions: [DocumentExtensionInfo] }
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(DocExtResp(extensions: exts)), allowCrossOrigin: false)
+            log.logEvent(route: "GET /v1/documents/extensions", status: 200, detail: "\(exts.count) extension(s)")
+            return
+        }
+
+        if req.method == "POST", path.hasPrefix("/v1/documents/"), uiEnabled {
+            let action = String(path.dropFirst("/v1/documents/".count))
+            guard let ws = workspace else {
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: OpenAIFormat.encodeError(message: "No working folder connected. Pass `da serve --dir <folder>` first.", type: "permission_error"), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/documents/\(action)", status: 403, detail: "no --dir granted")
+                return
+            }
+            guard req.body.count <= 65_536 else {
+                sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Document request body exceeds 64 KB limit."), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/documents/\(action)", status: 413, detail: "body too large")
+                return
+            }
+            struct DocReq: Decodable {
+                let path: String
+                let section: String?
+                let offset: Int?
+                let limit: Int?
+                let maxBytes: Int?
+                let query: String?
+                let regex: Bool?
+                let caseSensitive: Bool?
+            }
+            guard let dReq = try? JSONDecoder().decode(DocReq.self, from: req.body) else {
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Invalid JSON body."), allowCrossOrigin: false)
+                return
+            }
+            do {
+                let url = try ws.resolve(dReq.path)
+                try DocumentWorkspaceBridge.ensureSafeInputFile(at: url)
+                let rel = ws.relativePath(for: url)
+                switch action {
+                case "outline":
+                    guard let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .outline, workspaceRoot: ws.rootURL) else {
+                        sendResponse(fd: fd, status: "415 Unsupported Media Type", contentType: "application/json", body: OpenAIFormat.encodeError(message: "No document extension supports outlining '\(rel)'."), allowCrossOrigin: false)
+                        return
+                    }
+                    let outline = try handler.outline(at: url)
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(outline), allowCrossOrigin: false)
+                    log.logEvent(route: "POST /v1/documents/outline", status: 200, detail: rel)
+                case "read":
+                    guard let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .read, workspaceRoot: ws.rootURL) else {
+                        sendResponse(fd: fd, status: "415 Unsupported Media Type", contentType: "application/json", body: OpenAIFormat.encodeError(message: "No document extension supports reading '\(rel)'."), allowCrossOrigin: false)
+                        return
+                    }
+                    let readReq = DocumentReadRequest(
+                        section: dReq.section,
+                        offset: dReq.offset,
+                        limit: dReq.limit,
+                        maxBytes: min(WorkspaceScope.maxReadBytes, max(1024, dReq.maxBytes ?? WorkspaceScope.maxReadBytes))
+                    )
+                    let res = try handler.read(at: url, request: readReq)
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(res), allowCrossOrigin: false)
+                    log.logEvent(route: "POST /v1/documents/read", status: 200, detail: rel)
+                case "search":
+                    guard let q = dReq.query, !q.isEmpty else {
+                        sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Missing required 'query'."), allowCrossOrigin: false)
+                        return
+                    }
+                    guard let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .search, workspaceRoot: ws.rootURL) else {
+                        sendResponse(fd: fd, status: "415 Unsupported Media Type", contentType: "application/json", body: OpenAIFormat.encodeError(message: "No document extension supports searching '\(rel)'."), allowCrossOrigin: false)
+                        return
+                    }
+                    let hits = try handler.search(at: url, query: DocumentSearchQuery(query: q, caseSensitive: dReq.caseSensitive ?? false, isRegex: dReq.regex ?? false, maxMatches: min(100, max(1, dReq.limit ?? 40))))
+                    struct HitsResp: Encodable { let path: String; let hits: [DocumentSearchHit] }
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(HitsResp(path: rel, hits: hits)), allowCrossOrigin: false)
+                    log.logEvent(route: "POST /v1/documents/search", status: 200, detail: "\(rel) (\(hits.count) hits)")
+                case "validate":
+                    guard let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .validate, workspaceRoot: ws.rootURL) else {
+                        sendResponse(fd: fd, status: "415 Unsupported Media Type", contentType: "application/json", body: OpenAIFormat.encodeError(message: "No document extension supports validating '\(rel)'."), allowCrossOrigin: false)
+                        return
+                    }
+                    let issues = handler.validate(at: url)
+                    let isValid = !issues.contains(where: { $0.severity == .error })
+                    struct ValResp: Encodable { let path: String; let valid: Bool; let issues: [DocumentValidationIssue] }
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(ValResp(path: rel, valid: isValid, issues: issues)), allowCrossOrigin: false)
+                    log.logEvent(route: "POST /v1/documents/validate", status: 200, detail: "\(rel) (valid=\(isValid))")
+                default:
+                    sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Unknown document endpoint '/v1/documents/\(action)'."), allowCrossOrigin: false)
+                }
+            } catch let err as RunError {
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: err.description), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/documents/\(action)", status: 400, detail: err.description)
+            } catch let err as DocumentError {
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: err.message), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/documents/\(action)", status: 400, detail: err.message)
+            } catch {
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Failed to process document request."), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/documents/\(action)", status: 400, detail: "processing error")
+            }
+            return
+        }
+
         if req.method == "POST", path.hasPrefix("/v1/workspace/"), uiEnabled {
             let toolName = String(path.dropFirst("/v1/workspace/".count))
             guard let ws = workspace else {
@@ -6690,7 +6818,7 @@ struct Serve: AsyncParsableCommand {
                 log.logEvent(route: "POST /v1/workspace/\(toolName)", status: 403, detail: "direct command run blocked; use plan+execute")
                 return
             }
-            if toolName == "workspace_edit_file" || toolName == "workspace_write_file" {
+            if WorkspaceScope.isMutatingWorkspaceTool(toolName) {
                 let body = OpenAIFormat.encodeError(
                     message: "File edits must be planned with POST /v1/workspace/plan and confirmed with POST /v1/workspace/apply.",
                     type: "permission_error"
@@ -6777,6 +6905,7 @@ struct Serve: AsyncParsableCommand {
                 let memory_headroom_bytes: UInt64
                 let keep_warm: Bool
                 let supports_vision: Bool
+                let supports_allowed_tools: Bool
                 let loading: Loading?
                 let warming: Warming?
             }
@@ -6799,6 +6928,7 @@ struct Serve: AsyncParsableCommand {
                 memory_headroom_bytes: headroom,
                 keep_warm: keepWarmEnabled,
                 supports_vision: health.loaded.llm.info.supportsVision,
+                supports_allowed_tools: true,
                 loading: health.loading.map {
                     Loading(model: $0.modelID, display_name: $0.displayName, elapsed_ms: Int(Date().timeIntervalSince($0.startedAt) * 1000))
                 },
@@ -7364,8 +7494,19 @@ struct Serve: AsyncParsableCommand {
             return
         }
         let sendDiffSteps = (chatReq.includeDiffusionSteps == true) && snap.loaded.llm.info.isDiffusion
-        let allowedTools: Set<String>? = chatReq.tools.map { Set($0.map(\.function.name)) }
-        let hasTools = !(chatReq.tools?.isEmpty ?? true)
+        let declaredTools: Set<String>? = chatReq.tools.map { Set($0.map(\.function.name)) }
+        let allowedTools: Set<String>? = {
+            guard let declaredTools else { return nil }
+            if chatReq.toolChoice == "none" { return [] }
+            if let subset = ServeToolCodec.allowedAutoTools(in: chatReq.toolChoice) {
+                return declaredTools.intersection(subset)
+            }
+            if let subset = ServeToolCodec.allowedTools(in: chatReq.toolChoice) {
+                return declaredTools.intersection(subset)
+            }
+            return declaredTools
+        }()
+        let hasTools = !(chatReq.tools?.isEmpty ?? true) && (allowedTools.map { !$0.isEmpty } ?? true)
         let completionID = "chatcmpl-\(UUID().uuidString.replacingOccurrences(of: "-", with: "").prefix(12))"
         let created = Int(Date().timeIntervalSince1970)
         let modelName = chatReq.model?.isEmpty == false ? chatReq.model! : snap.loaded.modelID
@@ -7434,6 +7575,7 @@ struct Serve: AsyncParsableCommand {
                 // Disable loop detection when callers force fixed token counts (benchmarks with ignore_eos / min_tokens).
                 let loopDetector: GenerationLoopDetector? = (ignoreEOS || (minTokens ?? 0) > 0) ? nil : GenerationLoopDetector()
                 var streamedAnswerChars = 0
+                var reasoningLimit = ReasoningLimit(tokens: chatReq.maxReasoningTokens)
                 let clientStillConnected = ServeSocket.keepAliveCheck(fd)
 
                 let emitSegments: ([OpenAIFormat.ReasoningStreamSplitter.Segment]) -> Bool = { segs in
@@ -7457,6 +7599,7 @@ struct Serve: AsyncParsableCommand {
                         if !writeAll(fd: fd, data: Data(event.utf8)) {
                             return false
                         }
+                        if let r = seg.reasoning, reasoningLimit.isReached(after: r) { return false }
                     }
                     return true
                 }
@@ -7472,6 +7615,7 @@ struct Serve: AsyncParsableCommand {
                     tools: usesNativeTools ? toolDefs : [],
                     toolChoice: chatReq.toolChoice,
                     reasoningEffort: chatReq.reasoningEffort,
+                    promptOnly: chatReq.promptOnly == true,
                     diffusionOptions: diffusionOpts,
                     onDiffusionStep: onStep,
                     isCancelled: { ServeSocket.peerHasClosed(fd) },
@@ -7489,13 +7633,14 @@ struct Serve: AsyncParsableCommand {
                 let m = result.metrics
                 let detectedLoop = loopDetector?.detection
                 var finishReason = (detectedLoop != nil || m.stopped) ? "stop" : "length"
+                if reasoningLimit.hit { finishReason = ReasoningLimit.finishReason }
                 var emittedToolCalls = 0
 
                 if let det = detectedLoop {
                     _ = gate.finish(suppressFlush: true)
                     _ = writeAll(fd: fd, data: Data(GenerationLoopDetector.encodeSSEComment(det).utf8))
                 } else if hasTools {
-                    let parsed = ServeToolCodec.parseToolCalls(
+                    let parsed = ServeToolCodec.parseClientToolCalls(
                         from: result.text,
                         allowedToolNames: allowedTools,
                         toolDefinitions: toolDefs,
@@ -7595,6 +7740,7 @@ struct Serve: AsyncParsableCommand {
                 tools: usesNativeTools ? toolDefs : [],
                 toolChoice: chatReq.toolChoice,
                 reasoningEffort: chatReq.reasoningEffort,
+                promptOnly: chatReq.promptOnly == true,
                 diffusionOptions: diffusionOpts,
                 isCancelled: { ServeSocket.peerHasClosed(fd) }
             ) { chunk in
@@ -7616,7 +7762,7 @@ struct Serve: AsyncParsableCommand {
 
             let rawSplit = OpenAIFormat.splitReasoningAndAnswer(result.text)
             let parsed: (content: String, toolCalls: [ParsedToolCall]) = hasTools
-                ? ServeToolCodec.parseToolCalls(
+                ? ServeToolCodec.parseClientToolCalls(
                     from: result.text,
                     allowedToolNames: allowedTools,
                     toolDefinitions: toolDefs,
@@ -7758,7 +7904,7 @@ struct Serve: AsyncParsableCommand {
                         _ = writeAll(fd: fd, data: Data(AnthropicFormat.encodeContentBlockStop(index: 0).utf8))
                     }
                 } else if hasTools {
-                    let parsed = ServeToolCodec.parseToolCalls(
+                    let parsed = ServeToolCodec.parseClientToolCalls(
                         from: result.text,
                         allowedToolNames: allowedTools,
                         toolDefinitions: toolDefs,
@@ -7844,7 +7990,7 @@ struct Serve: AsyncParsableCommand {
             ) { [clientStillConnected = ServeSocket.keepAliveCheck(fd)] _ in clientStillConnected() }
 
             let parsed: (content: String, toolCalls: [ParsedToolCall]) = hasTools
-                ? ServeToolCodec.parseToolCalls(
+                ? ServeToolCodec.parseClientToolCalls(
                     from: result.text,
                     allowedToolNames: allowedTools,
                     toolDefinitions: toolDefs,

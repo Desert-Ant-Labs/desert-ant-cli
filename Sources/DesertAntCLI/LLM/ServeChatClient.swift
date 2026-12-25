@@ -109,6 +109,53 @@ enum ServeChatClient {
         let function: Fn
     }
 
+    private static func toolChoice(
+        _ plain: String?,
+        mustCallOneOf: [String],
+        allowedToolsAuto: [String],
+        replyWithText: Bool,
+        supportsAllowedTools: Bool
+    ) -> WireToolChoice {
+        if !mustCallOneOf.isEmpty || replyWithText {
+            if supportsAllowedTools { return .allowed(names: mustCallOneOf, required: !mustCallOneOf.isEmpty) }
+            return .named(mustCallOneOf.isEmpty ? "none" : "required")
+        }
+        if !allowedToolsAuto.isEmpty && supportsAllowedTools {
+            return .allowed(names: allowedToolsAuto, required: false)
+        }
+        return .named(plain ?? "auto")
+    }
+
+    /// Either a plain choice such as `auto`, or an OpenAI `allowed_tools` restriction (`required` or `auto`).
+    private enum WireToolChoice: Encodable {
+        case named(String)
+        case allowed(names: [String], required: Bool)
+
+        func encode(to encoder: Encoder) throws {
+            switch self {
+            case .named(let name):
+                var c = encoder.singleValueContainer()
+                try c.encode(name)
+            case .allowed(let names, let required):
+                struct Body: Encodable {
+                    struct Allowed: Encodable {
+                        struct Tool: Encodable {
+                            struct Fn: Encodable { let name: String }
+                            var type = "function"
+                            let function: Fn
+                        }
+                        let mode: String
+                        let tools: [Tool]
+                    }
+                    var type = "allowed_tools"
+                    let allowed_tools: Allowed
+                }
+                let mode = (required && !names.isEmpty) ? "required" : "auto"
+                try Body(allowed_tools: .init(mode: mode, tools: names.map { .init(function: .init(name: $0)) })).encode(to: encoder)
+            }
+        }
+    }
+
     private struct ChatCompletionBody: Encodable {
         let model: String
         let messages: [WireMessage]
@@ -117,8 +164,10 @@ enum ServeChatClient {
         let seed: UInt64
         let max_tokens: Int?
         let tools: [WireTool]?
-        let tool_choice: String?
+        let tool_choice: WireToolChoice?
         let reasoning_effort: String?
+        let max_reasoning_tokens: Int?
+        let prompt_only: Bool?
     }
 
     private struct SSEChunk: Decodable {
@@ -160,18 +209,43 @@ enum ServeChatClient {
         let error: ErrorObj?
     }
 
+    /// A server reads a message that starts with a tool result as only that result, and drops the text behind it.
+    /// So a note for the model goes in a message of its own.
+    static func withoutTrailingText(_ message: LLMMessage) -> [LLMMessage] {
+        let close = "</tool_response>"
+        guard message.role == .user, message.content.hasPrefix("<tool_response"),
+              let end = message.content.range(of: close, options: .backwards) else { return [message] }
+        let note = message.content[end.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+        return note.isEmpty ? [message] : [.user(String(message.content[..<end.upperBound])), .user(note)]
+    }
+
     /// Converts local `LLMMessage` history into OpenAI wire messages.
-    /// When `latestUserImages` is non-empty, encodes the newest user message as multimodal
-    /// `[{"type":"text",...}, {"type":"image_url",...}]` content parts while keeping the text intact.
+    /// Coalesces adjacent `.user` messages so strict alternating templates (Gemma, Ministral)
+    /// never receive two user messages in a row. When `latestUserImages` is non-empty, encodes
+    /// the newest user message as multimodal `[{"type":"text",...}, {"type":"image_url",...}]`.
     static func toWireMessages(
         _ messages: [LLMMessage],
         latestUserImages: [ChatImageAttachments.DetectedImage] = []
     ) -> [WireMessage] {
+        var coalesced: [LLMMessage] = []
+        coalesced.reserveCapacity(messages.count)
+        for msg in messages {
+            if msg.role == .user, let last = coalesced.last, last.role == .user {
+                let joined = last.content.isEmpty ? msg.content
+                    : (msg.content.isEmpty ? last.content : "\(last.content)\n\n\(msg.content)")
+                coalesced[coalesced.count - 1] = .user(joined)
+            } else {
+                coalesced.append(msg)
+            }
+        }
+
+        coalesced = coalesced.flatMap(Self.withoutTrailingText)
+
         let lastUserIdx = latestUserImages.isEmpty
             ? nil
-            : messages.lastIndex(where: { $0.role == .user && !$0.content.hasPrefix("<tool_response") })
+            : coalesced.lastIndex(where: { $0.role == .user && !$0.content.hasPrefix("<tool_response") })
 
-        return messages.enumerated().map { idx, msg in
+        return coalesced.enumerated().map { idx, msg in
             let role: String
             switch msg.role {
             case .system: role = "system"
@@ -210,10 +284,17 @@ enum ServeChatClient {
         messages: [WireMessage],
         tools: [ServeToolDefinition],
         toolChoice: String? = nil,
+        mustCallOneOf: [String] = [],
+        allowedToolsAuto: [String] = [],
+        replyWithText: Bool = false,
+        supportsAllowedTools: Bool = true,
         maxTokens: Int?,
         temperature: Float,
         seed: UInt64,
         noThink: Bool,
+        reasoningEffort: String? = nil,
+        maxReasoningTokens: Int? = nil,
+        promptOnly: Bool = false,
         backendName: String,
         isCancelled: @escaping @Sendable () -> Bool,
         onPhase: (@Sendable (String) -> Void)? = nil,
@@ -239,8 +320,16 @@ enum ServeChatClient {
             seed: seed,
             max_tokens: maxTokens,
             tools: wireTools,
-            tool_choice: wireTools == nil ? nil : (toolChoice ?? "auto"),
-            reasoning_effort: noThink ? "none" : nil
+            tool_choice: wireTools == nil ? nil : Self.toolChoice(
+                toolChoice,
+                mustCallOneOf: mustCallOneOf,
+                allowedToolsAuto: allowedToolsAuto,
+                replyWithText: replyWithText,
+                supportsAllowedTools: supportsAllowedTools
+            ),
+            reasoning_effort: noThink ? "none" : reasoningEffort,
+            max_reasoning_tokens: maxReasoningTokens,
+            prompt_only: promptOnly ? true : nil
         )
         let enc = JSONEncoder()
         enc.outputFormatting = [.withoutEscapingSlashes]
@@ -282,6 +371,7 @@ enum ServeChatClient {
         private var contentText = ""
         private var reasoningText = ""
         private var finishReason = "stop"
+        private var sawStreamEnd = false
         private var promptTokens = 0
         private var completionTokens = 0
         private var decodeTokPerSec = 0.0
@@ -323,6 +413,10 @@ enum ServeChatClient {
                     continuation = cont
                     startedAt = Date().timeIntervalSinceReferenceDate
                 }
+                if LocalHTTPStream.canSend(request) {
+                    Thread.detachNewThread { self.runLocally(request) }
+                    return
+                }
                 let config = URLSessionConfiguration.ephemeral
                 config.timeoutIntervalForRequest = 600
                 config.timeoutIntervalForResource = 3600
@@ -343,6 +437,26 @@ enum ServeChatClient {
                 }
                 timer.resume()
                 t.resume()
+            }
+        }
+
+        private func runLocally(_ request: URLRequest) {
+            do {
+                try LocalHTTPStream.run(
+                    request,
+                    isCancelled: isCancelledCheck,
+                    onStatus: { status in lock.withLock { statusCode = status } },
+                    onData: receive
+                )
+                if isCancelledCheck() { cancelFromUser() }
+                finish(error: nil)
+            } catch {
+                if isCancelledCheck() {
+                    cancelFromUser()
+                    finish(error: nil)
+                } else {
+                    finish(error: error)
+                }
             }
         }
 
@@ -367,7 +481,9 @@ enum ServeChatClient {
             completionHandler(.allow)
         }
 
-        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) { receive(data) }
+
+        private func receive(_ data: Data) {
             if isCancelledCheck() {
                 cancelFromUser()
                 return
@@ -406,14 +522,21 @@ enum ServeChatClient {
             if line.hasPrefix(GenerationLoopDetector.sseCommentPrefix) {
                 let payload = String(line.dropFirst(GenerationLoopDetector.sseCommentPrefix.count))
                 if let det = GenerationLoopDetector.parseSSEComment(payload) {
-                    lock.withLock { detectedLoop = det }
+                    lock.withLock {
+                        detectedLoop = det
+                        sawStreamEnd = true
+                    }
                     onLoopDetected?(det)
                 }
                 return
             }
             guard line.hasPrefix("data:") else { return }
             let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
-            guard !payload.isEmpty, payload != "[DONE]" else { return }
+            guard !payload.isEmpty else { return }
+            if payload == "[DONE]" {
+                lock.withLock { sawStreamEnd = true }
+                return
+            }
             guard let chunk = try? JSONDecoder().decode(SSEChunk.self, from: Data(payload.utf8)) else {
                 return
             }
@@ -440,7 +563,10 @@ enum ServeChatClient {
 
             guard let choice = chunk.choices?.first else { return }
             if let fr = choice.finish_reason, !fr.isEmpty {
-                lock.withLock { finishReason = fr }
+                lock.withLock {
+                    finishReason = fr
+                    sawStreamEnd = true
+                }
             }
             guard let delta = choice.delta else { return }
             if let r = delta.reasoning_content, !r.isEmpty {
@@ -479,7 +605,9 @@ enum ServeChatClient {
             }
         }
 
-        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) { finish(error: error) }
+
+        private func finish(error: Error?) {
             let (cont, timer, sess, result) = lock.withLock { () -> (CheckedContinuation<StreamResult, Error>?, DispatchSourceTimer?, URLSession?, Result<StreamResult, Error>) in
                 let c = continuation
                 continuation = nil
@@ -494,7 +622,9 @@ enum ServeChatClient {
                     let trimmed = tail.trimmingCharacters(in: .whitespacesAndNewlines)
                     if trimmed.hasPrefix("data:") {
                         let payload = trimmed.dropFirst(5).trimmingCharacters(in: .whitespaces)
-                        if !payload.isEmpty, payload != "[DONE]",
+                        if payload == "[DONE]" {
+                            sawStreamEnd = true
+                        } else if !payload.isEmpty,
                            let chunk = try? JSONDecoder().decode(SSEChunk.self, from: Data(payload.utf8)) {
                             if let u = chunk.usage {
                                 if let p = u.prompt_tokens { promptTokens = p }
@@ -506,7 +636,10 @@ enum ServeChatClient {
                                 if let v = t.ttft_ms { ttftMs = v }
                                 if let v = t.dirty_memory_bytes { dirtyMemoryBytes = v }
                             }
-                            if let fr = chunk.choices?.first?.finish_reason { finishReason = fr }
+                            if let fr = chunk.choices?.first?.finish_reason, !fr.isEmpty {
+                                finishReason = fr
+                                sawStreamEnd = true
+                            }
                         }
                     }
                 }
@@ -527,7 +660,11 @@ enum ServeChatClient {
                 }
 
                 if let err = error, !cancelledByUser {
-                    return (c, tm, s, .failure(ConnectionLostError(hadPartialOutput: hadPartial, reason: err.localizedDescription)))
+                    return (c, tm, s, .failure(ConnectionLostError(hadPartialOutput: hadPartial, reason: (err as? RunError)?.description ?? err.localizedDescription)))
+                }
+
+                if !cancelledByUser && !sawStreamEnd {
+                    return (c, tm, s, .failure(ConnectionLostError(hadPartialOutput: hadPartial, reason: "Server closed the connection before finishing the response.")))
                 }
 
                 let now = Date().timeIntervalSinceReferenceDate
@@ -541,8 +678,10 @@ enum ServeChatClient {
                 let parsedCalls: [ParsedToolCall] = partialToolCalls.keys.sorted().compactMap { idx -> ParsedToolCall? in
                     guard let tc = partialToolCalls[idx], !tc.name.isEmpty else { return nil }
                     let callID = tc.id.isEmpty ? "call_\(UUID().uuidString.prefix(8))" : tc.id
-                    let argValue = ToolJSONValue.parsePreservingNumbers(Data(tc.arguments.utf8)) ?? .object([:])
-                    return ParsedToolCall(id: callID, name: tc.name, arguments: argValue)
+                    let argData = Data(tc.arguments.utf8)
+                    let argValue = ToolJSONValue.parsePreservingNumbers(argData) ?? .object([:])
+                    let argOrder = ToolJSONValue.parseOrderedTopLevelKeys(argData)
+                    return ParsedToolCall(id: callID, name: tc.name, arguments: argValue, argumentOrder: argOrder)
                 }
 
                 let metrics = LLMGenerationMetrics(
