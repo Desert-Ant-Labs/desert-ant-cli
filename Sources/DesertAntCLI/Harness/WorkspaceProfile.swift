@@ -203,9 +203,14 @@ enum WorkspaceProfile {
 
         var folders: [String] = []
         for url in sortedTop.prefix(18) where !skipDirs.contains(url.lastPathComponent) {
-            guard (try? url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { continue }
-            let inside = ((try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey], options: [.skipsHiddenFiles])) ?? [])
-                .filter { (try? $0.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true && !WorkspaceScope.isDeniedPathComponent($0.lastPathComponent) }
+            guard let topVals = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+                  topVals.isSymbolicLink != true,
+                  topVals.isDirectory == true else { continue }
+            let inside = ((try? fm.contentsOfDirectory(at: url, includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey], options: [.skipsHiddenFiles])) ?? [])
+                .filter {
+                    guard let v = try? $0.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]) else { return false }
+                    return v.isSymbolicLink != true && v.isDirectory == true && !WorkspaceScope.isDeniedPathComponent($0.lastPathComponent)
+                }
                 .map(\.lastPathComponent).sorted { $0.localizedStandardCompare($1) == .orderedAscending }
             guard inside.count > 1 else { continue }
             let names = inside.prefix(maxListedFiles).joined(separator: ", ") + (inside.count > maxListedFiles ? ", and \(inside.count - maxListedFiles) more" : "")

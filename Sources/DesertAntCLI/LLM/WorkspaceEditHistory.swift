@@ -335,12 +335,20 @@ final class WorkspaceEditHistory: @unchecked Sendable {
             records.append(entry)
             var evictedIDs: Set<String> = []
             if records.count > maxRecords {
-                let evicted = Array(records.prefix(records.count - maxRecords))
-                records.removeFirst(records.count - maxRecords)
-                for old in evicted {
-                    evictedIDs.insert(old.id)
-                    removeBlobsLocked(id: old.id)
+                var excess = records.count - maxRecords
+                var kept: [Record] = []
+                kept.reserveCapacity(records.count)
+                for rec in records {
+                    // Never evict records from the currently active turn, so /undo retains the full pre-turn chain.
+                    if excess > 0 && (activeTurnId == nil || rec.turnId != activeTurnId) {
+                        evictedIDs.insert(rec.id)
+                        removeBlobsLocked(id: rec.id)
+                        excess -= 1
+                    } else {
+                        kept.append(rec)
+                    }
                 }
+                records = kept
             }
             saveIndexLocked(removedIDs: evictedIDs)
         }
@@ -409,6 +417,9 @@ final class WorkspaceEditHistory: @unchecked Sendable {
             return last
         }
 
+        guard !WorkspaceSnapshot.isSymbolicLink(at: workspace.rootURL.appendingPathComponent(target.relativePath).path) else {
+            throw RunError("'\(target.relativePath)' is a symbolic link and cannot be reverted automatically.")
+        }
         let rechecked = try workspace.resolveForWrite(target.relativePath)
         let fm = FileManager.default
         guard let currentBytes = try? Data(contentsOf: rechecked), currentBytes == target.afterBytes else {
@@ -455,13 +466,14 @@ final class WorkspaceEditHistory: @unchecked Sendable {
     /// Checks all files first, restores each file whose on-disk bytes still match the turn's final
     /// bytes, skips and names any file that changed externally or lacks backup bytes, and never
     /// stops halfway.
-    func revertTurn(turnId: String, in workspace: WorkspaceScope) -> TurnUndoResult {
+    func revertTurn(turnId: String, in workspace: WorkspaceScope, commandChanged: Set<String> = []) -> TurnUndoResult {
         let turnRecords: [Record] = lock.withLock {
             records.filter { $0.turnId == turnId }
         }
         guard !turnRecords.isEmpty else {
             return TurnUndoResult(restored: [], removed: [], skippedModified: [], skippedChangedOutside: [], skippedMissingBackup: [])
         }
+        let commandChangedKeys = Set(commandChanged.map(WorkspaceScope.normalizedPathKey))
 
         // Group records for this turn by normalized relative path in chronological order.
         var order: [String] = []
@@ -491,6 +503,14 @@ final class WorkspaceEditHistory: @unchecked Sendable {
         // Phase 1: check all files before writing or deleting anything.
         for key in order {
             guard let recs = grouped[key], let earliest = recs.first, let latest = recs.last else { continue }
+            if commandChangedKeys.contains(key) {
+                skippedChangedOutside.append(latest.relativePath)
+                continue
+            }
+            guard !WorkspaceSnapshot.isSymbolicLink(at: workspace.rootURL.appendingPathComponent(latest.relativePath).path) else {
+                skippedModified.append(latest.relativePath)
+                continue
+            }
             guard let resolved = try? workspace.resolveForWrite(latest.relativePath) else {
                 skippedModified.append(latest.relativePath)
                 continue
@@ -607,6 +627,9 @@ final class WorkspaceEditHistory: @unchecked Sendable {
             return found
         }
 
+        guard !WorkspaceSnapshot.isSymbolicLink(at: workspace.rootURL.appendingPathComponent(target.relativePath).path) else {
+            throw RunError("'\(target.relativePath)' is a symbolic link and cannot be reverted automatically.")
+        }
         let rechecked = try workspace.resolveForWrite(target.relativePath)
         let fm = FileManager.default
         let currentBytes = try? Data(contentsOf: rechecked)

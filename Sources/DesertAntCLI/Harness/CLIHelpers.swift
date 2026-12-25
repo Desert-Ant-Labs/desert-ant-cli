@@ -14,8 +14,12 @@ enum ToolBlock {
     }
 
     static func contained(_ body: String) -> String {
-        body.replacingOccurrences(of: "</tool_response", with: "<\\/tool_response")
+        var out = body.replacingOccurrences(of: "</tool_response", with: "<\\/tool_response")
             .replacingOccurrences(of: "\n<tool_response", with: "\n <tool_response")
+        if out.hasPrefix("<tool_response") {
+            out = " " + out
+        }
+        return out
     }
 }
 

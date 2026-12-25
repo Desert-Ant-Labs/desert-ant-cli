@@ -10,7 +10,9 @@ enum WindowsShell {
         func variable(_ name: String) -> String? { env.first { $0.key.uppercased() == name }?.value }
         var folders = [variable("PROGRAMFILES"), variable("LOCALAPPDATA").map { $0 + "\\Programs" }, variable("PROGRAMFILES(X86)")]
             .compactMap { $0.map { $0 + "\\Git" } }
-        if let git = SearchPath.find("git") { folders.insert(contentsOf: roots(ofGit: git), at: 0) }
+        if let git = SearchPath.find("git"), git.dropFirst().hasPrefix(":") {
+            folders.insert(contentsOf: roots(ofGit: git), at: 0)
+        }
         return folders.map { $0 + "\\bin\\bash.exe" }.first { FileManager.default.fileExists(atPath: $0) }
     }()
 

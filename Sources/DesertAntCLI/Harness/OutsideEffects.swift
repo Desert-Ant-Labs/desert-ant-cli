@@ -70,11 +70,19 @@ struct OutsideEffects {
             shell.removeSubrange(move.range)
         }
         // The text of a heredoc is no shell. A script in it is checked as a script, and other text only lands in a file.
+        var sawPythonHeredoc = false
         let heredoc = #/(?m)<<-?[ \t]*(['"]?)([A-Za-z_]\w*)\1([^\n]*)\n((?s:.*?))\n?^[ \t]*\2[ \t]*$/#
         while let match = shell.firstMatch(of: heredoc) {
             let line = shell[..<match.range.lowerBound].split(separator: "\n", omittingEmptySubsequences: false).last ?? ""
+            // Reject heredoc markers hidden inside shell comments or unbalanced quotes.
+            if line.contains("#")
+                || line.filter({ $0 == "'" }).count % 2 != 0
+                || line.filter({ $0 == "\"" }).count % 2 != 0 {
+                return "shell syntax that is hard to read"
+            }
             if match.1.isEmpty, match.4.contains("$(") || match.4.contains("`") { return "a command inside a text" }
             if line.contains("python") {
+                sawPythonHeredoc = true
                 if let reason = pythonReason(String(match.4)) { return reason }
             } else if let file = (line + match.3).firstMatch(of: #/>>?\s*(['"]?)([^\s'"<>|;&]+)\1/#) {
                 // What was in the file stays part of it, because the command may run that first.
@@ -90,15 +98,15 @@ struct OutsideEffects {
         // A command inside another one is checked too, and what it prints is a value nobody knows yet.
         while let match = shell.firstMatch(of: #/\$\(([^()]*)\)/#) {
             guard let inner = Self.split(String(match.1)) else { return "shell syntax that is hard to read" }
-            for words in inner { if let reason = reason(words: words) { return reason } }
+            for words in inner { if let reason = reason(words: words, sawPythonHeredoc: false) { return reason } }
             shell.replaceSubrange(match.range, with: "$x")
         }
         guard let commands = Self.split(shell) else { return "shell syntax that is hard to read" }
-        for words in commands { if let reason = reason(words: words) { return reason } }
+        for words in commands { if let reason = reason(words: words, sawPythonHeredoc: sawPythonHeredoc) { return reason } }
         return nil
     }
 
-    private mutating func reason(words all: [String]) -> String? {
+    private mutating func reason(words all: [String], sawPythonHeredoc: Bool = false) -> String? {
         var words = ArraySlice(all), kept: [String] = []
         // Redirects can stand anywhere in a command.
         while let word = words.popFirst() {
@@ -120,24 +128,33 @@ struct OutsideEffects {
             folder = nil
             return nil
         case _ where Self.writers.contains(program):
+            if arguments.contains(where: { $0 == "-t" || $0.hasPrefix("-t") || $0 == "--target-directory" || $0.hasPrefix("--target-directory=") }) {
+                return "\(program) with target directory flag"
+            }
             return changes(program, arguments.filter { !$0.hasPrefix("-") }) ? nil : "\(program) outside the workspace"
         case "sort":
             return arguments.contains { $0.hasPrefix("-o") || $0.hasPrefix("--output") } ? "sort into a file" : nil
         case "uniq":
             return arguments.filter { !$0.hasPrefix("-") }.count > 1 ? "uniq into a file" : nil
         case "find":
-            let risky = ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprintf", "-fls"]
+            let risky = ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"]
             return arguments.contains { risky.contains($0) } ? "find with a command" : nil
         case "sed":
             let scripts = arguments.filter { !$0.hasPrefix("-") }
-            let isPlain = scripts.first.map { $0.wholeMatch(of: #/[0-9,$;p ]+|s(.).*\1[gpI0-9]*/#) != nil } ?? false
+            let isPlain = scripts.first.map(Self.isPlainSedScript) ?? false
             return isPlain && arguments.allSatisfy { !$0.hasPrefix("-") || ["-n", "-E", "-r", "-nE", "-En"].contains($0) } ? nil : "sed that may write"
         case "awk":
-            return arguments.contains { $0.contains("system") || $0.contains(">") || $0.contains("|") || $0.contains("getline") || $0.hasPrefix("-f") } ? "awk that may write" : nil
+            return arguments.contains {
+                $0.contains("system") || $0.contains(">") || $0.contains("|") || $0.contains("getline")
+                    || $0.hasPrefix("-f") || $0.hasPrefix("--file")
+                    || $0 == "-i" || $0.hasPrefix("-i") || $0.hasPrefix("--include")
+                    || $0 == "-l" || $0.hasPrefix("-l") || $0.hasPrefix("--load")
+                    || $0 == "-E"
+            } ? "awk that may write" : nil
         case "git":
             return WorkspaceRunner.isReadOnlySafeCommand(kept) ? nil : "a Git command"
         case "python3", "python":
-            return pythonReason(arguments: arguments)
+            return pythonReason(arguments: arguments, sawPythonHeredoc: sawPythonHeredoc)
         default:
             return "the program \(program.prefix(40))"
         }
@@ -157,15 +174,46 @@ struct OutsideEffects {
         }
     }
 
+    private static func isPlainSedScript(_ script: String) -> Bool {
+        if script.wholeMatch(of: #/[0-9,$;p ]+/#) != nil { return true }
+        guard script.first == "s", script.count >= 4 else { return false }
+        let rest = script.dropFirst()
+        let sep = rest.first!
+        guard sep != "\\", !sep.isWhitespace else { return false }
+        var parts = 0
+        var escaped = false
+        var idx = rest.index(after: rest.startIndex)
+        while idx < rest.endIndex {
+            let ch = rest[idx]
+            if escaped {
+                escaped = false
+            } else if ch == "\\" {
+                escaped = true
+            } else if ch == sep {
+                parts += 1
+                if parts == 2 {
+                    let flags = rest[rest.index(after: idx)...]
+                    return flags.allSatisfy { "gpI0123456789".contains($0) }
+                }
+            }
+            idx = rest.index(after: idx)
+        }
+        return false
+    }
+
     // MARK: - Python
 
-    private mutating func pythonReason(arguments: [String]) -> String? {
+    private mutating func pythonReason(arguments: [String], sawPythonHeredoc: Bool = false) -> String? {
         var rest = ArraySlice(arguments)
         while let first = rest.first, ["-I", "-B", "-u", "-S", "-s", "-E"].contains(first) { rest.removeFirst() }
         if ["--version", "-V"].contains(rest.first ?? "") { return nil }
-        guard let first = rest.popFirst(), first != "-" else { return nil } // The heredoc, which is checked already.
+        guard let first = rest.popFirst(), first != "-" else {
+            return sawPythonHeredoc ? nil : "python reading standard input"
+        }
         if first == "-c" {
-            return rest.first.flatMap { pythonReason($0) } ?? argumentsReason(rest.dropFirst())
+            guard let code = rest.first else { return "python -c without code" }
+            if code.contains("$x") { return "command substitution inside python -c" }
+            return pythonReason(code) ?? argumentsReason(rest.dropFirst())
         }
         if first == "-m", rest.first == "unittest", allowsTests { return testsReason(rest.dropFirst()) }
         if first == "-m" { return ["json.tool", "py_compile"].contains(rest.first ?? "") ? argumentsReason(rest.dropFirst()) : "a Python module" }
@@ -192,7 +240,7 @@ struct OutsideEffects {
 
     private mutating func pythonReason(_ raw: String, folder scripts: String? = nil, seen: Set<String> = []) -> String? {
         var source = withoutRoot(raw)
-        let banned = #"(?<![.\w])(?:exec|eval|compile|__import__|getattr|setattr|globals|vars|breakpoint)\s*\(|__(?:import|builtins|subclasses|loader|globals|bases|mro)__|sys\.modules|\.expanduser|\.home\(|\.parents\b|\.parent\.parent\b|gettempdir|\binspect\.(?!getsource\b|signature\b|getdoc\b|isclass\b|isfunction\b)|from\s+inspect\b|\binspect\s+as\b"#
+        let banned = #"(?<![.\w])(?:exec|eval|compile|__import__|getattr|setattr|globals|vars|breakpoint)\b|__(?:import|builtins|subclasses|loader|globals|bases|mro)__|sys\.modules|\.expanduser|\.home\(|\.parents\b|\.parent\.parent\b|gettempdir|(?<![=!<>])=[ \t]*(?:os|sys)\b|["']\/["'][ \t]*\+|\bos\.sep\b|\binspect\.(?!getsource\b|signature\b|getdoc\b|isclass\b|isfunction\b)|from\s+inspect\b|\binspect\s+as\b"#
         var names: [String] = []
         for match in source.matches(of: #/__import__\(\s*["']([\w.]+)["']\s*\)/#).reversed() {
             guard match.1 != "os", match.1 != "sys" else { break }
@@ -234,11 +282,18 @@ struct OutsideEffects {
         }
         for name in names {
             let top = String(name.split(separator: ".").first ?? "")
-            let file = (scripts.map { $0.isEmpty ? "" : $0 + "/" } ?? "") + top + ".py"
-            // A file in the workspace comes before the module with the same name.
-            if let local = text(file) ?? text(top + ".py") {
-                guard !seen.contains(file), seen.count < 20 else { continue }
-                if let reason = pythonReason(local, folder: scripts, seen: seen.union([file])) { return reason }
+            let prefix = scripts.map { $0.isEmpty ? "" : $0 + "/" } ?? ""
+            let candidates = [
+                prefix + top + ".py",
+                top + ".py",
+                prefix + top + "/__init__.py",
+                top + "/__init__.py",
+            ]
+            // A file or package in the workspace comes before the stdlib module with the same name.
+            if let hit = candidates.compactMap({ path in text(path).map { (path, $0) } }).first {
+                guard !seen.contains(hit.0), seen.count < 20 else { continue }
+                let nextFolder = (hit.0 as NSString).deletingLastPathComponent
+                if let reason = pythonReason(hit.1, folder: nextFolder, seen: seen.union([hit.0])) { return reason }
             } else if !Self.modules.contains(top), !(allowsTests && top == "unittest") {
                 return "the Python module \(top.prefix(40))"
             }
@@ -314,7 +369,16 @@ struct OutsideEffects {
         for part in path.split(separator: "/") where part != "." {
             if part != ".." { parts.append(part) } else if parts.popLast() == nil { return nil }
         }
-        return parts.joined(separator: "/")
+        let joined = parts.joined(separator: "/")
+        let candidate = root.appendingPathComponent(joined)
+        if Self.exists(candidate.path) {
+            let canonicalRoot = root.resolvingSymlinksInPath().path
+            let canonicalTarget = candidate.resolvingSymlinksInPath().path
+            guard canonicalTarget == canonicalRoot || canonicalTarget.hasPrefix(canonicalRoot + "/") else {
+                return nil
+            }
+        }
+        return joined
     }
 
     private func existingFolder(_ path: String) -> String? {

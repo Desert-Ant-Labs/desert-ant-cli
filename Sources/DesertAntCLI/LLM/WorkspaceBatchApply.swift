@@ -62,20 +62,33 @@ enum WorkspaceBatchApply {
         let pid = ProcessInfo.processInfo.processIdentifier
         let folder = tempDirectory()
             .appendingPathComponent("\(folderPrefix)p\(pid)-\(UUID().uuidString.prefix(8))", isDirectory: true)
+        #if os(Windows)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        #else
         try FileManager.default.createDirectory(
             at: folder,
             withIntermediateDirectories: true,
             attributes: [.posixPermissions: 0o700]
         )
+        #endif
         var moved: [String] = []
         var manifest: [String: String] = [:]
-        for file in files {
-            if OutsideEffects.exists(file) {
-                let slot = String(moved.count)
-                try FileManager.default.moveItem(atPath: file, toPath: folder.appendingPathComponent(slot).path)
-                moved.append(file)
-                manifest[slot] = file
+        do {
+            for file in files {
+                if OutsideEffects.exists(file) {
+                    let slot = String(moved.count)
+                    try FileManager.default.moveItem(atPath: file, toPath: folder.appendingPathComponent(slot).path)
+                    moved.append(file)
+                    manifest[slot] = file
+                }
             }
+        } catch {
+            // Roll back already-moved files so a partial failure never orphans user temp files.
+            for (index, file) in moved.enumerated().reversed() {
+                try? FileManager.default.moveItem(atPath: folder.appendingPathComponent(String(index)).path, toPath: file)
+            }
+            try? FileManager.default.removeItem(at: folder)
+            throw error
         }
         if !manifest.isEmpty, let manifestData = try? JSONEncoder().encode(manifest) {
             try? manifestData.write(to: folder.appendingPathComponent(asideManifestName), options: .atomic)
@@ -83,15 +96,21 @@ enum WorkspaceBatchApply {
         return AsideBackup(folder: folder, files: moved)
     }
 
-    /// Restores files backed up by `putAside` and deletes the backup folder.
+    /// Restores files backed up by `putAside` and deletes the backup folder only if every file restored.
     static func restoreAside(_ backup: AsideBackup) {
+        var allRestored = true
         for (index, file) in backup.files.enumerated() {
-            try? FileManager.default.moveItem(
-                atPath: backup.folder.appendingPathComponent(String(index)).path,
-                toPath: file
-            )
+            let stored = backup.folder.appendingPathComponent(String(index)).path
+            guard FileManager.default.fileExists(atPath: stored) else { continue }
+            do {
+                try FileManager.default.moveItem(atPath: stored, toPath: file)
+            } catch {
+                allRestored = false
+            }
         }
-        try? FileManager.default.removeItem(at: backup.folder)
+        if allRestored {
+            try? FileManager.default.removeItem(at: backup.folder)
+        }
     }
 
     static func removeFiles(_ paths: [String]) {
@@ -119,30 +138,59 @@ enum WorkspaceBatchApply {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(
             at: tempDir,
-            includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey],
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey],
             options: [.skipsHiddenFiles]
         ) else {
             return
         }
+        let allowedRoots: [String] = {
+            var roots = [tempDir.resolvingSymlinksInPath().path]
+            for extra in [FileManager.default.temporaryDirectory.resolvingSymlinksInPath().path, "/tmp", "/private/tmp"] {
+                if !roots.contains(extra) { roots.append(extra) }
+            }
+            return roots.map { $0.hasSuffix("/") ? $0 : $0 + "/" }
+        }()
         for url in items {
             let name = url.lastPathComponent
             guard prefixes.contains(where: { name.hasPrefix($0) }) else { continue }
-            guard let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey]),
+            guard let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .contentModificationDateKey]),
+                  vals.isSymbolicLink != true,
                   vals.isDirectory == true,
                   let modDate = vals.contentModificationDate,
                   now.timeIntervalSince(modDate) >= minAgeSeconds else {
                 continue
             }
+            #if !os(Windows)
+            var st = stat()
+            guard lstat(url.path, &st) == 0,
+                  (st.st_mode & S_IFMT) == S_IFDIR,
+                  st.st_uid == getuid() else {
+                continue
+            }
+            #endif
             if let pid = parsedPID(fromFolderName: name, prefixes: prefixes), isProcessAlive(pid) {
                 continue
             }
             if name.hasPrefix(asidePrefix) {
                 let manifestURL = url.appendingPathComponent(asideManifestName)
-                if let data = try? Data(contentsOf: manifestURL),
+                if !WorkspaceSnapshot.isSymbolicLink(at: manifestURL.path),
+                   let data = try? Data(contentsOf: manifestURL),
                    let manifest = try? JSONDecoder().decode([String: String].self, from: data) {
                     for (slot, originalPath) in manifest.sorted(by: { $0.key < $1.key }) {
+                        guard !slot.isEmpty, slot.allSatisfy(\.isNumber) else { continue }
                         let storedURL = url.appendingPathComponent(slot)
-                        guard fm.fileExists(atPath: storedURL.path),
+                        let destURL = URL(fileURLWithPath: originalPath)
+                        let resolvedDest = destURL
+                            .deletingLastPathComponent()
+                            .resolvingSymlinksInPath()
+                            .appendingPathComponent(destURL.lastPathComponent)
+                            .standardizedFileURL.path
+                        let isSafeDest = !originalPath.split(separator: "/").contains("..")
+                            && allowedRoots.contains(where: { resolvedDest.hasPrefix($0) })
+                        guard isSafeDest,
+                              !WorkspaceSnapshot.isSymbolicLink(at: storedURL.path),
+                              !WorkspaceSnapshot.isSymbolicLink(at: originalPath),
+                              fm.fileExists(atPath: storedURL.path),
                               !fm.fileExists(atPath: originalPath) else {
                             continue
                         }
@@ -256,16 +304,14 @@ enum WorkspaceBatchApply {
             guard let data = files[file] else { return false }
             if let expected = expectedOnDisk[file] {
                 guard let onDisk = baseSnapshot.current(file), onDisk == expected else { return false }
+            } else if let baseBytes = baseSnapshot[file] {
+                guard baseSnapshot.current(file) == baseBytes else { return false }
+            } else if baseSnapshot.files.contains(file) {
+                guard !baseSnapshot.hasChanged(file) else { return false }
             } else {
-                guard baseSnapshot.current(file) == baseSnapshot[file] else { return false }
+                guard baseSnapshot.current(file) == nil else { return false }
             }
-            let targetURL: URL
-            if let workspace {
-                guard let resolved = try? workspace.resolveForWrite(file) else { return false }
-                targetURL = resolved
-            } else {
-                targetURL = root.appendingPathComponent(file)
-            }
+            guard let workspace, let targetURL = try? workspace.resolveForWrite(file) else { return false }
             let beforeBytes = try? Data(contentsOf: targetURL)
             if let locks {
                 let currentText = beforeBytes.map { String(decoding: $0, as: UTF8.self) }
@@ -353,16 +399,14 @@ enum WorkspaceBatchApply {
             guard let data = files[file] else { return false }
             if let expected = expectedOnDisk[file] {
                 guard let onDisk = baseSnapshot.current(file), onDisk == expected else { return false }
+            } else if let baseBytes = baseSnapshot[file] {
+                guard baseSnapshot.current(file) == baseBytes else { return false }
+            } else if baseSnapshot.files.contains(file) {
+                guard !baseSnapshot.hasChanged(file) else { return false }
             } else {
-                guard baseSnapshot.current(file) == baseSnapshot[file] else { return false }
+                guard baseSnapshot.current(file) == nil else { return false }
             }
-            let targetURL: URL
-            if let workspace {
-                guard let resolved = try? workspace.resolveForWrite(file) else { return false }
-                targetURL = resolved
-            } else {
-                targetURL = root.appendingPathComponent(file)
-            }
+            guard let workspace, let targetURL = try? workspace.resolveForWrite(file) else { return false }
             let beforeBytes = try? Data(contentsOf: targetURL)
             if let locks {
                 let currentText = beforeBytes.map { String(decoding: $0, as: UTF8.self) }
@@ -415,7 +459,15 @@ enum WorkspaceBatchApply {
     /// `python3 -I` and `openpyxl`, ignoring ZIP metadata and timestamps.
     static func workbookCellDiff(_ left: Data, _ right: Data) -> [(cell: String, left: String, right: String)]? {
         let tmp = tempDirectory().appendingPathComponent("da-wbdiff-\(UUID().uuidString)")
+        #if os(Windows)
         try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        #else
+        try? FileManager.default.createDirectory(
+            at: tmp,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+        #endif
         defer { try? FileManager.default.removeItem(at: tmp) }
         let p1 = tmp.appendingPathComponent("a.xlsx")
         let p2 = tmp.appendingPathComponent("b.xlsx")

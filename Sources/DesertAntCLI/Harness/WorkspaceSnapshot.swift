@@ -38,7 +38,7 @@ struct WorkspaceSnapshot: Sendable {
         return FileStat(size: Int64(st.st_size), mtimeNanos: nanos, ino: UInt64(st.st_ino))
         #elseif os(Windows)
         var data = WIN32_FILE_ATTRIBUTE_DATA()
-        guard path.withCString(encodedAs: UTF16.self, { GetFileAttributesExW($0, GetFileExInfoStandard, &data) }) else { return nil }
+        guard path.widePath.withUnsafeBufferPointer({ GetFileAttributesExW($0.baseAddress, GetFileExInfoStandard, &data) }) else { return nil }
         // Windows counts in steps of 100 nanoseconds.
         let time = Int64(data.ftLastWriteTime.dwHighDateTime) << 32 | Int64(data.ftLastWriteTime.dwLowDateTime)
         return FileStat(size: Int64(data.nFileSizeHigh) << 32 | Int64(data.nFileSizeLow), mtimeNanos: time &* 100, ino: 0)
@@ -200,7 +200,7 @@ struct WorkspaceSnapshot: Sendable {
         guard let root,
               let walk = FileManager.default.enumerator(
                 at: root,
-                includingPropertiesForKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey],
+                includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey],
                 options: [.skipsHiddenFiles]
               ) else {
             return nil
@@ -212,12 +212,17 @@ struct WorkspaceSnapshot: Sendable {
                 walk.skipDescendants()
                 continue
             }
-            guard let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey]) else {
+            guard let rv = try? url.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey, .isRegularFileKey, .fileSizeKey, .contentModificationDateKey]) else {
                 continue
             }
-            if rv.isDirectory == true { continue }
+            if rv.isSymbolicLink == true || rv.isDirectory == true || rv.isRegularFile == false { continue }
+            #if !os(Windows)
+            var st = stat()
+            guard lstat(url.path, &st) == 0, (st.st_mode & S_IFMT) == S_IFREG else { continue }
+            #endif
             let path = url.resolvingSymlinksInPath().path
-            let rel = path.hasPrefix(base) ? String(path.dropFirst(base.count)) : path
+            guard path.hasPrefix(base) else { continue }
+            let rel = String(path.dropFirst(base.count))
             let size = rv.fileSize ?? 0
             let mtime = rv.contentModificationDate.map { Int64($0.timeIntervalSince1970 * 1_000_000_000) }
             entries.append((rel, url, size, mtime))
@@ -350,7 +355,7 @@ struct WorkspaceSnapshot: Sendable {
 
     private static func tryCloneFile(from srcPath: String, to dstPath: String) -> CloneAttempt {
         #if os(macOS)
-        if clonefile(srcPath, dstPath, 0) == 0 {
+        if clonefile(srcPath, dstPath, UInt32(CLONE_NOFOLLOW)) == 0 {
             return .cloned
         }
         let err = errno
@@ -363,14 +368,18 @@ struct WorkspaceSnapshot: Sendable {
         let srcFd = open(srcPath, O_RDONLY | O_NOFOLLOW)
         guard srcFd >= 0 else { return .failed }
         defer { close(srcFd) }
-        let dstFd = open(dstPath, O_WRONLY | O_CREAT | O_EXCL, 0o600)
+        var srcStat = stat()
+        let mode: mode_t = (fstat(srcFd, &srcStat) == 0) ? (srcStat.st_mode & 0o777) : 0o600
+        let dstFd = open(dstPath, O_WRONLY | O_CREAT | O_EXCL, mode)
         guard dstFd >= 0 else { return .failed }
         let rc = ioctlFn(dstFd, ficloneRequest, srcFd)
         let err = errno
-        close(dstFd)
         if rc == 0 {
+            _ = fchmod(dstFd, mode)
+            close(dstFd)
             return .cloned
         }
+        close(dstFd)
         unlink(dstPath)
         if err == EOPNOTSUPP || err == EXDEV || err == EINVAL || err == ENOSYS || err == ENOTTY {
             return .unsupported
@@ -413,7 +422,11 @@ struct WorkspaceSnapshot: Sendable {
         let canonicalRoot = srcRoot.resolvingSymlinksInPath().path + "/"
 
         do {
+            #if os(Windows)
+            try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+            #else
             try fm.createDirectory(at: destination, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            #endif
         } catch {
             throw CopyFailure.ioError(error.localizedDescription)
         }

@@ -20,6 +20,11 @@ enum WorkspaceTempStaging {
     /// Creates a `0o700` private temporary directory inside `tempDirectory()`.
     static func createPrivateTempFolder(prefix: String) -> URL? {
         let folder = tempDirectory().appendingPathComponent("\(prefix)\(UUID().uuidString.prefix(8))", isDirectory: true)
+        #if os(Windows)
+        guard (try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)) != nil else {
+            return nil
+        }
+        #else
         guard (try? FileManager.default.createDirectory(
             at: folder,
             withIntermediateDirectories: true,
@@ -27,6 +32,7 @@ enum WorkspaceTempStaging {
         )) != nil else {
             return nil
         }
+        #endif
         return folder
     }
 
@@ -54,15 +60,39 @@ enum WorkspaceTempStaging {
         summary: String
     ) -> Bool {
         guard !restorations.isEmpty else { return false }
-        let scope = workspace ?? (try? WorkspaceScope(directory: root.path, writable: true))
+        guard let scope = workspace ?? (try? WorkspaceScope(directory: root.path, writable: true)) else {
+            return false
+        }
+        var planned: [(relativePath: String, url: URL, before: Data, current: Data?)] = []
         for item in restorations {
-            let url: URL
-            if let scope {
-                guard let resolved = try? scope.resolveForWrite(item.relativePath) else { return false }
-                url = resolved
-            } else {
-                url = root.appendingPathComponent(item.relativePath)
+            guard !WorkspaceSnapshot.isSymbolicLink(at: root.appendingPathComponent(item.relativePath).path),
+                  let resolved = try? scope.resolveForWrite(item.relativePath) else {
+                return false
             }
+            planned.append((item.relativePath, resolved, item.before, item.current))
+        }
+        var written: [(url: URL, previous: Data?)] = []
+        for item in planned {
+            let previous = try? Data(contentsOf: item.url)
+            do {
+                try FileManager.default.createDirectory(
+                    at: item.url.deletingLastPathComponent(),
+                    withIntermediateDirectories: true
+                )
+                try WorkspaceScope.writeAtomically(item.before, to: item.url)
+                written.append((item.url, previous))
+            } catch {
+                for entry in written.reversed() {
+                    if let prev = entry.previous {
+                        try? WorkspaceScope.writeAtomically(prev, to: entry.url)
+                    } else {
+                        try? FileManager.default.removeItem(at: entry.url)
+                    }
+                }
+                return false
+            }
+        }
+        for item in planned {
             let changes = item.current.map {
                 WorkspaceDiff.previewEdit(
                     before: String(decoding: $0, as: UTF8.self),
@@ -70,7 +100,7 @@ enum WorkspaceTempStaging {
                 )
             }
             history?.recordDirect(
-                url: url,
+                url: item.url,
                 relativePath: item.relativePath,
                 toolName: toolName,
                 summary: summary,
@@ -80,7 +110,6 @@ enum WorkspaceTempStaging {
                 addedLines: changes?.added ?? 0,
                 removedLines: changes?.removed ?? 0
             )
-            guard (try? WorkspaceScope.writeAtomically(item.before, to: url)) != nil else { return false }
         }
         return true
     }

@@ -342,11 +342,25 @@ enum WorkspaceRunner {
     static func isReadOnlySafeCommand(_ tokens: [String]) -> Bool {
         guard let rawFirst = tokens.first, !rawFirst.isEmpty else { return false }
         let bin = normalizeBinaryName(rawFirst)
-        // Reject any argument referencing parent traversal (`..`) or absolute paths outside the workspace.
+        // Reject any argument referencing parent traversal (`..`), absolute/drive paths, or flag-attached paths.
         for arg in tokens.dropFirst() {
-            if arg.hasPrefix("/") || arg.hasPrefix("~") || arg.hasPrefix("\\") {
+            if arg.hasPrefix("/") || arg.hasPrefix("~") || arg.hasPrefix("\\")
+                || WorkspaceScope.isAbsolute(arg)
+                || arg.contains("=/") || arg.contains("=~") || arg.contains("=\\") {
                 return false
             }
+            if arg.hasPrefix("-"), arg.dropFirst().contains(where: { $0 == "/" || $0 == "~" || $0 == "\\" }) {
+                return false
+            }
+            #if os(Windows)
+            if arg.contains(":") { return false }
+            #else
+            if arg.count >= 2 {
+                let first = arg[arg.startIndex]
+                let second = arg[arg.index(after: arg.startIndex)]
+                if first.isASCII && first.isLetter && second == ":" { return false }
+            }
+            #endif
             if arg.split(separator: "/").contains("..") || arg.split(separator: "\\").contains("..") {
                 return false
             }
@@ -673,10 +687,17 @@ enum WorkspaceRunner {
         posix_spawn_file_actions_addclose(&fileActions, readFd)
         posix_spawn_file_actions_addclose(&fileActions, writeFd)
         #if canImport(Darwin)
-        posix_spawn_file_actions_addchdir_np(&fileActions, cwd)
+        let chdirErr = posix_spawn_file_actions_addchdir_np(&fileActions, cwd)
         #else
-        _ = desertant_spawn_chdir(&fileActions, cwd)
+        let chdirErr = desertant_spawn_chdir(&fileActions, cwd)
         #endif
+        guard chdirErr == 0 else {
+            _ = close(readFd)
+            _ = close(writeFd)
+            if devNull >= 0 { _ = close(devNull) }
+            let msg = String(cString: strerror(chdirErr))
+            return (127, false, false, "Could not set working directory '\(cwd)': \(msg)")
+        }
 
         posix_spawnattr_init(&attrs)
         defer { posix_spawnattr_destroy(&attrs) }
@@ -919,7 +940,8 @@ enum WorkspaceRunner {
     private static func stop(_ process: Process) {
         #if os(Windows)
         let killer = Process()
-        killer.executableURL = URL(fileURLWithPath: "C:\\Windows\\System32\\taskkill.exe")
+        let sysRoot = ProcessInfo.processInfo.environment.first { $0.key.uppercased() == "SYSTEMROOT" }?.value ?? "C:\\Windows"
+        killer.executableURL = URL(fileURLWithPath: sysRoot + "\\System32\\taskkill.exe")
         killer.arguments = ["/T", "/F", "/PID", String(process.processIdentifier)]
         (killer.standardInput, killer.standardOutput, killer.standardError) = (FileHandle.nullDevice, FileHandle.nullDevice, FileHandle.nullDevice)
         if (try? killer.run()) != nil { killer.waitUntilExit() }

@@ -209,10 +209,30 @@ enum WorkspaceFileValidators {
         } catch {
             return nil
         }
-        inPipe.fileHandleForWriting.write(Data(text.utf8))
+        // Drain stderr concurrently while writing stdin so large inputs cannot deadlock pipe buffers.
+        let errHandle = errPipe.fileHandleForReading
+        let errBox = LockedDataBox()
+        let errDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            let chunk = (try? errHandle.readToEnd()) ?? Data()
+            errBox.set(chunk)
+            try? errHandle.close()
+            errDone.signal()
+        }
+        try? inPipe.fileHandleForWriting.write(contentsOf: Data(text.utf8))
         try? inPipe.fileHandleForWriting.close()
-        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        let deadline = ProcessInfo.processInfo.systemUptime + 5.0
+        while proc.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+            Thread.sleep(forTimeInterval: 0.02)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            proc.waitUntilExit()
+            return nil
+        }
         proc.waitUntilExit()
+        _ = errDone.wait(timeout: .now() + .seconds(1))
+        let errData = errBox.get()
         guard proc.terminationStatus != 0 else { return nil }
         let msg = String(decoding: errData, as: UTF8.self)
             .split(whereSeparator: \.isNewline)
@@ -257,9 +277,10 @@ enum WorkspaceFileValidators {
                             problems.append(f"{name}!{c.coordinate} has error {v}")
         if has_formula and shutil.which("soffice"):
             tmp = tempfile.mkdtemp(prefix="da-xlsx-")
+            profile = os.path.join(tmp, "lo-profile")
             try:
                 r = subprocess.run(
-                    ["soffice", "--headless", "--convert-to", "xlsx", "--outdir", tmp, path],
+                    ["soffice", f"-env:UserInstallation=file://{profile}", "--headless", "--convert-to", "xlsx", "--outdir", tmp, path],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12
                 )
                 out_path = os.path.join(tmp, os.path.basename(path))
@@ -285,6 +306,11 @@ enum WorkspaceFileValidators {
         proc.executableURL = URL(fileURLWithPath: python)
         proc.arguments = ["-I", "-X", "utf8", "-c", script, url.path]
         proc.currentDirectoryURL = FileManager.default.temporaryDirectory
+        let baseEnv = ProcessInfo.processInfo.environment
+        let safeKeys = ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR"]
+        proc.environment = Dictionary(uniqueKeysWithValues: safeKeys.compactMap { k in
+            baseEnv.first(where: { $0.key.uppercased() == k }).map { ($0.key, $0.value) }
+        })
         let outPipe = Pipe()
         proc.standardOutput = outPipe
         proc.standardError = FileHandle.nullDevice
@@ -293,8 +319,26 @@ enum WorkspaceFileValidators {
         } catch {
             return []
         }
-        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        let outHandle = outPipe.fileHandleForReading
+        let outBox = LockedDataBox()
+        let outDone = DispatchSemaphore(value: 0)
+        DispatchQueue.global(qos: .utility).async {
+            outBox.set((try? outHandle.readToEnd()) ?? Data())
+            try? outHandle.close()
+            outDone.signal()
+        }
+        let deadline = ProcessInfo.processInfo.systemUptime + 15.0
+        while proc.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+            Thread.sleep(forTimeInterval: 0.05)
+        }
+        if proc.isRunning {
+            proc.terminate()
+            proc.waitUntilExit()
+            return []
+        }
         proc.waitUntilExit()
+        _ = outDone.wait(timeout: .now() + .seconds(1))
+        let data = outBox.get()
         guard proc.terminationStatus == 0 else { return [] }
         return String(decoding: data, as: UTF8.self)
             .split(whereSeparator: \.isNewline)
@@ -310,6 +354,13 @@ enum WorkspaceFileValidators {
         } catch {
             return ["Invalid YAML: \(Self.clip(error.localizedDescription))"]
         }
+    }
+
+    private final class LockedDataBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = Data()
+        func set(_ data: Data) { lock.withLock { value = data } }
+        func get() -> Data { lock.withLock { value } }
     }
 
     static func problems(in text: String, path: String, workspaceRoot: URL? = nil) -> [String] {
