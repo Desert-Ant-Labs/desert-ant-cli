@@ -1,0 +1,13 @@
+{
+  "id": "example.epub-reader",
+  "name": "EPUB Reader",
+  "version": "1.0.0",
+  "protocolVersion": 1,
+  "priority": 120,
+  "extensions": ["epub"],
+  "mimeTypes": ["application/epub+zip"],
+  "capabilities": ["outline", "read", "search"],
+  "command": ["./epub-ext.py"],
+  "timeoutSeconds": 20,
+  "description": "Read and search EPUB books."
+}

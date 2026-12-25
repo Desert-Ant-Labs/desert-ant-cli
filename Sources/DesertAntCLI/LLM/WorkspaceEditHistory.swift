@@ -1,3 +1,4 @@
+import DesertAntDocuments
 import Foundation
 
 /// Computes a deterministic, private per-workspace state directory outside the user's folder
@@ -738,8 +739,15 @@ final class WorkspaceEditHistory: @unchecked Sendable {
         for path in order {
             guard let first = firstByPath[path],
                   let url = try? workspace.resolve(path),
-                  let currentData = try? Data(contentsOf: url),
-                  let currentText = String(data: currentData, encoding: .utf8) else { continue }
+                  let currentData = try? Data(contentsOf: url) else { continue }
+            if DocumentWorkspaceBridge.isRichDocument(url: url, workspaceRoot: workspace.rootURL),
+               let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .diff, workspaceRoot: workspace.rootURL),
+               let semantic = handler.diff(before: first.existedBefore ? (first.beforeBytes ?? Data()) : Data(), after: currentData, relativePath: path) {
+                let preview = DocumentWorkspaceBridge.buildSemanticPreview(from: semantic, fallbackSummary: semantic.summary)
+                out.append((path, preview))
+                continue
+            }
+            guard let currentText = String(data: currentData, encoding: .utf8) else { continue }
             let preview: WorkspaceDiff.Preview
             if first.existedBefore, let before = first.beforeBytes, let beforeText = String(data: before, encoding: .utf8) {
                 preview = WorkspaceDiff.previewEdit(before: beforeText, after: currentText, maxLines: 60)

@@ -62,6 +62,8 @@ struct DesertAnt: AsyncParsableCommand {
             EyeVerb.self,
             FaceVerb.self,
             FlowCommand.self,
+            DocCommand.self,
+            ExtensionsCommand.self,
             Schema.self,
             Docs.self,
             Skills.self,

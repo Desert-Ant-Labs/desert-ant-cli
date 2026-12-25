@@ -86,9 +86,10 @@ enum HarnessMode: String, Codable, Equatable, CaseIterable, Sendable {
     /// Fail-closed check used by `ToolExecutor` in Plan mode so no file write, mutating Git op,
     /// command execution, or specialist output write can ever occur while planning.
     static func blockedReasonInPlanMode(for call: ParsedToolCall) -> String? {
-        switch call.name {
-        case "workspace_edit_file", "workspace_write_file":
+        if WorkspaceScope.isMutatingWorkspaceTool(call.name) {
             return "Blocked in Plan mode: file edits are paused while planning. Present your plan clearly and ask the user to switch to Ask or Auto-edit mode (Shift+Tab or /mode ask) to apply changes."
+        }
+        switch call.name {
         case WorkspaceRunner.toolName:
             return "Blocked in Plan mode: running commands is paused while planning. Include the verification command in your plan so the user can approve it once out of Plan mode."
         case WorkspaceGit.toolName:

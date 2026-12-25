@@ -68,7 +68,7 @@ enum WorkspaceSearch {
         "wav", "mp3", "m4a", "flac", "ogg", "aac", "aiff", "opus", "wma",
         "mp4", "mov", "mkv", "webm", "m4v", "avi", "wmv",
         "zip", "tar", "gz", "bz2", "xz", "7z", "rar", "dmg", "pkg", "iso", "jar", "war", "aar",
-        "pdf", "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt",
+        "pdf", "doc", "docx", "xls", "xlsx", "xlsm", "ods", "ppt", "pptx", "odt",
         "ttf", "otf", "woff", "woff2", "eot",
         "o", "a", "so", "dylib", "dll", "exe", "lib", "class", "pyc", "pyo", "wasm", "node",
         "antk", "gguf", "safetensors", "onnx", "tflite", "mlmodel", "metallib", "spv", "bin",
@@ -206,7 +206,8 @@ enum WorkspaceSearch {
                 filesOnly: options.filesOnly,
                 symbolsOnly: options.symbolsOnly,
                 contextLines: options.contextLines,
-                limit: options.maxResults + 1
+                limit: options.maxResults + 1,
+                workspaceRoot: workspace.rootURL
             )
             return rankAndCap(result, query: options.query, options: options, engine: "native", alreadyTruncated: false)
         }
@@ -227,7 +228,7 @@ enum WorkspaceSearch {
                    startURL: startURL,
                    options: options
                ) {
-                return rgResponse
+                return mergeRichDocumentHits(into: rgResponse, workspace: workspace, startURL: startURL, options: options)
             }
         }
 
@@ -242,7 +243,7 @@ enum WorkspaceSearch {
                    startURL: startURL,
                    options: options
                ) {
-                return gitResponse
+                return mergeRichDocumentHits(into: gitResponse, workspace: workspace, startURL: startURL, options: options)
             }
         }
 
@@ -1148,7 +1149,8 @@ enum WorkspaceSearch {
                     filesOnly: options.filesOnly,
                     symbolsOnly: options.symbolsOnly,
                     contextLines: options.contextLines,
-                    limit: remaining
+                    limit: remaining,
+                    workspaceRoot: workspace.rootURL
                 )
                 collected.append(contentsOf: found)
             }
@@ -1201,7 +1203,8 @@ enum WorkspaceSearch {
                     filesOnly: options.filesOnly,
                     symbolsOnly: options.symbolsOnly,
                     contextLines: options.contextLines,
-                    limit: poolLimit
+                    limit: poolLimit,
+                    workspaceRoot: workspace.rootURL
                 )
                 if collector.record(worker: worker, matches: found) {
                     break
@@ -1227,13 +1230,66 @@ enum WorkspaceSearch {
         let relPath: String
     }
 
+    /// Merges matches from rich document files (PDF, Excel, Word, PowerPoint, plugins) that
+    /// `rg` and `git grep` skip as binary files.
+    private static func mergeRichDocumentHits(
+        into response: Response,
+        workspace: WorkspaceScope,
+        startURL: URL,
+        options: Options
+    ) -> Response {
+        guard !options.symbolsOnly else { return response }
+        let richExts = DocumentWorkspaceBridge.richBinaryDocumentExtensions(workspaceRoot: workspace.rootURL)
+        guard !richExts.isEmpty else { return response }
+        let remaining = options.maxResults - response.matches.count
+        guard remaining > 0 else { return response }
+
+        let candidates = collectSearchCandidates(
+            in: workspace,
+            startURL: startURL,
+            glob: options.glob,
+            richDocumentsOnly: true
+        )
+        guard !candidates.isEmpty else { return response }
+
+        let alreadyMatchedPaths = Set(response.matches.map(\.path))
+        var extra: [WorkspaceScope.SearchMatch] = []
+        for item in candidates {
+            if extra.count >= remaining + 1 { break }
+            // Avoid duplicating hits for text-based extensions already scanned by rg/git grep.
+            if alreadyMatchedPaths.contains(item.relPath) { continue }
+            let hits = DocumentWorkspaceBridge.searchDocument(
+                url: item.url,
+                relativePath: item.relPath,
+                query: options.query,
+                regex: options.regex,
+                caseSensitive: options.caseSensitive,
+                filesOnly: options.filesOnly,
+                limit: (remaining + 1) - extra.count,
+                workspaceRoot: workspace.rootURL
+            )
+            extra.append(contentsOf: hits)
+        }
+        guard !extra.isEmpty else { return response }
+        let combined = response.matches + extra
+        return rankAndCap(
+            combined,
+            query: options.query,
+            options: options,
+            engine: response.engine,
+            alreadyTruncated: response.truncated || combined.count > options.maxResults
+        )
+    }
+
     private static func collectSearchCandidates(
         in workspace: WorkspaceScope,
         startURL: URL,
-        glob: String?
+        glob: String?,
+        richDocumentsOnly: Bool = false
     ) -> [SearchCandidate] {
         let trimmedGlob = glob?.trimmingCharacters(in: .whitespacesAndNewlines)
         let activeGlob = (trimmedGlob?.isEmpty == false) ? trimmedGlob : nil
+        let richExts = DocumentWorkspaceBridge.richBinaryDocumentExtensions(workspaceRoot: workspace.rootURL)
         var candidates: [SearchCandidate] = []
         var scannedCount = 0
 
@@ -1268,8 +1324,14 @@ enum WorkspaceSearch {
                 scannedCount += 1
 
                 let ext = resolved.pathExtension.lowercased()
-                if binaryExtensions.contains(ext) { continue }
-                if let size = vals?.fileSize, size > WorkspaceScope.maxSearchFileBytes { continue }
+                let isRich = richExts.contains(ext)
+                if richDocumentsOnly {
+                    if !isRich { continue }
+                } else {
+                    if binaryExtensions.contains(ext) && !isRich { continue }
+                }
+                let maxFileSize = isRich ? DocumentWorkspaceBridge.maxRichDocumentBytes : WorkspaceScope.maxSearchFileBytes
+                if let size = vals?.fileSize, size > maxFileSize { continue }
                 if let activeGlob, !matchesGlob(rel, pattern: activeGlob) { continue }
 
                 candidates.append(SearchCandidate(url: resolved, relPath: rel))
@@ -1293,9 +1355,23 @@ enum WorkspaceSearch {
         filesOnly: Bool,
         symbolsOnly: Bool,
         contextLines: Int,
-        limit: Int
+        limit: Int,
+        workspaceRoot: URL? = nil
     ) -> [WorkspaceScope.SearchMatch] {
         guard limit > 0 else { return [] }
+        if let workspaceRoot, DocumentWorkspaceBridge.isRichDocument(url: url, workspaceRoot: workspaceRoot) {
+            guard !symbolsOnly else { return [] }
+            return DocumentWorkspaceBridge.searchDocument(
+                url: url,
+                relativePath: relativePath,
+                query: query,
+                regex: regex != nil,
+                caseSensitive: caseSensitive,
+                filesOnly: filesOnly,
+                limit: limit,
+                workspaceRoot: workspaceRoot
+            )
+        }
         guard let data = try? WorkspaceScope.readBounded(
             from: url,
             maxBytes: WorkspaceScope.maxSearchFileBytes,

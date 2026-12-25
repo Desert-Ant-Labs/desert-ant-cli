@@ -194,9 +194,10 @@ final class BasicToolLoopGuard: @unchecked Sendable {
     }
 
     private static func isStateMutatingCall(_ call: ParsedToolCall) -> Bool {
-        switch call.name {
-        case "workspace_edit_file", "workspace_write_file", "workspace_delete_file":
+        if WorkspaceScope.isMutatingWorkspaceTool(call.name) || call.name == "workspace_delete_file" {
             return true
+        }
+        switch call.name {
         case "workspace_git":
             if case .object(let map) = call.arguments,
                case .string(let action)? = map["action"] {

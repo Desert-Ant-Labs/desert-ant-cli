@@ -1,3 +1,4 @@
+import DesertAntDocuments
 import Foundation
 import Yams
 
@@ -243,11 +244,31 @@ enum WorkspaceFileValidators {
         return Self.clip(msg)
     }
 
+    /// Runs native document validation via `DocumentExtensionRegistry` for rich documents
+    /// (`.xlsx`, `.docx`, `.pptx`, `.pdf`, or installed plugins) with zero external dependencies.
+    static func documentProblems(at url: URL, workspaceRoot: URL? = nil) -> [String] {
+        guard FileManager.default.fileExists(atPath: url.path),
+              let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .validate, workspaceRoot: workspaceRoot) else {
+            return []
+        }
+        return handler.validate(at: url).prefix(maxProblems).map { issue in
+            if let loc = issue.location, !loc.isEmpty {
+                return "\(loc): \(issue.message)"
+            }
+            return issue.message
+        }
+    }
+
     /// Checks a changed Excel workbook for corrupt structure or formula error values
-    /// (`#REF!`, `#NAME?`, `#VALUE!`, `#DIV/0!`, `#N/A`, `#NUM!`), evaluating formulas
-    /// with headless LibreOffice when installed. Skips cleanly if openpyxl is absent.
+    /// (`#REF!`, `#NAME?`, `#VALUE!`, `#DIV/0!`, `#N/A`, `#NUM!`), running native Swift formula
+    /// validation first and enriching with headless LibreOffice when installed.
     static func workbookProblems(at url: URL) -> [String] {
-        guard let python, FileManager.default.fileExists(atPath: url.path) else { return [] }
+        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
+        var combined = SpreadsheetExtension().validate(at: url).map { issue in
+            if let loc = issue.location, !loc.isEmpty { return "\(loc): \(issue.message)" }
+            return issue.message
+        }
+        guard let python else { return Array(combined.prefix(maxProblems)) }
         let script = """
         import os, shutil, subprocess, sys, tempfile
         try:
@@ -339,11 +360,15 @@ enum WorkspaceFileValidators {
         proc.waitUntilExit()
         _ = outDone.wait(timeout: .now() + .seconds(1))
         let data = outBox.get()
-        guard proc.terminationStatus == 0 else { return [] }
-        return String(decoding: data, as: UTF8.self)
+        guard proc.terminationStatus == 0 else { return Array(combined.prefix(maxProblems)) }
+        let external = String(decoding: data, as: UTF8.self)
             .split(whereSeparator: \.isNewline)
             .map { $0.trimmingCharacters(in: .whitespaces) }
             .filter { !$0.isEmpty }
+        for item in external where !combined.contains(item) {
+            combined.append(item)
+        }
+        return Array(combined.prefix(maxProblems))
     }
 
     static func yamlProblems(_ text: String) -> [String] {

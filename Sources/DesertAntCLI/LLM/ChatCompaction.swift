@@ -51,7 +51,7 @@ enum ChatCompaction {
             switch name {
             case "workspace_read_file", "workspace_list_files":
                 read.insert(path)
-            case "workspace_edit_file":
+            case "workspace_edit_file", DocumentWorkspaceBridge.editToolName:
                 edited.insert(path)
             case "workspace_write_file":
                 written.insert(path)
@@ -459,10 +459,11 @@ enum ChatCompaction {
                 let normPath = path.map(normalizedPath)
                 let readKey: String? = {
                     guard tc.name == "workspace_read_file", let p = normPath else { return nil }
+                    let sec = stringField("section", in: obj) ?? ""
                     let off = intField("offset", in: obj) ?? 1
                     let lim = intField("limit", in: obj) ?? 0
                     let outl = (obj["outline"] == .bool(true)) ? 1 : 0
-                    return "\(p)#\(off)#\(lim)#\(outl)"
+                    return "\(p)#\(sec)#\(off)#\(lim)#\(outl)"
                 }()
                 let eid = pos < alignedIDs.count ? alignedIDs[pos] : nil
                 let callSucceeded: Bool = {
@@ -476,7 +477,7 @@ enum ChatCompaction {
                     return false
                 }()
                 if callSucceeded {
-                    if (tc.name == "workspace_edit_file" || tc.name == "workspace_write_file"), let p = normPath {
+                    if WorkspaceScope.isMutatingWorkspaceTool(tc.name), let p = normPath {
                         latestMutatedMsgByPath[p] = idx
                     } else if tc.name == WorkspaceRunner.toolName,
                               let changed = commandChangedByCallId[eid ?? tc.id] {

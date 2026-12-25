@@ -1,4 +1,5 @@
 import ArgumentParser
+import DesertAntDocuments
 import Foundation
 import LLM
 #if canImport(Darwin)
@@ -6682,6 +6683,121 @@ struct Serve: AsyncParsableCommand {
             return
         }
 
+        if req.method == "GET", path == "/v1/documents/extensions", uiEnabled {
+            let rawExts = DocumentExtensionRegistry.shared.listExtensions(workspaceRoot: workspace?.rootURL)
+            // Redact host filesystem manifest paths when queried by remote clients.
+            let exts: [DocumentExtensionInfo] = allowWorkspaceSwitch ? rawExts : rawExts.map { info in
+                let d = info.descriptor
+                let safeSource: DocumentExtensionSource
+                switch d.source {
+                case .builtIn: safeSource = .builtIn
+                case .userGlobal: safeSource = .userGlobal(manifestPath: "<user-extension>")
+                case .workspaceLocal: safeSource = .workspaceLocal(manifestPath: "<workspace-extension>")
+                }
+                let safeDesc = DocumentExtensionDescriptor(
+                    id: d.id, name: d.name, version: d.version, summary: d.summary,
+                    extensions: d.extensions, capabilities: d.capabilities, priority: d.priority, source: safeSource
+                )
+                return DocumentExtensionInfo(descriptor: safeDesc, enabled: info.enabled, trusted: info.trusted, availability: info.availability)
+            }
+            struct DocExtResp: Encodable { let extensions: [DocumentExtensionInfo] }
+            sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(DocExtResp(extensions: exts)), allowCrossOrigin: false)
+            log.logEvent(route: "GET /v1/documents/extensions", status: 200, detail: "\(exts.count) extension(s)")
+            return
+        }
+
+        if req.method == "POST", path.hasPrefix("/v1/documents/"), uiEnabled {
+            let action = String(path.dropFirst("/v1/documents/".count))
+            guard let ws = workspace else {
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: OpenAIFormat.encodeError(message: "No working folder connected. Pass `da serve --dir <folder>` first.", type: "permission_error"), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/documents/\(action)", status: 403, detail: "no --dir granted")
+                return
+            }
+            guard req.body.count <= 65_536 else {
+                sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Document request body exceeds 64 KB limit."), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/documents/\(action)", status: 413, detail: "body too large")
+                return
+            }
+            struct DocReq: Decodable {
+                let path: String
+                let section: String?
+                let offset: Int?
+                let limit: Int?
+                let maxBytes: Int?
+                let query: String?
+                let regex: Bool?
+                let caseSensitive: Bool?
+            }
+            guard let dReq = try? JSONDecoder().decode(DocReq.self, from: req.body) else {
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Invalid JSON body."), allowCrossOrigin: false)
+                return
+            }
+            do {
+                let url = try ws.resolve(dReq.path)
+                try DocumentWorkspaceBridge.ensureSafeInputFile(at: url)
+                let rel = ws.relativePath(for: url)
+                switch action {
+                case "outline":
+                    guard let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .outline, workspaceRoot: ws.rootURL) else {
+                        sendResponse(fd: fd, status: "415 Unsupported Media Type", contentType: "application/json", body: OpenAIFormat.encodeError(message: "No document extension supports outlining '\(rel)'."), allowCrossOrigin: false)
+                        return
+                    }
+                    let outline = try handler.outline(at: url)
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(outline), allowCrossOrigin: false)
+                    log.logEvent(route: "POST /v1/documents/outline", status: 200, detail: rel)
+                case "read":
+                    guard let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .read, workspaceRoot: ws.rootURL) else {
+                        sendResponse(fd: fd, status: "415 Unsupported Media Type", contentType: "application/json", body: OpenAIFormat.encodeError(message: "No document extension supports reading '\(rel)'."), allowCrossOrigin: false)
+                        return
+                    }
+                    let readReq = DocumentReadRequest(
+                        section: dReq.section,
+                        offset: dReq.offset,
+                        limit: dReq.limit,
+                        maxBytes: min(WorkspaceScope.maxReadBytes, max(1024, dReq.maxBytes ?? WorkspaceScope.maxReadBytes))
+                    )
+                    let res = try handler.read(at: url, request: readReq)
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(res), allowCrossOrigin: false)
+                    log.logEvent(route: "POST /v1/documents/read", status: 200, detail: rel)
+                case "search":
+                    guard let q = dReq.query, !q.isEmpty else {
+                        sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Missing required 'query'."), allowCrossOrigin: false)
+                        return
+                    }
+                    guard let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .search, workspaceRoot: ws.rootURL) else {
+                        sendResponse(fd: fd, status: "415 Unsupported Media Type", contentType: "application/json", body: OpenAIFormat.encodeError(message: "No document extension supports searching '\(rel)'."), allowCrossOrigin: false)
+                        return
+                    }
+                    let hits = try handler.search(at: url, query: DocumentSearchQuery(query: q, caseSensitive: dReq.caseSensitive ?? false, isRegex: dReq.regex ?? false, maxMatches: min(100, max(1, dReq.limit ?? 40))))
+                    struct HitsResp: Encodable { let path: String; let hits: [DocumentSearchHit] }
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(HitsResp(path: rel, hits: hits)), allowCrossOrigin: false)
+                    log.logEvent(route: "POST /v1/documents/search", status: 200, detail: "\(rel) (\(hits.count) hits)")
+                case "validate":
+                    guard let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .validate, workspaceRoot: ws.rootURL) else {
+                        sendResponse(fd: fd, status: "415 Unsupported Media Type", contentType: "application/json", body: OpenAIFormat.encodeError(message: "No document extension supports validating '\(rel)'."), allowCrossOrigin: false)
+                        return
+                    }
+                    let issues = handler.validate(at: url)
+                    let isValid = !issues.contains(where: { $0.severity == .error })
+                    struct ValResp: Encodable { let path: String; let valid: Bool; let issues: [DocumentValidationIssue] }
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(ValResp(path: rel, valid: isValid, issues: issues)), allowCrossOrigin: false)
+                    log.logEvent(route: "POST /v1/documents/validate", status: 200, detail: "\(rel) (valid=\(isValid))")
+                default:
+                    sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Unknown document endpoint '/v1/documents/\(action)'."), allowCrossOrigin: false)
+                }
+            } catch let err as RunError {
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: err.description), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/documents/\(action)", status: 400, detail: err.description)
+            } catch let err as DocumentError {
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: err.message), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/documents/\(action)", status: 400, detail: err.message)
+            } catch {
+                sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: OpenAIFormat.encodeError(message: "Failed to process document request."), allowCrossOrigin: false)
+                log.logEvent(route: "POST /v1/documents/\(action)", status: 400, detail: "processing error")
+            }
+            return
+        }
+
         if req.method == "POST", path.hasPrefix("/v1/workspace/"), uiEnabled {
             let toolName = String(path.dropFirst("/v1/workspace/".count))
             guard let ws = workspace else {
@@ -6702,7 +6818,7 @@ struct Serve: AsyncParsableCommand {
                 log.logEvent(route: "POST /v1/workspace/\(toolName)", status: 403, detail: "direct command run blocked; use plan+execute")
                 return
             }
-            if toolName == "workspace_edit_file" || toolName == "workspace_write_file" {
+            if WorkspaceScope.isMutatingWorkspaceTool(toolName) {
                 let body = OpenAIFormat.encodeError(
                     message: "File edits must be planned with POST /v1/workspace/plan and confirmed with POST /v1/workspace/apply.",
                     type: "permission_error"

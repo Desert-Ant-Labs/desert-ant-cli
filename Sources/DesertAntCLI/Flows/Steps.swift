@@ -47,7 +47,7 @@ struct StepError: Error, CustomStringConvertible {
 }
 
 enum Steps {
-    static let all: [StepDef] = InputSteps.all + ModelSteps.all + PhotoSteps.all + LogicSteps.all + OutputSteps.all + FileSteps.all
+    static let all: [StepDef] = InputSteps.all + ModelSteps.all + PhotoSteps.all + LogicSteps.all + OutputSteps.all + FileSteps.all + DocumentSteps.all
 
     static let byType: [String: StepDef] = Dictionary(uniqueKeysWithValues: all.map { ($0.type, $0) })
 

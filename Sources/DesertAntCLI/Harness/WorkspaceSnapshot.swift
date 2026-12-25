@@ -336,7 +336,7 @@ struct WorkspaceSnapshot: Sendable {
             "md", "markdown", "txt", "rst", "org", "adoc",
             "json", "jsonl", "ndjson", "csv", "tsv", "xml", "html", "htm", "css", "scss",
             "yml", "yaml", "toml", "ini", "cfg", "conf", "env", "properties",
-            "sql", "graphql", "proto", "xlsx", "xlsm", "xls", "ods", "tex", "bib", "svg"
+            "sql", "graphql", "proto", "xlsx", "xlsm", "xls", "ods", "docx", "odt", "pptx", "pdf", "tex", "bib", "svg"
         ].contains(ext)
     }
 

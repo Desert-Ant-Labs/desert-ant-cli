@@ -1,0 +1,107 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://desertant.com/schemas/cli/v1/document-extension.schema.json",
+  "title": "Desert Ant document extension manifest",
+  "description": "Manifest file (extension.json) for an external document extension installed under ~/.config/desertant/extensions/<name>/extension.json (user-global) or <workspace>/.desertant/extensions/<name>/extension.json (workspace-local, trust-gated via 'desertant extensions trust'). External extensions communicate over JSON-over-stdio using protocolVersion 1.",
+  "x-writers": ["user", "extension-author"],
+  "x-fileFormat": "json",
+  "type": "object",
+  "additionalProperties": true,
+  "required": [
+    "id",
+    "name",
+    "version",
+    "protocolVersion",
+    "extensions",
+    "capabilities",
+    "command"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9._-]{1,63}$",
+      "description": "Unique lowercase extension identifier (e.g. 'acme.cad-viewer' or 'company.legal-pdf')."
+    },
+    "name": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Human-readable extension name."
+    },
+    "version": {
+      "type": "string",
+      "minLength": 1,
+      "description": "SemVer version string."
+    },
+    "protocolVersion": {
+      "type": "integer",
+      "const": 1,
+      "description": "JSON-over-stdio protocol version (must be 1)."
+    },
+    "priority": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 1000,
+      "description": "Dispatch priority (higher overrides lower; built-ins default to 100)."
+    },
+    "extensions": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9]{1,16}$"
+      },
+      "description": "Lowercase file extensions without leading dot handled by this extension (e.g. ['epub', 'pdf'])."
+    },
+    "mimeTypes": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "minLength": 3
+      },
+      "description": "Optional MIME types handled by this extension."
+    },
+    "capabilities": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": ["outline", "read", "search", "edit", "create", "validate", "render", "diff"]
+      },
+      "description": "Capabilities implemented by the extension."
+    },
+    "command": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "minLength": 1
+      },
+      "description": "Executable and arguments to invoke (relative paths resolve inside the extension directory)."
+    },
+    "timeoutSeconds": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 300,
+      "description": "Per-request timeout in seconds (defaults to 30)."
+    },
+    "description": {
+      "type": "string",
+      "description": "Optional summary displayed by 'desertant extensions list' and 'desertant extensions inspect'."
+    }
+  },
+  "examples": [
+    {
+      "id": "example.epub-reader",
+      "name": "EPUB Reader",
+      "version": "1.0.0",
+      "protocolVersion": 1,
+      "priority": 120,
+      "extensions": ["epub"],
+      "mimeTypes": ["application/epub+zip"],
+      "capabilities": ["outline", "read", "search"],
+      "command": ["./epub-ext.py"],
+      "timeoutSeconds": 20,
+      "description": "Read and search EPUB books."
+    }
+  ]
+}

@@ -443,6 +443,9 @@ enum ChatStatusFile {
         case "workspace_edit_file":
             if let p = stringArg("path", "file") { return "Editing \(displayPath(p))" }
             return "Editing file"
+        case DocumentWorkspaceBridge.editToolName:
+            if let p = stringArg("path", "file") { return "Editing document \(displayPath(p))" }
+            return "Editing document"
         case "workspace_write_file":
             let verb = boolArg("append") ? "Appending to" : "Writing"
             if let p = stringArg("path", "file") { return "\(verb) \(displayPath(p))" }

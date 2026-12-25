@@ -617,8 +617,9 @@ struct WorkspaceScope: Sendable, Equatable {
                     "type": .string("object"),
                     "properties": .object([
                         "path": .object(["type": .string("string"), "description": .string("Relative file path.")]),
-                        "outline": .object(["type": .string("boolean"), "description": .string("Return headings/symbols with line numbers.")]),
-                        "offset": .object(["type": .string("integer"), "description": .string("1-based start line.")]),
+                        "outline": .object(["type": .string("boolean"), "description": .string("Return headings/symbols/sections with locations.")]),
+                        "section": .object(["type": .string("string"), "description": .string("Optional section, sheet/range, slide, or page range for rich documents (e.g. 'Q4!A1:D20', 'Slide 2', '1-5').")]),
+                        "offset": .object(["type": .string("integer"), "description": .string("1-based start line or page/row offset.")]),
                         "limit": .object(["type": .string("integer"), "description": .string("Max lines.")]),
                         "line_numbers": .object(["type": .string("boolean"), "description": .string("Prefix line numbers (default true).")]),
                     ]),
@@ -704,6 +705,9 @@ struct WorkspaceScope: Sendable, Equatable {
                 )
             )
         }
+        if workspace.writable && DocumentWorkspaceBridge.workspaceHasRichDocuments(workspace) {
+            defs.append(DocumentWorkspaceBridge.editToolDefinition(for: workspace))
+        }
         if WorkspaceGit.isGitRepository(at: workspace.rootURL) {
             defs.append(WorkspaceGit.toolDefinition(for: workspace))
         }
@@ -716,11 +720,14 @@ struct WorkspaceScope: Sendable, Equatable {
             || name == "workspace_search_files"
             || name == "workspace_edit_file"
             || name == "workspace_write_file"
+            || name == DocumentWorkspaceBridge.editToolName
             || name == WorkspaceGit.toolName
     }
 
     static func isMutatingWorkspaceTool(_ name: String) -> Bool {
-        name == "workspace_edit_file" || name == "workspace_write_file"
+        name == "workspace_edit_file"
+            || name == "workspace_write_file"
+            || name == DocumentWorkspaceBridge.editToolName
     }
 
     func execute(call: ParsedToolCall, locks: WorkspaceLockStore? = nil, maxReadBytes: Int? = nil) -> ToolExecutionResult {
@@ -769,6 +776,20 @@ struct WorkspaceScope: Sendable, Equatable {
             case "workspace_read_file":
                 guard let relPath = stringArg("path", in: call.arguments), !relPath.isEmpty else {
                     throw RunError("Missing required 'path' argument.")
+                }
+                if let resolvedURL = try? resolve(relPath),
+                   DocumentWorkspaceBridge.isRichDocument(url: resolvedURL, workspaceRoot: rootURL) {
+                    var isDir: ObjCBool = false
+                    if FileManager.default.fileExists(atPath: resolvedURL.path, isDirectory: &isDir), !isDir.boolValue {
+                        return try DocumentWorkspaceBridge.executeReadOrOutline(
+                            url: resolvedURL,
+                            relativePath: relativePath(for: resolvedURL),
+                            arguments: call.arguments,
+                            maxReadBytes: maxReadBytes,
+                            workspaceRoot: rootURL,
+                            start: start
+                        )
+                    }
                 }
                 struct LockedRangeBrief: Encodable {
                     let startLine: Int
@@ -963,6 +984,10 @@ struct WorkspaceScope: Sendable, Equatable {
                 let plan = try planWrite(call: call, locks: activeLocks)
                 return executePlannedMutation(.write(plan), toolName: call.name, locks: activeLocks, start: start)
 
+            case DocumentWorkspaceBridge.editToolName:
+                let plan = try DocumentWorkspaceBridge.planDocumentMutation(call: call, in: self, locks: activeLocks)
+                return executePlannedMutation(.write(plan), toolName: call.name, locks: activeLocks, start: start)
+
             default:
                 throw RunError("Unknown workspace tool: \(call.name)")
             }
@@ -1122,6 +1147,10 @@ struct WorkspaceScope: Sendable, Equatable {
         let preview: WorkspaceDiff.Preview
         let touchedLocks: [WorkspaceLock]
         let protectedMatch: ProtectedPaths.Match?
+        var toolNameOverride: String? = nil
+        var summaryOverride: String? = nil
+        var semanticDiffText: String? = nil
+        var extensionID: String? = nil
 
         var action: ToolAction {
             let verb = appended ? "Append to" : (existed ? "Overwrite" : "Create")
@@ -1135,8 +1164,8 @@ struct WorkspaceScope: Sendable, Equatable {
             let declineMsg = WorkspaceScope.lockDeclineMessage(path: relativePath, locks: touchedLocks)
             return ToolAction(
                 kind: .write,
-                tool: "workspace_write_file",
-                summary: "\(verb) \(relativePath) (\(detail))",
+                tool: toolNameOverride ?? "workspace_write_file",
+                summary: summaryOverride ?? "\(verb) \(relativePath) (\(detail))",
                 scope: relativePath,
                 previewLines: preview.lines,
                 fullPreviewLines: preview.allLines,
@@ -1188,6 +1217,8 @@ struct WorkspaceScope: Sendable, Equatable {
             return .edit(try planEdit(call: call, locks: locks))
         case "workspace_write_file":
             return .write(try planWrite(call: call, locks: locks))
+        case DocumentWorkspaceBridge.editToolName:
+            return .write(try DocumentWorkspaceBridge.planDocumentMutation(call: call, in: self, locks: locks))
         default:
             return nil
         }
@@ -1244,6 +1275,36 @@ struct WorkspaceScope: Sendable, Equatable {
 
             case .write(let plan):
                 let result = try applyPlannedWrite(plan, locks: activeLocks)
+                if plan.toolNameOverride == DocumentWorkspaceBridge.editToolName {
+                    let docIssues = WorkspaceFileValidators.documentProblems(at: plan.url, workspaceRoot: rootURL)
+                    struct DocWritePayload: Encodable {
+                        let path: String
+                        let bytes: Int
+                        let created: Bool
+                        let extensionID: String?
+                        let summary: String
+                        let diff: String?
+                        let problems: [String]?
+                    }
+                    let summary = plan.summaryOverride ?? (result.created ? "created \(result.relativePath)" : "updated \(result.relativePath)")
+                    let payload = encodeJSON(DocWritePayload(
+                        path: result.relativePath,
+                        bytes: result.bytes,
+                        created: result.created,
+                        extensionID: plan.extensionID,
+                        summary: summary,
+                        diff: plan.semanticDiffText,
+                        problems: docIssues.isEmpty ? nil : docIssues
+                    ))
+                    return ToolExecutionResult(
+                        toolName: toolName,
+                        specialistID: toolName,
+                        summary: summary,
+                        jsonPayload: payload,
+                        elapsedMs: ms(),
+                        isError: false
+                    )
+                }
                 struct WritePayload: Encodable {
                     let path: String
                     let bytes: Int
@@ -1332,6 +1393,9 @@ struct WorkspaceScope: Sendable, Equatable {
         }
         guard !isDir.boolValue else {
             throw RunError("'\(rawPath)' is a directory. Use workspace_list_files instead.")
+        }
+        if let docOutline = try DocumentWorkspaceBridge.outlineFile(url: url, relativePath: relativePath(for: url), workspaceRoot: rootURL) {
+            return docOutline
         }
         let data = try Self.readBounded(from: url, maxBytes: Self.maxOutlineBytes, limitLabel: "4MB outline")
         guard let text = String(data: data, encoding: .utf8) else {
@@ -1710,19 +1774,29 @@ struct WorkspaceScope: Sendable, Equatable {
             throw RunError("'\(plan.relativePath)' is a directory and cannot be overwritten.")
         }
         if plan.existed {
+            let maxCheckBytes = plan.toolNameOverride == DocumentWorkspaceBridge.editToolName
+                ? DocumentWorkspaceBridge.maxRichDocumentBytes
+                : Self.maxWriteBytes
+            let limitLabel = plan.toolNameOverride == DocumentWorkspaceBridge.editToolName ? "50MB document" : "2MB write"
             guard nowExists,
-                  let current = try? Self.readBounded(from: rechecked, maxBytes: Self.maxWriteBytes, limitLabel: "2MB write"),
+                  let current = try? Self.readBounded(from: rechecked, maxBytes: maxCheckBytes, limitLabel: limitLabel),
                   current == plan.originalBytes else {
                 throw RunError("'\(plan.relativePath)' changed on disk while waiting for approval. Read the file again before writing.")
             }
             let activeLocks = locks ?? WorkspaceLockStore(storageDirectory: stateDirectory)
-            let beforeText = String(data: current, encoding: .utf8) ?? ""
-            let afterText = String(data: plan.finalBytes, encoding: .utf8) ?? ""
-            let nowTouched = activeLocks.overlappingLocks(
-                relativePath: plan.relativePath,
-                beforeText: beforeText,
-                afterText: afterText
-            )
+            let nowTouched: [WorkspaceLock]
+            if let beforeText = String(data: current, encoding: .utf8),
+               let afterText = String(data: plan.finalBytes, encoding: .utf8) {
+                nowTouched = activeLocks.overlappingLocks(
+                    relativePath: plan.relativePath,
+                    beforeText: beforeText,
+                    afterText: afterText
+                )
+            } else if current != plan.finalBytes {
+                nowTouched = activeLocks.locks(for: plan.relativePath)
+            } else {
+                nowTouched = []
+            }
             let priorLockIDs = Set(plan.touchedLocks.map(\.id))
             if !plan.appended && nowTouched.contains(where: { !priorLockIDs.contains($0.id) }) {
                 throw RunError("New locked lines were added to '\(plan.relativePath)' while waiting for approval. Plan the write again.")

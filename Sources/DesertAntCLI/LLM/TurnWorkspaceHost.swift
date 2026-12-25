@@ -39,6 +39,14 @@ extension HarnessEngine.WorkspaceCheckState {
                 }
                 continue
             }
+            if let url = snapshot.root?.appendingPathComponent(file),
+               DocumentWorkspaceBridge.isRichDocument(url: url, workspaceRoot: snapshot.root) {
+                let docProblems = WorkspaceFileValidators.documentProblems(at: url, workspaceRoot: snapshot.root)
+                if !docProblems.isEmpty {
+                    fileProblems[file] = docProblems
+                }
+                continue
+            }
             guard let after = snapshot.current(file) else { continue }
             let before = snapshot[file].map { String(decoding: $0, as: UTF8.self) } ?? ""
             let problems = WorkspaceFileValidators.newProblems(

@@ -314,7 +314,7 @@ struct PrivateCopy: @unchecked Sendable {
         }
         guard !failed else { return }
 
-        if name == "workspace_write_file" || name == "workspace_edit_file" {
+        if WorkspaceScope.isMutatingWorkspaceTool(name) {
             if case .object(let fields) = arguments, case .string(let rawPath)? = fields["path"], !rawPath.isEmpty {
                 let norm = rawPath.hasPrefix("./") ? String(rawPath.dropFirst(2)) : rawPath
                 if let data = snapshot.current(norm) {

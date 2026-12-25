@@ -1,3 +1,4 @@
+import DesertAntDocuments
 import Foundation
 
 /// General open-CLI helper for staging private workspace copies, applying a batch of files
@@ -345,9 +346,16 @@ enum WorkspaceBatchApply {
             let url = (try? workspace?.resolveForWrite(file)) ?? root.appendingPathComponent(file)
             let beforeData = try? Data(contentsOf: url)
             if beforeData == afterData { continue }
-            let beforeText = beforeData.map { String(decoding: $0, as: UTF8.self) } ?? ""
-            let afterText = String(decoding: afterData, as: UTF8.self)
-            let diff = WorkspaceDiff.previewEdit(before: beforeText, after: afterText)
+            let diff: WorkspaceDiff.Preview
+            if DocumentWorkspaceBridge.isRichDocument(url: url, workspaceRoot: workspace?.rootURL ?? root),
+               let handler = DocumentExtensionRegistry.shared.handler(for: url, capability: .diff, workspaceRoot: workspace?.rootURL ?? root),
+               let semantic = handler.diff(before: beforeData ?? Data(), after: afterData, relativePath: file) {
+                diff = DocumentWorkspaceBridge.buildSemanticPreview(from: semantic, fallbackSummary: semantic.summary)
+            } else {
+                let beforeText = beforeData.map { String(decoding: $0, as: UTF8.self) } ?? ""
+                let afterText = String(decoding: afterData, as: UTF8.self)
+                diff = WorkspaceDiff.previewEdit(before: beforeText, after: afterText)
+            }
             totalAdded += diff.added
             totalRemoved += diff.removed
             if filesToDiff.count > 1 {
@@ -455,9 +463,23 @@ enum WorkspaceBatchApply {
         return true
     }
 
-    /// Compares non-empty cell values/formulas across two `.xlsx`/`.xlsm` workbooks via isolated
-    /// `python3 -I` and `openpyxl`, ignoring ZIP metadata and timestamps.
+    /// Compares non-empty cell values/formulas across two `.xlsx`/`.xlsm` workbooks natively via
+    /// `DesertAntDocuments.SpreadsheetExtension`, falling back to isolated `python3 -I` + `openpyxl`
+    /// only if native parsing fails.
     static func workbookCellDiff(_ left: Data, _ right: Data) -> [(cell: String, left: String, right: String)]? {
+        if let native = SpreadsheetExtension().diff(before: left, after: right, relativePath: "workbook.xlsx") {
+            return native.cellChanges.map { change in
+                let leftDesc: String = {
+                    if let f = change.formulaBefore, !f.isEmpty { return "=\(f)" }
+                    return change.before ?? "<empty>"
+                }()
+                let rightDesc: String = {
+                    if let f = change.formulaAfter, !f.isEmpty { return "=\(f)" }
+                    return change.after ?? "<empty>"
+                }()
+                return (cell: "\(change.sheet)!\(change.cell)", left: leftDesc, right: rightDesc)
+            }
+        }
         let tmp = tempDirectory().appendingPathComponent("da-wbdiff-\(UUID().uuidString)")
         #if os(Windows)
         try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)

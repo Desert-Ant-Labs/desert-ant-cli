@@ -1,4 +1,5 @@
 import ArgumentParser
+import DesertAntDocuments
 import Foundation
 import LLM
 
@@ -73,6 +74,7 @@ struct Doctor: AsyncParsableCommand {
         let shipping: Int
         let apiKey: Bool
         let apiKeySource: APIKey.Source?
+        let documentExtensions: [String]
     }
 
     static let hasCoreML: Bool = {
@@ -102,7 +104,8 @@ struct Doctor: AsyncParsableCommand {
         updateCommand: String = Release.installSource.updateCommand,
         hasCoreML: Bool = Doctor.hasCoreML,
         hasFFmpeg: Bool = FFmpeg.tools != nil,
-        apiKeySource: APIKey.Source? = APIKey.current?.source
+        apiKeySource: APIKey.Source? = APIKey.current?.source,
+        documentExtensions: [String]? = nil
     ) -> Report {
         let resolvedSpecs = specs ?? LLMSystemSpecs.current(capabilities: capabilities)
         let m = Manifest.shared
@@ -185,6 +188,11 @@ struct Doctor: AsyncParsableCommand {
             recommended: recommended
         )
 
+        let activeDocExts = documentExtensions ?? DocumentExtensionRegistry.shared
+            .listExtensions(workspaceRoot: nil)
+            .filter { $0.enabled && $0.trusted && $0.availability.available }
+            .map { "\($0.descriptor.id) (\($0.descriptor.extensions.map { ".\($0)" }.joined(separator: ", ")))" }
+
         return Report(
             system: system,
             backends: backends,
@@ -204,7 +212,8 @@ struct Doctor: AsyncParsableCommand {
             models: m.models.count,
             shipping: shipping,
             apiKey: apiKeySource != nil,
-            apiKeySource: apiKeySource
+            apiKeySource: apiKeySource,
+            documentExtensions: activeDocExts
         )
     }
 
@@ -292,6 +301,12 @@ struct Doctor: AsyncParsableCommand {
             : "\(report.downloaded.count) ready: \(report.downloaded.joined(separator: ", "))"))
         lines.append(field("Catalog", "\(report.models) models, \(report.shipping) with a live SDK"))
         lines.append("")
+
+        if !report.documentExtensions.isEmpty {
+            lines.append(p.heading("Document extensions"))
+            lines.append(field("Active", "\(report.documentExtensions.count) ready: \(report.documentExtensions.joined(separator: "; "))"))
+            lines.append("")
+        }
 
         lines.append(p.heading("Disk and cache"))
         lines.append(field("Path", report.disk.cachePath))

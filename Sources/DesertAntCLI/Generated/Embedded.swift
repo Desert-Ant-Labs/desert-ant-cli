@@ -17345,7 +17345,7 @@ function activeLocalToolCount() {
 
 function activeToolDefinitions(effectiveMode = state.mode) {
   const defs = [];
-  const mutatingInPlan = new Set(["workspace_edit_file", "workspace_write_file", "workspace_run"]);
+  const mutatingInPlan = new Set(["workspace_edit_file", "workspace_write_file", "workspace_edit_document", "workspace_run"]);
   if (state.settings.tools) {
     const disabledSet = getDisabledToolsSet();
     for (const t of state.tools) {
@@ -17766,6 +17766,7 @@ const TOOL_SHORT_DESCRIPTIONS = {
   workspace_search_files: "Search text across files in folder",
   workspace_edit_file: "Edit a file in folder",
   workspace_write_file: "Save or update a file in folder",
+  workspace_edit_document: "Edit or create a document in folder",
   workspace_git: "Inspect status, diff, log, blame, and local commits",
   workspace_run: "Run build, test, or lint commands inside the folder",
   run_specialist: "Run any local Desert Ant specialist model on device",
@@ -19641,7 +19642,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
             }
             syncStepsSummary(true);
             toolRuns.push({ name: call.function.name, elapsedMs: result.elapsedMs, ok: result.ok });
-            if (result.ok && (call.function.name === "workspace_edit_file" || call.function.name === "workspace_write_file" || call.function.name === "workspace_git")) {
+            if (result.ok && (call.function.name === "workspace_edit_file" || call.function.name === "workspace_write_file" || call.function.name === "workspace_edit_document" || call.function.name === "workspace_git")) {
               toolRepeatCounts.clear();
             } else {
               const callKey = `${call.function.name}:${String(call.function.arguments || "").trim()}`;
@@ -20162,7 +20163,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
       }
       return false;
     })();
-    if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_run" || isBlockedGit || hasSpecialistWrite) {
+    if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "workspace_run" || isBlockedGit || hasSpecialistWrite) {
       return {
         ok: false,
         declined: true,
@@ -20544,7 +20545,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
 
   // Mutating workspace tools always plan first, show a live diff in the split pane,
   // and ask for approval before writing to disk.
-  if (name === "workspace_edit_file" || name === "workspace_write_file") {
+  if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document") {
     try {
       const planResp = await fetch("/v1/workspace/plan", {
         method: "POST",
@@ -21985,7 +21986,7 @@ function microCompactWebMessages(ctxWin, overheadTokens = 0, { keepRecentToolRou
         : null;
       const succeeded = tc?.id ? webToolResponseSucceeded(responseByCallId.get(tc.id)) : false;
       if (succeeded) {
-        if ((name === "workspace_edit_file" || name === "workspace_write_file") && normPath) {
+        if ((name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document") && normPath) {
           latestMutatedByPath.set(normPath, i);
         }
         if (readKey) latestReadByKey.set(readKey, i);
@@ -22107,7 +22108,7 @@ function extractWebFileOps(messages, prevRead = [], prevModified = []) {
       const path = typeof args?.path === "string" ? args.path.trim() : "";
       if (!path) continue;
       if (name === "workspace_read_file" || name === "workspace_list_files") read.add(path);
-      else if (name === "workspace_edit_file" || name === "workspace_write_file") modified.add(path);
+      else if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document") modified.add(path);
     }
   }
   const readFiles = [...read].filter((f) => !modified.has(f)).sort();
@@ -26897,6 +26898,10 @@ export function describeToolStep(call) {
   if (name === "workspace_edit_file") {
     const file = shortPathLabel(args.path) || "file";
     return { verb: "Edited", target: file, activeLabel: `Editing ${file}` };
+  }
+  if (name === "workspace_edit_document") {
+    const file = shortPathLabel(args.path) || "document";
+    return { verb: "Edited document", target: file, activeLabel: `Editing ${file}` };
   }
   if (name === "workspace_write_file") {
     const file = shortPathLabel(args.path) || "file";
