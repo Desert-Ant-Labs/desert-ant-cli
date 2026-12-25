@@ -283,7 +283,6 @@ enum BackgroundCheckRunner {
             isCancelled: { state.cancelBox.isCancelled || Task.isCancelled },
             isBudgetExceeded: isTimeBudgetExceeded,
             onResetClock: { checkClock.reset(Date().timeIntervalSinceReferenceDate) },
-            dequeueQueuedUserMessages: { [] },
             onSwitchWorkspace: { rootPath, _ in
                 guard let rootPath else { return nil }
                 state.registerTempDirs([URL(fileURLWithPath: rootPath)])

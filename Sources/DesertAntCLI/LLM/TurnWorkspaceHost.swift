@@ -96,7 +96,6 @@ final class TurnWorkspaceHost: @unchecked Sendable {
     var workspaceSnapshot: WorkspaceSnapshot
     var checkFolder: URL? = nil
     var transferredToBackground = false
-    var syncCheckStarted = false
     var pendingBgLaunch: (privateCopy: PrivateCopy, plan: PrivateCopy.BackgroundCheckPlan)? = nil
     var pendingCheckSkip: (files: [String], reason: PrivateCopy.CheckReason)? = nil
     var syncCheckEnd: HarnessEngine.SyncCheckEndRecord? = nil
@@ -204,6 +203,7 @@ final class TurnWorkspaceHost: @unchecked Sendable {
             let ok = WorkspaceTempStaging.restoreFiles(
                 tuples,
                 in: root,
+                workspace: workspace,
                 history: editHistory,
                 toolName: "check",
                 summary: "undo a check that broke the tests"
@@ -244,7 +244,6 @@ final class TurnWorkspaceHost: @unchecked Sendable {
                 nextConvo: nextConvo.map(\.llmMessage)
             )
             pendingBgLaunch = (privateCopy: privateCopy, plan: plan)
-            transferredToBackground = true
             return .ack
 
         case .applyFiles(let files):
@@ -265,14 +264,14 @@ final class TurnWorkspaceHost: @unchecked Sendable {
                 baseSnapshot: baseSnapshot,
                 workspace: workspace,
                 locks: locks,
-                history: editHistory
+                history: editHistory,
+                turnId: currentTurnId
             )
             return .filesApplied(applied)
 
         case .recordCheckSummary(let syncEnd, let skipFiles, let skipReason, let endsCheck):
             if let syncEnd {
                 syncCheckEnd = syncEnd
-                syncCheckStarted = false
             }
             if let skipFiles, let skipReason, let reason = HarnessEngine.CheckReason(rawValue: skipReason) {
                 pendingCheckSkip = (files: skipFiles, reason: reason)

@@ -550,6 +550,7 @@ final class LineEditor {
                 if byte == 0x1B {
                     if let seq = readEscapeSequence(), seq == "[201~" {
                         inPaste = false
+                        pasteLastByteWasCR = false
                         if hasActiveBackgroundCheck, Self.isMessageStart(chars) {
                             clearChrome(submittedText: nil)
                             return .startedMessage(draft: String(chars))
@@ -691,6 +692,7 @@ final class LineEditor {
                     return .cycleMode(draft: draft)
                 case "[200~":
                     inPaste = true
+                    pasteLastByteWasCR = false
                 case "[A", "OA": // Up (older history)
                     if !history.isEmpty && historyIndex > 0 {
                         if historyIndex == history.count {

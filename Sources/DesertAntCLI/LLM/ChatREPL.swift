@@ -68,22 +68,6 @@ enum ChatREPL {
         var turnId: String? = nil
         var commandChangedFiles: [String] = []
         var hadLargeCommandRun: Bool = false
-
-        /// The end of the chat, exactly `count` messages long. A turn that starts before that keeps its last part.
-        static func newest(_ turns: [ChatTurnRecord], messages count: Int) -> [ChatTurnRecord] {
-            var kept: [ChatTurnRecord] = []
-            var left = count
-            for turn in turns.reversed() where left > 0 {
-                var turn = turn
-                let size = turn.transcriptMessages.isEmpty ? 2 : turn.transcriptMessages.count
-                if size > left {
-                    turn.transcriptMessages = turn.transcriptMessages.isEmpty ? [.assistant(turn.assistantText)] : turn.transcriptMessages.suffix(left)
-                }
-                left -= size
-                kept.insert(turn, at: 0)
-            }
-            return kept
-        }
     }
 
     /// Thread-safe holder for the active turn's spinner and input monitor so the approval
@@ -723,6 +707,7 @@ enum ChatREPL {
         var projectPerms = activeWorkspace.map { PermissionStore.loadProject(in: $0) } ?? PermissionStore.ProjectSettings()
         var checkEnabled = !req.noCheck
         var activeBgCheck: (state: BackgroundCheckState, task: Task<Void, Never>)? = nil
+        var drainingBgChecks: [BackgroundCheckState] = []
         struct PendingAskCorrection {
             let turnId: String?
             var privateCopy: PrivateCopy
@@ -980,6 +965,12 @@ enum ChatREPL {
             pendingDraftText = ""
             toolPermissions.reset()
             editHistory.clear()
+            askBack = HarnessEngine.AskBackState()
+            heldFold = HarnessEngine.FoldHoldState()
+            lastCompletedCheckOutcome = nil
+            pendingCorrectionNote = nil
+            resetSessionCommandEdits()
+            ChatMessageOrigin.shared.clear()
             totalGenerated = 0
             lastMetrics = nil
             artifactStore = ContextArtifactStore(sessionId: sessionID)
@@ -1147,6 +1138,9 @@ enum ChatREPL {
                 }
                 do {
                     let displayLabel = LLMCatalog.resolve(LLMCatalog.parseModelSpec(query).query)?.displayName ?? query
+                    if privateServer != nil {
+                        await dropModel()
+                    }
                     progress.update(nil, label: "Loading \(displayLabel)")
                     let next = try await LLMRuntime.load(
                         modelQuery: query,
@@ -2348,6 +2342,7 @@ enum ChatREPL {
                 bg.state.forceCleanupTempDirs()
             } else {
                 bg.state.markAbandoned()
+                drainingBgChecks.append(bg.state)
             }
             if writeStoppedRecord {
                 transcript.writeCheckEnd(turnId: bg.state.turnId, outcome: "stopped", files: bg.state.files, changes: [], reason: PrivateCopy.CheckReason.interrupted.rawValue)
@@ -2355,6 +2350,19 @@ enum ChatREPL {
             lastCompletedCheckOutcome = "stopped"
             if printNotice && !out.options.quiet {
                 Terminal.writeError("  \(p.dim("Check stopped; keeping the first result."))\n\n")
+            }
+        }
+
+        func drainAbandonedBackgroundChecks(timeoutSeconds: Double = 2.0) async {
+            guard !drainingBgChecks.isEmpty else { return }
+            let pending = drainingBgChecks
+            drainingBgChecks.removeAll()
+            for state in pending {
+                _ = await state.waitUntilReady(timeoutSeconds: timeoutSeconds)
+                if var finished = state.takeResult() {
+                    finished.privateCopy.cleanup()
+                }
+                state.forceCleanupTempDirs()
             }
         }
 
@@ -2394,9 +2402,19 @@ enum ChatREPL {
                 return true
             }
             // Follow the active mode at the moment of delivery: auto-edit writes directly,
-            // while Ask mode waits until the line is empty and idle for 1.5s, flushes buffered
-            // stdin, and asks with the diff so a stray keystroke can never approve a change unseen.
-            if activeMode == .ask && !toolPermissions.isAllowAllEnabled {
+            // while Plan mode never writes and Ask mode waits until the line is empty and idle
+            // for 1.5s, flushes buffered stdin, and asks with the diff.
+            if activeMode == .plan {
+                pending.privateCopy.cleanup()
+                transcript.writeCheckEnd(turnId: pending.turnId, outcome: "stopped", files: pending.files, changes: [], reason: "declined")
+                lastCompletedCheckOutcome = "stopped"
+                if !out.options.quiet {
+                    Terminal.writeError("  \(p.dim("Kept the first result (Plan mode is active)."))\n\n")
+                }
+                startConversationRewarm()
+                return true
+            }
+            if activeMode != .autoEdit && !toolPermissions.isAllowAllEnabled {
                 if !AskModeDeliveryGate.canPromptNow(draft: draft, lastKeypressAt: lastKeypressAt) {
                     return false
                 }
@@ -2539,9 +2557,14 @@ enum ChatREPL {
             displayTranscriptText: String? = nil,
             forcePlanMode: Bool = false
         ) async {
+            guard hasModel else {
+                Terminal.writeError(p.err("No model is loaded. Use /model <name> or restart `\(Invocation.name) chat --continue`.") + "\n\n")
+                return
+            }
             // Reading the conversation again helps this turn too, so let that finish. The server takes the turn after it.
             activeWarmTask = nil
             await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false)
+            await drainAbandonedBackgroundChecks()
             let turnPriorCheck = lastCompletedCheckOutcome
             lastCompletedCheckOutcome = nil
             let turnCorrectionPrefix = pendingCorrectionNote
@@ -3180,6 +3203,9 @@ enum ChatREPL {
                                 if compactOutcome.didMutateHistory {
                                     midTurnLLMSummarized = true
                                 }
+                                if compactOutcome.didDropOrTrimResults {
+                                    loopGuard.forgetSeenReads()
+                                }
                                 if compactOutcome.didShrink {
                                     liveEmitter.discardStep()
                                     if let newStart = compactOutcome.newTurnStartIndex {
@@ -3299,7 +3325,7 @@ enum ChatREPL {
                                 elapsedMs: exec.elapsedMs,
                                 edit: exec.editMetadata
                             )
-                            let responseXML = "<tool_response name=\"\(call.name)\" id=\"\(call.id)\">\n\(boundedPayload)\n</tool_response>"
+                            let responseXML = ToolBlock.text(call, boundedPayload)
                             responses.append(responseXML)
                             pendingResponseTokens += ChatCompaction.estimateTokens(for: .user(responseXML))
                             if inputMonitor.isCancelled { break }
@@ -3320,6 +3346,9 @@ enum ChatREPL {
                         )
                         if compactOutcome.didMutateHistory {
                             midTurnLLMSummarized = true
+                        }
+                        if compactOutcome.didDropOrTrimResults {
+                            loopGuard.forgetSeenReads()
                         }
                         if compactOutcome.didShrink {
                             if let newStart = compactOutcome.newTurnStartIndex {
@@ -3507,6 +3536,40 @@ enum ChatREPL {
                     }
                     return
                 } catch {
+                    if inputMonitor.isCancelled {
+                        if midTurnLLMSummarized {
+                            rollbackTurnState(
+                                to: preTurnSnapshot,
+                                recordCompactionRollbackReason: "stopped",
+                                turnId: currentTurnId
+                            )
+                        }
+                        lastAbortedRetry = AbortedRetryInput(
+                            rawRetryText: rawUserText,
+                            attachmentSource: attachmentSourceText,
+                            displayText: displayTranscriptText,
+                            forcePlanMode: forcePlanMode,
+                            turnId: currentTurnId,
+                            commandChangedFiles: turnCommandChangedFiles.sorted(),
+                            hadLargeCommandRun: turnHadLargeCommandRun
+                        )
+                        transcript.writeTurnEnd(
+                            stopReason: "stopped",
+                            kept: false,
+                            error: nil,
+                            usage: ChatTranscript.Usage(
+                                promptTokens: 0,
+                                completionTokens: 0,
+                                totalTokens: 0,
+                                contextUsed: remote.estimatedPosition,
+                                contextWindow: remote.contextLength
+                            ),
+                            metrics: nil
+                        )
+                        _ = inputMonitor.clearQueue()
+                        Terminal.writeError("  \(p.dim("Stopped."))\n\n")
+                        return
+                    }
                     if midTurnLLMSummarized {
                         rollbackTurnState(
                             to: preTurnSnapshot,
@@ -3630,6 +3693,7 @@ enum ChatREPL {
                         var currentStep = 0
                         var toolSpinners: [String: ChatSpinner] = [:]
                         var emittedSyncCheckStart = false
+                        var inCopyWorkspace = false
                     }
                     let uiState = StepUIState()
                     defer { uiState.healthPollTask?.cancel() }
@@ -3653,10 +3717,10 @@ enum ChatREPL {
                         preTurnStartIndex: turnStartIndex
                     )
                     defer { turnHost.cleanupOnExit() }
-                    if Terminal.isTTY(STDIN_FILENO) {
-                        turnHost.approveCorrection = { action in
-                            activeMode != .ask || toolPermissions.isAllowAllEnabled || toolPermissions.authorize(action) == .allowed
-                        }
+                    turnHost.approveCorrection = { action in
+                        if activeMode == .plan { return false }
+                        if activeMode == .autoEdit || toolPermissions.isAllowAllEnabled { return true }
+                        return toolPermissions.authorize(action) == .allowed
                     }
 
                     guard var session = HarnessEngine.openTurnSession(
@@ -3761,10 +3825,11 @@ enum ChatREPL {
                             stepSpinner.start()
 
                             if serverDownAtStart {
+                                let activePrivateServer = privateServer
                                 guard let recovered = await ServeDiscovery.waitForServer(
                                     baseURL: remote.server.url,
                                     maxWaitSeconds: 30.0,
-                                    isCancelled: { inputMonitor.isCancelled }
+                                    isCancelled: { [activePrivateServer] in inputMonitor.isCancelled || (activePrivateServer?.isPermanentlyStopped == true) }
                                 ) else {
                                     stepSpinner.stop()
                                     turnHooks.spinner = nil
@@ -4027,7 +4092,9 @@ enum ChatREPL {
 
                     let toolUI = HarnessDriver.ToolCallUI(
                         onBeginTool: { call in
-                            transcript.writeToolCall(callId: call.id, tool: call.name, arguments: call.arguments)
+                            if !uiState.inCopyWorkspace {
+                                transcript.writeToolCall(callId: call.id, tool: call.name, arguments: call.arguments)
+                            }
                             let shortID = SpecialistToolRegistry.resolveSpecialistID(from: call.name) ?? call.name
                             let argPreview = ChatChrome.formatToolArgs(call.arguments, maxChars: 42)
                             let toolLabel = argPreview.isEmpty ? shortID : "\(shortID)(\(argPreview))"
@@ -4054,6 +4121,7 @@ enum ChatREPL {
                             turnHooks.spinner = nil
                         },
                         onCommitTool: { call, exec, boundedPayload in
+                            guard !uiState.inCopyWorkspace else { return }
                             ChatChrome.printToolCall(call: call, result: exec, palette: p)
                             transcript.writeToolResult(
                                 callId: call.id,
@@ -4067,6 +4135,7 @@ enum ChatREPL {
                             )
                         },
                         onCommandChangedFiles: { call, diff in
+                            guard !uiState.inCopyWorkspace else { return }
                             if let diff {
                                 turnCommandChangedFiles.formUnion(diff)
                                 recordSessionCommandChanges(
@@ -4080,6 +4149,7 @@ enum ChatREPL {
                         }
                     )
 
+                    let activePrivateServerForTurn = privateServer
                     let hooks = HarnessDriver.Hooks(
                         target: HarnessDriver.ServerTarget(
                             baseURL: remote.server.url,
@@ -4094,18 +4164,15 @@ enum ChatREPL {
                         toolDefs: toolDefs,
                         activeExecutor: executor,
                         reconnectEnabled: true,
-                        isCancelled: { inputMonitor.isCancelled },
+                        isCancelled: { [activePrivateServerForTurn] in inputMonitor.isCancelled || (activePrivateServerForTurn?.isPermanentlyStopped == true) },
                         isBudgetExceeded: { false },
                         onResetClock: {},
-                        dequeueQueuedUserMessages: {
-                            var drained: [String] = []
-                            while let nextQ = inputMonitor.dequeueNext() {
-                                drained.append(nextQ)
-                            }
-                            return drained
-                        },
                         onSwitchWorkspace: { rootPath, trackedFiles in
-                            guard let rootPath else { return executor }
+                            guard let rootPath else {
+                                uiState.inCopyWorkspace = false
+                                return executor
+                            }
+                            uiState.inCopyWorkspace = true
                             if !uiState.emittedSyncCheckStart {
                                 transcript.writeCheckStart(turnId: currentTurnId, files: trackedFiles)
                                 uiState.emittedSyncCheckStart = true
@@ -4204,7 +4271,7 @@ enum ChatREPL {
                     if let updatedAskBack = postState?.askBack {
                         askBack = updatedAskBack
                     }
-                    midTurnLLMSummarized = postState?.midTurnLLMSummarized ?? midTurnLLMSummarized
+                    midTurnLLMSummarized = midTurnLLMSummarized || (postState?.midTurnLLMSummarized ?? false)
                     let compactedSinceLastPrompt = postState?.compactedSinceLastPrompt ?? runResult.finish.didCompact
                     let finalReply = runResult.finish.outcome == "error"
                         ? runResult.finish.reply
@@ -4257,7 +4324,44 @@ enum ChatREPL {
                         syncStatusMetadata()
                     }
 
-                    if let res = finalResult {
+                    if runResult.finish.outcome == "error" {
+                        let errMsg = runResult.finish.reply.isEmpty ? "Harness library call failed." : runResult.finish.reply
+                        if midTurnLLMSummarized {
+                            rollbackTurnState(
+                                to: preTurnSnapshot,
+                                recordCompactionRollbackReason: "error",
+                                turnId: currentTurnId
+                            )
+                        }
+                        lastAbortedRetry = AbortedRetryInput(
+                            rawRetryText: rawUserText,
+                            attachmentSource: attachmentSourceText,
+                            displayText: displayTranscriptText,
+                            forcePlanMode: forcePlanMode,
+                            turnId: currentTurnId,
+                            commandChangedFiles: turnCommandChangedFiles.sorted(),
+                            hadLargeCommandRun: turnHadLargeCommandRun
+                        )
+                        turnEndedWithError = true
+                        status.setError(errMsg)
+                        transcript.writeTurnEnd(
+                            stopReason: "error",
+                            kept: false,
+                            error: errMsg,
+                            usage: finalResult.map {
+                                makeTurnUsage(metrics: $0.metrics, contextUsed: remote.estimatedPosition, contextWindow: remote.contextLength)
+                            } ?? ChatTranscript.Usage(
+                                promptTokens: 0,
+                                completionTokens: 0,
+                                totalTokens: 0,
+                                contextUsed: remote.estimatedPosition,
+                                contextWindow: remote.contextLength
+                            ),
+                            metrics: finalResult.map { makeTurnMetrics($0.metrics) }
+                        )
+                        _ = inputMonitor.clearQueue()
+                        Terminal.writeError("  " + p.err(errMsg) + "\n\n")
+                    } else if let res = finalResult {
                         totalGenerated += totalTurnCompletionTokens
                         lastMetrics = res.metrics
 
@@ -4441,6 +4545,7 @@ enum ChatREPL {
                                         )
                                     }
                                     activeBgCheck = (bgState, bgTask)
+                                    turnHost.transferredToBackground = true
                                     syncStatusCheck()
                                     if !p.enabled && !out.options.quiet {
                                         Terminal.writeError("  Checking the answer. A new message stops the check.\n")
@@ -4484,6 +4589,40 @@ enum ChatREPL {
                     }
                     return
                 } catch {
+                    if inputMonitor.isCancelled {
+                        if midTurnLLMSummarized {
+                            rollbackTurnState(
+                                to: preTurnSnapshot,
+                                recordCompactionRollbackReason: "stopped",
+                                turnId: currentTurnId
+                            )
+                        }
+                        lastAbortedRetry = AbortedRetryInput(
+                            rawRetryText: rawUserText,
+                            attachmentSource: attachmentSourceText,
+                            displayText: displayTranscriptText,
+                            forcePlanMode: forcePlanMode,
+                            turnId: currentTurnId,
+                            commandChangedFiles: turnCommandChangedFiles.sorted(),
+                            hadLargeCommandRun: turnHadLargeCommandRun
+                        )
+                        transcript.writeTurnEnd(
+                            stopReason: "stopped",
+                            kept: false,
+                            error: nil,
+                            usage: ChatTranscript.Usage(
+                                promptTokens: 0,
+                                completionTokens: 0,
+                                totalTokens: 0,
+                                contextUsed: remote.estimatedPosition,
+                                contextWindow: remote.contextLength
+                            ),
+                            metrics: nil
+                        )
+                        _ = inputMonitor.clearQueue()
+                        Terminal.writeError("  \(p.dim("Stopped."))\n\n")
+                        return
+                    }
                     if midTurnLLMSummarized {
                         rollbackTurnState(
                             to: preTurnSnapshot,
@@ -5572,6 +5711,7 @@ enum ChatREPL {
                 case .eof:
                     discardPendingAskCorrection(printNotice: false)
                     await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false)
+                    await drainAbandonedBackgroundChecks()
                     return
                 case .backgroundCheckReady(let draft, let lastKeypressAt):
                     pendingDraftText = draft
@@ -5595,6 +5735,7 @@ enum ChatREPL {
                     continue
                 case .cycleMode(let draft):
                     pendingDraftText = draft
+                    pendingLastKeypressAt = lastKeyToRestore
                     let nextMode = activeMode.next(hasWritableWorkspace: activeWorkspace?.writable == true)
                     activeMode = nextMode
                     autoEditEnabled = (nextMode == .autoEdit) && (activeWorkspace?.writable == true)
@@ -5612,6 +5753,7 @@ enum ChatREPL {
                     if interruptTracker.recordInterrupt(wasEmpty: wasEmpty) {
                         discardPendingAskCorrection(printNotice: false)
                         await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false)
+                        await drainAbandonedBackgroundChecks()
                         return
                     }
                     if wasEmpty {
@@ -6281,6 +6423,12 @@ enum ChatREPL {
                         lastAbortedRetry = nil
                         compactionReadFiles = picked.compactionReadFiles
                         compactionModifiedFiles = picked.compactionModifiedFiles
+                        askBack = HarnessEngine.AskBackState()
+                        heldFold = HarnessEngine.FoldHoldState()
+                        lastCompletedCheckOutcome = nil
+                        pendingCorrectionNote = nil
+                        resetSessionCommandEdits()
+                        ChatMessageOrigin.shared.clear()
                         totalGenerated = 0
                         lastMetrics = nil
 
@@ -7239,7 +7387,7 @@ enum ChatREPL {
                         var removedNames: [String] = []
                         var outsideNames: [String] = []
                         if let ws = activeWorkspace, let tid = turnId {
-                            let res = editHistory.revertTurn(turnId: tid, in: ws)
+                            let res = editHistory.revertTurn(turnId: tid, in: ws, commandChanged: Set(commandChanged))
                             for rev in res.restored {
                                 if let prev = rev.previousText, let restored = rev.restoredText {
                                     lockStore.adjustLocksAfterEdit(relativePath: rev.relativePath, beforeText: prev, afterText: restored)

@@ -31,6 +31,10 @@ final class ChatMessageOrigin: @unchecked Sendable {
         lock.withLock { written }
     }
 
+    func clear() {
+        lock.withLock { written.removeAll() }
+    }
+
     /// What the user wrote in this message, or nil when it's all from the harness.
     func userText(of content: String) -> String? {
         let overrides = lock.withLock { written }

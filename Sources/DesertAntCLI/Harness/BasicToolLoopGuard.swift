@@ -91,10 +91,6 @@ final class BasicToolLoopGuard: @unchecked Sendable {
         }
     }
 
-    static func mayModifyDisk(_ call: ParsedToolCall) -> Bool {
-        call.name == "workspace_run" || isStateMutatingCall(call)
-    }
-
     var hardLoopReason: String? {
         lock.withLock { hardLoopMessage }
     }

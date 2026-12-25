@@ -14,11 +14,8 @@ enum HarnessEngine {
     static let hasCompiledLibrary = false
     #endif
 
-    /// Whether the harness backend is linked in this build.
-    static var isAvailable: Bool { hasCompiledLibrary }
-
-    /// Active whenever the compiled harness library is linked (`-DANTSTRIDE`).
-    static var isHarnessEnabled: Bool { hasCompiledLibrary }
+    /// Active whenever the compiled harness library is linked (`-DANTSTRIDE`) with a compatible ABI.
+    static var isHarnessEnabled: Bool { hasCompiledLibrary && StrideLibrary.version != nil }
 
     // MARK: - C ABI Session Handle
 
@@ -356,14 +353,6 @@ enum HarnessEngine {
         case "large": return .large
         default: return .medium
         }
-    }
-
-    static func reasoningBudgetTokens(modelID: String, contextWindow: Int, used: Int) -> Int {
-        if let ans = invokeCall(.reasoningBudgetTokens(modelID: modelID, contextWindow: contextWindow, used: used), as: IntAnswer.self) {
-            return ans.value
-        }
-        let left = contextWindow - used
-        return max(2_000, left - max(5_000, contextWindow / 4))
     }
 
     static func toolEffort(modelID: String) -> String? {

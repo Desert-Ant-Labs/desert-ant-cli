@@ -46,7 +46,6 @@ enum HarnessDriver {
         let isCancelled: @Sendable () -> Bool
         let isBudgetExceeded: @Sendable () -> Bool
         let onResetClock: () -> Void
-        let dequeueQueuedUserMessages: () -> [String]
         let onSwitchWorkspace: (String?, [String]) -> ToolExecutor?
         let onCompact: (HarnessEngine.CompactRequest) async -> HarnessEngine.CompactionOutcome
         let onShowStatus: (HarnessEngine.StatusKind, String) -> Void

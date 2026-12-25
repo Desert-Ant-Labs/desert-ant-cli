@@ -22,11 +22,4 @@ struct ReasoningLimit {
         hit = ".!?".contains(last) || count >= tokens + Self.slack
         return hit
     }
-
-    static let shortest = 2_000
-
-    /// How long a thought can get: leave room in the context window to emit the action.
-    static func tokens(modelID: String = "", contextWindow: Int, used: Int) -> Int {
-        HarnessEngine.reasoningBudgetTokens(modelID: modelID, contextWindow: contextWindow, used: used)
-    }
 }

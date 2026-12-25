@@ -45,8 +45,10 @@ extension HarnessEngine {
         }
 
         func parsed() -> ParsedToolCall {
-            let args = (try? JSONDecoder().decode(ToolJSONValue.self, from: Data(argumentsJSON.utf8))) ?? .object([:])
-            return ParsedToolCall(id: id, name: name, arguments: args)
+            let data = Data(argumentsJSON.utf8)
+            let args = ToolJSONValue.parsePreservingNumbers(data) ?? .object([:])
+            let order = ToolJSONValue.parseOrderedTopLevelKeys(data)
+            return ParsedToolCall(id: id, name: name, arguments: args, argumentOrder: order)
         }
     }
 
@@ -81,6 +83,8 @@ extension HarnessEngine {
         case interrupted = "interrupted"
         case failed = "failed"
         case budget = "budget"
+        case notCallable = "not_callable"
+        case noGuidance = "no_guidance"
     }
 
     struct MergeOutcome: Codable, Equatable, Sendable {
