@@ -117,6 +117,7 @@ Snapshots survive restarts and browser reloads.
 /diff                 Show the latest applied diff
 /history              List recent snapshots across the folder
 /history draft.md     List snapshots for one file
+/undo                 Undo the last turn and restore files da wrote in it
 /revert               Undo the latest applied edit (verifies file has not diverged)
 /restore <id>         Restore any older snapshot (saves a safety backup of current file first)
 ```

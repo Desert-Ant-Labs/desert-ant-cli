@@ -3864,6 +3864,7 @@ Snapshots survive restarts and browser reloads.
 /diff                 Show the latest applied diff
 /history              List recent snapshots across the folder
 /history draft.md     List snapshots for one file
+/undo                 Undo the last turn and restore files da wrote in it
 /revert               Undo the latest applied edit (verifies file has not diverged)
 /restore <id>         Restore any older snapshot (saves a safety backup of current file first)
 ```
@@ -5402,27 +5403,31 @@ Written immediately after a tool finishes (or is declined).
 
 Written at the end of every turn, including stopped turns and errors.
 
-- `stopReason`: `"done"`, `"stopped"`, `"error"`, or `"length"`
+- `stopReason`: `"done"`, `"stopped"`, `"error"`, `"length"`, or `"repetition"`
+- `kept` (optional boolean): whether the turn was kept in conversation history
+- `phase` (optional string): turn phase when ended
+- `priorCheck` (optional string): outcome of the preceding turn's check, when one ran
 - `error` (optional string): error detail when `stopReason` is `"error"`
 - `usage`: `{ promptTokens, completionTokens, totalTokens, contextUsed, contextWindow }`
 - `metrics` (optional): `{ decodeTokPerSec, promptTokPerSec, ttftMs, dirtyMemoryBytes }`
 
 ### `check_start`
 
-Written before `turn_end` when the check of the answer starts in the background.
+Written before `turn_end` when the check of the answer starts (in the background, or synchronously on Windows / non-TTY sessions).
 
 - `turnId`: the turn whose files are being checked
 - `files`: list of workspace-relative paths under check
 
 ### `check_end`
 
-Written when a background check completes, stops, or is skipped after a turn that changed files.
+Written when a check completes, stops, or is skipped after a turn that changed files.
 
 - `turnId`: the turn that was checked or skipped
 - `outcome`: `"agreed"`, `"corrected"`, `"unsure"`, `"stopped"`, or `"skipped"`
 - `reason` (optional string): short code when `outcome` is `"skipped"` or `"stopped"`: `"too_big"`, `"not_callable"`, `"interrupted"`, `"no_guidance"`, `"failed"`, `"budget"`, or `"declined"` when the person kept the first version
 - `files`: list of workspace-relative paths checked, updated, or skipped
 - `changes`: array of `{ file, key, before, after }` (`key` is `null` for plain text; `before` and `after` are strings of at most 200 characters)
+- `firstStepTtftMs` (optional number): time to first token of the check's first model call in milliseconds
 - `unsure` (optional array): `{ file, key, values }` for each value the check isn't sure about, with the values it found, at most 200 characters each
 
 ### `context_compaction`
@@ -5441,6 +5446,7 @@ Written on `/undo` or `/retry`. `/undo` removes the last turn from conversation 
 
 - `reason`: `"undo"` or `"retry"`
 - `removedTurns`, `remainingTurns`
+- `replacedTurnId` (optional string): identifier of the undone or retried turn
 
 ## Terminal screen contract
 

@@ -12,6 +12,7 @@ import pathlib
 import shutil
 import sys
 import tarfile
+import urllib.error
 import urllib.request
 import zipfile
 
@@ -19,6 +20,7 @@ if len(sys.argv) != 2:
     sys.exit(__doc__)
 target, root = sys.argv[1], pathlib.Path(__file__).resolve().parent.parent
 extension = "zip" if target.startswith("windows") else "tar.gz"
+lib_name = "antstride.lib" if target.startswith("windows") else "libantstride.a"
 name = f"antstride-{target}.{extension}"
 pin = json.loads((root / "stride.lock.json").read_text())["artifacts"].get(name)
 if not pin:
@@ -28,17 +30,29 @@ folder = root / "Vendor" / "antstride" / target
 stamp = folder / ".sha256"
 if not stamp.is_file() or stamp.read_text() != pin["sha256"]:
     print(f"Downloading {pin['url']}", file=sys.stderr)
-    with urllib.request.urlopen(pin["url"], timeout=60) as response:
-        data = response.read()
+    try:
+        with urllib.request.urlopen(pin["url"], timeout=60) as response:
+            data = response.read()
+    except urllib.error.URLError as exc:
+        sys.exit(f"error: could not download {pin['url']}: {exc}")
     digest = hashlib.sha256(data).hexdigest()
     if digest != pin["sha256"]:
         sys.exit(f"error: {name} has SHA-256 {digest}, and stride.lock.json has {pin['sha256']}")
     shutil.rmtree(folder, ignore_errors=True)
     folder.mkdir(parents=True)
     if extension == "zip":
-        zipfile.ZipFile(io.BytesIO(data)).extractall(folder)
+        dest_root = folder.resolve()
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            for member in archive.infolist():
+                resolved = (dest_root / member.filename).resolve()
+                if resolved != dest_root and dest_root not in resolved.parents:
+                    sys.exit(f"error: unsafe path in {name}: {member.filename}")
+            archive.extractall(folder)
     else:
         with tarfile.open(fileobj=io.BytesIO(data)) as archive:
             archive.extractall(folder, filter="data")
     stamp.write_text(pin["sha256"])
-print(next(p for p in (folder / "lib").iterdir()))
+lib_path = folder / "lib" / lib_name
+if not lib_path.is_file():
+    sys.exit(f"error: {name} did not contain lib/{lib_name}")
+print(lib_path)
