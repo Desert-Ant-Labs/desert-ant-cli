@@ -614,6 +614,7 @@ enum ServeToolCodec {
                 toolChoice: toolChoice,
                 thinking: thinking,
                 reasoningEffort: reasoningEffort,
+                addGenerationPrompt: addGenerationPrompt,
                 systemPrefixOnly: systemPrefixOnly
             )
         }
@@ -973,6 +974,7 @@ enum ServeToolCodec {
         toolChoice: String? = nil,
         thinking: Bool? = nil,
         reasoningEffort: String? = nil,
+        addGenerationPrompt: Bool = true,
         systemPrefixOnly: Bool = false
     ) -> String {
         var out = ""
@@ -992,7 +994,7 @@ enum ServeToolCodec {
         }
 
         // The guidance stays the same for `allowed_tools`, so the server can reuse the prompt it already read.
-        let callStart = includeTools ? allowedTools(in: toolChoice).flatMap(inklingCallStart) : nil
+        let callStart = includeTools && addGenerationPrompt ? allowedTools(in: toolChoice).flatMap(inklingCallStart) : nil
         let toolChoice = (allowedTools(in: toolChoice) == nil && allowedAutoTools(in: toolChoice) == nil) ? toolChoice : "auto"
         var toolGuidance = ""
         if includeTools {
@@ -1086,7 +1088,7 @@ enum ServeToolCodec {
         }
         if let callStart {
             out += callStart
-        } else if thinking == false && includeTools {
+        } else if thinking == false && includeTools && addGenerationPrompt {
             // An empty closed thinking block, so a tool call comes first. Without tools nothing is prefilled: Inkling
             // reasons at effort 0 and its reasoning is hidden, since opening the answer channel early made it answer
             // before reasoning and then reason after the answer.

@@ -240,17 +240,17 @@ final class TurnCancellationBox: @unchecked Sendable {
     }
 }
 
-/// Tracks cached KV prefix tokens and an optional hybrid-engine system prefix snapshot across
+/// Tracks cached KV prefix tokens and the points a hybrid engine can go back to across
 /// sequential tool rounds and chat turns so `LLMRuntime.streamTurn` reuses the KV cache instead
 /// of resetting and re-prefilling the entire conversation on every step.
 final class SessionPrefixCache: @unchecked Sendable {
     var cachedTokens: [Int] = []
-    var systemSnapshot: (tokens: [Int], snapshot: LLMSession.PrefixSnapshot)? = nil
+    var restorePoints = RestorePoints<LLMSession.PrefixSnapshot>()
     private(set) var lastReusedPrefixTokens: Int = 0
 
     func reset() {
         cachedTokens = []
-        systemSnapshot = nil
+        restorePoints.clear()
         lastReusedPrefixTokens = 0
     }
 
@@ -277,6 +277,37 @@ enum LLMRuntime {
     /// Headroom reserved inside `sessionContextLength` for speculative / MTP draft lookahead
     /// so generation never hits KV-capacity limits near the context boundary.
     static let contextSafetyHeadroom = 16
+
+    /// The tokens of a conversation up to a place, or up to its end, without the start of the next reply.
+    static func tokens(
+        upTo place: PromptPlace?, of messages: [LLMMessage], llm: LLM, tools: [ServeToolDefinition], toolChoice: String?,
+        thinking: Bool?, reasoningEffort: String?
+    ) -> [Int]? {
+        let format = llm.chatFormat
+        let isNative = ServeToolCodec.usesNativeToolTemplate(for: format) && (format == .inkling || !tools.isEmpty || reasoningEffort != nil)
+        func isToolResult(_ message: LLMMessage) -> Bool { message.role == .user && message.content.hasPrefix("<tool_response") }
+        let part: [LLMMessage]
+        switch place {
+        case .system:
+            part = isNative ? messages : Array(messages.prefix { $0.role == .system }.prefix(1))
+            if part.isEmpty { return nil }
+        case .userMessage:
+            guard let last = messages.lastIndex(where: { $0.role == .user && !isToolResult($0) }) else { return nil }
+            part = Array(messages[...last])
+        case .toolResult:
+            guard let last = messages.last, isToolResult(last) else { return nil }
+            part = messages
+        case nil:
+            part = messages
+        }
+        let text = isNative
+            ? try? ServeToolCodec.renderNativePrompt(
+                chatFormat: format, template: llm.chatTemplate, messages: part, tools: tools, toolChoice: toolChoice,
+                thinking: thinking, reasoningEffort: reasoningEffort, addGenerationPrompt: false, systemPrefixOnly: place == .system
+            )
+            : try? llm.formatPrompt(messages: part, addGenerationPrompt: false, thinking: thinking)
+        return text.flatMap { $0.isEmpty ? nil : llm.tokenizer?.encode($0) }
+    }
 
     static func usableContextBudget(_ sessionContextLength: Int) -> Int {
         guard sessionContextLength > 64 else { return max(1, sessionContextLength) }
@@ -1151,7 +1182,7 @@ enum LLMRuntime {
             }
         }
 
-        // Reuse the live KV cache via LCP / rewind / hybrid system snapshot when a prefix cache is supplied.
+        // Reuse the live KV cache via LCP / rewind / restore points when a prefix cache is supplied.
         var useSend = isFollowUp && !forceFreshGenerate
         var runTokens = promptIDs
         var reusedPrefix = 0
@@ -1159,94 +1190,19 @@ enum LLMRuntime {
         var systemPrefilledTokens: Int = 0
 
         if let cache = prefixCache, !llm.info.isDiffusion, !isFollowUp {
-            let lcp = zip(cache.cachedTokens, promptIDs).prefix(while: ==).count
-            var resetCache = true
-            var suffix = promptIDs
-
-            if lcp > 0 && lcp < promptIDs.count {
-                if lcp == cache.cachedTokens.count {
-                    resetCache = false
-                    suffix = Array(promptIDs.dropFirst(lcp))
-                    reusedPrefix = lcp
-                } else if session.supportsRewind, (try? session.rewind(to: lcp)) != nil {
-                    resetCache = false
-                    suffix = Array(promptIDs.dropFirst(lcp))
-                    reusedPrefix = lcp
-                } else if let sys = cache.systemSnapshot,
-                          promptIDs.count > sys.tokens.count,
-                          promptIDs.starts(with: sys.tokens),
-                          (try? session.restorePrefixSnapshot(sys.snapshot)) != nil {
-                    resetCache = false
-                    suffix = Array(promptIDs.dropFirst(sys.tokens.count))
-                    reusedPrefix = sys.tokens.count
-                }
-            } else if lcp == promptIDs.count && lcp > 1 && session.supportsRewind,
-                      (try? session.rewind(to: lcp - 1)) != nil {
-                resetCache = false
-                suffix = [promptIDs[lcp - 1]]
-                reusedPrefix = lcp - 1
-            } else if let sys = cache.systemSnapshot,
-                      promptIDs.count > sys.tokens.count,
-                      promptIDs.starts(with: sys.tokens),
-                      (try? session.restorePrefixSnapshot(sys.snapshot)) != nil {
-                resetCache = false
-                suffix = Array(promptIDs.dropFirst(sys.tokens.count))
-                reusedPrefix = sys.tokens.count
+            let tokensUpTo = { (place: PromptPlace) in
+                tokens(
+                    upTo: place, of: activeMessages, llm: llm, tools: tools, toolChoice: toolChoice,
+                    thinking: effectiveThinking, reasoningEffort: reasoningEffort
+                )
             }
-
-            if resetCache, !session.supportsRewind,
-               (activeMessages.first?.role == .system || (usesNativeTools && !tools.isEmpty)) {
-                let sysRendered: String? = {
-                    if usesNativeTools && (llm.chatFormat == .inkling || !tools.isEmpty || reasoningEffort != nil) {
-                        let p = try? ServeToolCodec.renderNativePrompt(
-                            chatFormat: llm.chatFormat,
-                            template: llm.chatTemplate,
-                            messages: activeMessages,
-                            tools: tools,
-                            toolChoice: toolChoice,
-                            thinking: effectiveThinking,
-                            reasoningEffort: reasoningEffort,
-                            addGenerationPrompt: false,
-                            systemPrefixOnly: true
-                        )
-                        return (p?.isEmpty == false) ? p : nil
-                    }
-                    guard let first = activeMessages.first, first.role == .system else { return nil }
-                    return try? llm.formatPrompt(messages: [first], addGenerationPrompt: false, thinking: effectiveThinking)
-                }()
-                if let sysRendered {
-                    let sysTokens = tokenizer.encode(sysRendered)
-                    if !sysTokens.isEmpty && sysTokens.count < promptIDs.count && promptIDs.starts(with: sysTokens) {
-                        let sysStart = Date().timeIntervalSinceReferenceDate
-                        if (try? session.prefill(tokens: sysTokens, resetCache: true)) != nil,
-                           let snap = session.savePrefixSnapshot() {
-                            systemPrefillSeconds = max(0, Date().timeIntervalSinceReferenceDate - sysStart)
-                            systemPrefilledTokens = sysTokens.count
-                            cache.systemSnapshot = (sysTokens, snap)
-                            resetCache = false
-                            suffix = Array(promptIDs.dropFirst(sysTokens.count))
-                        }
-                    }
-                }
-            }
-
-            if !resetCache && session.contextLength > 0 {
-                let usable = usableContextBudget(session.contextLength)
-                if session.position + suffix.count >= usable {
-                    resetCache = true
-                    suffix = promptIDs
-                    reusedPrefix = 0
-                    systemPrefillSeconds = 0
-                    systemPrefilledTokens = 0
-                }
-            }
-
-            if resetCache {
-                cache.systemSnapshot = nil
-            }
-
-            useSend = !resetCache
-            runTokens = suffix
+            let reuse = PromptReuse.prepare(
+                session, cached: cache.cachedTokens, prompt: promptIDs, points: &cache.restorePoints,
+                limit: session.contextLength > 0 ? usableContextBudget(session.contextLength) : .max, tokensUpTo: tokensUpTo
+            )
+            (reusedPrefix, systemPrefillSeconds, systemPrefilledTokens) = (reuse.reused, reuse.seconds, reuse.held - reuse.reused)
+            useSend = reuse.held > 0
+            runTokens = Array(promptIDs.dropFirst(reuse.held))
         }
 
         if session.contextLength > 0 {

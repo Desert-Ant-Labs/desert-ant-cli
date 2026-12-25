@@ -1950,7 +1950,7 @@ final class ServeEngine: @unchecked Sendable {
         let startedAt: Date
     }
     private var cachedTokens: [Int] = []
-    private var systemSnapshot: (tokens: [Int], snapshot: LLMSession.PrefixSnapshot)? = nil
+    private var restorePoints = RestorePoints<LLMSession.PrefixSnapshot>()
     private(set) var lastReusedPrefixTokens: Int = 0
 
     init(
@@ -2143,7 +2143,7 @@ final class ServeEngine: @unchecked Sendable {
         guard stillIdle, !loaded.llm.info.isDiffusion else { return false }
         Self.warmUp(loaded.llm, session: session)
         cachedTokens = []
-        systemSnapshot = nil
+        restorePoints.clear()
         lastReusedPrefixTokens = 0
         snapshotLock.withLock {
             warmed = true
@@ -2247,7 +2247,7 @@ final class ServeEngine: @unchecked Sendable {
         swapHandler?(self.loaded.modelID, self.loaded.edition, newSession.contextLength)
         startBackgroundWarmUp(reason: "swap")
         self.cachedTokens = []
-        self.systemSnapshot = nil
+        self.restorePoints.clear()
         self.lastReusedPrefixTokens = 0
         if !quiet {
             let seconds = Date().timeIntervalSince(started)
@@ -2383,7 +2383,7 @@ final class ServeEngine: @unchecked Sendable {
         swapHandler?(self.loaded.modelID, self.loaded.edition, newSession.contextLength)
         startBackgroundWarmUp(reason: "context")
         self.cachedTokens = []
-        self.systemSnapshot = nil
+        self.restorePoints.clear()
         self.lastReusedPrefixTokens = 0
 
         if !quiet {
@@ -2419,21 +2419,6 @@ final class ServeEngine: @unchecked Sendable {
         let held = text(cached), wanted = text(prompt)
         if let rest = PromptContinuation.rest(of: wanted, after: held), !rest.isEmpty { return tokenizer.encode(rest) }
         return nil
-    }
-
-    /// The tokens of a conversation without the start of the next reply.
-    private func conversationEnd(
-        of messages: [LLMMessage], tools: [ServeToolDefinition], toolChoice: String?, thinking: Bool?, reasoningEffort: String?
-    ) -> [Int]? {
-        let format = loaded.llm.chatFormat
-        let isNative = ServeToolCodec.usesNativeToolTemplate(for: format) && (format == .inkling || !tools.isEmpty || reasoningEffort != nil)
-        let text = isNative
-            ? try? ServeToolCodec.renderNativePrompt(
-                chatFormat: format, template: loaded.llm.chatTemplate, messages: messages, tools: tools, toolChoice: toolChoice,
-                thinking: thinking, reasoningEffort: reasoningEffort, addGenerationPrompt: false
-            )
-            : try? loaded.llm.formatPrompt(messages: messages, addGenerationPrompt: false, thinking: thinking)
-        return text.flatMap { loaded.llm.tokenizer?.encode($0) }
     }
 
     static func shouldStopOnNativeToken(
@@ -2542,7 +2527,7 @@ final class ServeEngine: @unchecked Sendable {
                 thinking: requestedThinking
             )
             cachedTokens = []
-            systemSnapshot = nil
+            restorePoints.clear()
             lastReusedPrefixTokens = 0
             if isCancelled?() == true {
                 throw ClientCancelledError()
@@ -2709,125 +2694,44 @@ final class ServeEngine: @unchecked Sendable {
             thinking: requestedThinking
         )
 
-        var lcp = zip(cachedTokens, fullTokens).prefix(while: ==).count
-        if lcp > 0, lcp < cachedTokens.count,
+        let same = zip(cachedTokens, fullTokens).prefix(while: ==).count
+        if same > 0, same < cachedTokens.count,
            let rest = Self.sameTextSuffix(cached: cachedTokens[...], prompt: fullTokens[...], tokenizer: tokenizer) {
             fullTokens = cachedTokens + rest
-            lcp = cachedTokens.count
         }
-        var resetCache = true
-        var suffix = fullTokens
-        var reusedPrefix = 0
-
-        if lcp > 0 && lcp < fullTokens.count {
-            if lcp == cachedTokens.count {
-                // The cached tokens are a prefix of the new prompt: prefill only what follows.
-                resetCache = false
-                suffix = Array(fullTokens.dropFirst(lcp))
-                reusedPrefix = lcp
-            } else if session.supportsRewind, (try? session.rewind(to: lcp)) != nil {
-                // KV-only engines (dense, Gemma 4, GPT-OSS) rewind to the shared prefix. The rewind
-                // fails once a sliding window has wrapped, and the next branch takes over.
-                resetCache = false
-                suffix = Array(fullTokens.dropFirst(lcp))
-                reusedPrefix = lcp
-            } else if let sys = systemSnapshot,
-                      fullTokens.count > sys.tokens.count,
-                      fullTokens.starts(with: sys.tokens),
-                      (try? session.restorePrefixSnapshot(sys.snapshot)) != nil {
-                // Hybrid DeltaNet and SSM engines cannot rewind, so restore the snapshot of the
-                // system prefix (system prompt and tool schemas).
-                resetCache = false
-                suffix = Array(fullTokens.dropFirst(sys.tokens.count))
-                reusedPrefix = sys.tokens.count
-            }
-        } else if lcp == fullTokens.count && lcp > 1 && session.supportsRewind,
-                  (try? session.rewind(to: lcp - 1)) != nil {
-            resetCache = false
-            suffix = [fullTokens[lcp - 1]]
-            reusedPrefix = lcp - 1
-        } else if let sys = systemSnapshot,
-                  fullTokens.count > sys.tokens.count,
-                  fullTokens.starts(with: sys.tokens),
-                  (try? session.restorePrefixSnapshot(sys.snapshot)) != nil {
-            resetCache = false
-            suffix = Array(fullTokens.dropFirst(sys.tokens.count))
-            reusedPrefix = sys.tokens.count
+        let tokensUpTo = { (place: PromptPlace?) in
+            LLMRuntime.tokens(
+                upTo: place, of: activeMessages, llm: self.loaded.llm, tools: tools, toolChoice: toolChoice,
+                thinking: requestedThinking, reasoningEffort: reasoningEffort
+            )
         }
-
-        var systemPrefillSeconds: Double = 0
-        var systemPrefilledTokens: Int = 0
-        // On first turn (or after cache reset) with a system message on a hybrid engine,
-        // prefill the system prefix once and snapshot it for future branched turns.
-        if resetCache, !session.supportsRewind, (activeMessages.first?.role == .system || (usesNativeTools && !tools.isEmpty)) {
-            let sysRendered: String? = {
-                if usesNativeTools && (loaded.llm.chatFormat == .inkling || !tools.isEmpty || reasoningEffort != nil) {
-                    let p = try? ServeToolCodec.renderNativePrompt(
-                        chatFormat: loaded.llm.chatFormat,
-                        template: loaded.llm.chatTemplate,
-                        messages: activeMessages,
-                        tools: tools,
-                        toolChoice: toolChoice,
-                        thinking: opts.thinking,
-                        reasoningEffort: reasoningEffort,
-                        addGenerationPrompt: false,
-                        systemPrefixOnly: true
-                    )
-                    return (p?.isEmpty == false) ? p : nil
-                }
-                guard let first = activeMessages.first, first.role == .system else { return nil }
-                return try? loaded.llm.formatPrompt(
-                    messages: [first],
-                    addGenerationPrompt: false,
-                    thinking: opts.thinking
-                )
-            }()
-            if let sysRendered {
-                let sysTokens = tokenizer.encode(sysRendered)
-                if !sysTokens.isEmpty && sysTokens.count < fullTokens.count && fullTokens.starts(with: sysTokens) {
-                    let sysStart = Date().timeIntervalSinceReferenceDate
-                    if (try? session.prefill(tokens: sysTokens, resetCache: true)) != nil,
-                       let snap = session.savePrefixSnapshot() {
-                        systemPrefillSeconds = max(0, Date().timeIntervalSinceReferenceDate - sysStart)
-                        systemPrefilledTokens = sysTokens.count
-                        systemSnapshot = (sysTokens, snap)
-                        resetCache = false
-                        suffix = Array(fullTokens.dropFirst(sysTokens.count))
-                    }
-                }
-            }
-        }
-
-        if !resetCache && session.contextLength > 0 {
-            let projectedPrompt = session.position + suffix.count
-            if projectedPrompt >= usableContext {
-                resetCache = true
-                suffix = fullTokens
-                reusedPrefix = 0
-                systemPrefillSeconds = 0
-                systemPrefilledTokens = 0
-            }
-        }
+        let reuse = PromptReuse.prepare(
+            session, cached: cachedTokens, prompt: fullTokens, points: &restorePoints,
+            limit: session.contextLength > 0 ? usableContext : .max, tokensUpTo: tokensUpTo
+        )
+        let resetCache = reuse.held == 0
+        let suffix = Array(fullTokens.dropFirst(reuse.held))
+        let reusedPrefix = reuse.reused
 
         if promptOnly {
             // The next message goes behind the conversation, so stop before the start of a reply. One token stays
             // behind, because a request has to have something to read.
             let read = fullTokens.count - suffix.count
-            let end = conversationEnd(of: activeMessages, tools: tools, toolChoice: toolChoice, thinking: requestedThinking, reasoningEffort: reasoningEffort)
+            let end = tokensUpTo(nil)
             let count = max(read, min(zip(end ?? fullTokens, fullTokens).prefix(while: ==).count, fullTokens.count - 1))
             let start = Date().timeIntervalSinceReferenceDate
             if isCancelled?() == true { throw ClientCancelledError() }
-            if resetCache { systemSnapshot = nil }
             if count > read {
                 do {
                     try session.prefill(tokens: Array(fullTokens[read..<count]), resetCache: resetCache)
                 } catch {
-                    (cachedTokens, systemSnapshot, lastReusedPrefixTokens) = ([], nil, 0)
+                    restorePoints.clear()
+                    (cachedTokens, lastReusedPrefixTokens) = ([], 0)
                     throw LLMRuntime.formatError(error)
                 }
             }
             (cachedTokens, lastReusedPrefixTokens) = (Array(fullTokens.prefix(count)), reusedPrefix)
-            let seconds = systemPrefillSeconds + max(0, Date().timeIntervalSinceReferenceDate - start)
+            let seconds = reuse.seconds + max(0, Date().timeIntervalSinceReferenceDate - start)
             let memory = LLMMemory.currentMemorySnapshot()
             markGenerationCompleted()
             return LLMStreamResult(text: "", metrics: LLMGenerationMetrics(
@@ -2836,10 +2740,6 @@ final class ServeEngine: @unchecked Sendable {
                 dirtyMemoryBytes: memory.dirtyBytes, rssMemoryBytes: memory.rssBytes, cachedPromptTokens: reusedPrefix,
                 stopped: false, speculative: false, backend: session.backend.displayName
             ))
-        }
-
-        if resetCache {
-            systemSnapshot = nil
         }
 
         if session.contextLength > 0 {
@@ -2915,7 +2815,7 @@ final class ServeEngine: @unchecked Sendable {
                     : try session.send(tokens: suffix, options: opts, onToken: callback)
             } catch {
                 cachedTokens = []
-                systemSnapshot = nil
+                restorePoints.clear()
                 lastReusedPrefixTokens = 0
                 throw LLMRuntime.formatError(error)
             }
@@ -2957,10 +2857,10 @@ final class ServeEngine: @unchecked Sendable {
         }
         lastReusedPrefixTokens = reusedPrefix
 
-        let evaluatedPromptTokens = systemPrefilledTokens + max(genPromptTokens, suffix.count)
+        let evaluatedPromptTokens = reuse.held - reuse.reused + max(genPromptTokens, suffix.count)
         let prefillTiming = Self.effectivePromptTokPerSec(
             evaluatedPromptTokens: evaluatedPromptTokens,
-            systemPrefillSeconds: systemPrefillSeconds,
+            systemPrefillSeconds: reuse.seconds,
             genPrefillSeconds: gen.prefillSeconds,
             firstTokenSeconds: firstTokenSeconds
         )
