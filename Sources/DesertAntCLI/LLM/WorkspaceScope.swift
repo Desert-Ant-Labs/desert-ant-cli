@@ -612,18 +612,22 @@ struct WorkspaceScope: Sendable, Equatable {
             ),
             ServeToolDefinition(
                 name: "workspace_read_file",
-                description: "Read a UTF-8 file in '\(workspace.displayName)' with 1-based line numbers (use outline: true or offset/limit on large files).",
+                description: "Read one UTF-8 file (path) or up to 8 files at once (paths[]) in '\(workspace.displayName)' with 1-based line numbers (use outline: true or offset/limit on large files).",
                 parameters: .object([
                     "type": .string("object"),
                     "properties": .object([
                         "path": .object(["type": .string("string"), "description": .string("Relative file path.")]),
+                        "paths": .object([
+                            "type": .string("array"),
+                            "items": .object(["type": .string("string")]),
+                            "description": .string("Batch-read up to 8 relative file paths in one call."),
+                        ]),
                         "outline": .object(["type": .string("boolean"), "description": .string("Return headings/symbols/sections with locations.")]),
                         "section": .object(["type": .string("string"), "description": .string("Optional section, sheet/range, slide, or page range for rich documents (e.g. 'Q4!A1:D20', 'Slide 2', '1-5').")]),
                         "offset": .object(["type": .string("integer"), "description": .string("1-based start line or page/row offset.")]),
                         "limit": .object(["type": .string("integer"), "description": .string("Max lines.")]),
                         "line_numbers": .object(["type": .string("boolean"), "description": .string("Prefix line numbers (default true).")]),
                     ]),
-                    "required": .array([.string("path")]),
                 ])
             ),
             ServeToolDefinition(
@@ -774,8 +778,76 @@ struct WorkspaceScope: Sendable, Equatable {
                 )
 
             case "workspace_read_file":
+                if case .object(let obj) = call.arguments,
+                   case .array(let rawPaths) = obj["paths"] {
+                    let batchPaths = rawPaths.compactMap { v -> String? in
+                        guard case .string(let s) = v else { return nil }
+                        let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                        return clean.isEmpty ? nil : clean
+                    }
+                    if !batchPaths.isEmpty {
+                        let cappedPaths = Array(batchPaths.prefix(8))
+                        let wantNumbers = boolArg("line_numbers", in: call.arguments) ?? true
+                        let totalCap = maxReadBytes.map { max(2048, min($0, Self.maxReadBytes)) } ?? Self.maxReadBytes
+                        let perFileCap = max(1024, totalCap / max(1, cappedPaths.count))
+                        struct BatchItem: Encodable {
+                            let path: String
+                            let startLine: Int?
+                            let endLine: Int?
+                            let totalLines: Int?
+                            let truncated: Bool?
+                            let content: String?
+                            let error: String?
+                        }
+                        struct BatchReadPayload: Encodable {
+                            let batch: Bool
+                            let count: Int
+                            let files: [BatchItem]
+                            let note: String?
+                        }
+                        var items: [BatchItem] = []
+                        for p in cappedPaths {
+                            do {
+                                let res = try readFile(path: p, offset: nil, limit: nil, maxBytes: perFileCap)
+                                let text: String = {
+                                    guard wantNumbers, !res.content.isEmpty, res.startLine > 0 else { return res.content }
+                                    return WorkspaceDiff.formatNumbered(WorkspaceDiff.splitLines(res.content), startLine: res.startLine)
+                                }()
+                                items.append(BatchItem(
+                                    path: res.relativePath,
+                                    startLine: res.startLine,
+                                    endLine: res.endLine,
+                                    totalLines: res.totalLines,
+                                    truncated: res.truncated ? true : nil,
+                                    content: text,
+                                    error: nil
+                                ))
+                            } catch {
+                                items.append(BatchItem(
+                                    path: p,
+                                    startLine: nil,
+                                    endLine: nil,
+                                    totalLines: nil,
+                                    truncated: nil,
+                                    content: nil,
+                                    error: "\(error)"
+                                ))
+                            }
+                        }
+                        let note = batchPaths.count > 8 ? "Showing first 8 of \(batchPaths.count) requested files." : nil
+                        let payload = encodeJSON(BatchReadPayload(batch: true, count: items.count, files: items, note: note))
+                        return ToolExecutionResult(
+                            toolName: call.name,
+                            specialistID: call.name,
+                            summary: "read \(items.count) files",
+                            jsonPayload: payload,
+                            elapsedMs: ms(),
+                            isError: items.allSatisfy { $0.error != nil }
+                        )
+                    }
+                }
                 guard let relPath = stringArg("path", in: call.arguments), !relPath.isEmpty else {
-                    throw RunError("Missing required 'path' argument.")
+                    throw RunError("Missing required 'path' (or 'paths') argument.")
                 }
                 if let resolvedURL = try? resolve(relPath),
                    DocumentWorkspaceBridge.isRichDocument(url: resolvedURL, workspaceRoot: rootURL) {

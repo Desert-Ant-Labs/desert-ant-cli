@@ -345,4 +345,86 @@ final class WorkspaceRunnerTests: XCTestCase {
         XCTAssertEqual(clampedPlan.timeoutSeconds, WorkspaceRunner.maxTimeoutSeconds)
         XCTAssertEqual(WorkspaceRunner.maxTimeoutSeconds, 600)
     }
+
+    func testWorkdirPipefailReadOnlyInspectionBatchReadAndLeanToolDefinitions() throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent("da-lean-tools-\(UUID().uuidString)", isDirectory: true)
+        let sub = root.appendingPathComponent("sub", isDirectory: true)
+        try fm.createDirectory(at: sub, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: root) }
+        try "hello\nworld\n".write(to: sub.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        try "second\nfile\n".write(to: sub.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
+
+        let scope = try WorkspaceScope(directory: root.path, writable: true)
+
+        #if !os(Windows)
+        // 1. workdir runs inside subfolder and rejects traversal outside workspace
+        let wdCall = ParsedToolCall(id: "w1", name: WorkspaceRunner.toolName, arguments: .object([
+            "command": .string("ls"),
+            "workdir": .string("sub"),
+        ]))
+        let wdPlan = try WorkspaceRunner.plan(call: wdCall, in: scope)
+        XCTAssertEqual(wdPlan.workdir, "sub")
+        XCTAssertTrue(wdPlan.isReadOnlySafe)
+        XCTAssertNil(wdPlan.action)
+        let wdRes = WorkspaceRunner.execute(plan: wdPlan, in: scope)
+        XCTAssertFalse(wdRes.isError)
+        XCTAssertTrue(wdRes.jsonPayload.contains("a.txt"))
+
+        let badWdCall = ParsedToolCall(id: "w2", name: WorkspaceRunner.toolName, arguments: .object([
+            "command": .string("ls"),
+            "workdir": .string("../"),
+        ]))
+        XCTAssertThrowsError(try WorkspaceRunner.plan(call: badWdCall, in: scope))
+
+        // 2. bash -o pipefail propagates upstream failure in pipes
+        if FileManager.default.isExecutableFile(atPath: "/bin/bash") {
+            let pipeCall = ParsedToolCall(id: "p1", name: WorkspaceRunner.toolName, arguments: .object([
+                "command": .string("false | true"),
+            ]))
+            let pipePlan = try WorkspaceRunner.plan(call: pipeCall, in: scope)
+            let pipeRes = WorkspaceRunner.execute(plan: pipePlan, in: scope)
+            XCTAssertTrue(pipeRes.isError)
+        }
+
+        // 3. Expanded read-only inspection (rg/cat/find safe vs find -exec unsafe)
+        XCTAssertTrue(WorkspaceRunner.isReadOnlySafeCommand(["rg", "hello", "sub"]))
+        XCTAssertTrue(WorkspaceRunner.isReadOnlySafeCommand(["cat", "sub/a.txt"]))
+        XCTAssertTrue(WorkspaceRunner.isReadOnlySafeCommand(["find", "sub", "-name", "*.txt"]))
+        XCTAssertFalse(WorkspaceRunner.isReadOnlySafeCommand(["find", "sub", "-exec", "rm", "{}", ";"]))
+        XCTAssertFalse(WorkspaceRunner.isReadOnlySafeCommand(["sort", "-o", "out.txt", "sub/a.txt"]))
+        #endif
+
+        // 4. Batch read via paths[]
+        let batchCall = ParsedToolCall(id: "b1", name: "workspace_read_file", arguments: .object([
+            "paths": .array([.string("sub/a.txt"), .string("sub/b.txt")]),
+        ]))
+        let batchRes = scope.execute(call: batchCall)
+        XCTAssertFalse(batchRes.isError)
+        XCTAssertTrue(batchRes.jsonPayload.contains("\"batch\":true"))
+        XCTAssertTrue(batchRes.jsonPayload.contains("hello"))
+        XCTAssertTrue(batchRes.jsonPayload.contains("second"))
+
+        // 5. Lean ToolExecutor omits run_specialist & empty context_expand in writable workspaces
+        let store = ContextArtifactStore(sessionId: "lean-test-\(UUID().uuidString)", sessionsDirectory: root.path)
+        let perms = ToolPermissions(allowAll: true, autoEdit: true) { _ in .once }
+        let exec = ToolExecutor(
+            specialists: true,
+            compactSpecialists: true,
+            mode: .ask,
+            workspace: scope,
+            web: false,
+            permissions: perms,
+            artifactStore: store
+        )
+        let initialNames = Set(exec.definitions(useHarness: false).map(\.name))
+        XCTAssertFalse(initialNames.contains(SpecialistDispatcher.toolName))
+        XCTAssertFalse(initialNames.contains(ContextArtifactStore.toolName))
+        XCTAssertTrue(exec.allowedToolNames().contains(SpecialistDispatcher.toolName))
+        XCTAssertTrue(exec.allowedToolNames().contains(ContextArtifactStore.toolName))
+        // Once an artifact is stored, context_expand appears automatically.
+        _ = store.store(tool: "workspace_read_file", label: "a.txt", content: "big payload")
+        let afterStoreNames = Set(exec.definitions(useHarness: false).map(\.name))
+        XCTAssertTrue(afterStoreNames.contains(ContextArtifactStore.toolName))
+    }
 }
