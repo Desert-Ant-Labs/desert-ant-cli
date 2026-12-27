@@ -54,11 +54,27 @@ enum WorkspaceRunner {
                 return nil
             }
             let location = workdir.map { "\(workspaceName)/\($0)" } ?? workspaceName
+            let normalizedCmd = command
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            let isMultiline = normalizedCmd.contains("\n")
+            let headlineCmd: String = {
+                if isMultiline, let firstLine = normalizedCmd.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first {
+                    return String(firstLine).trimmingCharacters(in: .whitespaces)
+                }
+                return normalizedCmd
+            }()
             let title: String = {
                 if let purpose, !purpose.isEmpty {
-                    return "Run \(purpose): `\(command)` in \(location)"
+                    return "Run \(purpose): `\(headlineCmd)` in \(location)"
                 }
-                return "Run `\(command)` in \(location)"
+                return "Run `\(headlineCmd)` in \(location)"
+            }()
+            let previewText: String = {
+                if isMultiline {
+                    return "\(normalizedCmd)\n\nFolder: \(location)\nTimeout: \(timeoutSeconds)s"
+                }
+                return "Folder: \(location)\nTimeout: \(timeoutSeconds)s"
             }()
             return ToolAction(
                 kind: .command,
@@ -66,7 +82,7 @@ enum WorkspaceRunner {
                 summary: title,
                 scope: scopePrefix,
                 matchTarget: matchTokens.isEmpty ? nil : "run:\(matchTokens.joined(separator: " "))",
-                preview: "Folder: \(location)\nTimeout: \(timeoutSeconds)s",
+                preview: previewText,
                 forcePrompt: forcePrompt,
                 warningLines: warningLines
             )

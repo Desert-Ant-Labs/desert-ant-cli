@@ -49,6 +49,9 @@ struct Run: AsyncParsableCommand {
     @Flag(name: .customLong("no-spec"), help: "Disable speculative decoding for a language model.")
     var noSpec = false
 
+    @Flag(name: .customLong("no-scout"), help: "Turn off Desert Ant Scout for this run.")
+    var noScout = false
+
     @Option(name: .long, help: "Compute backend for a language model: auto (default), gpu, metal, cuda, vulkan, or cpu.")
     var backend: LLMBackendPreference = .auto
 
@@ -203,6 +206,7 @@ struct Run: AsyncParsableCommand {
             enableWeb: web || allowWeb,
             autoEdit: autoEdit,
             allowAll: allowAll,
+            noScout: noScout,
             allowWeb: allowWeb,
             allowRules: parsedAllowRules,
             maxRounds: maxRounds > 0 ? maxRounds : nil,

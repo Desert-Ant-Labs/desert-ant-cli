@@ -263,10 +263,8 @@ enum HarnessDriver {
                 let isCancelledFn = hooks.isCancelled
                 let isBudgetFn = hooks.isBudgetExceeded
                 if LocalHelperClient.isCriticTag(aux.tag),
-                   let critic = LocalHelperClient.criticTarget() {
-                    if let criticReply = await LocalHelperClient.completeMessages(
-                        url: critic.url,
-                        model: critic.model,
+                   LocalHelperClient.isCriticEnabled {
+                    if let criticReply = await LocalHelperClient.completeCritic(
                         messages: aux.messages,
                         maxTokens: aux.maxTokens,
                         temperature: aux.temperature,

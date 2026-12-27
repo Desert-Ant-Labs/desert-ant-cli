@@ -500,6 +500,7 @@ enum LLMCatalog {
             let upstreamRev = upstream["revision"] as? String
             let upstreamLic = (upstream["license"] as? String) ?? "Apache-2.0"
 
+            let chatFormat: LLMChatFormat = familyStr == "gemma4" ? .gemma4 : .chatML
             let descriptor = LLMDescriptor(
                 id: id,
                 displayName: name,
@@ -511,7 +512,7 @@ enum LLMCatalog {
                 revision: revision,
                 file: file,
                 sha256: sha256,
-                chatFormat: .chatML,
+                chatFormat: chatFormat,
                 tokenizerFile: tokFile,
                 approximateBytes: bytes,
                 estimatedMemoryBytes: estMem,
@@ -527,7 +528,7 @@ enum LLMCatalog {
                 displayName: name,
                 aliases: aliases,
                 summary: summary,
-                chatFormat: .chatML,
+                chatFormat: chatFormat,
                 defaultEstimatedMemoryBytes: estMem,
                 descriptor: descriptor,
                 silverDescriptor: descriptor,
@@ -675,7 +676,8 @@ enum LLMCatalog {
         add(extraDir)
         addList(env["DAL_LLM_DIR"])
         addList(env["DAL_LLM_MODELS_DIR"])
-        add(CacheLocation.root)
+        let envCache = env["DESERTANT_CACHE"].flatMap { $0.isEmpty ? nil : $0 }
+        add(envCache ?? CacheLocation.root)
         add(((userHomeDirectory() as NSString).appendingPathComponent(".cache") as NSString)
             .appendingPathComponent("desert-ant-models"))
         return dirs
@@ -755,12 +757,14 @@ enum LLMCatalog {
         let fm = FileManager.default
         let weightURL = URL(fileURLWithPath: weightPath)
         let dir = weightURL.deletingLastPathComponent().path
+        let parentDir = weightURL.deletingLastPathComponent().deletingLastPathComponent().path
         let stem = weightURL.deletingPathExtension().lastPathComponent
 
         let immediate = [
             (dir as NSString).appendingPathComponent("tokenizer.json"),
             (dir as NSString).appendingPathComponent("\(stem).tokenizer.json"),
             (dir as NSString).appendingPathComponent("tokenizer-compat/tokenizer.json"),
+            (parentDir as NSString).appendingPathComponent("tokenizer.json"),
         ]
         for candidate in immediate where fm.fileExists(atPath: candidate) {
             return candidate

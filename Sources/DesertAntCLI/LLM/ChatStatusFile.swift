@@ -88,6 +88,42 @@ enum ChatStatusFile {
         let phase: String
     }
 
+    /// Live Desert Ant Scout companion state for folder sessions (`da chat --dir`).
+    struct ScoutStatus: Codable, Equatable, Sendable {
+        /// `"embedded"`, `"external"`, or `"off"`.
+        let mode: String
+        let loaded: Bool
+        let downloading: Bool
+        let downloadProgress: Double?
+        let contextWindow: Int?
+        let backend: String?
+        let calls: Int
+        let successes: Int
+        let unavailableReason: String?
+        let summary: String
+
+        static func from(_ snap: ScoutRuntime.StatusSnapshot) -> ScoutStatus {
+            let mode: String
+            switch snap.decision {
+            case .embedded: mode = "embedded"
+            case .externalHTTP: mode = "external"
+            case .disabled: mode = "off"
+            }
+            return ScoutStatus(
+                mode: mode,
+                loaded: snap.isLoaded,
+                downloading: snap.isDownloading,
+                downloadProgress: snap.downloadProgress,
+                contextWindow: snap.contextWindow,
+                backend: snap.activeBackend,
+                calls: snap.stats.calls,
+                successes: snap.stats.successes,
+                unavailableReason: snap.unavailableReason,
+                summary: snap.oneLineSummary
+            )
+        }
+    }
+
     struct StatusLock: Codable, Equatable, Sendable {
         let id: String
         let relativePath: String
@@ -169,6 +205,8 @@ enum ChatStatusFile {
         var notice: String?
         var checkEnabled: Bool?
         var check: ActiveCheck?
+        var scoutEnabled: Bool?
+        var scout: ScoutStatus?
 
         enum CodingKeys: String, CodingKey {
             case schemaVersion, schema, cliVersion, capabilities, pid, sessionId, transcript, transcriptPath
@@ -178,6 +216,7 @@ enum ChatStatusFile {
             case thinking, hasSystemPrompt, webEnabled, toolsEnabled, maxTokens, temperature
             case autoEdit, autoEditScope, mode, webAlwaysAllow, projectAllowCount, projectAllowRules
             case protectedPaths, locks, skills, queued, tool, prompt, notice, checkEnabled, check
+            case scoutEnabled, scout
         }
 
         init(
@@ -326,6 +365,8 @@ enum ChatStatusFile {
             self.autoEditScope = try c.decodeIfPresent(String.self, forKey: .autoEditScope)
             self.checkEnabled = try c.decodeIfPresent(Bool.self, forKey: .checkEnabled)
             self.check = try c.decodeIfPresent(ActiveCheck.self, forKey: .check)
+            self.scoutEnabled = try c.decodeIfPresent(Bool.self, forKey: .scoutEnabled)
+            self.scout = try c.decodeIfPresent(ScoutStatus.self, forKey: .scout)
             self.mode = try c.decodeIfPresent(String.self, forKey: .mode)
             self.webAlwaysAllow = try c.decodeIfPresent(Bool.self, forKey: .webAlwaysAllow)
             self.projectAllowCount = try c.decodeIfPresent(Int.self, forKey: .projectAllowCount)
@@ -402,7 +443,16 @@ enum ChatStatusFile {
             }
         }
         if lines.isEmpty, let fallback = fallbackPreview?.trimmingCharacters(in: .whitespacesAndNewlines), !fallback.isEmpty {
-            lines = fallback.split(separator: "\n", omittingEmptySubsequences: true).map { String($0).trimmingCharacters(in: .whitespaces) }
+            lines = fallback
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+                .split(separator: "\n", omittingEmptySubsequences: true)
+                .map { raw in
+                    // Preserve leading indentation (e.g. Python heredoc scripts) while stripping trailing spaces.
+                    var s = String(raw)
+                    while s.last == " " || s.last == "\t" { s.removeLast() }
+                    return s
+                }
         }
         return lines.isEmpty ? nil : lines
     }
@@ -673,7 +723,9 @@ enum ChatStatusFile {
             protectedPaths: [String]? = nil,
             locks: [StatusLock]? = nil,
             skills: [SkillRegistry.SkillSummary]? = nil,
-            checkEnabled: Bool? = nil
+            checkEnabled: Bool? = nil,
+            scoutEnabled: Bool? = nil,
+            scout: ScoutStatus?? = nil
         ) {
             mutate(immediate: true) { s, _ in
                 if let sessionId { s.sessionId = sessionId }
@@ -709,6 +761,15 @@ enum ChatStatusFile {
                 if let locks { s.locks = locks }
                 if let skills { s.skills = skills }
                 if let checkEnabled { s.checkEnabled = checkEnabled }
+                if let scoutEnabled { s.scoutEnabled = scoutEnabled }
+                if let scout { s.scout = scout }
+            }
+        }
+
+        /// Updates only the live Desert Ant Scout status snapshot (e.g. after lazy load or idle unload).
+        func updateScout(_ scout: ScoutStatus?) {
+            mutate(immediate: true) { s, _ in
+                s.scout = scout
             }
         }
 

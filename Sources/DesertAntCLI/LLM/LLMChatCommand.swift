@@ -92,6 +92,9 @@ struct Chat: AsyncParsableCommand {
     @Flag(name: .customLong("no-check"), help: "Turn off the check after answers.")
     var noCheck = false
 
+    @Flag(name: .customLong("no-scout"), help: "Turn off Desert Ant Scout for this session.")
+    var noScout = false
+
     @Option(name: .customLong("allow"), help: "Allow matching file or web patterns for this session (e.g. docs/*.md, src/**, web:docs.swift.org). Repeat for multiple rules.")
     var allow: [String] = []
 
@@ -342,6 +345,7 @@ struct Chat: AsyncParsableCommand {
                 autoEdit: autoEdit,
                 allowAll: allowAll,
                 noCheck: noCheck,
+                noScout: noScout,
                 allowWeb: allowWeb,
                 allowRules: try allow.map { try PermissionStore.parseRule($0) },
                 maxRounds: maxRounds > 0 ? maxRounds : nil,

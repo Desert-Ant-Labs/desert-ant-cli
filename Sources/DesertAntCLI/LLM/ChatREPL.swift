@@ -707,6 +707,11 @@ enum ChatREPL {
         var globalPerms = PermissionStore.loadGlobal()
         var projectPerms = activeWorkspace.map { PermissionStore.loadProject(in: $0) } ?? PermissionStore.ProjectSettings()
         var checkEnabled = !req.noCheck
+        var scoutEnabled = !req.noScout && !LocalHelperClient.parseBoolFlag(ProcessInfo.processInfo.environment["DESERTANT_NO_SCOUT"], defaultValue: false)
+        var scoutOverrideEnvNoScout = false
+        var scoutDisableReason: String? = req.noScout ? "disabled by --no-scout" : nil
+        var scoutPrefetchNoticePending = false
+        var headerPrintedOnce = false
         var activeBgCheck: (state: BackgroundCheckState, task: Task<Void, Never>)? = nil
         var drainingBgChecks: [BackgroundCheckState] = []
         struct PendingAskCorrection {
@@ -730,6 +735,7 @@ enum ChatREPL {
             activeBgCheck?.task.cancel()
             activeBgCheck?.state.forceCleanupTempDirs()
             pendingAskCorrection?.privateCopy.cleanup()
+            ScoutRuntime.shared.deactivate()
         }
         var autoEditEnabled = (activeWorkspace?.writable == true) && (req.autoEdit || projectPerms.autoEdit)
         var activeMode: HarnessMode = autoEditEnabled ? .autoEdit : .ask
@@ -797,7 +803,58 @@ enum ChatREPL {
             )
         )
 
+        ScoutRuntime.shared.setStatusObserver { snap in
+            status.updateScout(ChatStatusFile.ScoutStatus.from(snap))
+        }
+
+        func syncScoutRuntime(forceRefresh: Bool = false) {
+            guard isHarnessEnabled else {
+                ScoutRuntime.shared.disable(reason: "Ant Stride is not enabled")
+                return
+            }
+            let env = ProcessInfo.processInfo.environment
+            let fallbackBytes: UInt64 = {
+                if case .local(let loaded, _) = backend { return loaded.fileSizeBytes }
+                return 0
+            }()
+            let mainMem = ScoutRuntime.estimatedMainModelBytes(
+                modelID: activeModelID(),
+                edition: activeEdition(),
+                fallbackBytes: fallbackBytes
+            )
+            let remoteServer = !ScoutRuntime.isLoopbackServerURL(activeServerURL())
+            let mainKV = remoteServer ? 0 : ScoutRuntime.Plan.estimatedMainKVBytes(contextLength: activeContextLength())
+            let decision = ScoutRuntime.shared.activate(
+                options: ScoutRuntime.SessionOptions(
+                    mainModelID: activeModelID(),
+                    mainModelEstimatedBytes: mainMem,
+                    mainContextKVEstimateBytes: mainKV,
+                    isRemoteMainModel: remoteServer,
+                    hasWorkspace: activeWorkspace != nil,
+                    explicitNoScout: !scoutEnabled,
+                    explicitDisableReason: scoutDisableReason,
+                    overrideEnvNoScout: scoutOverrideEnvNoScout,
+                    externalHelperURL: LocalHelperClient.normalizedBaseURL(env["DESERTANT_HELPER_URL"]),
+                    externalCriticURL: LocalHelperClient.normalizedBaseURL(env["DESERTANT_CRITIC_URL"]),
+                    modelDir: req.modelDir,
+                    preferredBackend: req.backend,
+                    allowDownload: !out.options.quiet && !ScoutRuntime.isOfflineEnvironment(env)
+                ),
+                forceRefresh: forceRefresh
+            )
+            if decision.isEmbedded && ScoutRuntime.shared.prefetchInBackgroundIfNeeded(env: env) {
+                if headerPrintedOnce {
+                    if !out.options.quiet && Terminal.isTTY(STDERR_FILENO) {
+                        Terminal.writeError("  \(p.faint("◦")) \(p.dim("Downloading Desert Ant Scout (1.1GB) in the background for folder tasks  ·  /scout off to skip"))\n\n")
+                    }
+                } else {
+                    scoutPrefetchNoticePending = true
+                }
+            }
+        }
+
         func syncStatusMetadata() {
+            syncScoutRuntime()
             let rules = toolPermissions.currentProjectRules.map(\.displayString)
             let scopeLabel = autoEditEnabled ? (projectPerms.autoEdit ? "project" : "session") : "off"
             let hasSys = !(systemPrompt?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ?? true)
@@ -832,7 +889,9 @@ enum ChatREPL {
                 protectedPaths: projectPerms.protectedPaths,
                 locks: statusLocks,
                 skills: SkillRegistry.summaries(for: cachedSkills),
-                checkEnabled: checkEnabled && isHarnessEnabled
+                checkEnabled: checkEnabled && isHarnessEnabled,
+                scoutEnabled: scoutEnabled && isHarnessEnabled,
+                scout: .some(isHarnessEnabled ? ChatStatusFile.ScoutStatus.from(ScoutRuntime.shared.currentStatus) : nil)
             )
         }
         let integrationCoordinator = LiveIntegrationCoordinator(
@@ -934,6 +993,13 @@ enum ChatREPL {
             if let ws = activeWorkspace, let agents = WorkspaceAgents.load(in: ws) {
                 Terminal.writeError("  \(p.ok("●")) \(p.dim("\(agents.relativePath) active (\(agents.wordCount) words)  ·  /agents to view or edit"))\n\n")
             }
+            if scoutPrefetchNoticePending {
+                scoutPrefetchNoticePending = false
+                if Terminal.isTTY(STDERR_FILENO) {
+                    Terminal.writeError("  \(p.faint("◦")) \(p.dim("Downloading Desert Ant Scout (1.1GB) in the background for folder tasks  ·  /scout off to skip"))\n\n")
+                }
+            }
+            headerPrintedOnce = true
             resumedTurns = 0
         }
 
@@ -5119,15 +5185,61 @@ enum ChatREPL {
                             status.endTool(callId: call.id)
                             toolSpinner.stop()
                             turnHooks.spinner = nil
-                            let (rawBounded, _) = LocalContextEngine.offloadToolPayloadIfLarge(
-                                exec.jsonPayload,
-                                toolName: call.name,
-                                label: ChatChrome.formatToolArgs(call.arguments, maxChars: 48),
-                                modelID: loaded.modelID,
-                                contextWindow: roundCtxWin,
-                                maxInlineBytes: respBudget,
-                                artifactStore: artifactStore
-                            )
+                            let localArgSummary = ChatChrome.formatToolArgs(call.arguments, maxChars: 48)
+                            let rawBounded: String
+                            if !exec.isError,
+                               !exec.declined,
+                               !inputMonitor.isCancelled,
+                               LocalHelperClient.isDistillEnabled,
+                               LocalHelperClient.shouldDistill(
+                                   toolName: call.name,
+                                   arguments: call.arguments,
+                                   argSummary: localArgSummary,
+                                   payloadBytes: exec.jsonPayload.utf8.count
+                               ),
+                               let distilled = await LocalHelperClient.distillToolOutput(
+                                   taskContext: userText,
+                                   toolName: call.name,
+                                   toolArgs: localArgSummary,
+                                   rawOutput: exec.jsonPayload,
+                                   isCancelled: { inputMonitor.isCancelled }
+                               ),
+                               LocalHelperClient.isDistillationWorthwhile(
+                                   distilled: distilled,
+                                   originalBytes: exec.jsonPayload.utf8.count
+                               ) {
+                                let entry = artifactStore.store(
+                                    tool: call.name,
+                                    label: localArgSummary,
+                                    content: exec.jsonPayload
+                                )
+                                let header = LocalHelperClient.distilledHeader(
+                                    rawBytes: exec.jsonPayload.utf8.count,
+                                    artifactID: entry.id
+                                )
+                                let candidate = header + "\n" + distilled
+                                if candidate.utf8.count > respBudget {
+                                    let (trimmed, _) = ChatCompaction.trimToolPayload(
+                                        candidate,
+                                        toolName: call.name,
+                                        maxBytes: max(512, respBudget)
+                                    )
+                                    rawBounded = trimmed
+                                } else {
+                                    rawBounded = candidate
+                                }
+                            } else {
+                                let (offloaded, _) = LocalContextEngine.offloadToolPayloadIfLarge(
+                                    exec.jsonPayload,
+                                    toolName: call.name,
+                                    label: localArgSummary,
+                                    modelID: loaded.modelID,
+                                    contextWindow: roundCtxWin,
+                                    maxInlineBytes: respBudget,
+                                    artifactStore: artifactStore
+                                )
+                                rawBounded = offloaded
+                            }
                             let loopHint = loopGuard.recordAndEvaluate(call: call, result: exec)
                             let boundedPayload = BasicToolLoopGuard.attachLoopNotice(loopHint, to: rawBounded)
                             ChatChrome.printToolCall(call: call, result: exec, palette: p)
@@ -6076,6 +6188,37 @@ enum ChatREPL {
                     }
                     syncStatusMetadata()
                     Terminal.writeError("  \(p.dim(checkEnabled ? "The check after answers is on for this session." : "The check after answers is off for this session."))\n\n")
+                    continue
+
+                case "/scout":
+                    guard isHarnessEnabled else {
+                        Terminal.writeError("  \(p.warn("Desert Ant Scout needs Ant Stride, and this build does not have it."))\n\n")
+                        continue
+                    }
+                    let scoutArg = arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                    switch scoutArg {
+                    case "", "status":
+                        syncStatusMetadata()
+                        let snap = ScoutRuntime.shared.currentStatus
+                        Terminal.writeError("  \(p.dim("Scout:")) \(p.ink(snap.oneLineSummary))\n\n")
+                    case "on", "true", "enable":
+                        scoutEnabled = true
+                        scoutOverrideEnvNoScout = true
+                        scoutDisableReason = nil
+                        syncScoutRuntime(forceRefresh: true)
+                        syncStatusMetadata()
+                        let snap = ScoutRuntime.shared.currentStatus
+                        Terminal.writeError("  \(p.dim("Scout:")) \(p.ink(snap.oneLineSummary))\n\n")
+                    case "off", "false", "disable":
+                        scoutEnabled = false
+                        scoutOverrideEnvNoScout = false
+                        scoutDisableReason = "turned off with /scout off"
+                        ScoutRuntime.shared.disable(reason: "turned off with /scout off")
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.dim("Desert Ant Scout is off for this session."))\n\n")
+                    default:
+                        Terminal.writeError("  \(p.warn("Use /scout, /scout on, /scout off, or /scout status."))\n\n")
+                    }
                     continue
 
                 case "/auto-edit", "/autoedit":

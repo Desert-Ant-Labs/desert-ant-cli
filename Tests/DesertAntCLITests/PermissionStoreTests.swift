@@ -404,4 +404,43 @@ final class PermissionStoreTests: XCTestCase {
         _ = guardObj.recordAndEvaluate(call: ParsedToolCall(id: "e1", name: "workspace_edit_file", arguments: .object(["path": .string("note.txt")])), result: okEdit)
         XCTAssertNil(guardObj.hardLoopReason)
     }
+
+    func testMultilineCommandConfirmationPreservesNewlinesAndIndentation() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-multiline-cmd-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = try WorkspaceScope(directory: dir.path, writable: true)
+        let script = """
+        python3 - <<'EOF'
+        import csv
+        for r in [1, 2]:
+            print(r)
+        EOF
+        """
+        let planned = try WorkspaceRunner.plan(
+            call: ParsedToolCall(
+                id: "c1",
+                name: WorkspaceRunner.toolName,
+                arguments: .object(["command": .string(script)])
+            ),
+            in: ws
+        )
+        let action = try XCTUnwrap(planned.action)
+        // Headline summary must be concise single-line (first line only), never flattened body text.
+        XCTAssertFalse(action.summary.contains("\n"))
+        XCTAssertTrue(action.summary.contains("python3 - <<'EOF'"))
+        XCTAssertFalse(action.summary.contains("import csv"))
+
+        // Context lines preserve each script line and leading Python indentation.
+        let context = try XCTUnwrap(ChatStatusFile.makeContextLines(from: [], fallbackPreview: action.preview))
+        XCTAssertTrue(context.contains("import csv"))
+        XCTAssertTrue(context.contains("    print(r)"))
+        XCTAssertTrue(context.contains("EOF"))
+
+        // Single-line sanitize turns newlines into spaces rather than gluing adjacent tokens.
+        let flat = TerminalApprovalPrompt.sanitize("import csv\nfrom decimal import Decimal", allowNewlines: false)
+        XCTAssertEqual(flat, "import csv from decimal import Decimal")
+    }
 }

@@ -245,7 +245,8 @@ final class LocalHelperClientTests: XCTestCase {
         ))
 
         let header = LocalHelperClient.distilledHeader(rawBytes: 10_240, artifactID: "a007")
-        XCTAssertTrue(header.contains("10.0 KB"))
+        XCTAssertTrue(header.contains("Desert Ant Scout"))
+        XCTAssertTrue(header.contains("10.0KB"))
         XCTAssertTrue(header.contains("[artifact:a007]"))
         XCTAssertTrue(header.contains("context_expand"))
     }

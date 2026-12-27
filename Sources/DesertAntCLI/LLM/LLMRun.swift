@@ -313,6 +313,7 @@ enum LLMRun {
         let autoEdit: Bool
         let allowAll: Bool
         let noCheck: Bool
+        let noScout: Bool
         let allowWeb: Bool
         let allowRules: [PermissionStore.Rule]
         let maxRounds: Int?
@@ -360,6 +361,7 @@ enum LLMRun {
             autoEdit: Bool = false,
             allowAll: Bool = false,
             noCheck: Bool = false,
+            noScout: Bool = false,
             allowWeb: Bool = false,
             allowRules: [PermissionStore.Rule] = [],
             maxRounds: Int? = nil,
@@ -404,6 +406,7 @@ enum LLMRun {
             self.autoEdit = autoEdit
             self.allowAll = allowAll
             self.noCheck = noCheck
+            self.noScout = noScout
             self.allowWeb = allowWeb
             self.allowRules = allowRules
             self.maxRounds = maxRounds
@@ -786,6 +789,29 @@ enum LLMRun {
             ? ContextArtifactStore(sessionId: "run_\(UUID().uuidString.prefix(8).lowercased())")
             : nil
         let oneShotWorkboard: WorkspaceWorkboardStore? = req.workspace != nil ? WorkspaceWorkboardStore() : nil
+        if req.workspace != nil {
+            let env = ProcessInfo.processInfo.environment
+            let mainMem = ScoutRuntime.estimatedMainModelBytes(
+                modelID: loaded.modelID,
+                edition: loaded.edition,
+                fallbackBytes: loaded.fileSizeBytes
+            )
+            let mainKV = ScoutRuntime.Plan.estimatedMainKVBytes(contextLength: session.contextLength)
+            ScoutRuntime.shared.activate(options: ScoutRuntime.SessionOptions(
+                mainModelID: loaded.modelID,
+                mainModelEstimatedBytes: mainMem,
+                mainContextKVEstimateBytes: mainKV,
+                hasWorkspace: true,
+                explicitNoScout: req.noScout,
+                explicitDisableReason: req.noScout ? "disabled by --no-scout" : nil,
+                externalHelperURL: LocalHelperClient.normalizedBaseURL(env["DESERTANT_HELPER_URL"]),
+                externalCriticURL: LocalHelperClient.normalizedBaseURL(env["DESERTANT_CRITIC_URL"]),
+                modelDir: req.modelDir,
+                preferredBackend: req.backend,
+                allowDownload: false
+            ))
+        }
+        defer { ScoutRuntime.shared.deactivate() }
         let executor = ToolExecutor(
             specialists: req.enableTools,
             workspace: req.workspace,
@@ -1077,11 +1103,56 @@ enum LLMRun {
                     if !out.options.quiet && !out.isJSON {
                         ChatChrome.printToolCall(exec, palette: out.palette)
                     }
-                    let (rawBounded, _) = ChatCompaction.trimToolPayload(
-                        exec.jsonPayload,
-                        toolName: call.name,
-                        maxBytes: respBudget
-                    )
+                    let oneShotArgSummary = ChatChrome.formatToolArgs(call.arguments, maxChars: 48)
+                    let rawBounded: String
+                    if let artifactStore = oneShotArtifacts,
+                       !exec.isError,
+                       !exec.declined,
+                       LocalHelperClient.isDistillEnabled,
+                       LocalHelperClient.shouldDistill(
+                           toolName: call.name,
+                           arguments: call.arguments,
+                           argSummary: oneShotArgSummary,
+                           payloadBytes: exec.jsonPayload.utf8.count
+                       ),
+                       let distilled = await LocalHelperClient.distillToolOutput(
+                           taskContext: prompt,
+                           toolName: call.name,
+                           toolArgs: oneShotArgSummary,
+                           rawOutput: exec.jsonPayload
+                       ),
+                       LocalHelperClient.isDistillationWorthwhile(
+                           distilled: distilled,
+                           originalBytes: exec.jsonPayload.utf8.count
+                       ) {
+                        let entry = artifactStore.store(
+                            tool: call.name,
+                            label: oneShotArgSummary,
+                            content: exec.jsonPayload
+                        )
+                        let header = LocalHelperClient.distilledHeader(
+                            rawBytes: exec.jsonPayload.utf8.count,
+                            artifactID: entry.id
+                        )
+                        let candidate = header + "\n" + distilled
+                        if candidate.utf8.count > respBudget {
+                            let (trimmed, _) = ChatCompaction.trimToolPayload(
+                                candidate,
+                                toolName: call.name,
+                                maxBytes: max(512, respBudget)
+                            )
+                            rawBounded = trimmed
+                        } else {
+                            rawBounded = candidate
+                        }
+                    } else {
+                        let (trimmed, _) = ChatCompaction.trimToolPayload(
+                            exec.jsonPayload,
+                            toolName: call.name,
+                            maxBytes: respBudget
+                        )
+                        rawBounded = trimmed
+                    }
                     let hint = loopGuard.recordAndEvaluate(call: call, result: exec)
                     let boundedPayload = BasicToolLoopGuard.attachLoopNotice(hint, to: rawBounded)
                     let responseXML = ToolBlock.text(call, boundedPayload)
