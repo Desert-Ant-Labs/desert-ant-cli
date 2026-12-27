@@ -27,12 +27,14 @@ enum WorkspaceRunner {
     static let defaultTimeoutSeconds = 45
     static let maxTimeoutSeconds = 600
     static let maxCapturedBytes = 256 * 1024
-    static let maxCondensedChars = 8_000
+    static let maxCondensedChars = 14_000
     /// Room for output that fits the window, just under what a tool result may take in total.
     static let maxWholeChars = 22_000
 
     struct PlannedCommand: Equatable, Sendable {
         let command: String
+        /// Optional relative working subdirectory (validated inside workspace jail).
+        let workdir: String?
         /// Strictly parsed direct-exec argv when `useShell == false`.
         let directArgv: [String]?
         let useShell: Bool
@@ -51,11 +53,12 @@ enum WorkspaceRunner {
             if isReadOnlySafe && !forcePrompt {
                 return nil
             }
+            let location = workdir.map { "\(workspaceName)/\($0)" } ?? workspaceName
             let title: String = {
                 if let purpose, !purpose.isEmpty {
-                    return "Run \(purpose): `\(command)` in \(workspaceName)"
+                    return "Run \(purpose): `\(command)` in \(location)"
                 }
-                return "Run `\(command)` in \(workspaceName)"
+                return "Run `\(command)` in \(location)"
             }()
             return ToolAction(
                 kind: .command,
@@ -63,7 +66,7 @@ enum WorkspaceRunner {
                 summary: title,
                 scope: scopePrefix,
                 matchTarget: matchTokens.isEmpty ? nil : "run:\(matchTokens.joined(separator: " "))",
-                preview: "Folder: \(workspaceName)\nTimeout: \(timeoutSeconds)s",
+                preview: "Folder: \(location)\nTimeout: \(timeoutSeconds)s",
                 forcePrompt: forcePrompt,
                 warningLines: warningLines
             )
@@ -78,11 +81,12 @@ enum WorkspaceRunner {
         let effectiveDefault = max(1, min(maxTimeoutSeconds, defaultTimeoutSeconds))
         return ServeToolDefinition(
             name: toolName,
-            description: "Run a build, test, or lint command in '\(workspace.displayName)' (approval-gated; prefer single commands without shell chaining)." + WindowsShell.note,
+            description: "Run a bash command in '\(workspace.displayName)' (inspect files, search with rg/grep, run python/node scripts, tests, linters, git diff)." + WindowsShell.note,
             parameters: .object([
                 "type": .string("object"),
                 "properties": .object([
-                    "command": .object(["type": .string("string"), "description": .string("Command to run (e.g. 'swift test', 'pytest').")]),
+                    "command": .object(["type": .string("string"), "description": .string("Command to run (e.g. 'swift test', 'pytest', 'rg pattern src/').")]),
+                    "workdir": .object(["type": .string("string"), "description": .string("Optional relative subfolder inside the workspace.")]),
                     "purpose": .object(["type": .string("string"), "description": .string("Short reason shown on approval prompt.")]),
                     "timeout_seconds": .object(["type": .string("integer"), "description": .string("Timeout 1-\(maxTimeoutSeconds)s (default \(effectiveDefault)).")]),
                 ]),
@@ -404,10 +408,27 @@ enum WorkspaceRunner {
                 return false
             }
         }
-        // Pure read-only local directory/line inspection commands (workspace-scoped args only)
-        let readOnlyBins: Set<String> = ["ls", "pwd", "wc", "head", "tail", "stat", "file", "which"]
+        // Pure read-only local directory/file/search inspection commands (workspace-scoped args only)
+        let readOnlyBins: Set<String> = [
+            "ls", "pwd", "wc", "head", "tail", "stat", "file", "which",
+            "cat", "nl", "diff", "tree", "rg", "grep", "egrep", "fgrep", "sort", "uniq", "cut",
+        ]
         if readOnlyBins.contains(bin) {
+            // Reject output-writing flags such as `sort -o` or `rg --pre` / `grep -f` on arbitrary files
+            if bin == "sort" && tokens.dropFirst().contains(where: { $0 == "-o" || $0.hasPrefix("-o") || $0.hasPrefix("--output") }) {
+                return false
+            }
+            if bin == "rg" && tokens.dropFirst().contains(where: { $0 == "--pre" || $0.hasPrefix("--pre=") }) {
+                return false
+            }
             return true
+        }
+        if bin == "find" {
+            let unsafeFindFlags: Set<String> = [
+                "-exec", "-execdir", "-ok", "-okdir", "-delete",
+                "-fls", "-fprint", "-fprint0", "-fprintf",
+            ]
+            return !tokens.dropFirst().contains { unsafeFindFlags.contains($0.lowercased()) }
         }
         return false
     }
@@ -455,23 +476,35 @@ enum WorkspaceRunner {
         }()
         let timeout = max(1, min(maxTimeoutSeconds, rawTimeout))
 
+        let workdir: String? = try {
+            guard case .string(let rawDir) = obj["workdir"] else { return nil }
+            let clean = rawDir.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, clean != "." else { return nil }
+            let resolved = try workspace.resolve(clean)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir), isDir.boolValue else {
+                throw RunError("workdir '\(clean)' does not exist or is not a directory.")
+            }
+            return workspace.relativePath(for: resolved)
+        }()
         let safety = isDangerousCommand(command)
         let strictArgv = parseStrictDirectArgv(command)
-        let useShell = (strictArgv == nil) || safety.dangerous
-        let readOnlySafe = !useShell && strictArgv.map(isReadOnlySafeCommand) == true
+        let readOnlySafe = strictArgv.map(isReadOnlySafeCommand) == true
+        let useShell = (strictArgv == nil) || (safety.dangerous && !readOnlySafe)
         let scope = canonicalScopePrefix(for: command)
         let matchTokens = (!safety.dangerous ? (strictArgv ?? []) : [])
-        let warnings = safety.reason.map { [$0] } ?? []
+        let warnings = (readOnlySafe ? [] : safety.reason.map { [$0] } ?? [])
 
         return PlannedCommand(
             command: command,
+            workdir: workdir,
             directArgv: useShell ? nil : strictArgv,
             useShell: useShell,
             purpose: purpose,
             timeoutSeconds: timeout,
             scopePrefix: scope,
             matchTokens: matchTokens,
-            forcePrompt: safety.dangerous,
+            forcePrompt: readOnlySafe ? false : safety.dangerous,
             isReadOnlySafe: readOnlySafe,
             warningLines: warnings,
             workspaceName: workspace.displayName
@@ -488,9 +521,15 @@ enum WorkspaceRunner {
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) -> ToolExecutionResult {
         let start = Date().timeIntervalSinceReferenceDate
+        let runCwd: URL = {
+            if let wd = plan.workdir, let resolved = try? workspace.resolve(wd) {
+                return resolved
+            }
+            return workspace.rootURL
+        }()
         let run = runProcess(
             plan: plan,
-            cwd: workspace.rootURL,
+            cwd: runCwd,
             timeoutSeconds: plan.timeoutSeconds,
             isCancelled: isCancelled
         )
@@ -611,6 +650,9 @@ enum WorkspaceRunner {
             }
             execPath = resolved
             argv = direct
+        } else if FileManager.default.isExecutableFile(atPath: "/bin/bash") {
+            execPath = "/bin/bash"
+            argv = ["bash", "-o", "pipefail", "-c", plan.command]
         } else {
             execPath = "/bin/sh"
             argv = ["sh", "-c", plan.command]

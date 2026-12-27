@@ -25,6 +25,10 @@ def raw(text, what):
 manifest = (root / "manifest.json").read_text(encoding="utf-8")
 json.loads(manifest)  # a broken manifest fails here, not at runtime
 
+stride_manifest_path = root / "stride-manifest.json"
+stride_manifest = stride_manifest_path.read_text(encoding="utf-8") if stride_manifest_path.is_file() else "{}"
+json.loads(stride_manifest)  # validate stride-manifest.json at embed time too
+
 pages = [("index", root / "llms.txt")]
 pages += [(p.stem, p) for p in sorted((root / "docs").glob("*.md"))]
 # The agent adapters too, so `desertant docs skill` hands an agent its own setup.
@@ -66,6 +70,8 @@ enum Embedded {{
     static let version = "{version}"
 
     static let manifest = {raw(manifest, "manifest.json")}
+
+    static let strideManifest = {raw(stride_manifest, "stride-manifest.json")}
 
     /// The docs, index first, then docs/*.md by file name.
     static let docs: [(name: String, markdown: String)] = [

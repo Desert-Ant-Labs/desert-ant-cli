@@ -3427,6 +3427,75 @@ enum Embedded {
 }
 """###
 
+    static let strideManifest = ###"""
+{
+  "schemaVersion": 1,
+  "strideVersion": "0.2.4",
+  "abi": 2,
+  "org": {
+    "name": "Desert Ant Labs",
+    "github": "Desert-Ant-Labs",
+    "huggingface": "desert-ant-labs",
+    "site": "https://desertant.com"
+  },
+  "license": {
+    "default": "Apache-2.0",
+    "file": "LICENSE.md"
+  },
+  "models": [
+    {
+      "id": "ant-scout",
+      "name": "Desert Ant Scout",
+      "tagline": "Compact 2B-class local companion model for tool-output condensation, edit-anchor recovery, and independent check auditing.",
+      "summary": "Trained .antk companion model for Desert Ant CLI, distributed directly through a public Hugging Face repository.",
+      "family": "qwen35",
+      "modalities": [
+        "text"
+      ],
+      "origin": "trained",
+      "lifecycle": "beta",
+      "visibility": "public",
+      "home": "desert-ant-cli",
+      "card": "docs/models/ant-scout.md",
+      "upstream": {
+        "model": "Qwen/Qwen3.5-2B",
+        "revision": "15852e8c16360a2fea060d615a32b45270f8a8fc",
+        "url": "https://huggingface.co/Qwen/Qwen3.5-2B",
+        "license": "Apache-2.0"
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/ant-scout",
+        "url": "https://huggingface.co/desert-ant-labs/ant-scout",
+        "revision": "v0.1.0",
+        "file": "ant/ant-scout.antk",
+        "sha256": "69960900e6ec247aff8d86a9faad97de8965a9c257b82a7efd6ff7f473e084ac",
+        "bytes": 1097973792,
+        "precision": "nl4",
+        "hasMtp": true
+      },
+      "tokenizer": {
+        "file": "tokenizer.json",
+        "sha256": "a5cd9732badce41de57e6efce8302930ded1c1188c5f81feb2bd6c24c4a1941f",
+        "bytes": 19989339
+      },
+      "tokenizerConfig": {
+        "file": "tokenizer_config.json",
+        "sha256": "f6fdf337c2c5f4ed8190168a772c83f5c9364d225abae63223fde372e3cfb71f",
+        "bytes": 1466
+      },
+      "runtime": {
+        "chatFormat": "qwen35",
+        "maxPositions": 262144,
+        "defaultContext": 32768,
+        "estimatedMemoryBytes": 1600000000,
+        "minimumMemoryBytes": 2147483648
+      }
+    }
+  ]
+}
+"""###
+
     /// The docs, index first, then docs/*.md by file name.
     static let docs: [(name: String, markdown: String)] = [
         (name: "index", markdown: ###"""

@@ -505,6 +505,9 @@ public struct SlidesExtension: DocumentExtension, Sendable {
                     nPath = "ppt/notesSlides/notesSlide\(nextNotesNum).xml"
                 }
                 let notesBase = (nPath as NSString).lastPathComponent
+                let noteParagraphs = notes.components(separatedBy: "\n").map { line in
+                    "<a:p><a:r><a:t>\(XMLMini.escapeText(line))</a:t></a:r></a:p>"
+                }.joined()
                 let notesXML = """
                 <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
                 <p:notes xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
@@ -515,7 +518,7 @@ public struct SlidesExtension: DocumentExtension, Sendable {
                       <p:sp>
                         <p:nvSpPr><p:cNvPr id="2" name="Notes Placeholder 1"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr>
                         <p:spPr/>
-                        <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>\(XMLMini.escapeText(notes))</a:t></a:r></a:p></p:txBody>
+                        <p:txBody><a:bodyPr/><a:lstStyle/>\(noteParagraphs)</p:txBody>
                       </p:sp>
                     </p:spTree>
                   </p:cSld>
@@ -681,20 +684,75 @@ public struct SlidesExtension: DocumentExtension, Sendable {
                     archive.setUTF8("ppt/_rels/presentation.xml.rels", text: relRoot.serialize(xmlDeclaration: true))
                     if let targetSlidePath {
                         let base = (targetSlidePath as NSString).lastPathComponent
+                        let orphanNotesPath = notesPath(forSlideEntry: targetSlidePath, in: archive)
                         archive.removeEntry(targetSlidePath)
                         archive.removeEntry("ppt/slides/_rels/\(base).rels")
+                        var partsToDrop: Set<String> = ["/\(targetSlidePath)"]
+                        if let orphanNotesPath {
+                            let notesBase = (orphanNotesPath as NSString).lastPathComponent
+                            archive.removeEntry(orphanNotesPath)
+                            archive.removeEntry("ppt/notesSlides/_rels/\(notesBase).rels")
+                            partsToDrop.insert("/\(orphanNotesPath)")
+                        }
                         if archive.contains("[Content_Types].xml"),
                            let ctRoot = try? XMLMini.parse(try archive.readUTF8("[Content_Types].xml")) {
-                            let partName = "/\(targetSlidePath)"
                             ctRoot.children.removeAll { child in
-                                guard case .element(let el) = child, el.localName == "Override" else { return false }
-                                return el.attribute("PartName") == partName
+                                guard case .element(let el) = child, el.localName == "Override",
+                                      let part = el.attribute("PartName") else { return false }
+                                return partsToDrop.contains(part)
                             }
                             archive.setUTF8("[Content_Types].xml", text: ctRoot.serialize(xmlDeclaration: true))
                         }
                     }
                 }
                 summaries.append("Deleted Slide \(slideNum)")
+
+            case "add_table":
+                guard let rowsArr = op.params["rows"]?.arrayValue, !rowsArr.isEmpty else {
+                    throw DocumentError("Operation 'add_table' requires non-empty 'rows' (array of string arrays).")
+                }
+                let paths = slideEntryPaths(in: archive)
+                guard !paths.isEmpty else {
+                    throw DocumentError("Presentation has no slides to add a table to.")
+                }
+                let slideNum = op.params["slide"]?.intValue ?? paths.count
+                guard slideNum >= 1 && slideNum <= paths.count else {
+                    throw DocumentError("Slide \(slideNum) not found.")
+                }
+                let slidePath = paths[slideNum - 1]
+                let slideRoot = try XMLMini.parse(try archive.readUTF8(slidePath))
+                guard let spTree = slideRoot.descendants(localName: "spTree").first else {
+                    throw DocumentError("Slide \(slideNum) is missing p:spTree.")
+                }
+                let maxID = slideRoot.descendants(localName: "cNvPr")
+                    .compactMap { $0.attribute("id").flatMap(Int.init) }
+                    .max() ?? 10
+                let rows = rowsArr.map { ($0.arrayValue ?? []).map { $0.stringValue ?? "" } }
+                let colCount = max(1, rows.map(\.count).max() ?? 1)
+                let tableWidth = 10_668_000
+                let colWidth = tableWidth / colCount
+                let rowHeight = 420_000
+                let tableHeight = max(rowHeight, rowHeight * rows.count)
+
+                let gridCols = (0..<colCount).map { _ in "<a:gridCol w=\"\(colWidth)\"/>" }.joined()
+                let trXML = rows.map { row -> String in
+                    let padded = row + Array(repeating: "", count: max(0, colCount - row.count))
+                    let cells = padded.prefix(colCount).map { cell in
+                        "<a:tc><a:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:t>\(XMLMini.escapeText(cell))</a:t></a:r></a:p></a:txBody><a:tcPr/></a:tc>"
+                    }.joined()
+                    return "<a:tr h=\"\(rowHeight)\">\(cells)</a:tr>"
+                }.joined()
+                let frameXML = """
+                <p:graphicFrame xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+                  <p:nvGraphicFramePr><p:cNvPr id="\(maxID + 1)" name="Table \(maxID + 1)"/><p:cNvGraphicFramePr><a:graphicFrameLocks noGrp="1"/></p:cNvGraphicFramePr><p:nvPr/></p:nvGraphicFramePr>
+                  <p:xfrm><a:off x="762000" y="1828800"/><a:ext cx="\(tableWidth)" cy="\(tableHeight)"/></p:xfrm>
+                  <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/table"><a:tbl><a:tblPr firstRow="1" bandRow="1"/><a:tblGrid>\(gridCols)</a:tblGrid>\(trXML)</a:tbl></a:graphicData></a:graphic>
+                </p:graphicFrame>
+                """
+                let frameNode = try XMLMini.parse(frameXML)
+                spTree.children.append(.element(frameNode))
+                archive.setUTF8(slidePath, text: slideRoot.serialize(xmlDeclaration: true))
+                summaries.append("Added table (\(rows.count)x\(colCount)) to Slide \(slideNum)")
 
             default:
                 throw DocumentError("Unsupported presentation operation '\(op.op)'.")
@@ -707,16 +765,16 @@ public struct SlidesExtension: DocumentExtension, Sendable {
         let titleShape = """
         <p:sp>
           <p:nvSpPr><p:cNvPr id="2" name="Title"/><p:cNvSpPr/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
-          <p:spPr/>
-          <p:txBody><a:bodyPr/><a:p><a:r><a:t>\(XMLMini.escapeText(title))</a:t></a:r></a:p></p:txBody>
+          <p:spPr><a:xfrm><a:off x="685800" y="457200"/><a:ext cx="10820400" cy="1143000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+          <p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:r><a:rPr lang="en-US" sz="3200" b="1"/><a:t>\(XMLMini.escapeText(title))</a:t></a:r></a:p></p:txBody>
         </p:sp>
         """
-        let bulletPs = bullets.map { "<a:p><a:r><a:t>\(XMLMini.escapeText($0))</a:t></a:r></a:p>" }.joined()
+        let bulletPs = bullets.map { "<a:p><a:r><a:rPr lang=\"en-US\" sz=\"2000\"/><a:t>\(XMLMini.escapeText($0))</a:t></a:r></a:p>" }.joined()
         let bodyShape = bullets.isEmpty ? "" : """
         <p:sp>
           <p:nvSpPr><p:cNvPr id="3" name="Content"/><p:cNvSpPr/><p:nvPr><p:ph type="body"/></p:nvPr></p:nvSpPr>
-          <p:spPr/>
-          <p:txBody><a:bodyPr/>\(bulletPs)</p:txBody>
+          <p:spPr><a:xfrm><a:off x="685800" y="1828800"/><a:ext cx="10820400" cy="4572000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+          <p:txBody><a:bodyPr/><a:lstStyle/>\(bulletPs)</p:txBody>
         </p:sp>
         """
         return """
@@ -748,6 +806,8 @@ public struct SlidesExtension: DocumentExtension, Sendable {
         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
         <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
           <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+          <p:sldSz cx="12192000" cy="6858000" type="screen16x9"/>
+          <p:notesSz cx="6858000" cy="9144000"/>
         </p:presentation>
         """)
         archive.setUTF8("ppt/_rels/presentation.xml.rels", text: """

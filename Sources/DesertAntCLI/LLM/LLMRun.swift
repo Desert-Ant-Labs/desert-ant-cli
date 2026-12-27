@@ -785,6 +785,7 @@ enum LLMRun {
         let oneShotArtifacts: ContextArtifactStore? = hasAnyTools
             ? ContextArtifactStore(sessionId: "run_\(UUID().uuidString.prefix(8).lowercased())")
             : nil
+        let oneShotWorkboard: WorkspaceWorkboardStore? = req.workspace != nil ? WorkspaceWorkboardStore() : nil
         let executor = ToolExecutor(
             specialists: req.enableTools,
             workspace: req.workspace,
@@ -814,6 +815,7 @@ enum LLMRun {
             editHistory: oneShotHistory,
             lockStore: oneShotLocks,
             artifactStore: oneShotArtifacts,
+            workboard: oneShotWorkboard,
             allowedAttachmentPaths: allowedAttachments,
             commandTimeoutSeconds: req.commandTimeout ?? WorkspaceRunner.defaultTimeoutSeconds
         )

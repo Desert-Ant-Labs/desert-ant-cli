@@ -15,6 +15,7 @@ struct ToolExecutor {
     let editHistory: WorkspaceEditHistory?
     let lockStore: WorkspaceLockStore?
     let artifactStore: ContextArtifactStore?
+    let workboard: WorkspaceWorkboardStore?
     let allowedAttachmentPaths: Set<String>
     let commandTimeoutSeconds: Int
 
@@ -28,6 +29,7 @@ struct ToolExecutor {
         editHistory: WorkspaceEditHistory? = nil,
         lockStore: WorkspaceLockStore? = nil,
         artifactStore: ContextArtifactStore? = nil,
+        workboard: WorkspaceWorkboardStore? = nil,
         allowedAttachmentPaths: Set<String> = [],
         commandTimeoutSeconds: Int = WorkspaceRunner.defaultTimeoutSeconds
     ) {
@@ -40,6 +42,7 @@ struct ToolExecutor {
         self.editHistory = editHistory
         self.lockStore = lockStore
         self.artifactStore = artifactStore
+        self.workboard = workboard
         self.allowedAttachmentPaths = allowedAttachmentPaths
         self.commandTimeoutSeconds = max(1, min(WorkspaceRunner.maxTimeoutSeconds, commandTimeoutSeconds))
     }
@@ -72,14 +75,20 @@ struct ToolExecutor {
             defs.append(WebFetchTool.definition())
         }
         if specialists {
-            if compactSpecialists {
-                defs.append(SpecialistDispatcher.definition())
-            } else {
-                defs += SpecialistToolRegistry.definitions()
+            let deferToTerminalOrMCP = (workspace?.writable == true) && compactSpecialists && allowedAttachmentPaths.isEmpty
+            if !deferToTerminalOrMCP {
+                if compactSpecialists {
+                    defs.append(SpecialistDispatcher.definition())
+                } else {
+                    defs += SpecialistToolRegistry.definitions()
+                }
             }
         }
-        if artifactStore != nil {
+        if let artifactStore, !artifactStore.list().isEmpty {
             defs.append(ContextArtifactStore.definition())
+        }
+        if workboard != nil {
+            defs.append(WorkspaceWorkboardStore.definition())
         }
         return defs
     }
@@ -92,6 +101,9 @@ struct ToolExecutor {
         }
         if artifactStore != nil {
             names.insert(ContextArtifactStore.toolName)
+        }
+        if workboard != nil {
+            names.insert(WorkspaceWorkboardStore.toolName)
         }
         if specialists {
             names.insert(SpecialistDispatcher.toolName)
@@ -185,9 +197,29 @@ struct ToolExecutor {
         do {
             let pendingAction: ToolAction?
             if let workspace, WorkspaceScope.isMutatingWorkspaceTool(call.name) {
-                let mutation = try workspace.planMutation(for: call, locks: activeLocks)
-                plannedMutation = mutation
-                pendingAction = mutation?.action
+                do {
+                    let mutation = try workspace.planMutation(for: call, locks: activeLocks)
+                    plannedMutation = mutation
+                    pendingAction = mutation?.action
+                } catch let originalError {
+                    if call.name == "workspace_edit_file",
+                       workspace.writable,
+                       LocalHelperClient.isApplyEnabled,
+                       !isCancelled(),
+                       LocalHelperClient.isEditMatchError("\(originalError)"),
+                       let recoveredCall = await LocalHelperClient.recoverFailedEditCall(
+                           call: call,
+                           in: workspace,
+                           errorMessage: "\(originalError)",
+                           isCancelled: isCancelled
+                       ),
+                       let recoveredMutation = try? workspace.planMutation(for: recoveredCall, locks: activeLocks) {
+                        plannedMutation = recoveredMutation
+                        pendingAction = recoveredMutation.action
+                    } else {
+                        throw originalError
+                    }
+                }
             } else if let workspace, call.name == WorkspaceRunner.toolName {
                 let cmdPlan = try WorkspaceRunner.plan(call: call, in: workspace, defaultTimeoutSeconds: commandTimeoutSeconds)
                 plannedCommand = cmdPlan
@@ -228,6 +260,9 @@ struct ToolExecutor {
         defer { didRun() }
         if call.name == ContextArtifactStore.toolName, let artifactStore {
             return artifactStore.execute(call)
+        }
+        if call.name == WorkspaceWorkboardStore.toolName, let workboard {
+            return workboard.execute(call: call)
         }
         if call.name == WebSearchTool.name {
             return await WebSearchTool.execute(call: call)

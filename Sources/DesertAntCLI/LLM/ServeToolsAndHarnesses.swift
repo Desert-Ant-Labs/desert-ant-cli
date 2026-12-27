@@ -338,14 +338,53 @@ struct ParsedToolCall: Equatable, Sendable {
             changed = true
         }
         if name.hasPrefix("workspace_"), name.hasSuffix("_file") {
-            remap("path", from: ["file_path", "filePath", "filename"])
+            remap("path", from: ["file_path", "filePath", "filename", "file"])
         }
         if name == "workspace_write_file" {
-            remap("content", from: ["text", "file_content"])
+            remap("content", from: ["contents", "text", "file_content", "body", "data"])
+        } else if name == "workspace_edit_file" {
+            remap("old_text", from: ["old_string", "oldText", "oldString", "search", "find"])
+            remap("new_text", from: ["new_string", "newText", "newString", "replace", "replacement"])
+            if case .array(var edits) = fields["edits"] {
+                var editsChanged = false
+                for i in edits.indices {
+                    if case .object(var item) = edits[i] {
+                        if item["old_text"] == nil {
+                            for alias in ["old_string", "oldText", "oldString", "search", "find"] {
+                                if let v = item.removeValue(forKey: alias) {
+                                    item["old_text"] = v
+                                    editsChanged = true
+                                    break
+                                }
+                            }
+                        }
+                        if item["new_text"] == nil {
+                            for alias in ["new_string", "newText", "newString", "replace", "replacement"] {
+                                if let v = item.removeValue(forKey: alias) {
+                                    item["new_text"] = v
+                                    editsChanged = true
+                                    break
+                                }
+                            }
+                        }
+                        if editsChanged { edits[i] = .object(item) }
+                    }
+                }
+                if editsChanged {
+                    fields["edits"] = .array(edits)
+                    changed = true
+                }
+            }
+        } else if name == "workspace_read_file" {
+            remap("offset", from: ["start_line", "startLine", "from_line", "line"])
+            remap("limit", from: ["max_lines", "maxLines", "num_lines", "lines", "count"])
+        } else if name == "workspace_list_files" {
+            remap("subdir", from: ["path", "dir", "directory", "folder"])
         } else if name == WorkspaceRunner.toolName {
-            remap("command", from: ["cmd"])
+            remap("command", from: ["cmd", "shell_command", "script"])
         } else if name == "workspace_search_files" {
-            remap("query", from: ["pattern"])
+            remap("query", from: ["pattern", "search", "text", "regex_pattern"])
+            remap("subdir", from: ["dir", "directory", "folder"])
         }
         guard changed else { return self }
         return ParsedToolCall(id: id, name: name, arguments: .object(fields), argumentOrder: order)

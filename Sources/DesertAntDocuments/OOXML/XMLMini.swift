@@ -378,6 +378,10 @@ public enum XMLMini {
             }
         }
 
+        guard stack.isEmpty else {
+            let unclosed = stack.map(\.name).joined(separator: ", ")
+            throw DocumentError("Malformed XML: unclosed tag(s): \(unclosed).")
+        }
         guard let parsedRoot = root else {
             throw DocumentError("Malformed XML: no root element found.")
         }

@@ -23,7 +23,7 @@ public struct PDFExtension: DocumentExtension, Sendable {
         #if canImport(PDFKit) && (canImport(AppKit) || canImport(UIKit))
         let caps: DocumentCapabilities = [.read, .outline, .search, .edit, .create, .validate, .diff, .render]
         #else
-        var caps: DocumentCapabilities = [.read, .outline, .search, .create, .validate, .diff]
+        var caps: DocumentCapabilities = [.read, .outline, .search, .edit, .create, .validate, .diff]
         if Self.findTool("pdftoppm") != nil {
             caps.insert(.render)
         }
@@ -186,6 +186,8 @@ public struct PDFExtension: DocumentExtension, Sendable {
         )
         #else
         let pages = try extractPagesCrossPlatform(at: url)
+        let rawData = (try? Data(contentsOf: url)) ?? Data()
+        let formFields = PurePDFEditor.extractFormFields(from: rawData)
         let indices = resolvePageRange(section: request.section, offset: request.offset, limit: request.limit, totalPages: pages.count)
         var lines: [String] = []
         var blocks: [DocumentBlock] = []
@@ -201,6 +203,12 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 break
             }
         }
+        if !formFields.isEmpty && !truncated {
+            lines.append("\n## Form Fields")
+            for f in formFields {
+                lines.append("- \(f.name)=\(f.value)")
+            }
+        }
         let rangeText = indices.isEmpty ? "empty" : "pages \(indices.first! + 1)-\(indices.last! + 1)"
         return DocumentReadResult(
             format: "pdf",
@@ -209,7 +217,7 @@ public struct PDFExtension: DocumentExtension, Sendable {
             totalUnits: pages.count,
             truncated: truncated,
             blocks: blocks,
-            metadata: ["pages": String(pages.count)]
+            metadata: ["pages": String(pages.count), "formFields": String(formFields.count)]
         )
         #endif
     }
@@ -441,8 +449,129 @@ public struct PDFExtension: DocumentExtension, Sendable {
             diff: semanticDiff
         )
         #else
-        throw DocumentError("In-place PDF editing requires Apple PDFKit or an external PDF plugin.")
+        let beforeData = try Data(contentsOf: url)
+        return try planEditCrossPlatform(at: url, beforeData: beforeData, operations: operations, options: options)
         #endif
+    }
+
+    /// Pure-Swift cross-platform PDF editing path (used on Linux/Windows and directly unit-testable on macOS).
+    public func planEditCrossPlatform(
+        at url: URL,
+        beforeData: Data,
+        operations: [DocumentOperation],
+        options: DocumentEditOptions
+    ) throws -> DocumentEditPlan {
+        var workingData = beforeData
+        var summaries: [String] = []
+
+        for op in operations {
+            switch op.op.lowercased() {
+            case "fill_form":
+                guard let fields = op.params["fields"]?.objectValue else {
+                    throw DocumentError("Operation 'fill_form' requires 'fields' object.")
+                }
+                let (nextData, filled) = try PurePDFEditor.fillForm(data: workingData, fields: fields)
+                workingData = nextData
+                summaries.append("Filled \(filled) form field(s)")
+
+            case "rotate_pages":
+                let store = PurePDFEditor.unpackObjects(from: workingData)
+                let totalPages = PurePDFEditor.orderedPageObjNums(in: store)?.pages.count ?? PurePDFParser.estimatePageCount(from: workingData)
+                let pages = op.params["pages"]?.arrayValue?.compactMap(\.intValue) ?? Array(1...max(1, totalPages))
+                let degrees = op.params["degrees"]?.intValue ?? 90
+                workingData = try PurePDFEditor.rotatePages(data: workingData, pages: pages, degrees: degrees)
+                summaries.append("Rotated page(s) \(pages) by \(degrees) deg")
+
+            case "delete_pages":
+                guard let pages = op.params["pages"]?.arrayValue?.compactMap(\.intValue), !pages.isEmpty else {
+                    throw DocumentError("Operation 'delete_pages' requires 1-based 'pages' array.")
+                }
+                workingData = try PurePDFEditor.deletePages(data: workingData, pages: pages)
+                summaries.append("Deleted page(s) \(pages.sorted())")
+
+            case "extract_pages":
+                guard let pages = op.params["pages"]?.arrayValue?.compactMap(\.intValue), !pages.isEmpty else {
+                    throw DocumentError("Operation 'extract_pages' requires 1-based 'pages' array.")
+                }
+                workingData = try PurePDFEditor.extractPages(data: workingData, pages: pages)
+                summaries.append("Extracted page(s) \(pages)")
+
+            case "redact_text":
+                guard let terms = op.params["terms"]?.arrayValue?.compactMap(\.stringValue).filter({ !$0.isEmpty }), !terms.isEmpty else {
+                    throw DocumentError("Operation 'redact_text' requires non-empty 'terms' array.")
+                }
+                let (nextData, hits) = try PurePDFEditor.redactText(data: workingData, terms: terms)
+                // Fail-closed verification: ensure no redacted term survives in extracted text.
+                let tmpURL = FileManager.default.temporaryDirectory.appendingPathComponent("da-redact-verify-\(UUID().uuidString).pdf")
+                defer { try? FileManager.default.removeItem(at: tmpURL) }
+                try nextData.write(to: tmpURL, options: .atomic)
+                let extractedText = ((try? extractPagesCrossPlatform(at: tmpURL)) ?? PurePDFParser.extractPages(from: nextData))
+                    .joined(separator: "\n")
+                    .lowercased()
+                for term in terms where extractedText.contains(term.lowercased()) {
+                    throw DocumentError("Redaction verification failed: term '\(term)' still present in output text.")
+                }
+                workingData = nextData
+                summaries.append("Redacted \(hits) text operator(s) for \(terms.count) term(s)")
+
+            case "merge":
+                guard let paths = op.params["paths"]?.arrayValue?.compactMap(\.stringValue), !paths.isEmpty else {
+                    throw DocumentError("Operation 'merge' requires 'paths' array of PDF file paths.")
+                }
+                guard let qpdf = Self.findTool("qpdf") else {
+                    throw DocumentError("PDF 'merge' on this platform requires 'qpdf' to be installed.")
+                }
+                let baseDir = options.allowedRoot ?? url.deletingLastPathComponent()
+                let canonicalAllowed = options.allowedRoot?.resolvingSymlinksInPath().path
+                var mergeInputs: [String] = []
+                for rawPath in paths {
+                    let candidateURL = rawPath.hasPrefix("/")
+                        ? URL(fileURLWithPath: rawPath).resolvingSymlinksInPath()
+                        : baseDir.appendingPathComponent(rawPath).resolvingSymlinksInPath()
+                    if let rootPath = canonicalAllowed {
+                        let cleanRoot = rootPath.hasSuffix("/") ? String(rootPath.dropLast()) : rootPath
+                        guard candidateURL.path == cleanRoot || candidateURL.path.hasPrefix(cleanRoot + "/") else {
+                            throw DocumentError("PDF merge path '\(rawPath)' is outside the allowed workspace.")
+                        }
+                    }
+                    guard FileManager.default.fileExists(atPath: candidateURL.path) else {
+                        throw DocumentError("Could not open PDF to merge: \(rawPath)")
+                    }
+                    mergeInputs.append(candidateURL.path)
+                }
+                let tmpIn = FileManager.default.temporaryDirectory.appendingPathComponent("da-merge-in-\(UUID().uuidString).pdf")
+                let tmpOut = FileManager.default.temporaryDirectory.appendingPathComponent("da-merge-out-\(UUID().uuidString).pdf")
+                defer {
+                    try? FileManager.default.removeItem(at: tmpIn)
+                    try? FileManager.default.removeItem(at: tmpOut)
+                }
+                try workingData.write(to: tmpIn, options: .atomic)
+                let proc = Process()
+                proc.executableURL = URL(fileURLWithPath: qpdf)
+                proc.arguments = ["--empty", "--pages", tmpIn.path] + mergeInputs + ["--", tmpOut.path]
+                proc.standardOutput = FileHandle.nullDevice
+                proc.standardError = FileHandle.nullDevice
+                try proc.run()
+                proc.waitUntilExit()
+                guard proc.terminationStatus == 0 || proc.terminationStatus == 3,
+                      let merged = try? Data(contentsOf: tmpOut), !merged.isEmpty else {
+                    throw DocumentError("qpdf merge failed (exit \(proc.terminationStatus)).")
+                }
+                workingData = merged
+                summaries.append("Merged \(mergeInputs.count) PDF file(s)")
+
+            default:
+                throw DocumentError("Unsupported PDF operation '\(op.op)'.")
+            }
+        }
+
+        let semanticDiff = diff(before: beforeData, after: workingData, relativePath: url.lastPathComponent)
+            ?? DocumentSemanticDiff(relativePath: url.lastPathComponent, format: "pdf", summary: summaries.joined(separator: "; "), unifiedText: summaries.joined(separator: "\n"))
+        return DocumentEditPlan(
+            proposedBytes: workingData,
+            summary: summaries.isEmpty ? "Updated PDF" : summaries.joined(separator: "; "),
+            diff: semanticDiff
+        )
     }
 
     public func create(at url: URL, spec: DocumentCreateSpec) throws -> DocumentEditPlan {

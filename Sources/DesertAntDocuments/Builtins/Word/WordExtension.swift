@@ -174,7 +174,7 @@ public struct WordExtension: DocumentExtension, Sendable {
     public func search(at url: URL, query: DocumentSearchQuery) throws -> [DocumentSearchHit] {
         let ext = url.pathExtension.lowercased()
         let data = try Data(contentsOf: url)
-        let blocks = ext == "odt" ? try extractODTBlocks(data: data) : try extractDOCXBlocks(data: data)
+        let blocks = ext == "odt" ? try extractODTBlocks(data: data) : try extractDOCXBlocks(data: data, includeTrackedChanges: false)
         var hits: [DocumentSearchHit] = []
         for b in blocks {
             if let matched = DocumentSearchHelper.matches(b.text, query: query) {
@@ -231,7 +231,20 @@ public struct WordExtension: DocumentExtension, Sendable {
     // MARK: - Validate & Diff
 
     public func validate(at url: URL) -> [DocumentValidationIssue] {
-        guard url.pathExtension.lowercased() == "docx" else { return [] }
+        let ext = url.pathExtension.lowercased()
+        if ext == "odt" {
+            do {
+                let archive = try OOXMLArchive(url: url)
+                guard archive.contains("content.xml") else {
+                    return [DocumentValidationIssue(code: "missing_content_xml", message: "ODT is missing content.xml.")]
+                }
+                _ = try XMLMini.parse(try archive.readUTF8("content.xml"))
+                return []
+            } catch {
+                return [DocumentValidationIssue(code: "corrupt_odt", message: error.localizedDescription)]
+            }
+        }
+        guard ext == "docx" else { return [] }
         do {
             let archive = try OOXMLArchive(url: url)
             guard archive.contains("word/document.xml") else {
@@ -375,10 +388,83 @@ public struct WordExtension: DocumentExtension, Sendable {
             case "t": out.append(child.allText())
             case "tab": out.append("\t")
             case "br", "cr": out.append("\n")
+            case "noBreakHyphen": out.append("-")
             default: break
             }
         }
         return out
+    }
+
+    /// Collects top-level `<w:p>` or `<w:tbl>` elements traversing `<w:sdt>/<w:sdtContent>`
+    /// identically to `extractDOCXBlocks`, so `P#` and `table` indices stay 100% consistent.
+    private func collectFlowElements(in container: XMLNode, localName: String) -> [XMLNode] {
+        var result: [XMLNode] = []
+        for child in container.elementChildren {
+            if child.localName == "sdt" {
+                if let content = child.firstChild(localName: "sdtContent") {
+                    result.append(contentsOf: collectFlowElements(in: content, localName: localName))
+                }
+            } else if child.localName == localName {
+                result.append(child)
+            }
+        }
+        return result
+    }
+
+    private func normalizeForFuzzyMatch(_ s: String) -> (normalized: String, indexMap: [Int]) {
+        var normChars: [Character] = []
+        var map: [Int] = []
+        let chars = Array(s)
+        var prevWasSpace = false
+        for (idx, ch) in chars.enumerated() {
+            let mapped: Character
+            switch ch {
+            case "\u{00A0}", "\u{202F}", "\u{2007}", "\u{2009}", "\t", "\n", "\r":
+                mapped = " "
+            case "\u{2018}", "\u{2019}", "\u{201A}", "\u{2032}":
+                mapped = "'"
+            case "\u{201C}", "\u{201D}", "\u{201E}", "\u{2033}":
+                mapped = "\""
+            case "\u{2013}", "\u{2014}", "\u{2011}", "\u{2212}":
+                mapped = "-"
+            case "\u{00AD}", "\u{200B}":
+                continue
+            default:
+                mapped = ch
+            }
+            if mapped == " " {
+                if prevWasSpace { continue }
+                prevWasSpace = true
+            } else {
+                prevWasSpace = false
+            }
+            normChars.append(mapped)
+            map.append(idx)
+        }
+        return (String(normChars), map)
+    }
+
+    /// Locates `target` in `source` using exact match first, then whitespace/NBSP/smart-quote/dash
+    /// normalized matching, returning exact character-offset bounds `(start, end)` in `source`.
+    private func findMatchBounds(in source: String, target: String) -> (start: Int, end: Int)? {
+        if let exact = source.range(of: target) {
+            let s = source.distance(from: source.startIndex, to: exact.lowerBound)
+            let e = source.distance(from: source.startIndex, to: exact.upperBound)
+            return (s, e)
+        }
+        let srcNorm = normalizeForFuzzyMatch(source)
+        let tgtNorm = normalizeForFuzzyMatch(target).normalized
+        guard !tgtNorm.isEmpty, let normRange = srcNorm.normalized.range(of: tgtNorm) else {
+            return nil
+        }
+        let nStart = srcNorm.normalized.distance(from: srcNorm.normalized.startIndex, to: normRange.lowerBound)
+        let nEnd = srcNorm.normalized.distance(from: srcNorm.normalized.startIndex, to: normRange.upperBound)
+        guard nStart < srcNorm.indexMap.count, nEnd > nStart, (nEnd - 1) < srcNorm.indexMap.count else {
+            return nil
+        }
+        let origStart = srcNorm.indexMap[nStart]
+        let origEnd = srcNorm.indexMap[nEnd - 1] + 1
+        return (origStart, origEnd)
     }
 
     private func loadStyleOutlineLevels(from archive: OOXMLArchive) -> [String: Int] {
@@ -462,7 +548,7 @@ public struct WordExtension: DocumentExtension, Sendable {
         var summaries: [String] = []
 
         for op in operations {
-            let track = op.params["trackChanges"]?.boolValue ?? options.trackChanges
+            let track = op.params["trackChanges"]?.boolValue ?? op.params["track_changes"]?.boolValue ?? options.trackChanges
             let author = op.params["author"]?.stringValue ?? options.author
 
             switch op.op.lowercased() {
@@ -494,7 +580,7 @@ public struct WordExtension: DocumentExtension, Sendable {
                 guard let text = op.params["text"]?.stringValue else {
                     throw DocumentError("Operation '\(op.op)' requires 'text'.")
                 }
-                let headingLevel = op.params["headingLevel"]?.intValue
+                let headingLevel = op.params["headingLevel"]?.intValue ?? op.params["heading_level"]?.intValue
                 let p = makeParagraphNode(text: text, headingLevel: headingLevel, tracked: track, author: author, date: isoDate, revID: &nextRevID)
                 insertBeforeSectPr(p, in: body)
                 summaries.append("Added \(headingLevel != nil ? "heading" : "paragraph")")
@@ -504,10 +590,11 @@ public struct WordExtension: DocumentExtension, Sendable {
                       let text = op.params["text"]?.stringValue else {
                     throw DocumentError("Operation 'insert_after' requires 'after' and 'text'.")
                 }
-                let headingLevel = op.params["headingLevel"]?.intValue
+                let headingLevel = op.params["headingLevel"]?.intValue ?? op.params["heading_level"]?.intValue
                 guard let idx = body.children.firstIndex(where: {
                     if case .element(let el) = $0, el.localName == "p" {
-                        return extractParagraphText(el, includeTrackedChanges: false).contains(anchor)
+                        let txt = extractParagraphText(el, includeTrackedChanges: false)
+                        return txt.contains(anchor) || findMatchBounds(in: txt, target: anchor) != nil
                     }
                     return false
                 }) else {
@@ -521,7 +608,7 @@ public struct WordExtension: DocumentExtension, Sendable {
                 guard let text = op.params["text"]?.stringValue else {
                     throw DocumentError("Operation 'replace_paragraph' requires 'text'.")
                 }
-                let paragraphs = body.children(localName: "p")
+                let paragraphs = collectFlowElements(in: body, localName: "p")
                 let targetIdx: Int
                 if let idx = op.params["index"]?.intValue, idx >= 1, idx <= paragraphs.count {
                     targetIdx = idx - 1
@@ -548,34 +635,52 @@ public struct WordExtension: DocumentExtension, Sendable {
                       let text = op.params["text"]?.stringValue else {
                     throw DocumentError("Operation 'set_table_cell' requires 1-based 'table', 'row', 'col', and 'text'.")
                 }
-                let tables = body.children(localName: "tbl")
+                let tables = collectFlowElements(in: body, localName: "tbl")
                 guard tableNum <= tables.count else { throw DocumentError("Table \(tableNum) not found.") }
                 let rows = tables[tableNum - 1].children(localName: "tr")
                 guard rowNum <= rows.count else { throw DocumentError("Row \(rowNum) not found in table \(tableNum).") }
                 let cells = rows[rowNum - 1].children(localName: "tc")
                 guard colNum <= cells.count else { throw DocumentError("Column \(colNum) not found in row \(rowNum).") }
                 let tc = cells[colNum - 1]
-                if let p = tc.firstChild(localName: "p") {
-                    let style = p.firstChild(localName: "r")?.firstChild(localName: "rPr")
-                    rewriteParagraphContent(p, text: text, runStyle: style)
+                let tcPr = tc.firstChild(localName: "tcPr")
+                let existingPs = tc.children(localName: "p")
+                let oldCellText = existingPs.map { extractParagraphText($0, includeTrackedChanges: false) }.filter { !$0.isEmpty }.joined(separator: " ")
+                let targetP: XMLNode
+                if let firstP = existingPs.first {
+                    let style = firstP.firstChild(localName: "r")?.firstChild(localName: "rPr")
+                    if track {
+                        rewriteParagraphContent(firstP, text: oldCellText, runStyle: style)
+                        replaceInParagraphTracked(firstP, old: oldCellText, new: text, firstRunStyle: style, author: author, date: isoDate, revID: &nextRevID)
+                    } else {
+                        rewriteParagraphContent(firstP, text: text, runStyle: style)
+                    }
+                    targetP = firstP
                 } else {
-                    tc.children.append(.element(makeParagraphNode(text: text, headingLevel: nil, tracked: false, author: author, date: isoDate, revID: &nextRevID)))
+                    targetP = makeParagraphNode(text: text, headingLevel: nil, tracked: track, author: author, date: isoDate, revID: &nextRevID)
                 }
-                summaries.append("Updated table \(tableNum) R\(rowNum)C\(colNum)")
+                tc.children = []
+                if let tcPr { tc.children.append(.element(tcPr)) }
+                tc.children.append(.element(targetP))
+                summaries.append("Updated table \(tableNum) R\(rowNum)C\(colNum)\(track ? " (tracked)" : "")")
 
             case "append_table_row":
                 guard let tableNum = op.params["table"]?.intValue, tableNum >= 1,
                       let cellsArr = op.params["cells"]?.arrayValue else {
                     throw DocumentError("Operation 'append_table_row' requires 'table' (1-based) and 'cells' array.")
                 }
-                let tables = body.children(localName: "tbl")
+                let tables = collectFlowElements(in: body, localName: "tbl")
                 guard tableNum <= tables.count else { throw DocumentError("Table \(tableNum) not found.") }
+                let templateCells = tables[tableNum - 1].children(localName: "tr").last?.children(localName: "tc") ?? []
                 let tr = XMLNode(name: "w:tr")
-                for val in cellsArr {
-                    let tc = XMLNode(name: "w:tc", children: [
-                        .element(makeParagraphNode(text: val.stringValue ?? "", headingLevel: nil, tracked: false, author: author, date: isoDate, revID: &nextRevID))
-                    ])
-                    tr.children.append(.element(tc))
+                for (cIdx, val) in cellsArr.enumerated() {
+                    var tcChildren: [XMLNode.XMLChild] = []
+                    if cIdx < templateCells.count, let templatePr = templateCells[cIdx].firstChild(localName: "tcPr") {
+                        if let clonedPr = try? XMLMini.parse(templatePr.serialize(xmlDeclaration: false)) {
+                            tcChildren.append(.element(clonedPr))
+                        }
+                    }
+                    tcChildren.append(.element(makeParagraphNode(text: val.stringValue ?? "", headingLevel: nil, tracked: track, author: author, date: isoDate, revID: &nextRevID)))
+                    tr.children.append(.element(XMLNode(name: "w:tc", children: tcChildren)))
                 }
                 tables[tableNum - 1].children.append(.element(tr))
                 summaries.append("Appended row to table \(tableNum)")
@@ -593,11 +698,26 @@ public struct WordExtension: DocumentExtension, Sendable {
                 guard let rowsArr = op.params["rows"]?.arrayValue else {
                     throw DocumentError("Operation 'add_table' requires 'rows' (array of string arrays).")
                 }
-                let tbl = XMLNode(name: "w:tbl")
+                let maxCols = max(1, rowsArr.map { ($0.arrayValue ?? []).count }.max() ?? 1)
+                let colWidth = max(1200, 9360 / maxCols)
+                let borderSides = ["top", "left", "bottom", "right", "insideH", "insideV"].map { side in
+                    XMLNode.XMLChild.element(XMLNode(name: "w:\(side)", attributes: [("w:val", "single"), ("w:sz", "4"), ("w:space", "0"), ("w:color", "CCCCCC")]))
+                }
+                let tblPr = XMLNode(name: "w:tblPr", children: [
+                    .element(XMLNode(name: "w:tblW", attributes: [("w:w", "0"), ("w:type", "auto")])),
+                    .element(XMLNode(name: "w:tblBorders", children: borderSides)),
+                ])
+                let tblGrid = XMLNode(name: "w:tblGrid", children: (0..<maxCols).map { _ in
+                    .element(XMLNode(name: "w:gridCol", attributes: [("w:w", String(colWidth))]))
+                })
+                let tbl = XMLNode(name: "w:tbl", children: [.element(tblPr), .element(tblGrid)])
                 for rowVal in rowsArr {
                     let tr = XMLNode(name: "w:tr")
                     for cellVal in rowVal.arrayValue ?? [] {
                         let tc = XMLNode(name: "w:tc", children: [
+                            .element(XMLNode(name: "w:tcPr", children: [
+                                .element(XMLNode(name: "w:tcW", attributes: [("w:w", String(colWidth)), ("w:type", "dxa")]))
+                            ])),
                             .element(makeParagraphNode(text: cellVal.stringValue ?? "", headingLevel: nil, tracked: false, author: author, date: isoDate, revID: &nextRevID))
                         ])
                         tr.children.append(.element(tc))
@@ -615,7 +735,8 @@ public struct WordExtension: DocumentExtension, Sendable {
                 let commentID = String(nextRevID); nextRevID += 1
                 try appendComment(to: &archive, commentID: commentID, text: commentText, author: author, date: isoDate)
                 guard let p = body.descendants(localName: "p").first(where: {
-                    extractParagraphText($0, includeTrackedChanges: false).contains(target)
+                    let txt = extractParagraphText($0, includeTrackedChanges: false)
+                    return txt.contains(target) || findMatchBounds(in: txt, target: target) != nil
                 }) else {
                     throw DocumentError("Target text '\(target)' not found for comment.")
                 }
@@ -789,27 +910,31 @@ public struct WordExtension: DocumentExtension, Sendable {
             var spans: [RunSpan] = []
             var full = ""
             var cursor = 0
+            let allowedRunChildren: Set<String> = [
+                "rPr", "t", "lastRenderedPageBreak", "noBreakHyphen", "softHyphen", "tab", "br", "cr"
+            ]
             for (idx, child) in p.children.enumerated() {
                 guard case .element(let el) = child, el.localName == "r" else { continue }
-                let hasNonText = el.elementChildren.contains { c in
-                    c.localName != "rPr" && c.localName != "t"
+                let hasOpaqueChild = el.elementChildren.contains { c in
+                    !allowedRunChildren.contains(c.localName)
                 }
-                if hasNonText { continue }
-                let txt = el.children(localName: "t").map { $0.allText() }.joined()
+                if hasOpaqueChild { continue }
+                let txt = extractRunText(el)
                 guard !txt.isEmpty else { continue }
                 let len = txt.count
                 spans.append(RunSpan(childIndex: idx, runNode: el, text: txt, range: cursor..<(cursor + len)))
                 full.append(txt)
                 cursor += len
             }
-            guard let matchRange = full.range(of: old) else {
-                if totalReplaced == 0, extractParagraphText(p, includeTrackedChanges: false).contains(old) {
+            guard let bounds = findMatchBounds(in: full, target: old) else {
+                let paraText = extractParagraphText(p, includeTrackedChanges: false)
+                if totalReplaced == 0, let pBounds = findMatchBounds(in: paraText, target: old) {
+                    let matchedSlice = String(Array(paraText)[pBounds.start..<pBounds.end])
                     let firstRunStyle = p.firstChild(localName: "r")?.firstChild(localName: "rPr")
                     if tracked {
-                        replaceInParagraphTracked(p, old: old, new: new, firstRunStyle: firstRunStyle, author: author, date: date, revID: &revID)
+                        replaceInParagraphTracked(p, old: matchedSlice, new: new, firstRunStyle: firstRunStyle, author: author, date: date, revID: &revID)
                     } else {
-                        let txt = extractParagraphText(p, includeTrackedChanges: false)
-                        let updated = replaceAll ? txt.replacingOccurrences(of: old, with: new) : replaceFirstOccurrence(in: txt, target: old, with: new)
+                        let updated = replaceAll ? paraText.replacingOccurrences(of: matchedSlice, with: new) : replaceFirstOccurrence(in: paraText, target: matchedSlice, with: new)
                         rewriteParagraphContent(p, text: updated, runStyle: firstRunStyle)
                     }
                     return 1
@@ -817,8 +942,9 @@ public struct WordExtension: DocumentExtension, Sendable {
                 break
             }
 
-            let matchStart = full.distance(from: full.startIndex, to: matchRange.lowerBound)
-            let matchEnd = full.distance(from: full.startIndex, to: matchRange.upperBound)
+            let matchStart = bounds.start
+            let matchEnd = bounds.end
+            let matchedText = String(Array(full)[matchStart..<matchEnd])
             let overlapping = spans.filter { $0.range.lowerBound < matchEnd && $0.range.upperBound > matchStart }
             guard let firstSpan = overlapping.first, let lastSpan = overlapping.last else { break }
 
@@ -837,7 +963,7 @@ public struct WordExtension: DocumentExtension, Sendable {
                 let delID = String(revID); revID += 1
                 var delRunChildren: [XMLNode.XMLChild] = []
                 if let s = firstStyle { delRunChildren.append(.element(s)) }
-                delRunChildren.append(.element(XMLNode(name: "w:delText", attributes: [("xml:space", "preserve")], children: [.text(old)])))
+                delRunChildren.append(.element(XMLNode(name: "w:delText", attributes: [("xml:space", "preserve")], children: [.text(matchedText)])))
                 replacementChildren.append(.element(XMLNode(
                     name: "w:del",
                     attributes: [("w:id", delID), ("w:author", author), ("w:date", date)],
@@ -871,7 +997,7 @@ public struct WordExtension: DocumentExtension, Sendable {
             }
             p.children = newChildren
             totalReplaced += 1
-            if !replaceAll || (!tracked && new.contains(old)) { break }
+            if !replaceAll || (!tracked && (new.contains(old) || new.contains(matchedText))) { break }
         }
         return totalReplaced
     }

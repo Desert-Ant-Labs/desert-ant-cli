@@ -640,6 +640,7 @@ enum ChatREPL {
         )
         defer { transcript.releaseLock() }
         var artifactStore = ContextArtifactStore(sessionId: sessionID)
+        var workboardStore = WorkspaceWorkboardStore()
         var lastContextStage: LocalContextEngine.Stage = .none
         var lastContextSavedTokens: Int = 0
         var lastContextCompactionMs: Double = 0
@@ -974,6 +975,7 @@ enum ChatREPL {
             totalGenerated = 0
             lastMetrics = nil
             artifactStore = ContextArtifactStore(sessionId: sessionID)
+            workboardStore = WorkspaceWorkboardStore()
             lastContextStage = .none
             lastContextSavedTokens = 0
             lastContextCompactionMs = 0
@@ -2771,6 +2773,7 @@ enum ChatREPL {
             var turnCommandChangedFiles: Set<String> = []
             var turnHadLargeCommandRun = false
 
+            workboardStore.startNewTurn()
             let executor = ToolExecutor(
                 specialists: toolsEnabled,
                 mode: turnMode,
@@ -2780,6 +2783,7 @@ enum ChatREPL {
                 editHistory: editHistory,
                 lockStore: lockStore,
                 artifactStore: artifactStore,
+                workboard: workboardStore,
                 allowedAttachmentPaths: allowedAttachmentPaths,
                 commandTimeoutSeconds: req.commandTimeout ?? WorkspaceRunner.defaultTimeoutSeconds
             )
@@ -6503,6 +6507,7 @@ enum ChatREPL {
                         }
                         replayHistoryIntoSession()
                         artifactStore = ContextArtifactStore(sessionId: sessionID)
+                        workboardStore = WorkspaceWorkboardStore()
                         lastContextStage = .none
                         lastContextSavedTokens = 0
                         lastContextCompactionMs = 0
