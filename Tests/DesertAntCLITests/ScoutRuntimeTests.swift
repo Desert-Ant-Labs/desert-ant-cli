@@ -570,4 +570,106 @@ final class ScoutRuntimeTests: XCTestCase {
             XCTAssertFalse(rtLowDisk.currentStatus.isDownloading)
         }
     }
+
+    // MARK: - Stride Manifest, Lockfile, Catalog & Model Card Parity
+
+    func testStrideManifestLockfileCatalogAndModelCardParity() throws {
+        func isHex64(_ value: String) -> Bool {
+            value.count == 64 && value.allSatisfy { ("0"..."9").contains($0) || ("a"..."f").contains($0) }
+        }
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent() // DesertAntCLITests
+            .deletingLastPathComponent() // Tests
+            .deletingLastPathComponent() // repo root
+
+        let manifestURL = repoRoot.appendingPathComponent("stride-manifest.json")
+        let lockURL = repoRoot.appendingPathComponent("stride.lock.json")
+        let cardURL = repoRoot.appendingPathComponent("docs/models/ant-scout.md")
+
+        let diskManifest = try String(contentsOf: manifestURL, encoding: .utf8).trimmingCharacters(in: .whitespacesAndNewlines)
+        XCTAssertEqual(
+            Embedded.strideManifest.trimmingCharacters(in: .whitespacesAndNewlines),
+            diskManifest,
+            "Embedded.strideManifest is out of sync with stride-manifest.json (run Tools/embed)"
+        )
+
+        let manifestJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: Data(diskManifest.utf8)) as? [String: Any]
+        )
+        let lockJSON = try XCTUnwrap(
+            JSONSerialization.jsonObject(with: try Data(contentsOf: lockURL)) as? [String: Any]
+        )
+
+        let strideVersion = try XCTUnwrap(manifestJSON["strideVersion"] as? String)
+        let lockVersion = try XCTUnwrap(lockJSON["version"] as? String)
+        let manifestABI = try XCTUnwrap(manifestJSON["abi"] as? Int)
+        let lockABI = try XCTUnwrap(lockJSON["abi"] as? Int)
+        XCTAssertEqual(strideVersion, lockVersion, "stride-manifest.json strideVersion must match stride.lock.json version")
+        XCTAssertEqual(manifestABI, lockABI, "stride-manifest.json abi must match stride.lock.json abi")
+        if let linkedVersion = StrideLibrary.version {
+            XCTAssertEqual(linkedVersion, lockVersion, "Linked libantstride version must match stride.lock.json")
+        }
+
+        let artifacts = try XCTUnwrap(lockJSON["artifacts"] as? [String: [String: Any]])
+        XCTAssertEqual(artifacts.count, 4, "stride.lock.json must pin all four release platforms")
+        for (name, meta) in artifacts {
+            let url = try XCTUnwrap(meta["url"] as? String, "Missing url for \(name)")
+            let sha = try XCTUnwrap(meta["sha256"] as? String, "Missing sha256 for \(name)")
+            let bytes = try XCTUnwrap(meta["bytes"] as? Int, "Missing bytes for \(name)")
+            XCTAssertTrue(url.contains("/v\(lockVersion)/\(name)"), "Artifact URL mismatch for \(name): \(url)")
+            XCTAssertTrue(isHex64(sha), "Invalid SHA-256 for \(name): \(sha)")
+            XCTAssertGreaterThan(bytes, 0, "Invalid byte count for \(name)")
+        }
+
+        let models = try XCTUnwrap(manifestJSON["models"] as? [[String: Any]])
+        let scout = try XCTUnwrap(models.first { ($0["id"] as? String) == "ant-scout" })
+        XCTAssertEqual(scout["visibility"] as? String, "public")
+        let weights = try XCTUnwrap(scout["weights"] as? [String: Any])
+        let tokenizer = try XCTUnwrap(scout["tokenizer"] as? [String: Any])
+        let tokenizerConfig = try XCTUnwrap(scout["tokenizerConfig"] as? [String: Any])
+        let runtime = try XCTUnwrap(scout["runtime"] as? [String: Any])
+
+        let repo = try XCTUnwrap(weights["repo"] as? String)
+        let revision = try XCTUnwrap(weights["revision"] as? String)
+        let file = try XCTUnwrap(weights["file"] as? String)
+        let weightSHA = try XCTUnwrap(weights["sha256"] as? String)
+        let weightBytes = try XCTUnwrap(weights["bytes"] as? Int)
+        let tokFile = try XCTUnwrap(tokenizer["file"] as? String)
+        let tokSHA = try XCTUnwrap(tokenizer["sha256"] as? String)
+        let tokCfgSHA = try XCTUnwrap(tokenizerConfig["sha256"] as? String)
+        let maxPositions = try XCTUnwrap(runtime["maxPositions"] as? Int)
+
+        XCTAssertEqual(repo, "desert-ant-labs/ant-scout")
+        XCTAssertTrue(revision.hasPrefix("v"), "Scout revision must be a semver tag: \(revision)")
+        XCTAssertTrue(isHex64(weightSHA))
+        XCTAssertTrue(isHex64(tokSHA))
+        XCTAssertTrue(isHex64(tokCfgSHA))
+        XCTAssertGreaterThan(weightBytes, 0)
+
+        XCTAssertNil(
+            LLMCatalog.all.first { $0.id == "ant-scout" },
+            "ant-scout is a companion model and must stay out of primary chat model pickers"
+        )
+        let entry = try XCTUnwrap(
+            LLMCatalog.companionModels.first { $0.id == "ant-scout" },
+            "LLMCatalog.companionModels must load ant-scout from Embedded.strideManifest"
+        )
+        XCTAssertEqual(LLMCatalog.resolve("ant-scout")?.id, "ant-scout")
+        XCTAssertEqual(LLMCatalog.resolve("scout")?.id, "ant-scout")
+        let desc = try XCTUnwrap(entry.descriptor)
+        XCTAssertEqual(desc.repo, repo)
+        XCTAssertEqual(desc.revision, revision)
+        XCTAssertEqual(desc.file, file)
+        XCTAssertEqual(desc.sha256, weightSHA)
+        XCTAssertEqual(desc.tokenizerFile, tokFile)
+        XCTAssertEqual(desc.approximateBytes, UInt64(weightBytes))
+        XCTAssertEqual(desc.maxPositions, maxPositions)
+
+        let card = try String(contentsOf: cardURL, encoding: .utf8)
+        XCTAssertTrue(card.contains(revision), "docs/models/ant-scout.md must reference revision \(revision)")
+        XCTAssertTrue(card.contains(weightSHA), "docs/models/ant-scout.md must match weights.sha256")
+        XCTAssertTrue(card.contains(tokSHA), "docs/models/ant-scout.md must match tokenizer.sha256")
+        XCTAssertTrue(card.contains(tokCfgSHA), "docs/models/ant-scout.md must match tokenizerConfig.sha256")
+    }
 }
