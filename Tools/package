@@ -45,8 +45,12 @@ print(find(json.load(sys.stdin)) or "")
     exit 1
   fi
   linker+=(-Xlinker -L/opt/curl-link/lib)
-  if [[ "$(uname -m)" == "aarch64" ]] && command -v ld.gold >/dev/null 2>&1; then
-    linker+=(-Xlinker --stub-group-size=0x2000000)
+  if [[ "$(uname -m)" == "aarch64" ]]; then
+    if command -v ld.lld >/dev/null 2>&1; then
+      linker+=(-Xswiftc -use-ld=lld)
+    elif command -v ld.bfd >/dev/null 2>&1; then
+      linker+=(-Xswiftc -use-ld=bfd)
+    fi
   fi
 fi
 exe=""

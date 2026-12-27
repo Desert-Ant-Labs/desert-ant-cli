@@ -44,9 +44,13 @@ print(find(json.load(sys.stdin)) or "")
 fi
 scratch=()
 build_flags=()
-if [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "aarch64" ]] && command -v ld.gold >/dev/null 2>&1; then
-  # AArch64 BL range is +/-128MB; keep ld.gold veneer groups under 32MB as the binary grows.
-  build_flags+=(-Xlinker --stub-group-size=0x2000000)
+if [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "aarch64" ]]; then
+  # GNU ld.gold hits AArch64 +/-128MB branch-stub limits on large static binaries; prefer lld or bfd.
+  if command -v ld.lld >/dev/null 2>&1; then
+    build_flags+=(-Xswiftc -use-ld=lld)
+  elif command -v ld.bfd >/dev/null 2>&1; then
+    build_flags+=(-Xswiftc -use-ld=bfd)
+  fi
 fi
 if [[ "$(uname -s)" == MINGW* ]]; then
   # Keep the Windows scratch directory short so linking and launching DesertAntCLITests
