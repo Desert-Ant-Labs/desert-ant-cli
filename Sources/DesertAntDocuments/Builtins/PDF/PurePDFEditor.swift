@@ -527,7 +527,10 @@ public enum PurePDFEditor {
         if updated.isEmpty {
             finalData = data
         } else {
-            finalData = try appendIncrementalUpdate(to: data, store: store, updatedObjects: updated)
+            // Rewrite a clean single-revision PDF instead of an incremental update so redacted
+            // content streams are physically purged from the file rather than surviving in an
+            // earlier PDF revision.
+            finalData = try rewriteCleanPDF(store: store, updatedObjects: updated)
         }
         return (finalData, totalRedactions)
     }
@@ -791,6 +794,76 @@ public enum PurePDFEditor {
             out.append(Data(trailer.utf8))
         }
 
+        return out
+    }
+
+    /// Rewrites a clean single-revision PDF from `store.objects` merged with `updatedObjects`,
+    /// omitting obsolete `/Type /XRef`, `/Type /ObjStm`, and `/Linearized` objects so superseded
+    /// content streams (such as redacted text) do not survive anywhere in the output bytes.
+    private static func rewriteCleanPDF(
+        store: ObjectStore,
+        updatedObjects: [Int: Data]
+    ) throws -> Data {
+        guard let rootRef = store.rootRef else {
+            throw DocumentError("PDF trailer is missing /Root reference.")
+        }
+        var merged = store.objects
+        for (num, body) in updatedObjects {
+            merged[num] = body
+        }
+
+        let sortedNums = merged.keys.sorted().filter { num in
+            guard let body = merged[num],
+                  let head = String(bytes: body.prefix(256), encoding: .isoLatin1) else {
+                return true
+            }
+            if head.contains("/Type/XRef") || head.contains("/Type /XRef") { return false }
+            if head.contains("/Type/ObjStm") || head.contains("/Type /ObjStm") { return false }
+            if head.contains("/Linearized") { return false }
+            return true
+        }
+
+        var out = Data("%PDF-1.7\n".utf8)
+        out.append(contentsOf: [0x25, 0xE2, 0xE3, 0xCF, 0xD3, 0x0A])
+
+        var offsets: [(Int, Int)] = []
+        var maxNum = 0
+        for num in sortedNums {
+            guard let body = merged[num] else { continue }
+            let off = out.count
+            offsets.append((num, off))
+            out.append(Data("\(num) 0 obj\n".utf8))
+            out.append(body)
+            if body.last != 0x0A { out.append(0x0A) }
+            out.append(Data("endobj\n".utf8))
+            if num > maxNum { maxNum = num }
+        }
+
+        let xrefOffset = out.count
+        var xrefText = "xref\n0 1\n0000000000 65535 f \n"
+        var i = 0
+        while i < offsets.count {
+            let startNum = offsets[i].0
+            var count = 1
+            while i + count < offsets.count && offsets[i + count].0 == startNum + count {
+                count += 1
+            }
+            xrefText += "\(startNum) \(count)\n"
+            for k in 0..<count {
+                let offStr = String(format: "%010d", offsets[i + k].1)
+                xrefText += "\(offStr) 00000 n \n"
+            }
+            i += count
+        }
+
+        let newSize = maxNum + 1
+        var trailer = "trailer\n<< /Size \(newSize) /Root \(rootRef)"
+        if let inf = store.infoRef { trailer += " /Info \(inf)" }
+        if let idv = store.idArray { trailer += " /ID \(idv)" }
+        trailer += " >>\nstartxref\n\(xrefOffset)\n%%EOF\n"
+
+        out.append(Data(xrefText.utf8))
+        out.append(Data(trailer.utf8))
         return out
     }
 

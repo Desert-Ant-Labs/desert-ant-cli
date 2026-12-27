@@ -41,6 +41,13 @@ final class PurePDFEditorTests: XCTestCase {
             options: DocumentEditOptions()
         )
 
+        // Verify redacted term is physically absent from both pure-Swift text extraction and raw PDF bytes.
+        let pureExtracted = PurePDFParser.extractPages(from: editPlan.proposedBytes).joined(separator: "\n")
+        XCTAssertFalse(pureExtracted.contains("ALPHA-9981"), "Redacted token must not survive in PurePDFParser extraction")
+        XCTAssertTrue(pureExtracted.contains("closing remarks"), "Untouched text must remain in PurePDFParser extraction")
+        let rawBytesText = String(decoding: editPlan.proposedBytes, as: UTF8.self)
+        XCTAssertFalse(rawBytesText.contains("ALPHA-9981"), "Redacted token must be physically purged from PDF bytes")
+
         #if canImport(PDFKit)
         let doc = PDFDocument(data: editPlan.proposedBytes)
         XCTAssertNotNil(doc, "PDFKit must open edited PDF cleanly")
