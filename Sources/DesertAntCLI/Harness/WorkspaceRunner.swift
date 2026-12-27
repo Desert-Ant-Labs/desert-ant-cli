@@ -651,9 +651,16 @@ enum WorkspaceRunner {
             return resolved.path == canonicalRoot.path || resolved.path.hasPrefix(canonicalRoot.path + "/")
         }
 
+        func isWindowsDrivePrefixed(_ s: String) -> Bool {
+            guard s.count >= 2 else { return false }
+            let first = s[s.startIndex]
+            let second = s[s.index(after: s.startIndex)]
+            return first.isASCII && first.isLetter && second == ":"
+        }
+
         func resolveCandidatePath(_ raw: String, relativeTo base: URL) -> URL {
             let expanded = expandTilde(raw)
-            if expanded.hasPrefix("/") {
+            if expanded.hasPrefix("/") || WorkspaceScope.isAbsolute(expanded) || isWindowsDrivePrefixed(expanded) {
                 return URL(fileURLWithPath: expanded).standardizedFileURL
             }
             return base.appendingPathComponent(expanded).standardizedFileURL
@@ -807,8 +814,14 @@ enum WorkspaceRunner {
                 || candidate.hasPrefix("~")
                 || candidate.hasPrefix("\\")
                 || WorkspaceScope.isAbsolute(candidate)
+                || isWindowsDrivePrefixed(candidate)
                 || hasParentTraversal
             if looksExternal {
+                if isWindowsDrivePrefixed(candidate) && !WorkspaceScope.isAbsolute(candidate) {
+                    // Drive-relative paths like `C:foo` cannot be safely resolved inside workspace.
+                    allPathsInsideWorkspace = false
+                    return
+                }
                 let resolved = resolveCandidatePath(candidate, relativeTo: currentDir)
                 if !isInsideWorkspace(resolved) {
                     allPathsInsideWorkspace = false

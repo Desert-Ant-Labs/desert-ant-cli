@@ -364,12 +364,13 @@ final class WorkspaceRunnerTests: XCTestCase {
         }
 
         // 1. Compound read-only pipelines & chains staying inside the workspace -> zero prompt (action == nil).
+        let dirShellPath = dir.path.replacingOccurrences(of: "\\", with: "/")
         let inWorkspaceCmds = [
-            "ls \(dir.path) 2>/dev/null && echo --- && ls \(dir.path)/brand/notes 2>/dev/null | head -20",
-            "cd \(dir.path) && git status --short | head -30; echo ---; git log --oneline -5 2>/dev/null; echo ---; ls brand/notes 2>/dev/null | head",
-            "cd \(dir.path) && find . -type f -newer CLAUDE.md -not -path '*/.git/*' 2>/dev/null | head -20; echo ---; ls -lt brand/notes; head -40 brand/notes/chat1.md",
+            "ls \(dirShellPath) 2>/dev/null && echo --- && ls \(dirShellPath)/brand/notes 2>/dev/null | head -20",
+            "cd \(dirShellPath) && git status --short | head -30; echo ---; git log --oneline -5 2>/dev/null; echo ---; ls brand/notes 2>/dev/null | head",
+            "cd \(dirShellPath) && find . -type f -newer CLAUDE.md -not -path '*/.git/*' 2>/dev/null | head -20; echo ---; ls -lt brand/notes; head -40 brand/notes/chat1.md",
             "timeout 20 cat CLAUDE.md | head -80",
-            "V=\"\(dir.path)/brand/notes\"; ls \"$V\" 2>/dev/null | head -10",
+            "V=\"\(dirShellPath)/brand/notes\"; ls \"$V\" 2>/dev/null | head -10",
         ]
         for cmd in inWorkspaceCmds {
             let p = try planFor(cmd)
@@ -382,11 +383,12 @@ final class WorkspaceRunnerTests: XCTestCase {
         let outsideDir = try makeTempDir()
         defer { try? FileManager.default.removeItem(at: outsideDir) }
         try "outside\n".write(to: outsideDir.appendingPathComponent("overview.md"), atomically: true, encoding: .utf8)
+        let outsideShellPath = outsideDir.path.replacingOccurrences(of: "\\", with: "/")
 
         let readOnlyRule = try PermissionStore.parseRule("run:read-only")
         let catStarRule = try PermissionStore.parseRule("run:cat *")
 
-        let outsidePipeline = try planFor("timeout 20 cat \(outsideDir.path)/overview.md | head -80")
+        let outsidePipeline = try planFor("timeout 20 cat \(outsideShellPath)/overview.md | head -80")
         XCTAssertFalse(outsidePipeline.isReadOnlySafe)
         XCTAssertFalse(outsidePipeline.forcePrompt)
         let outsideAction = try XCTUnwrap(outsidePipeline.action)
@@ -394,13 +396,13 @@ final class WorkspaceRunnerTests: XCTestCase {
         XCTAssertFalse(PermissionStore.isAutoEditEligible(outsideAction))
         XCTAssertTrue(PermissionStore.matches(readOnlyRule, action: outsideAction))
 
-        let outsideVar = try planFor("V=\"\(outsideDir.path)\"; ls \"$V\" 2>/dev/null | head -20")
+        let outsideVar = try planFor("V=\"\(outsideShellPath)\"; ls \"$V\" 2>/dev/null | head -20")
         XCTAssertFalse(outsideVar.forcePrompt)
         let outsideVarAction = try XCTUnwrap(outsideVar.action)
         XCTAssertEqual(outsideVarAction.scope, "run:read-only")
         XCTAssertTrue(PermissionStore.matches(readOnlyRule, action: outsideVarAction))
 
-        let singleOutside = try planFor("cat \(outsideDir.path)/overview.md")
+        let singleOutside = try planFor("cat \(outsideShellPath)/overview.md")
         XCTAssertFalse(singleOutside.forcePrompt)
         let singleOutsideAction = try XCTUnwrap(singleOutside.action)
         XCTAssertEqual(singleOutsideAction.scope, "run:read-only")

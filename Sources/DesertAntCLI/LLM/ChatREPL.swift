@@ -5990,17 +5990,21 @@ enum ChatREPL {
         let contGlyph = ChatChrome.continuationPrompt(palette: p)
         var interruptTracker = LineEditor.InterruptExitTracker()
 
-        while true {
+        enum ReadStep {
+            case eof
+            case retry
+            case line(String)
+        }
+        func readNextREPLInput() async -> ReadStep {
             if let bg = activeBgCheck, bg.state.isReady() {
                 await handleCompletedBackgroundCheck(draft: pendingDraftText, lastKeypressAt: pendingLastKeypressAt)
             }
-            let inputRaw: String
             if !pendingQueuedInputs.isEmpty {
                 discardPendingAskCorrection(printNotice: true)
                 await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false)
                 let nextQueued = pendingQueuedInputs.removeFirst()
                 Terminal.writeError("  \(p.dim("❯")) \(nextQueued)\n")
-                inputRaw = nextQueued
+                return .line(nextQueued)
             } else {
                 let composerChrome = ChatChrome.composerChrome(
                     displayName: activeDisplayName(),
@@ -6046,12 +6050,12 @@ enum ChatREPL {
                     discardPendingAskCorrection(printNotice: false)
                     await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false)
                     await drainAbandonedBackgroundChecks()
-                    return
+                    return .eof
                 case .backgroundCheckReady(let draft, let lastKeypressAt):
                     pendingDraftText = draft
                     pendingLastKeypressAt = lastKeypressAt
                     await handleCompletedBackgroundCheck(draft: draft, lastKeypressAt: lastKeypressAt)
-                    continue
+                    return .retry
                 case .cancelBackgroundCheck(let draft):
                     pendingDraftText = draft
                     if pendingAskCorrection != nil {
@@ -6059,14 +6063,14 @@ enum ChatREPL {
                     } else {
                         await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: true)
                     }
-                    continue
+                    return .retry
                 case .startedMessage(let draft):
                     // The model reads the conversation again while the message is typed. This can't wait for the
                     // check to stop, because the keyboard belongs to the editor.
                     pendingDraftText = draft
                     await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false, waitSeconds: 0)
                     startConversationRewarm()
-                    continue
+                    return .retry
                 case .cycleMode(let draft):
                     pendingDraftText = draft
                     pendingLastKeypressAt = lastKeyToRestore
@@ -6082,18 +6086,18 @@ enum ChatREPL {
                     } else {
                         Terminal.writeError("  \(p.dim("Mode:")) \(p.ink(nextMode.displayLabel))\n")
                     }
-                    continue
+                    return .retry
                 case .interrupted(let wasEmpty):
                     if interruptTracker.recordInterrupt(wasEmpty: wasEmpty) {
                         discardPendingAskCorrection(printNotice: false)
                         await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false)
                         await drainAbandonedBackgroundChecks()
-                        return
+                        return .eof
                     }
                     if wasEmpty {
                         Terminal.writeError("  \(p.dim("Press Ctrl-C again to exit (or Ctrl-D)."))\n\n")
                     }
-                    continue
+                    return .retry
                 case .line(let text):
                     interruptTracker.reset()
                     if text.trimmingCharacters(in: .whitespaces).hasPrefix("/") { cancelActiveWarm() }
@@ -6103,8 +6107,2301 @@ enum ChatREPL {
                     if activeBgCheck != nil {
                         await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false)
                     }
-                    inputRaw = text
+                    return .line(text)
                 }
+            }
+
+        }
+
+        func handleSlashSessions(_ arg: String) async {
+            let saved = ChatSessionStore.listLoaded(limit: 20)
+            guard !saved.isEmpty else {
+                Terminal.writeError("  \(p.dim("No saved sessions yet."))\n\n")
+                return
+            }
+            let myPID = ProcessInfo.processInfo.processIdentifier
+            func switchToSavedFolderIfWanted(_ savedFolder: String?, mode: String?) async {
+                guard let folder = savedFolder, !folder.isEmpty else { return }
+                var isDir: ObjCBool = false
+                guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDir), isDir.boolValue else {
+                    return
+                }
+                let savedCanonical = URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path
+                let currentCanonical = URL(fileURLWithPath: activeCwd()).resolvingSymlinksInPath().standardizedFileURL.path
+                #if os(macOS) || os(Windows)
+                if savedCanonical.lowercased() == currentCanonical.lowercased() { return }
+                #else
+                if savedCanonical == currentCanonical { return }
+                #endif
+
+                let shortTarget = CacheLocation.displayPath(folder)
+                let shortCurrent = CacheLocation.displayPath(activeCwd())
+                if TerminalPrompt.isInteractive {
+                    let choice = TerminalPrompt.choose(
+                        "This chat belongs to \(shortTarget)",
+                        choices: [
+                            PromptChoice(value: true, title: "Switch to \(shortTarget)", subtitle: "Use the chat's saved working folder", badge: "saved", badgeStyle: .accent),
+                            PromptChoice(value: false, title: "Keep \(shortCurrent)", subtitle: "Stay in your current working folder"),
+                        ],
+                        palette: p
+                    )
+                    guard choice == true else { return }
+                    let writable = (mode != "ro")
+                    if let scope = try? WorkspaceScope(directory: folder, writable: writable) {
+                        if activeWorkspace?.rootURL != scope.rootURL {
+                            toolPermissions.reset(kind: .write)
+                            toolPermissions.reset(kind: .command)
+                            editHistory = WorkspaceEditHistory(
+                                storageDirectory: scope.stateDirectory,
+                                workspaceRoot: scope.rootURL
+                            )
+                            lockStore = WorkspaceLockStore(storageDirectory: scope.stateDirectory)
+                            resetSessionCommandEdits()
+                            projectPerms = PermissionStore.loadProject(in: scope)
+                            autoEditEnabled = PermissionStore.defaultAutoEdit(
+                                for: scope,
+                                explicitAutoEdit: req.autoEdit,
+                                explicitAsk: req.ask,
+                                projectPerms: projectPerms
+                            )
+                            if autoEditEnabled {
+                                activeMode = .autoEdit
+                            } else if activeMode == .autoEdit {
+                                activeMode = .ask
+                            }
+                            toolPermissions.setAutoEdit(autoEditEnabled)
+                            toolPermissions.setProjectRules(projectPerms.rules, canSave: true)
+                            webAlwaysAllow = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
+                            toolPermissions.setAlwaysAllowWeb(webAlwaysAllow)
+                        }
+                        activeWorkspace = scope
+                        activeWorkspaceProfile = WorkspaceProfile.inspect(workspace: scope, includeNotes: true)
+                        cachedWorkspacePromptBlock = activeWorkspaceProfile.map { WorkspaceProfile.promptBlock(from: $0, useHarness: isHarnessEnabled) }
+                        cachedSkills = SkillRegistry.loadAll(workspace: scope)
+                        integrationCoordinator.updateWorkspace(scope, lockStore: lockStore, projectPerms: projectPerms)
+                        if !isHarnessEnabled { toolsEnabled = true }
+                        await moveToPrivateServer()
+                    }
+                } else {
+                    Terminal.writeError("  \(p.dim("Saved folder: \(shortTarget) (use /dir \(folder) to switch)."))\n")
+                }
+            }
+
+            func applyLoadedSession(_ picked: ChatTranscript.LoadedSession) async {
+                if picked.id == sessionID {
+                    Terminal.writeError("  \(p.dim("Already on session \"\(picked.displayTitle)\"."))\n\n")
+                    return
+                }
+                var openAsFork = false
+                if !picked.isLegacyJSON,
+                   let openPid = ChatSessionLock.holderPID(
+                       forSessionId: picked.id,
+                       filePath: picked.filePath,
+                       excludingPID: myPID
+                   ) {
+                    if TerminalPrompt.isInteractive {
+                        let decision = TerminalPrompt.choose(
+                            "\"\(picked.displayTitle)\" is open in process \(openPid)",
+                            choices: [
+                                PromptChoice(value: true, title: "Open a copy", subtitle: "Fork into a new session without touching the open chat", badge: "safe", badgeStyle: .accent),
+                                PromptChoice(value: false, title: "Cancel", subtitle: "Stay on the current session"),
+                            ],
+                            palette: p
+                        )
+                        guard decision == true else { return }
+                        openAsFork = true
+                    } else {
+                        Terminal.writeError("  \(p.warn("Session \"\(picked.displayTitle)\" (\(picked.id)) is already open in process \(openPid). Close it first or start a copy with `\(Invocation.name) chat --resume \(picked.id) --fork`."))\n\n")
+                        return
+                    }
+                }
+
+                await switchToSavedFolderIfWanted(picked.workspace ?? picked.cwd, mode: picked.workspaceMode)
+
+                sessionName = picked.name
+                systemPrompt = picked.systemPrompt
+                turns = picked.turns.map {
+                    ChatTurnRecord(
+                        userText: $0.userText,
+                        assistantText: $0.assistantText,
+                        transcriptMessages: $0.transcriptMessages,
+                        preTurnPosition: 0
+                    )
+                }
+                compactionSummary = picked.compactionSummary
+                lastAbortedRetry = nil
+                compactionReadFiles = picked.compactionReadFiles
+                compactionModifiedFiles = picked.compactionModifiedFiles
+                askBack = HarnessEngine.AskBackState()
+                heldFold = HarnessEngine.FoldHoldState()
+                lastCompletedCheckOutcome = nil
+                pendingCorrectionNote = nil
+                resetSessionCommandEdits()
+                ChatMessageOrigin.shared.clear()
+                totalGenerated = 0
+                lastMetrics = nil
+
+                if openAsFork {
+                    sessionID = ChatTranscript.newSessionID()
+                    transcript.rotate(newSessionId: sessionID, cwd: activeCwd())
+                    ChatTranscript.writeForkedHistory(
+                        from: picked,
+                        into: transcript,
+                        name: sessionName,
+                        cwd: activeCwd(),
+                        workspace: activeWorkspace?.rootURL.path,
+                        workspaceMode: activeWorkspace?.modeLabel,
+                        model: activeModelID(),
+                        displayName: activeDisplayName(),
+                        edition: editionSlug(activeEdition()),
+                        thinkingLevel: thinkingLevelLabel(),
+                        thinkingVisible: !hideThink,
+                        contextWindow: activeContextLength(),
+                        toolsEnabled: toolsEnabled,
+                        webEnabled: webEnabled,
+                        systemPrompt: systemPrompt,
+                        serverURL: activeServerURL()
+                    )
+                } else if !picked.isLegacyJSON {
+                    sessionID = picked.id
+                    transcript.attach(sessionId: picked.id, filePath: picked.filePath)
+                    transcript.writeSessionInfo(
+                        name: sessionName,
+                        cwd: activeCwd(),
+                        workspace: activeWorkspace?.rootURL.path,
+                        workspaceMode: activeWorkspace?.modeLabel,
+                        toolsEnabled: toolsEnabled,
+                        webEnabled: webEnabled,
+                        pid: Int(myPID)
+                    )
+                } else {
+                    sessionID = picked.id
+                    transcript.rotate(newSessionId: picked.id, cwd: activeCwd())
+                    writeFreshSessionHeader()
+                }
+                replayHistoryIntoSession()
+                artifactStore = ContextArtifactStore(sessionId: sessionID)
+                workboardStore = WorkspaceWorkboardStore()
+                lastContextStage = .none
+                lastContextSavedTokens = 0
+                lastContextCompactionMs = 0
+                lastPromptTokensSeen = 0
+                syncStatusMetadata()
+                let verb = openAsFork ? "Forked" : "Loaded"
+                Terminal.writeError("\n  \(p.ok("↺")) \(p.dim("\(verb) \(turns.count) turns from \"\(picked.displayTitle)\"."))\n\n")
+            }
+            if !arg.isEmpty {
+                if let idx = Int(arg), idx >= 1, idx <= saved.count {
+                    await applyLoadedSession(saved[idx - 1])
+                } else if let found = ChatSessionStore.find(idOrName: arg) {
+                    await applyLoadedSession(found)
+                } else {
+                    Terminal.writeError("  \(p.warn("No saved session matching '\(arg)'."))\n\n")
+                }
+            } else if TerminalPrompt.isInteractive {
+                let statusHolders = ChatSessionLock.activeStatusHolders()
+                let now = Date()
+                let choices = saved.map { s -> PromptChoice<ChatTranscript.LoadedSession> in
+                    let folderHint = (s.workspace ?? s.cwd).map { " · \(CacheLocation.displayPath($0))" } ?? ""
+                    let recency = Sessions.relativeTime(from: Date(timeIntervalSince1970: s.updatedAt), now: now)
+                    let openPid: Int32? = {
+                        if let p = statusHolders.bySessionId[s.id], p != myPID { return p }
+                        if !s.isLegacyJSON, let lp = ChatSessionLock.probeLockHolder(forTranscriptPath: s.filePath), lp != myPID { return lp }
+                        return nil
+                    }()
+                    let badge: String?
+                    let style: PromptChoice<ChatTranscript.LoadedSession>.BadgeStyle
+                    if let pid = openPid {
+                        badge = "open (pid \(pid))"
+                        style = .warn
+                    } else if s.modelID == activeModelID() {
+                        badge = "same model"
+                        style = .accent
+                    } else {
+                        badge = nil
+                        style = .dim
+                    }
+                    return PromptChoice(
+                        value: s,
+                        title: s.displayTitle,
+                        subtitle: "\(s.modelID) · \(s.turns.count) \(s.turns.count == 1 ? "turn" : "turns") · \(recency)\(folderHint)",
+                        badge: badge,
+                        badgeStyle: style
+                    )
+                }
+                if let picked = TerminalPrompt.choose(
+                    "Resume a saved chat session",
+                    choices: choices,
+                    palette: p
+                ) {
+                    await applyLoadedSession(picked)
+                }
+            } else {
+                for (idx, s) in saved.prefix(10).enumerated() {
+                    Terminal.writeError("  \(idx + 1). \(p.model(s.id))  \(s.displayTitle)  \(p.dim("(\(s.modelID), \(s.turns.count) turns)"))\n")
+                }
+                Terminal.writeError("\n")
+            }
+            return
+
+        }
+
+        func handleSlashDir(_ arg: String) async {
+            func detachWorkingFolder() {
+                activeWorkspace = nil
+                activeWorkspaceProfile = nil
+                cachedWorkspacePromptBlock = nil
+                cachedSkills = SkillRegistry.loadAll(workspace: nil)
+                projectPerms = PermissionStore.ProjectSettings()
+                autoEditEnabled = false
+                if activeMode == .autoEdit { activeMode = .ask }
+                webAlwaysAllow = req.allowWeb || globalPerms.alwaysAllowWeb
+                toolPermissions.setAutoEdit(false)
+                toolPermissions.setAlwaysAllowWeb(webAlwaysAllow)
+                toolPermissions.setProjectRules([], canSave: false)
+                toolPermissions.reset(kind: .write)
+                toolPermissions.reset(kind: .command)
+                editHistory = WorkspaceEditHistory()
+                lockStore = WorkspaceLockStore()
+                resetSessionCommandEdits()
+                integrationCoordinator.updateWorkspace(nil, lockStore: lockStore, projectPerms: projectPerms)
+                transcript.writeSessionInfo(cwd: activeCwd(), workspace: nil, workspaceMode: nil)
+                syncStatusMetadata()
+                if !toolsEnabled && !webEnabled { replayHistoryIntoSession() }
+                Terminal.writeError("  \(p.dim("Working folder detached for this session."))\n\n")
+            }
+
+            func connectWorkingFolder(_ targetPath: String, writable: Bool) async {
+                do {
+                    let scope = try WorkspaceConfig.save(path: targetPath, writable: writable, createIfMissing: true)
+                    if activeWorkspace?.rootURL != scope.rootURL {
+                        toolPermissions.reset(kind: .write)
+                        toolPermissions.reset(kind: .command)
+                        editHistory = WorkspaceEditHistory(
+                            storageDirectory: scope.stateDirectory,
+                            workspaceRoot: scope.rootURL
+                        )
+                        lockStore = WorkspaceLockStore(storageDirectory: scope.stateDirectory)
+                        resetSessionCommandEdits()
+                        projectPerms = PermissionStore.loadProject(in: scope)
+                        autoEditEnabled = PermissionStore.defaultAutoEdit(
+                            for: scope,
+                            explicitAutoEdit: req.autoEdit,
+                            explicitAsk: req.ask,
+                            projectPerms: projectPerms
+                        )
+                        if autoEditEnabled {
+                            activeMode = .autoEdit
+                        } else if activeMode == .autoEdit {
+                            activeMode = .ask
+                        }
+                        toolPermissions.setAutoEdit(autoEditEnabled)
+                        toolPermissions.setProjectRules(projectPerms.rules, canSave: true)
+                        webAlwaysAllow = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
+                        toolPermissions.setAlwaysAllowWeb(webAlwaysAllow)
+                    }
+                    activeWorkspace = scope
+                    activeWorkspaceProfile = WorkspaceProfile.inspect(workspace: scope, includeNotes: true)
+                    cachedWorkspacePromptBlock = activeWorkspaceProfile.map { WorkspaceProfile.promptBlock(from: $0, useHarness: isHarnessEnabled) }
+                    cachedSkills = SkillRegistry.loadAll(workspace: scope)
+                    integrationCoordinator.updateWorkspace(scope, lockStore: lockStore, projectPerms: projectPerms)
+                    if !isHarnessEnabled { toolsEnabled = true }
+                    await moveToPrivateServer()
+                    transcript.writeSessionInfo(
+                        cwd: scope.rootURL.path,
+                        workspace: scope.rootURL.path,
+                        workspaceMode: scope.modeLabel
+                    )
+                    syncStatusMetadata()
+                    let modeText = scope.writable ? "read & write" : "read-only"
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working folder set to")) \(p.ink(scope.shortPath)) \(p.faint("(\(modeText), saved)"))\n\n")
+                    if autoEditEnabled {
+                        Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: scope.displayName)))\n\n")
+                    }
+                } catch {
+                    Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                }
+            }
+
+            let lowerDirArg = arg.lowercased()
+            if arg.isEmpty {
+                if TerminalPrompt.isInteractive {
+                    enum DirPickAction {
+                        case nativePicker
+                        case selectPath(String)
+                        case customPath
+                        case toggleWritable
+                        case disconnect
+                    }
+                    var choices: [PromptChoice<DirPickAction>] = []
+                    if NativeFilePicker.isSupported {
+                        choices.append(PromptChoice(
+                            value: .nativePicker,
+                            title: "Choose folder in \(NativeFilePicker.platformPickerLabel)...",
+                            subtitle: "Open the system folder picker",
+                            badge: NativeFilePicker.platformPickerLabel,
+                            badgeStyle: .accent
+                        ))
+                    }
+                    let recents = WorkspaceConfig.recentFolders(
+                        current: activeWorkspace,
+                        extraPaths: [activeCwd()],
+                        limit: 6
+                    )
+                    var seenKeys: Set<String> = []
+                    if let ws = activeWorkspace {
+                        seenKeys.insert(WorkspaceScope.normalizedPathKey(ws.rootURL.path))
+                    }
+                    for item in recents {
+                        let key = WorkspaceScope.normalizedPathKey(WorkspaceConfig.expandPath(item.path))
+                        guard !seenKeys.contains(key) else { continue }
+                        seenKeys.insert(key)
+                        choices.append(PromptChoice(
+                            value: .selectPath(item.path),
+                            title: item.displayName,
+                            subtitle: item.path,
+                            badge: "recent",
+                            badgeStyle: .dim
+                        ))
+                    }
+                    let defaultKey = WorkspaceScope.normalizedPathKey(WorkspaceConfig.defaultFolderURL.path)
+                    if !seenKeys.contains(defaultKey) {
+                        choices.append(PromptChoice(
+                            value: .selectPath(WorkspaceConfig.defaultDisplayPath),
+                            title: "DesertAnt",
+                            subtitle: WorkspaceConfig.defaultDisplayPath,
+                            badge: "default",
+                            badgeStyle: .dim
+                        ))
+                    }
+                    choices.append(PromptChoice(
+                        value: .customPath,
+                        title: "Type a folder path...",
+                        subtitle: "Enter any path such as ~/Documents/Notes"
+                    ))
+                    if let ws = activeWorkspace {
+                        choices.append(PromptChoice(
+                            value: .toggleWritable,
+                            title: ws.writable ? "Switch to read-only" : "Enable read & write",
+                            subtitle: ws.shortPath,
+                            badge: ws.writable ? "ro" : "rw",
+                            badgeStyle: .model
+                        ))
+                        choices.append(PromptChoice(
+                            value: .disconnect,
+                            title: "Disconnect working folder",
+                            subtitle: "Detach \(ws.displayName) for this session",
+                            badge: "off",
+                            badgeStyle: .warn
+                        ))
+                    }
+                    let hint = activeWorkspace.map {
+                        "Current: \($0.shortPath) (\($0.writable ? "read & write" : "read-only"))"
+                    } ?? "No working folder connected"
+                    if let action = TerminalPrompt.choose("Working folder", hint: hint, choices: choices, palette: p) {
+                        switch action {
+                        case .nativePicker:
+                            do {
+                                let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
+                                if let picked = try NativeFilePicker.pickFolder(defaultDirectory: startDir) {
+                                    await connectWorkingFolder(picked, writable: activeWorkspace?.writable ?? true)
+                                } else {
+                                    Terminal.writeError("  \(p.dim("Folder selection cancelled."))\n\n")
+                                }
+                            } catch {
+                                Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                            }
+                        case .selectPath(let pickedPath):
+                            await connectWorkingFolder(pickedPath, writable: activeWorkspace?.writable ?? true)
+                        case .customPath:
+                            Terminal.writeError("  \(p.dim("Folder path:")) ")
+                            if let typed = TerminalPrompt.readLineInterruptible()?.trimmingCharacters(in: .whitespacesAndNewlines),
+                               !typed.isEmpty {
+                                let unquoted = NativeFilePicker.splitShellPaths(typed).first ?? typed
+                                await connectWorkingFolder(unquoted, writable: activeWorkspace?.writable ?? true)
+                            } else {
+                                Terminal.writeError("\n")
+                            }
+                        case .toggleWritable:
+                            if let ws = activeWorkspace {
+                                await connectWorkingFolder(ws.rootURL.path, writable: !ws.writable)
+                            }
+                        case .disconnect:
+                            detachWorkingFolder()
+                        }
+                    } else {
+                        Terminal.writeError("\n")
+                    }
+                } else if let ws = activeWorkspace {
+                    Terminal.writeError("  \(p.dim("Working folder:")) \(p.ink(ws.shortPath)) \(p.faint("(\(ws.writable ? "read & write" : "read-only"))"))\n\n")
+                } else {
+                    Terminal.writeError("  \(p.dim("No working folder active. Run")) \(p.model("/dir ~/DesertAnt")) \(p.dim("to connect one."))\n\n")
+                }
+            } else if lowerDirArg == "off" || lowerDirArg == "clear" {
+                detachWorkingFolder()
+            } else if lowerDirArg == "pick" || lowerDirArg == "browse" {
+                do {
+                    let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
+                    if let picked = try NativeFilePicker.pickFolder(defaultDirectory: startDir) {
+                        await connectWorkingFolder(picked, writable: activeWorkspace?.writable ?? true)
+                    } else {
+                        Terminal.writeError("  \(p.dim("Folder selection cancelled."))\n\n")
+                    }
+                } catch {
+                    Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                }
+            } else {
+                let cleanedArg = NativeFilePicker.splitShellPaths(arg).first ?? arg
+                await connectWorkingFolder(cleanedArg, writable: true)
+            }
+            return
+
+        }
+
+        func handleSyncSlashCommand(_ cmd: String, _ arg: String) -> Bool {
+            switch cmd {
+            case "/help":
+                var cmds: [(String, String)] = ChatSlashCommands.all.map { c in
+                    let sig = c.arguments.map { "\(c.name) \($0)" } ?? c.name
+                    return (sig, c.description)
+                }
+                if isDiffusionModel() {
+                    cmds.insert(contentsOf: [
+                        ("/preset fast|balanced|quality", "Apply DiffusionGemma speed/quality preset"),
+                        ("/canvas 64|128|256", "Set parallel diffusion canvas length"),
+                        ("/entropy <0.01..1.0>", "Set Entropy-Bound denoising threshold"),
+                        ("/steps <4..128>", "Set max denoising steps per canvas"),
+                    ], at: 2)
+                }
+                Terminal.writeError("\n")
+                for (k, v) in cmds {
+                    Terminal.writeError("  \(p.model(k.padding(toLength: 32, withPad: " ", startingAt: 0)))\(p.dim(v))\n")
+                }
+                Terminal.writeError("\n  \(p.faint("Tip: press Esc during a reply to stop and keep partial output; type + Enter while working to queue your next message."))\n\n")
+                return true
+
+            case "/rename", "/name":
+                guard !arg.isEmpty else {
+                    if let current = sessionName {
+                        Terminal.writeError("  \(p.dim("Session title: \(current). Use /rename <title> to change it."))\n\n")
+                    } else {
+                        Terminal.writeError("  \(p.dim("Usage: /rename <title>"))\n\n")
+                    }
+                    return true
+                }
+                sessionName = arg
+                transcript.writeSessionInfo(name: arg)
+                syncStatusMetadata()
+                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Session renamed to \"\(arg)\"."))\n\n")
+                return true
+
+            case "/new":
+                startNewTranscriptFile(newTitle: arg.isEmpty ? nil : arg)
+                let note = sessionName.map { "Started new chat \"\($0)\"." } ?? "Started a new chat."
+                Terminal.writeError("  \(p.ok("✓")) \(p.dim(note))\n\n")
+                return true
+
+            case "/clear":
+                startNewTranscriptFile()
+                Terminal.writeError("  \(p.dim("Conversation cleared."))\n\n")
+                return true
+
+            case "/tools":
+                switch arg.lowercased() {
+                case "on", "true", "enable":
+                    toolsEnabled = true
+                    transcript.writeSessionInfo(toolsEnabled: true)
+                    syncStatusMetadata()
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Local specialist tools enabled (\(Runners.all.count) models: voz, redact, tongue, emo, gist, eye, ...)."))\n\n")
+                case "off", "false", "disable":
+                    toolsEnabled = false
+                    transcript.writeSessionInfo(toolsEnabled: false)
+                    syncStatusMetadata()
+                    if activeWorkspace == nil && !webEnabled { replayHistoryIntoSession() }
+                    Terminal.writeError("  \(p.dim(activeWorkspace == nil ? "Local specialist tools disabled." : "Local specialist tools disabled. Working folder tools stay on until /dir off."))\n\n")
+                default:
+                    toolsEnabled.toggle()
+                    transcript.writeSessionInfo(toolsEnabled: toolsEnabled)
+                    syncStatusMetadata()
+                    if !toolsEnabled && activeWorkspace == nil && !webEnabled { replayHistoryIntoSession() }
+                    let state = toolsEnabled
+                        ? "enabled (\(Runners.all.count) local specialists)"
+                        : (activeWorkspace == nil ? "disabled" : "disabled. Working folder tools stay on until /dir off")
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Local specialist tools \(state)."))\n\n")
+                }
+                return true
+
+            case "/mode", "/plan":
+                let rawTarget = cmd == "/plan"
+                    ? (arg.isEmpty ? "plan" : arg)
+                    : arg
+                let trimmedTarget = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmedTarget.isEmpty {
+                    Terminal.writeError("  \(p.dim("Mode:")) \(activeMode == .autoEdit ? p.warn(activeMode.displayLabel) : p.ink(activeMode.displayLabel)) \(p.faint("(press Shift+Tab or run /mode plan | ask | auto-edit)"))\n\n")
+                    return true
+                }
+                guard let nextMode = HarnessMode.parse(trimmedTarget) else {
+                    Terminal.writeError("  \(p.warn("Use /mode [plan|ask|auto-edit] (or press Shift+Tab)."))\n\n")
+                    return true
+                }
+                if nextMode == .autoEdit {
+                    guard let ws = activeWorkspace else {
+                        Terminal.writeError("  \(p.warn("Connect a working folder first with /dir <folder>."))\n\n")
+                        return true
+                    }
+                    guard ws.writable else {
+                        Terminal.writeError("  \(p.warn("Working folder '\(ws.displayName)' is read-only. Reconnect it writable to use auto-edit."))\n\n")
+                        return true
+                    }
+                }
+                activeMode = nextMode
+                autoEditEnabled = (nextMode == .autoEdit)
+                toolPermissions.setAutoEdit(autoEditEnabled)
+                syncStatusMetadata()
+                switch nextMode {
+                case .plan:
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Plan mode on. The assistant reads and plans without editing files or running commands. Press Shift+Tab or run /mode ask to apply."))\n\n")
+                case .ask:
+                    if toolPermissions.isAllowAllEnabled {
+                        Terminal.writeError("  \(p.warn("!")) \(p.dim("Ask mode selected, but --allow-all is active for this session. Only /mode plan pauses writes; restart without --allow-all to re-enable prompts."))\n\n")
+                    } else {
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Ask mode on. Edits and commands ask for approval before running."))\n\n")
+                    }
+                case .autoEdit:
+                    Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: activeWorkspace?.displayName)))\n\n")
+                }
+                return true
+
+            case "/check":
+                guard isHarnessEnabled else {
+                    Terminal.writeError("  \(p.warn("The check needs Ant Stride, and this build does not have it."))\n\n")
+                    return true
+                }
+                switch arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
+                case "on", "true", "enable": checkEnabled = true
+                case "off", "false", "disable": checkEnabled = false
+                case "": checkEnabled.toggle()
+                default:
+                    Terminal.writeError("  \(p.warn("Use /check on or /check off."))\n\n")
+                    return true
+                }
+                syncStatusMetadata()
+                Terminal.writeError("  \(p.dim(checkEnabled ? "The check after answers is on for this session." : "The check after answers is off for this session."))\n\n")
+                return true
+
+            case "/scout":
+                guard isHarnessEnabled else {
+                    Terminal.writeError("  \(p.warn("Desert Ant Scout needs Ant Stride, and this build does not have it."))\n\n")
+                    return true
+                }
+                let scoutArg = arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                switch scoutArg {
+                case "", "status":
+                    syncStatusMetadata()
+                    let snap = ScoutRuntime.shared.currentStatus
+                    Terminal.writeError("  \(p.dim("Scout:")) \(p.ink(snap.oneLineSummary))\n\n")
+                case "on", "true", "enable":
+                    scoutEnabled = true
+                    scoutOverrideEnvNoScout = true
+                    scoutDisableReason = nil
+                    syncScoutRuntime(forceRefresh: true)
+                    syncStatusMetadata()
+                    let snap = ScoutRuntime.shared.currentStatus
+                    Terminal.writeError("  \(p.dim("Scout:")) \(p.ink(snap.oneLineSummary))\n\n")
+                case "off", "false", "disable":
+                    scoutEnabled = false
+                    scoutOverrideEnvNoScout = false
+                    scoutDisableReason = "turned off with /scout off"
+                    ScoutRuntime.shared.disable(reason: "turned off with /scout off")
+                    syncStatusMetadata()
+                    Terminal.writeError("  \(p.dim("Desert Ant Scout is off for this session."))\n\n")
+                default:
+                    Terminal.writeError("  \(p.warn("Use /scout, /scout on, /scout off, or /scout status."))\n\n")
+                }
+                return true
+
+            case "/auto-edit", "/autoedit":
+                let sub = arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                switch sub {
+                case "":
+                    let stateLabel = autoEditEnabled ? "on" : "off"
+                    let savedNote = (autoEditEnabled && projectPerms.autoEdit) ? " (saved for this project)" : ""
+                    Terminal.writeError("  \(p.dim("Auto-edit:")) \(autoEditEnabled ? p.warn(stateLabel) : p.faint(stateLabel))\(p.faint(savedNote))\n")
+                    if autoEditEnabled {
+                        Terminal.writeError("  \(p.warn("!")) \(p.dim(PermissionStore.autoEditWarning(folderName: activeWorkspace?.displayName)))\n")
+                    } else {
+                        Terminal.writeError("  \(p.faint("Use /auto-edit on, /auto-edit save (for this project), or /auto-edit off."))\n")
+                    }
+                    Terminal.writeError("\n")
+                case "on", "true", "enable", "save", "project":
+                    guard let ws = activeWorkspace else {
+                        Terminal.writeError("  \(p.warn("Connect a working folder first with /dir <folder>."))\n\n")
+                        return true
+                    }
+                    guard ws.writable else {
+                        Terminal.writeError("  \(p.warn("Working folder '\(ws.displayName)' is read-only. Reconnect it writable to use auto-edit."))\n\n")
+                        return true
+                    }
+                    autoEditEnabled = true
+                    activeMode = .autoEdit
+                    toolPermissions.setAutoEdit(true)
+                    if sub == "save" || sub == "project" {
+                        projectPerms.autoEdit = true
+                        try? PermissionStore.saveProject(projectPerms, in: ws)
+                        integrationCoordinator.recordCLIAutoEditWrite(true)
+                    }
+                    syncStatusMetadata()
+                    let savedTag = (sub == "save" || sub == "project") ? " Saved for \(ws.displayName)." : ""
+                    Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: ws.displayName)))\(p.dim(savedTag))\n\n")
+                case "off", "false", "disable":
+                    autoEditEnabled = false
+                    if activeMode == .autoEdit { activeMode = .ask }
+                    toolPermissions.setAutoEdit(false)
+                    if let ws = activeWorkspace, projectPerms.autoEdit {
+                        projectPerms.autoEdit = false
+                        try? PermissionStore.saveProject(projectPerms, in: ws)
+                        integrationCoordinator.recordCLIAutoEditWrite(false)
+                    }
+                    syncStatusMetadata()
+                    if toolPermissions.isAllowAllEnabled {
+                        Terminal.writeError("  \(p.warn("!")) \(p.dim("Auto-edit is off, but --allow-all is active for this session. Restart without --allow-all to re-enable prompts."))\n\n")
+                    } else {
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Auto-edit is off. File edits ask before writing."))\n\n")
+                    }
+                default:
+                    Terminal.writeError("  \(p.warn("Use /auto-edit [on|off|save]."))\n\n")
+                }
+                return true
+
+            case "/allow", "/permissions":
+                let allowParts = arg.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
+                let allowSub = allowParts.first.map { String($0).lowercased() } ?? ""
+                let allowRest = allowParts.count > 1 ? String(allowParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+
+                func printPermissionsOverview() {
+                    if toolPermissions.isAllowAllEnabled {
+                        Terminal.writeError("  \(p.dim("Approvals:")) \(p.warn("allow-all (skipping all prompts this session)"))\n")
+                    }
+                    let editDesc = autoEditEnabled
+                        ? (projectPerms.autoEdit ? "on (saved for project)" : "on (session)")
+                        : "off (ask each edit)"
+                    let webDesc = webAlwaysAllow ? "always allow (saved)" : "ask each time"
+                    Terminal.writeError("  \(p.dim("Auto-edit:")) \(autoEditEnabled ? p.warn(editDesc) : p.ink(editDesc))  ·  \(p.dim("Web:")) \(p.ink(webDesc))\n")
+                    let pRules = toolPermissions.currentProjectRules
+                    if let ws = activeWorkspace {
+                        if pRules.isEmpty {
+                            Terminal.writeError("  \(p.dim("Project allowlist (\(ws.displayName)):")) \(p.faint("empty"))\n")
+                        } else {
+                            Terminal.writeError("  \(p.dim("Project allowlist (\(ws.displayName)):"))\n")
+                            for (idx, rule) in pRules.enumerated() {
+                                Terminal.writeError("    \(p.faint("\(idx + 1).")) \(p.ink(rule.displayString))\n")
+                            }
+                        }
+                    }
+                    let sRules = toolPermissions.currentSessionRules
+                    if !sRules.isEmpty {
+                        Terminal.writeError("  \(p.dim("Session rules:")) \(p.ink(sRules.map(\.displayString).joined(separator: ", ")))\n")
+                    }
+                    let sGrants = toolPermissions.currentSessionGrants
+                    if !sGrants.isEmpty {
+                        let labels = sGrants.map { "\($0.kind.rawValue):\($0.scope)" }.joined(separator: ", ")
+                        Terminal.writeError("  \(p.dim("Session grants:")) \(p.faint(labels))\n")
+                    }
+                    Terminal.writeError("  \(p.faint("Add: /allow docs/*.md  ·  /allow web:docs.swift.org  ·  /allow rm <n>  ·  /allow clear"))\n\n")
+                }
+
+                switch allowSub {
+                case "", "list", "status":
+                    printPermissionsOverview()
+                case "clear":
+                    projectPerms.rules = []
+                    if let ws = activeWorkspace {
+                        try? PermissionStore.saveProject(projectPerms, in: ws)
+                    }
+                    toolPermissions.setProjectRules([], canSave: activeWorkspace != nil)
+                    toolPermissions.reset()
+                    syncStatusMetadata()
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Cleared project allowlist rules and session grants."))\n\n")
+                case "rm", "remove", "delete":
+                    guard !allowRest.isEmpty else {
+                        Terminal.writeError("  \(p.warn("Pass a rule number or pattern: /allow rm 1 or /allow rm docs/*.md."))\n\n")
+                        return true
+                    }
+                    var updated = toolPermissions.currentProjectRules
+                    let removed: PermissionStore.Rule?
+                    if let idx = Int(allowRest), idx >= 1, idx <= updated.count {
+                        removed = updated.remove(at: idx - 1)
+                    } else if let parsed = try? PermissionStore.parseRule(allowRest),
+                              let matchIdx = updated.firstIndex(of: parsed) {
+                        removed = updated.remove(at: matchIdx)
+                    } else if let matchIdx = updated.firstIndex(where: { $0.displayString.lowercased() == allowRest.lowercased() || $0.pattern.lowercased() == allowRest.lowercased() }) {
+                        removed = updated.remove(at: matchIdx)
+                    } else {
+                        removed = nil
+                    }
+                    guard let removed else {
+                        Terminal.writeError("  \(p.warn("No project allowlist rule matching '\(allowRest)'."))\n\n")
+                        return true
+                    }
+                    projectPerms.rules = updated
+                    if let ws = activeWorkspace {
+                        try? PermissionStore.saveProject(projectPerms, in: ws)
+                    }
+                    toolPermissions.setProjectRules(updated, canSave: activeWorkspace != nil)
+                    syncStatusMetadata()
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed allowlist rule \(removed.displayString)."))\n\n")
+                case "web":
+                    webEnabled = true
+                    webAlwaysAllow = true
+                    globalPerms.alwaysAllowWeb = true
+                    try? PermissionStore.saveGlobal(globalPerms)
+                    toolPermissions.setAlwaysAllowWeb(true)
+                    transcript.writeSessionInfo(webEnabled: true)
+                    syncStatusMetadata()
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim(PermissionStore.webAlwaysAllowNotice))\n\n")
+                case "edit", "edits":
+                    guard let ws = activeWorkspace, ws.writable else {
+                        Terminal.writeError("  \(p.warn("Connect a writable working folder first with /dir <folder>."))\n\n")
+                        return true
+                    }
+                    autoEditEnabled = true
+                    activeMode = .autoEdit
+                    toolPermissions.setAutoEdit(true)
+                    syncStatusMetadata()
+                    Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: ws.displayName)))\n\n")
+                default:
+                    let rawPattern = allowSub == "add" ? allowRest : arg.trimmingCharacters(in: .whitespacesAndNewlines)
+                    do {
+                        let rule = try PermissionStore.parseRule(rawPattern)
+                        if let ws = activeWorkspace {
+                            if !projectPerms.rules.contains(rule) {
+                                projectPerms.rules.append(rule)
+                                try? PermissionStore.saveProject(projectPerms, in: ws)
+                            }
+                            toolPermissions.addProjectRule(rule)
+                            syncStatusMetadata()
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Allowed \(rule.displayString) in \(ws.displayName) (saved)."))\n\n")
+                        } else {
+                            toolPermissions.addSessionRule(rule)
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Allowed \(rule.displayString) for this session."))\n\n")
+                        }
+                    } catch {
+                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                    }
+                }
+                return true
+
+            case "/protect", "/warn-list":
+                guard let ws = activeWorkspace else {
+                    Terminal.writeError("  \(p.warn("Connect a working folder first with /dir <folder>."))\n\n")
+                    return true
+                }
+                let pParts = arg.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
+                let pSub = pParts.first.map { String($0).lowercased() } ?? ""
+                let pRest = pParts.count > 1 ? String(pParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                switch pSub {
+                case "", "list", "status":
+                    if projectPerms.protectedPaths.isEmpty {
+                        Terminal.writeError("  \(p.dim("Project protected paths (\(ws.displayName)):")) \(p.faint("none (built-in defaults still active)"))\n")
+                    } else {
+                        Terminal.writeError("  \(p.dim("Project protected paths (\(ws.displayName)):"))\n")
+                        for (idx, pat) in projectPerms.protectedPaths.enumerated() {
+                            Terminal.writeError("    \(p.faint("\(idx + 1).")) \(p.ink(pat))\n")
+                        }
+                    }
+                    Terminal.writeError("  \(p.faint("Built-in defaults always confirm: AGENTS.md, CI workflows, Package.swift, package.json, Cargo.toml, lockfiles, Dockerfile, Makefile."))\n")
+                    Terminal.writeError("  \(p.faint("Add with /protect <pattern> (e.g. chapters/final/** or pricing.md), remove with /protect rm <n|pattern>."))\n\n")
+                case "clear":
+                    projectPerms.protectedPaths = []
+                    try? PermissionStore.saveProject(projectPerms, in: ws)
+                    syncStatusMetadata()
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Cleared custom protected paths for \(ws.displayName). Built-in defaults stay active."))\n\n")
+                case "rm", "remove", "del", "delete":
+                    guard !pRest.isEmpty else {
+                        Terminal.writeError("  \(p.warn("Specify a protected path number or pattern to remove."))\n\n")
+                        return true
+                    }
+                    var updated = projectPerms.protectedPaths
+                    let removed: String?
+                    if let n = Int(pRest), n >= 1, n <= updated.count {
+                        removed = updated.remove(at: n - 1)
+                    } else if let idx = updated.firstIndex(where: { $0.lowercased() == pRest.lowercased() }) {
+                        removed = updated.remove(at: idx)
+                    } else {
+                        removed = nil
+                    }
+                    guard let removed else {
+                        Terminal.writeError("  \(p.warn("No custom protected path matched '\(pRest)'."))\n\n")
+                        return true
+                    }
+                    projectPerms.protectedPaths = updated
+                    try? PermissionStore.saveProject(projectPerms, in: ws)
+                    syncStatusMetadata()
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed protected path '\(removed)'."))\n\n")
+                default:
+                    let rawPat = pSub == "add" ? pRest : arg.trimmingCharacters(in: .whitespacesAndNewlines)
+                    do {
+                        let norm = try ProtectedPaths.normalizePattern(rawPat)
+                        if !projectPerms.protectedPaths.contains(norm) {
+                            projectPerms.protectedPaths.append(norm)
+                            try? PermissionStore.saveProject(projectPerms, in: ws)
+                        }
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Protected '\(norm)' in \(ws.displayName). Edits will always ask before writing."))\n\n")
+                    } catch {
+                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                    }
+                }
+                return true
+
+            case "/code":
+                let lang = CodeLanguage(rawValue: arg.lowercased()) ?? .swift
+                guard let entry = LLMCatalog.resolve(activeModelID()) else {
+                    Terminal.writeError("  \(p.warn("SDK code export is available for curated catalog models."))\n\n")
+                    return true
+                }
+                let sample = turns.last?.userText ?? "Explain how memory-mapped weights speed up local inference."
+                let snippet = SDKCodeGenerator.generateForLLM(
+                    entry: entry,
+                    edition: activeEdition(),
+                    language: lang,
+                    systemPrompt: systemPrompt,
+                    diffusion: activeDiffusionOptions(),
+                    samplePrompt: sample
+                )
+                let copied = LLMBenchShare.copyToClipboard(snippet.install + "\n\n" + snippet.code)
+                let width = ChatChrome.cardWidth()
+                Terminal.writeError("\n  \(p.model(entry.displayName))  \(p.dim(lang.displayName))  \(p.faint("SDK \(snippet.sdkVersion)"))\n")
+                Terminal.writeError("  \(p.rule(width - 2))\n")
+                for line in snippet.install.split(separator: "\n", omittingEmptySubsequences: false) {
+                    Terminal.writeError("  \(p.dim(String(line)))\n")
+                }
+                Terminal.writeError("\n")
+                for line in snippet.code.split(separator: "\n", omittingEmptySubsequences: false) {
+                    Terminal.writeError("  \(String(line))\n")
+                }
+                Terminal.writeError("\n")
+                if copied {
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Copied to clipboard."))\n\n")
+                }
+                return true
+
+            case "/preset":
+                guard isDiffusionModel() else {
+                    Terminal.writeError("  \(p.dim("Presets apply to DiffusionGemma models."))\n\n")
+                    return true
+                }
+                guard let preset = DiffusionPreset(rawValue: arg.lowercased()) else {
+                    let list = DiffusionPreset.allCases.map { "\($0.rawValue) (\($0.summary))" }.joined(separator: "  ·  ")
+                    Terminal.writeError("  \(p.dim("Usage: /preset fast | balanced | quality"))\n  \(p.faint(list))\n\n")
+                    return true
+                }
+                canvasLength = preset.canvasLength
+                entropyBound = preset.entropyBound
+                maxSteps = preset.maxSteps
+                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Diffusion preset \(preset.rawValue): \(preset.summary)."))\n\n")
+                return true
+
+            case "/canvas":
+                guard isDiffusionModel() else {
+                    Terminal.writeError("  \(p.dim("Canvas length applies to DiffusionGemma models."))\n\n")
+                    return true
+                }
+                guard let len = Int(arg), [64, 128, 256].contains(len) else {
+                    let cur = canvasLength ?? LLMDiffusionOptions.defaultCanvasLength
+                    Terminal.writeError("  \(p.dim("Canvas length: \(cur). Pass 64, 128, or 256 (e.g. `/canvas 128`)."))\n\n")
+                    return true
+                }
+                canvasLength = len
+                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Canvas length set to \(len) tokens."))\n\n")
+                return true
+
+            case "/entropy":
+                guard isDiffusionModel() else {
+                    Terminal.writeError("  \(p.dim("Entropy bound applies to DiffusionGemma models."))\n\n")
+                    return true
+                }
+                guard let h = Float(arg), h > 0, h <= 2.0 else {
+                    let cur = entropyBound ?? LLMDiffusionOptions.default.entropyBound
+                    Terminal.writeError("  \(p.dim(String(format: "Entropy bound: %.2f. Pass 0.01..1.0 (lower = higher quality, higher = faster).", cur)))\n\n")
+                    return true
+                }
+                entropyBound = h
+                Terminal.writeError("  \(p.ok("✓")) \(p.dim(String(format: "Entropy bound set to %.2f.", h)))\n\n")
+                return true
+
+            case "/steps":
+                guard isDiffusionModel() else {
+                    Terminal.writeError("  \(p.dim("Max denoising steps apply to DiffusionGemma models."))\n\n")
+                    return true
+                }
+                guard let s = Int(arg), s >= 4, s <= 128 else {
+                    let cur = maxSteps ?? LLMDiffusionOptions.default.maxDenoisingSteps
+                    Terminal.writeError("  \(p.dim("Max denoising steps: \(cur). Pass 4..128 (e.g. `/steps 32`)."))\n\n")
+                    return true
+                }
+                maxSteps = s
+                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Max denoising steps set to \(s)."))\n\n")
+                return true
+
+            case "/diff":
+                guard let ws = activeWorkspace else {
+                    Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
+                    return true
+                }
+                let wantGitDiff = arg.lowercased() == "git" || arg.lowercased().hasPrefix("git ")
+                let diffs = wantGitDiff ? [] : editHistory.cumulativeDiffs(in: ws)
+                if !diffs.isEmpty {
+                    for (path, preview) in diffs {
+                        Terminal.writeError("  \(p.heading(path)) \(p.faint("(\(preview.statsLabel))"))\n")
+                        for line in TerminalApprovalPrompt.formatPreviewLines(preview.lines, palette: p) {
+                            Terminal.writeError("    \(line)\n")
+                        }
+                        Terminal.writeError("\n")
+                    }
+                } else if WorkspaceGit.isGitRepository(at: ws.rootURL) {
+                    let pathFilter = wantGitDiff
+                        ? arg.dropFirst(3).trimmingCharacters(in: .whitespaces)
+                        : arg.trimmingCharacters(in: .whitespaces)
+                    var gitArgs = ["diff", "--no-color"]
+                    if !pathFilter.isEmpty, let resolved = try? ws.resolve(pathFilter) {
+                        gitArgs.append("--")
+                        gitArgs.append(ws.relativePath(for: resolved))
+                    }
+                    let res = WorkspaceGit.runGit(gitArgs, in: ws.rootURL)
+                    let text = res.stdoutText.trimmingCharacters(in: .newlines)
+                    if text.isEmpty {
+                        Terminal.writeError("  \(p.dim("No uncommitted Git changes or recorded session edits."))\n\n")
+                    } else {
+                        let truncated = WorkspaceGit.truncateOutput(text, maxLines: 160, maxBytes: 16 * 1024)
+                        for rawLine in WorkspaceDiff.splitLines(truncated.text) {
+                            if rawLine.hasPrefix("+") && !rawLine.hasPrefix("+++") {
+                                Terminal.writeError("  \(p.ok(rawLine))\n")
+                            } else if rawLine.hasPrefix("-") && !rawLine.hasPrefix("---") {
+                                Terminal.writeError("  \(p.err(rawLine))\n")
+                            } else if rawLine.hasPrefix("@@") || rawLine.hasPrefix("diff --git") {
+                                Terminal.writeError("  \(p.model(rawLine))\n")
+                            } else {
+                                Terminal.writeError("  \(p.dim(rawLine))\n")
+                            }
+                        }
+                        Terminal.writeError("\n")
+                    }
+                } else {
+                    Terminal.writeError("  \(p.dim("No file edits recorded for this folder yet."))\n\n")
+                }
+                return true
+
+            case "/git":
+                guard let ws = activeWorkspace else {
+                    Terminal.writeError("  \(p.dim("No working folder connected. Connect one with /dir <folder>."))\n\n")
+                    return true
+                }
+                guard WorkspaceGit.isGitRepository(at: ws.rootURL) else {
+                    Terminal.writeError("  \(p.dim("\(ws.displayName) is not a Git repository."))\n\n")
+                    return true
+                }
+                let gitParts = arg.split(separator: " ", maxSplits: 1).map(String.init)
+                let sub = gitParts.first?.lowercased() ?? "status"
+                let rest = gitParts.count > 1 ? gitParts[1].trimmingCharacters(in: .whitespaces) : ""
+                switch sub {
+                case "", "status", "st":
+                    if let summary = WorkspaceGit.repoSummary(in: ws) {
+                        var abParts: [String] = []
+                        if summary.ahead > 0 { abParts.append("↑\(summary.ahead)") }
+                        if summary.behind > 0 { abParts.append("↓\(summary.behind)") }
+                        let ab = abParts.isEmpty ? "" : " " + abParts.joined(separator: " ")
+                        Terminal.writeError("  \(p.heading(summary.branch))\(p.faint(ab))\n")
+                        if summary.fileStatus.isEmpty {
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working tree clean."))\n\n")
+                        } else {
+                            for (path, badge) in summary.fileStatus.sorted(by: { $0.key < $1.key }).prefix(40) {
+                                let styledBadge = badge == "A" ? p.ok("A") : (badge == "?" ? p.faint("?") : p.warn("M"))
+                                Terminal.writeError("  \(styledBadge)  \(p.ink(path))\n")
+                            }
+                            if summary.fileStatus.count > 40 {
+                                Terminal.writeError("  \(p.faint("... and \(summary.fileStatus.count - 40) more changed files"))\n")
+                            }
+                            Terminal.writeError("\n")
+                        }
+                    }
+                case "diff":
+                    var gitArgs = ["diff", "--no-color"]
+                    if rest == "--staged" || rest == "staged" {
+                        gitArgs.append("--cached")
+                    } else if !rest.isEmpty, let resolved = try? ws.resolve(rest) {
+                        gitArgs.append("--")
+                        gitArgs.append(ws.relativePath(for: resolved))
+                    }
+                    let res = WorkspaceGit.runGit(gitArgs, in: ws.rootURL)
+                    let text = res.stdoutText.trimmingCharacters(in: .newlines)
+                    if text.isEmpty {
+                        Terminal.writeError("  \(p.dim("No diff."))\n\n")
+                    } else {
+                        let truncated = WorkspaceGit.truncateOutput(text, maxLines: 160, maxBytes: 16 * 1024)
+                        for rawLine in WorkspaceDiff.splitLines(truncated.text) {
+                            if rawLine.hasPrefix("+") && !rawLine.hasPrefix("+++") {
+                                Terminal.writeError("  \(p.ok(rawLine))\n")
+                            } else if rawLine.hasPrefix("-") && !rawLine.hasPrefix("---") {
+                                Terminal.writeError("  \(p.err(rawLine))\n")
+                            } else if rawLine.hasPrefix("@@") || rawLine.hasPrefix("diff --git") {
+                                Terminal.writeError("  \(p.model(rawLine))\n")
+                            } else {
+                                Terminal.writeError("  \(p.dim(rawLine))\n")
+                            }
+                        }
+                        Terminal.writeError("\n")
+                    }
+                case "log":
+                    let count = max(1, min(30, Int(rest) ?? 12))
+                    let res = WorkspaceGit.runGit(["log", "--no-color", "-n", "\(count)", "--format=%h  %ad  %s", "--date=short"], in: ws.rootURL)
+                    let lines = WorkspaceDiff.splitLines(res.stdoutText)
+                    if lines.isEmpty {
+                        Terminal.writeError("  \(p.dim("No commits yet."))\n\n")
+                    } else {
+                        for l in lines {
+                            let parts = l.split(separator: " ", maxSplits: 1).map(String.init)
+                            if parts.count == 2 {
+                                Terminal.writeError("  \(p.model(parts[0])) \(p.dim(parts[1].trimmingCharacters(in: .whitespaces)))\n")
+                            } else {
+                                Terminal.writeError("  \(p.dim(l))\n")
+                            }
+                        }
+                        Terminal.writeError("\n")
+                    }
+                case "branch", "branches":
+                    let res = WorkspaceGit.runGit(["branch", "--no-color", "-vv"], in: ws.rootURL)
+                    for l in WorkspaceDiff.splitLines(res.stdoutText) {
+                        Terminal.writeError("  \(l.hasPrefix("*") ? p.ok(l) : p.dim(l))\n")
+                    }
+                    Terminal.writeError("\n")
+                case "stash":
+                    let res = WorkspaceGit.runGit(["stash", "list"], in: ws.rootURL)
+                    let lines = WorkspaceDiff.splitLines(res.stdoutText)
+                    if lines.isEmpty {
+                        Terminal.writeError("  \(p.dim("No stashes."))\n\n")
+                    } else {
+                        for l in lines { Terminal.writeError("  \(p.dim(l))\n") }
+                        Terminal.writeError("\n")
+                    }
+                default:
+                    Terminal.writeError("  \(p.dim("Usage: /git [status|diff|log|branch|stash]"))\n\n")
+                }
+                return true
+
+            case "/history":
+                guard activeWorkspace != nil else {
+                    Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
+                    return true
+                }
+                let filterPath = arg.isEmpty ? nil : arg
+                let snaps = editHistory.summaries(for: filterPath, limit: 20)
+                if snaps.isEmpty {
+                    Terminal.writeError("  \(p.dim("No saved file snapshots yet."))\n\n")
+                    return true
+                }
+                let fmt = DateFormatter()
+                fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+                for s in snaps {
+                    let stats = "+\(s.addedLines) -\(s.removedLines)"
+                    Terminal.writeError("  \(p.model(s.id))  \(p.ink(s.relativePath))  \(p.faint(stats))  \(p.dim(fmt.string(from: s.timestamp)))\n")
+                }
+                if let dirPath = editHistory.backupDirectoryPath {
+                    Terminal.writeError("  \(p.faint("Backups: \(dirPath)"))\n")
+                }
+                Terminal.writeError("  \(p.faint("Restore any snapshot with /restore <id> (saves a safety backup first)."))\n\n")
+                return true
+
+            case "/revert":
+                guard let ws = activeWorkspace else {
+                    Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
+                    return true
+                }
+                do {
+                    let targetId = arg.isEmpty ? nil : arg
+                    let reverted = try editHistory.revert(id: targetId, in: ws)
+                    if let prev = reverted.previousText, let restored = reverted.restoredText {
+                        lockStore.adjustLocksAfterEdit(relativePath: reverted.relativePath, beforeText: prev, afterText: restored)
+                    }
+                    let action = reverted.removedCreatedFile ? "Removed created file" : "Reverted"
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("\(action) \(reverted.relativePath)."))\n\n")
+                } catch {
+                    Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                }
+                return true
+
+            case "/restore":
+                guard let ws = activeWorkspace else {
+                    Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
+                    return true
+                }
+                guard !arg.isEmpty else {
+                    Terminal.writeError("  \(p.dim("Usage: /restore <snapshot-id>  (list ids with /history)"))\n\n")
+                    return true
+                }
+                do {
+                    let parts = arg.split(separator: " ", maxSplits: 1).map(String.init)
+                    let snapId = parts[0]
+                    let state = parts.count > 1 ? parts[1] : "before"
+                    let restored = try editHistory.restore(id: snapId, state: state, in: ws)
+                    if restored.removedCreatedFile {
+                        _ = lockStore.unlock(relativePath: restored.relativePath)
+                        let safety = restored.safetyRecordId.map { " (saved previous copy as \($0))" } ?? ""
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed \(restored.relativePath) to restore pre-creation state of \(snapId)\(safety)."))\n\n")
+                    } else {
+                        if let prev = restored.previousText, let next = restored.restoredText {
+                            lockStore.adjustLocksAfterEdit(relativePath: restored.relativePath, beforeText: prev, afterText: next)
+                        }
+                        let safety = restored.safetyRecordId.map { " (saved current copy as \($0))" } ?? ""
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Restored \(restored.relativePath) from \(snapId)\(safety)."))\n\n")
+                    }
+                } catch {
+                    Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                }
+                return true
+
+            case "/lock":
+                guard let ws = activeWorkspace else {
+                    Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
+                    return true
+                }
+                let lockParts = LLMRun.splitQuotedTwoArgs(arg)
+                guard lockParts.count == 2 else {
+                    Terminal.writeError("  \(p.dim("Usage: /lock <file> <line | start-end | heading>"))\n\n")
+                    return true
+                }
+                let rawFile = lockParts[0]
+                let targetSpec = lockParts[1].trimmingCharacters(in: .whitespaces)
+                do {
+                    let url = try ws.resolve(rawFile)
+                    let rel = ws.relativePath(for: url)
+                    let rawData = try WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB lock")
+                    guard let fullContent = String(data: rawData, encoding: .utf8) else {
+                        throw RunError("'\(rel)' is binary and cannot be locked by line.")
+                    }
+                    let totalLines = WorkspaceDiff.splitLines(fullContent).count
+                    guard totalLines > 0 else {
+                        throw RunError("'\(rel)' is empty; no lines to lock.")
+                    }
+                    let range: (start: Int, end: Int, label: String?)
+                    if let single = Int(targetSpec) {
+                        guard single >= 1 && single <= totalLines else {
+                            throw RunError("Line \(single) is out of range for \(rel) (1-\(totalLines)).")
+                        }
+                        range = (single, single, nil)
+                    } else if targetSpec.contains("-"),
+                              let dash = targetSpec.firstIndex(of: "-"),
+                              let s = Int(targetSpec[..<dash].trimmingCharacters(in: .whitespaces)),
+                              let e = Int(targetSpec[targetSpec.index(after: dash)...].trimmingCharacters(in: .whitespaces)) {
+                        guard s >= 1 && e >= s && e <= totalLines else {
+                            throw RunError("Line range \(s)-\(e) is out of range for \(rel) (1-\(totalLines)).")
+                        }
+                        range = (s, e, nil)
+                    } else {
+                        let ext = (rel as NSString).pathExtension.lowercased()
+                        let outline = WorkspaceOutline.extract(from: fullContent, pathExtension: ext)
+                        let needle = targetSpec.lowercased()
+                        guard let match = outline.first(where: { $0.title.lowercased().contains(needle) }) else {
+                            throw RunError("Could not parse line range or find heading '\(targetSpec)' in \(rel).")
+                        }
+                        range = (match.line, match.endLine ?? match.line, match.title)
+                    }
+                    let added = lockStore.addLock(
+                        relativePath: rel,
+                        startLine: range.start,
+                        endLine: range.end,
+                        label: range.label,
+                        fileContent: fullContent
+                    )
+                    let preview = added.anchorText.isEmpty ? "" : "  \"\(added.anchorText)\""
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Locked \(added.relativePath) \(added.rangeLabel)\(preview)"))\n\n")
+                } catch {
+                    Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                }
+                return true
+
+            case "/unlock":
+                guard let ws = activeWorkspace else {
+                    Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
+                    return true
+                }
+                let uParts = LLMRun.splitQuotedTwoArgs(arg)
+                guard !uParts.isEmpty, !uParts[0].isEmpty else {
+                    Terminal.writeError("  \(p.dim("Usage: /unlock <file> [line | start-end | all]"))\n\n")
+                    return true
+                }
+                let relPath = (try? ws.resolve(uParts[0])).map { ws.relativePath(for: $0) } ?? uParts[0]
+                let removed: Int
+                if uParts.count == 1 || uParts[1].lowercased() == "all" {
+                    removed = lockStore.unlock(relativePath: relPath)
+                } else if let single = Int(uParts[1]) {
+                    removed = lockStore.unlock(relativePath: relPath, startLine: single, endLine: single)
+                } else if let dash = uParts[1].firstIndex(of: "-"),
+                          let s = Int(uParts[1][..<dash].trimmingCharacters(in: .whitespaces)),
+                          let e = Int(uParts[1][uParts[1].index(after: dash)...].trimmingCharacters(in: .whitespaces)) {
+                    removed = lockStore.unlock(relativePath: relPath, startLine: s, endLine: e)
+                } else {
+                    removed = lockStore.removeLock(id: uParts[1], relativePath: relPath) ? 1 : 0
+                }
+                if removed > 0 {
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed \(removed) \(removed == 1 ? "lock" : "locks") in \(relPath)."))\n\n")
+                } else {
+                    let inlineCount = (try? ws.resolve(relPath))
+                        .flatMap { try? WorkspaceScope.readBounded(from: $0, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB") }
+                        .flatMap { String(data: $0, encoding: .utf8) }
+                        .map { WorkspaceLockStore.extractInlineLocks(relativePath: relPath, content: $0).count } ?? 0
+                    if inlineCount > 0 {
+                        Terminal.writeError("  \(p.dim("No stored locks removed in \(relPath). Inline da:lock markers must be removed directly in the file."))\n\n")
+                    } else {
+                        Terminal.writeError("  \(p.dim("No matching locks found in \(relPath)."))\n\n")
+                    }
+                }
+                return true
+
+            case "/locks":
+                guard let ws = activeWorkspace else {
+                    Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
+                    return true
+                }
+                let list: [WorkspaceLock]
+                if !arg.isEmpty {
+                    let cleanArg = arg.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
+                    let rel = (try? ws.resolve(cleanArg)).map { ws.relativePath(for: $0) } ?? cleanArg
+                    let text = (try? ws.resolve(rel))
+                        .flatMap { try? WorkspaceScope.readBounded(from: $0, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB") }
+                        .flatMap { String(data: $0, encoding: .utf8) }
+                    list = lockStore.locks(for: rel, content: text)
+                } else {
+                    list = lockStore.allUserLocks()
+                }
+                if list.isEmpty {
+                    Terminal.writeError("  \(p.dim("No active line locks. Lock a paragraph or headline with /lock <file> <start-end>."))\n\n")
+                    return true
+                }
+                for item in list {
+                    let tag = item.source == .inline ? " [inline]" : ""
+                    let preview = item.label ?? item.anchorText
+                    Terminal.writeError("  \(p.warn("🔒")) \(p.ink(item.relativePath)) \(p.model(item.shortRangeLabel))\(p.faint(tag))  \(p.dim(preview))\n")
+                }
+                Terminal.writeError("\n")
+                return true
+
+            case "/agents":
+                guard let ws = activeWorkspace else {
+                    Terminal.writeError("  \(p.dim("No working folder connected. Run /dir <folder> first."))\n\n")
+                    return true
+                }
+                let subParts = arg.split(separator: " ", maxSplits: 1).map(String.init)
+                let subCmd = subParts.first?.lowercased() ?? ""
+                if subCmd == "init" || subCmd == "new" {
+                    let tplRaw = subParts.count > 1 ? subParts[1].trimmingCharacters(in: .whitespaces).lowercased() : "writing"
+                    guard let template = WorkspaceAgents.Template(rawValue: tplRaw) else {
+                        Terminal.writeError("  \(p.warn("Unknown template '\(tplRaw)'. Use writing, notes, or code."))\n\n")
+                        return true
+                    }
+                    do {
+                        let created = try WorkspaceAgents.createStarter(in: ws, template: template)
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Created \(created.relativePath) (\(template.title), \(created.wordCount) words). It is now loaded automatically on every turn."))\n\n")
+                    } catch {
+                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                    }
+                } else if subCmd == "edit" {
+                    do {
+                        if WorkspaceAgents.load(in: ws) == nil {
+                            _ = try WorkspaceAgents.createStarter(in: ws, template: .writing)
+                        }
+                        let agentsURL = try ws.resolve(WorkspaceAgents.load(in: ws)?.relativePath ?? "AGENTS.md")
+                        let env = ProcessInfo.processInfo.environment
+                        let visual = env["VISUAL"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let editorVar = env["EDITOR"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        let chosenEditor = !visual.isEmpty ? visual : editorVar
+                        if !chosenEditor.isEmpty {
+                            let proc = Process()
+                            #if os(Windows)
+                            let comspec = env["ComSpec"] ?? "C:\\Windows\\System32\\cmd.exe"
+                            proc.executableURL = URL(fileURLWithPath: comspec)
+                            proc.arguments = ["/c", chosenEditor, agentsURL.path]
+                            #else
+                            proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+                            proc.arguments = ["-c", "\(chosenEditor) \"$1\"", "_", agentsURL.path]
+                            #endif
+                            try proc.run()
+                            proc.waitUntilExit()
+                            if proc.terminationStatus != 0 {
+                                Terminal.writeError("  \(p.warn("Editor exited with status \(proc.terminationStatus)."))\n\n")
+                            } else if let reloaded = WorkspaceAgents.load(in: ws) {
+                                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Reloaded \(reloaded.relativePath) (\(reloaded.wordCount) words)."))\n\n")
+                            }
+                        } else {
+                            Terminal.writeError("  \(p.dim("Set $EDITOR to open directly, or edit:")) \(p.ink(agentsURL.path))\n\n")
+                        }
+                    } catch {
+                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                    }
+                } else {
+                    if let loadedAgents = WorkspaceAgents.load(in: ws) {
+                        Terminal.writeError("  \(p.ok("●")) \(p.heading(loadedAgents.relativePath)) \(p.faint("(\(loadedAgents.wordCount) words, \(loadedAgents.totalLines) lines)")) \(p.dim("active on every turn"))\n")
+                        for line in WorkspaceDiff.splitLines(loadedAgents.content).prefix(14) {
+                            Terminal.writeError("    \(p.dim(line))\n")
+                        }
+                        if loadedAgents.totalLines > 14 {
+                            Terminal.writeError("    \(p.faint("... \(loadedAgents.totalLines - 14) more lines"))\n")
+                        }
+                        Terminal.writeError("  \(p.faint("Run /agents edit to update in $EDITOR."))\n\n")
+                    } else {
+                        Terminal.writeError("  \(p.dim("No AGENTS.md in \(ws.displayName) yet."))\n")
+                        Terminal.writeError("  \(p.dim("Create one with")) \(p.model("/agents init")) \(p.dim("(writing),")) \(p.model("/agents init notes")) \(p.dim("or")) \(p.model("/agents init code"))\n\n")
+                    }
+                }
+                return true
+
+            case "/copy":
+                guard let last = turns.last else {
+                    Terminal.writeError(p.dim("No reply to copy yet.") + "\n\n")
+                    return true
+                }
+                let wantCode = arg.lowercased() == "code"
+                let payload: String
+                let label: String
+                if wantCode {
+                    guard let block = LLMRun.extractLastCodeBlock(from: last.assistantText) else {
+                        Terminal.writeError(p.dim("No fenced code block found in the last reply.") + "\n\n")
+                        return true
+                    }
+                    payload = block
+                    label = "last code block"
+                } else {
+                    payload = last.assistantText
+                    label = "last reply"
+                }
+                let copied = LLMBenchShare.copyToClipboard(payload)
+                if copied {
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Copied \(label) (\(payload.count) chars) to clipboard."))\n\n")
+                } else {
+                    Terminal.writeError(p.warn("Could not copy to clipboard on this host.") + "\n\n")
+                }
+                return true
+
+            case "/file", "/attach":
+                func attachSinglePath(_ rawPath: String) {
+                    let cleaned = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !cleaned.isEmpty else { return }
+                    if let img = ChatImageAttachments.resolveExistingImage(cleaned, baseDirectory: activeCwd()) {
+                        pendingImages.append(img)
+                        let size = LLMMemory.formatBytes(UInt64(img.byteCount))
+                        let visionNote = activeSupportsVision() ? "" : " (vision model needed for direct inspection)"
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Attached image \(img.displayPath) (\(size))\(visionNote)."))\n")
+                        return
+                    }
+                    let resolvedPath: String
+                    if let ws = activeWorkspace, !WorkspaceScope.isAbsolute(cleaned),
+                       let wsURL = try? ws.resolve(cleaned),
+                       FileManager.default.fileExists(atPath: wsURL.path) {
+                        resolvedPath = wsURL.path
+                    } else {
+                        resolvedPath = cleaned
+                    }
+                    do {
+                        let loadedAttach = try LLMFileAttachments.load(paths: [resolvedPath])
+                        for var f in loadedAttach {
+                            if resolvedPath != cleaned {
+                                f = LLMFileAttachments.LoadedFile(
+                                    displayPath: cleaned,
+                                    content: f.content,
+                                    byteCount: f.byteCount,
+                                    truncated: f.truncated
+                                )
+                            }
+                            pendingFiles.append(f)
+                            let size = LLMMemory.formatBytes(UInt64(f.byteCount))
+                            let truncNote = f.truncated ? " (truncated)" : ""
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Attached \(f.displayPath) (\(size)\(truncNote))."))\n")
+                        }
+                    } catch {
+                        Terminal.writeError("  \(p.err("Error: \(LLMRuntime.formatError(error))"))\n")
+                    }
+                }
+
+                let lowerFileArg = arg.lowercased()
+                if arg.isEmpty {
+                    if TerminalPrompt.isInteractive {
+                        enum FilePickAction {
+                            case nativePicker
+                            case workspacePicker
+                            case customPath
+                            case clearQueued
+                        }
+                        var choices: [PromptChoice<FilePickAction>] = []
+                        if NativeFilePicker.isSupported {
+                            choices.append(PromptChoice(
+                                value: .nativePicker,
+                                title: "Choose files in \(NativeFilePicker.platformPickerLabel)...",
+                                subtitle: "Pick one or more images, code, or text files",
+                                badge: NativeFilePicker.platformPickerLabel,
+                                badgeStyle: .accent
+                            ))
+                        }
+                        if let ws = activeWorkspace {
+                            choices.append(PromptChoice(
+                                value: .workspacePicker,
+                                title: "Pick from \(ws.displayName)...",
+                                subtitle: ws.shortPath,
+                                badge: "folder",
+                                badgeStyle: .model
+                            ))
+                        }
+                        choices.append(PromptChoice(
+                            value: .customPath,
+                            title: "Type or drop a file path...",
+                            subtitle: "Supports multiple dropped paths"
+                        ))
+                        let queuedCount = pendingFiles.count + pendingImages.count
+                        if queuedCount > 0 {
+                            let names = (pendingFiles.map(\.displayPath) + pendingImages.map(\.displayPath)).joined(separator: ", ")
+                            choices.append(PromptChoice(
+                                value: .clearQueued,
+                                title: "Clear queued attachments (\(queuedCount))",
+                                subtitle: names,
+                                badge: "clear",
+                                badgeStyle: .warn
+                            ))
+                        }
+                        let hint = queuedCount > 0
+                            ? "Queued: \(queuedCount) \(queuedCount == 1 ? "file" : "files") for your next message"
+                            : "Attach files or images to your next message"
+                        if let action = TerminalPrompt.choose("Attach files", hint: hint, choices: choices, palette: p) {
+                            switch action {
+                            case .nativePicker:
+                                do {
+                                    let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
+                                    let picked = try NativeFilePicker.pickFiles(defaultDirectory: startDir, allowMultiple: true)
+                                    if picked.isEmpty {
+                                        Terminal.writeError("  \(p.dim("File selection cancelled."))\n\n")
+                                    } else {
+                                        for path in picked { attachSinglePath(path) }
+                                        Terminal.writeError("\n")
+                                    }
+                                } catch {
+                                    Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                                }
+                            case .workspacePicker:
+                                if let ws = activeWorkspace {
+                                    let listed = (try? ws.listFilesDetailed())?.entries ?? []
+                                    let sorted = listed.sorted { lhs, rhs in
+                                        let lDirty = lhs.gitStatus != nil
+                                        let rDirty = rhs.gitStatus != nil
+                                        if lDirty != rDirty { return lDirty }
+                                        return lhs.path.localizedCaseInsensitiveCompare(rhs.path) == .orderedAscending
+                                    }
+                                    let wsChoices = sorted.prefix(25).map { entry in
+                                        PromptChoice<String>(
+                                            value: entry.path,
+                                            title: entry.path,
+                                            subtitle: LLMMemory.formatBytes(UInt64(entry.bytes)),
+                                            badge: entry.gitStatus ?? (entry.kind == "image" ? "image" : nil),
+                                            badgeStyle: entry.gitStatus != nil ? .accent : .dim
+                                        )
+                                    }
+                                    if wsChoices.isEmpty {
+                                        Terminal.writeError("  \(p.dim("No files found in \(ws.displayName)."))\n\n")
+                                    } else if let rel = TerminalPrompt.choose("Attach from \(ws.displayName)", hint: "Showing \(wsChoices.count) of \(listed.count) files", choices: wsChoices, palette: p) {
+                                        attachSinglePath(rel)
+                                        Terminal.writeError("\n")
+                                    } else {
+                                        Terminal.writeError("\n")
+                                    }
+                                }
+                            case .customPath:
+                                Terminal.writeError("  \(p.dim("File path:")) ")
+                                if let typed = TerminalPrompt.readLineInterruptible()?.trimmingCharacters(in: .whitespacesAndNewlines),
+                                   !typed.isEmpty {
+                                    let paths = NativeFilePicker.splitShellPaths(typed)
+                                    for path in (paths.isEmpty ? [typed] : paths) { attachSinglePath(path) }
+                                    Terminal.writeError("\n")
+                                } else {
+                                    Terminal.writeError("\n")
+                                }
+                            case .clearQueued:
+                                pendingFiles.removeAll()
+                                pendingImages.removeAll()
+                                Terminal.writeError("  \(p.dim("Cleared queued file attachments."))\n\n")
+                            }
+                        } else {
+                            Terminal.writeError("\n")
+                        }
+                    } else if pendingFiles.isEmpty && pendingImages.isEmpty {
+                        Terminal.writeError(p.dim("Usage: /file <path>  (attaches a file or image to your next message)") + "\n\n")
+                    } else {
+                        let names = (pendingFiles.map(\.displayPath) + pendingImages.map(\.displayPath)).joined(separator: ", ")
+                        Terminal.writeError(p.dim("Queued for next turn: \(names). Pass `/file clear` to remove.") + "\n\n")
+                    }
+                    return true
+                }
+                if lowerFileArg == "clear" {
+                    pendingFiles.removeAll()
+                    pendingImages.removeAll()
+                    Terminal.writeError(p.dim("Cleared queued file attachments.") + "\n\n")
+                    return true
+                }
+                if lowerFileArg == "pick" || lowerFileArg == "browse" {
+                    do {
+                        let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
+                        let picked = try NativeFilePicker.pickFiles(defaultDirectory: startDir, allowMultiple: true)
+                        if picked.isEmpty {
+                            Terminal.writeError("  \(p.dim("File selection cancelled."))\n\n")
+                        } else {
+                            for path in picked { attachSinglePath(path) }
+                            Terminal.writeError("\n")
+                        }
+                    } catch {
+                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                    }
+                    return true
+                }
+                let directPaths = NativeFilePicker.splitShellPaths(arg)
+                for path in (directPaths.isEmpty ? [arg] : directPaths) {
+                    attachSinglePath(path)
+                }
+                Terminal.writeError("\n")
+                return true
+
+            case "/system":
+                if arg.isEmpty {
+                    if let sys = systemPrompt, !sys.isEmpty {
+                        Terminal.writeError(p.dim("System prompt: \(sys)") + "\n\n")
+                    } else {
+                        Terminal.writeError(p.dim("No system prompt set. Use `/system <prompt>` or `/system clear`.") + "\n\n")
+                    }
+                    return true
+                }
+                systemPrompt = arg.lowercased() == "clear" ? nil : arg
+                startNewTranscriptFile()
+                if let sys = systemPrompt {
+                    Terminal.writeError(p.dim("System prompt updated and conversation reset: \(sys)") + "\n\n")
+                } else {
+                    Terminal.writeError(p.dim("System prompt cleared and conversation reset.") + "\n\n")
+                }
+                return true
+
+            case "/temp":
+                if arg.isEmpty {
+                    let mode = temperatureMode(temperature)
+                    Terminal.writeError(p.dim(String(format: "Temperature: %.2f (%@). Use `/temp <0.0..2.0>`.", temperature, mode)) + "\n\n")
+                    return true
+                }
+                guard let val = Float(arg), val >= 0, val <= 2.0 else {
+                    Terminal.writeError(p.warn("Pass a number between 0 and 2.0, e.g. `/temp 0` or `/temp 0.7`.") + "\n\n")
+                    return true
+                }
+                temperature = val
+                syncStatusMetadata()
+                Terminal.writeError(p.dim(String(format: "Temperature set to %.2f (%@).", val, temperatureMode(val))) + "\n\n")
+                return true
+
+            case "/max-tokens":
+                if arg.isEmpty {
+                    let label = maxTokensOverride.map { "\($0)" } ?? "auto (uncapped, up to \(activeContextLength()) context)"
+                    Terminal.writeError(p.dim("Max tokens: \(label). Use `/max-tokens <n>` or `/max-tokens auto`.") + "\n\n")
+                    return true
+                }
+                if arg.lowercased() == "auto" {
+                    maxTokensOverride = nil
+                    syncStatusMetadata()
+                    Terminal.writeError(p.dim("Max tokens set to auto (uncapped, up to the remaining context window).") + "\n\n")
+                } else if let n = Int(arg), n >= 1 {
+                    maxTokensOverride = n
+                    syncStatusMetadata()
+                    Terminal.writeError(p.dim("Max tokens set to \(n).") + "\n\n")
+                } else {
+                    Terminal.writeError(p.warn("Pass a positive integer or `auto`, e.g. `/max-tokens 4096`.") + "\n\n")
+                }
+                return true
+
+            case "/think":
+                switch arg.lowercased() {
+                case "on":
+                    hideThink = false
+                    noThink = false
+                    transcript.writeThinkingLevelChange(thinkingLevel: "on", thinkingVisible: true)
+                    syncStatusMetadata()
+                    Terminal.writeError(p.dim("Thinking display enabled.") + "\n\n")
+                case "off":
+                    hideThink = true
+                    noThink = true
+                    transcript.writeThinkingLevelChange(thinkingLevel: "off", thinkingVisible: false)
+                    syncStatusMetadata()
+                    Terminal.writeError(p.dim("Thinking display disabled.") + "\n\n")
+                default:
+                    let state = hideThink ? "off" : "on"
+                    Terminal.writeError(p.dim("Thinking is \(state). Use `/think on` or `/think off`.") + "\n\n")
+                }
+                return true
+
+            case "/bench":
+                runLoadedBenchmark()
+                return true
+
+            case "/save":
+                guard !turns.isEmpty else {
+                    Terminal.writeError(p.dim("No conversation turns to save yet.") + "\n\n")
+                    return true
+                }
+                let targetPath: String
+                if !arg.isEmpty {
+                    targetPath = NSString(string: arg).expandingTildeInPath
+                } else {
+                    let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+                    targetPath = "desert-ant-chat-\(activeModelID())-\(stamp).md"
+                }
+                var lines: [String] = [
+                    "# Desert Ant Chat: \(activeDisplayName()) (\(activeEdition().rawValue))",
+                    "",
+                ]
+                if let sys = systemPrompt, !sys.isEmpty {
+                    lines.append("**System:** \(sys)")
+                    lines.append("")
+                }
+                for (idx, turn) in turns.enumerated() {
+                    lines.append("## Turn \(idx + 1)")
+                    lines.append("")
+                    lines.append("**User:**")
+                    lines.append("")
+                    lines.append(turn.userText)
+                    lines.append("")
+                    lines.append("**Assistant:**")
+                    lines.append("")
+                    lines.append(turn.assistantText)
+                    lines.append("")
+                }
+                do {
+                    try lines.joined(separator: "\n").write(toFile: targetPath, atomically: true, encoding: .utf8)
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Saved \(turns.count) turn(s) to \(targetPath)"))\n\n")
+                } catch {
+                    Terminal.writeError(p.err("Could not save \(targetPath): \(error.localizedDescription)") + "\n\n")
+                }
+                return true
+
+            case "/stats":
+                let dirtyBytes = LLMMemory.currentDirtyBytes()
+                let memory = dirtyBytes > 0 ? "  ·  \(LLMMemory.formatBytes(dirtyBytes)) memory" : ""
+                if let last = lastMetrics {
+                    let line = LLMRuntime.formatTelemetryLine(last, edition: activeEdition())
+                    Terminal.writeError(p.dim("Last turn: \(line)") + "\n")
+                }
+                let serverNote = activeServerURL().map { "  ·  server \($0)" } ?? ""
+                Terminal.writeError(
+                    p.dim("Session: \(turns.count) turns  ·  \(totalGenerated) tok  ·  context \(activePosition())/\(activeContextLength())\(memory)\(serverNote)") + "\n\n"
+                )
+                return true
+
+            case "/skills", "/commands":
+                let sParts = arg.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
+                let sSub = sParts.first.map { String($0).lowercased() } ?? ""
+                let sRest = sParts.count > 1 ? String(sParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                switch sSub {
+                case "", "list":
+                    cachedSkills = SkillRegistry.loadAll(workspace: activeWorkspace)
+                    syncStatusMetadata()
+                    Terminal.writeError("\n  \(p.heading("Reusable skills")) \(p.faint("(invoke with /<name> [args])"))\n")
+                    for skill in cachedSkills {
+                        let tag = skill.source == .builtIn ? skill.category : "\(skill.category), \(skill.source.rawValue)"
+                        let modeTag = skill.preferredMode == "plan" ? " · plan" : ""
+                        let pad = String(repeating: " ", count: max(2, 16 - skill.slashName.count))
+                        Terminal.writeError("  \(p.model(skill.slashName))\(pad)\(p.dim(skill.description)) \(p.faint("(\(tag)\(modeTag))"))\n")
+                    }
+                    Terminal.writeError("\n  \(p.faint("Create one: /skills new <name> <instructions>  ·  Remove: /skills rm <name>"))\n")
+                    Terminal.writeError("  \(p.faint("Or drop plain .md files in .desertant/commands/ or ~/.config/desertant/commands/."))\n\n")
+                case "new", "add":
+                    let newParts = sRest.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
+                    guard newParts.count == 2 else {
+                        Terminal.writeError("  \(p.warn("Usage: /skills new <name> <instructions>  (example: /skills new standup Summarize yesterday's git log into 3 bullets)"))\n\n")
+                        return true
+                    }
+                    let sName = String(newParts[0])
+                    let sPrompt = String(newParts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
+                    do {
+                        let saved = try SkillRegistry.saveCustomSkill(
+                            name: sName,
+                            description: "",
+                            prompt: sPrompt,
+                            category: activeWorkspaceProfile?.kind == .writing ? "writing" : "general",
+                            workspace: activeWorkspace
+                        )
+                        cachedSkills = SkillRegistry.loadAll(workspace: activeWorkspace)
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Saved \(saved.slashName) (\(saved.source.rawValue)). Use \(saved.slashName) to run this skill."))\n\n")
+                    } catch {
+                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                    }
+                case "rm", "remove", "delete":
+                    guard !sRest.isEmpty else {
+                        Terminal.writeError("  \(p.warn("Usage: /skills rm <name>"))\n\n")
+                        return true
+                    }
+                    do {
+                        let removed = try SkillRegistry.deleteCustomSkill(name: sRest, workspace: activeWorkspace)
+                        cachedSkills = SkillRegistry.loadAll(workspace: activeWorkspace)
+                        syncStatusMetadata()
+                        if let removed {
+                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed \(removed.source.rawValue) skill '/\(removed.name)'."))\n\n")
+                        } else {
+                            Terminal.writeError("  \(p.warn("No custom skill named '\(sRest)' was found (built-in skills stay available)."))\n\n")
+                        }
+                    } catch {
+                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                    }
+                default:
+                    Terminal.writeError("  \(p.warn("Use /skills [list | new <name> <instructions> | rm <name>]."))\n\n")
+                }
+                return true
+
+            default:
+                return false
+            }
+        }
+
+        func handleAsyncSlashCommand(_ cmd: String, _ arg: String) async -> Bool {
+            switch cmd {
+            case "/sessions", "/load":
+                await handleSlashSessions(arg)
+                return false
+            case "/dir":
+                await handleSlashDir(arg)
+                return false
+            case "/exit", "/quit":
+                await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false)
+                return true
+
+            case "/compact":
+                let compactTrimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+                let isFastFlag = compactTrimmed == "--fast" || compactTrimmed == "fast"
+                let customFocus: String? = isFastFlag ? nil : (compactTrimmed.isEmpty ? nil : compactTrimmed)
+                let didCompact = await performTurnCompaction(
+                    reason: .manual,
+                    customInstructions: customFocus,
+                    fastOnly: isFastFlag
+                )
+                status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
+                if !didCompact {
+                    Terminal.writeError("  \(p.dim("Nothing to compact yet."))\n\n")
+                }
+                return false
+
+            case "/web":
+                let webParts = arg.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
+                let webSub = webParts.first.map { String($0).lowercased() } ?? ""
+                let webRest = webParts.count > 1 ? String(webParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
+                switch webSub {
+                case "always", "auto":
+                    webEnabled = true
+                    webAlwaysAllow = true
+                    globalPerms.alwaysAllowWeb = true
+                    try? PermissionStore.saveGlobal(globalPerms)
+                    toolPermissions.setAlwaysAllowWeb(true)
+                    transcript.writeSessionInfo(webEnabled: true)
+                    syncStatusMetadata()
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim(PermissionStore.webAlwaysAllowNotice)) \(p.faint("Run /web ask to ask each time."))\n\n")
+                    return false
+                case "ask", "prompt":
+                    webAlwaysAllow = false
+                    globalPerms.alwaysAllowWeb = false
+                    try? PermissionStore.saveGlobal(globalPerms)
+                    if let ws = activeWorkspace, projectPerms.allowWeb {
+                        projectPerms.allowWeb = false
+                        try? PermissionStore.saveProject(projectPerms, in: ws)
+                    }
+                    toolPermissions.setAlwaysAllowWeb(false)
+                    toolPermissions.reset(kind: .network)
+                    syncStatusMetadata()
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Web browsing set to ask before each request."))\n\n")
+                    return false
+                case "status":
+                    let st = TavilyAuth.status()
+                    let modeDesc: String = {
+                        switch st.mode {
+                        case .environmentKey: return "connected via TAVILY_API_KEY (\(st.maskedKey ?? "tvly-..."))"
+                        case .savedKey: return "connected with key \(st.maskedKey ?? "tvly-...")"
+                        case .oauth: return "signed in to Tavily (1,000 free searches/month)"
+                        case .keyless: return "free search, no account needed (run /web login for 1,000 free/mo)"
+                        }
+                    }()
+                    let approvalDesc = webAlwaysAllow ? "always allow (saved)" : "ask each time"
+                    Terminal.writeError("  \(p.dim("Web:")) \(webEnabled ? p.ok("on") : p.faint("off"))  ·  \(p.dim("Approvals:")) \(p.ink(approvalDesc))  ·  \(p.dim("Search:")) \(p.ink(modeDesc))\n\n")
+                    return false
+                case "login":
+                    do {
+                        try await TavilyOAuth.runCLILogin(noBrowser: false) { authURL in
+                            Terminal.writeError("  \(p.dim("Opening Tavily in your browser (1,000 free searches/month, no credit card):")) \(p.ink(authURL.absoluteString))\n  \(p.faint("Waiting for sign-in to finish..."))\n")
+                        }
+                        webEnabled = true
+                        transcript.writeSessionInfo(webEnabled: true)
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Signed in to Tavily and turned web search and page reading on."))\n\n")
+                    } catch {
+                        Terminal.writeError("  \(p.err("Could not sign in to Tavily: \(error.localizedDescription)"))\n\n")
+                    }
+                    return false
+                case "key":
+                    if webRest.lowercased() == "clear" || webRest.lowercased() == "remove" {
+                        let removed = (try? TavilyAuth.remove()) ?? false
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim(removed ? "Disconnected Tavily. Web search will use free search without an account." : "No saved Tavily sign-in to remove."))\n\n")
+                        return false
+                    }
+                    let rawKey: String
+                    if !webRest.isEmpty {
+                        rawKey = webRest
+                    } else if Terminal.isTTY(STDIN_FILENO) {
+                        Terminal.writeError("  \(p.dim("Create a free key (1,000 searches/month, no credit card) at \(TavilyAuth.dashboardURL)"))\n")
+                        rawKey = Auth.Login.prompt("  Paste Tavily API key: ")
+                    } else {
+                        Terminal.writeError("  \(p.warn("Use /web key (interactive prompt), /web key <tvly-...>, or /web key clear."))\n\n")
+                        return false
+                    }
+                    do {
+                        try TavilyAuth.saveAPIKey(rawKey)
+                        webEnabled = true
+                        transcript.writeSessionInfo(webEnabled: true)
+                        syncStatusMetadata()
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Connected to Tavily with key \(TavilyAuth.masked(rawKey)) and turned web search and page reading on."))\n\n")
+                    } catch {
+                        Terminal.writeError("  \(p.err("\(error.localizedDescription)"))\n\n")
+                    }
+                    return false
+                case "logout":
+                    let removed = (try? TavilyAuth.remove()) ?? false
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim(removed ? "Disconnected Tavily. Web search will use free search without an account." : "No saved Tavily sign-in to remove."))\n\n")
+                    return false
+                case "on", "true", "enable": webEnabled = true
+                case "off", "false", "disable": webEnabled = false
+                case "": webEnabled.toggle()
+                default:
+                    Terminal.writeError("  \(p.warn("Use /web [on|off|always|ask|status|login|key|logout]."))\n\n")
+                    return false
+                }
+                if webEnabled {
+                    transcript.writeSessionInfo(webEnabled: true)
+                    syncStatusMetadata()
+                    let st = TavilyAuth.status()
+                    let authHint = st.mode == .keyless
+                        ? " Free search works right away; run /web login anytime for 1,000 free searches/month."
+                        : ""
+                    let approvalNote = webAlwaysAllow
+                        ? "Public requests run without asking (run /web ask to ask each time)."
+                        : "You approve each request before it goes out (run /web always to skip prompts)."
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Web search and page reading on. \(approvalNote)\(authHint)"))\n\n")
+                } else {
+                    transcript.writeSessionInfo(webEnabled: false)
+                    toolPermissions.reset(kind: .network)
+                    syncStatusMetadata()
+                    if !toolsEnabled && activeWorkspace == nil { replayHistoryIntoSession() }
+                    Terminal.writeError("  \(p.dim("Web search and page reading off."))\n\n")
+                }
+                return false
+
+            case "/cron", "/schedule":
+                let cronParts = arg.split(separator: " ", maxSplits: 1).map(String.init)
+                let sub = cronParts.first?.lowercased() ?? "list"
+                let rest = cronParts.count > 1 ? cronParts[1].trimmingCharacters(in: .whitespaces) : ""
+                switch sub {
+                case "", "list", "ls":
+                    let jobs = CronStore.loadAll()
+                    if jobs.isEmpty {
+                        Terminal.writeError("  \(p.dim("No scheduled tasks yet."))\n")
+                        Terminal.writeError("  \(p.faint("Try: /cron add \"daily at 09:00\" Summarize recent git changes"))\n")
+                        Terminal.writeError("  \(p.faint("  or /cron add \"in 15m\" Remind me to check tests"))\n\n")
+                    } else {
+                        for j in jobs {
+                            let active = CronStore.activeState(for: j.id)
+                            let dot = active != nil ? p.model("●") : (!j.enabled ? p.faint("○") : (j.lastStatus == "error" ? p.err("●") : p.ok("●")))
+                            let when = active != nil ? "running now" : (!j.enabled ? "paused" : CronScheduleSpec.formatRelative(until: j.nextRunAt.map { Date(timeIntervalSince1970: $0) }))
+                            Terminal.writeError("  \(dot) \(p.model(j.id))  \(p.ink(j.name))  \(p.faint("· \(j.scheduleSummary) · \(when)"))\n")
+                            if let s = j.lastSummary, !s.isEmpty {
+                                let clip = s.count > 88 ? String(s.prefix(85)) + "..." : s
+                                Terminal.writeError("    \(p.dim(clip))\n")
+                            }
+                        }
+                        Terminal.writeError("  \(p.faint("Commands: /cron add \"<when>\" <prompt> · /cron run <id> · /cron cancel <id> · /cron rm <id>"))\n\n")
+                    }
+
+                case "add":
+                    let addArgs = LLMRun.splitQuotedTwoArgs(rest)
+                    guard addArgs.count == 2, !addArgs[0].isEmpty, !addArgs[1].isEmpty else {
+                        Terminal.writeError("  \(p.dim("Usage: /cron add \"<schedule>\" <prompt>"))\n")
+                        Terminal.writeError("  \(p.faint("Examples: /cron add \"every 30m\" Check notes for TODOs  ·  /cron add \"daily at 09:00\" Git digest"))\n\n")
+                        return false
+                    }
+                    do {
+                        let job = try CronStore.add(
+                            schedule: addArgs[0],
+                            prompt: addArgs[1],
+                            model: activeModelID(),
+                            edition: editionSlug(activeEdition()),
+                            dir: activeWorkspace?.rootURL.path,
+                            readOnly: true,
+                            tools: toolsEnabled
+                        )
+                        let nextIn = CronScheduleSpec.formatRelative(until: job.nextRunAt.map { Date(timeIntervalSince1970: $0) })
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Scheduled \(job.id): \(job.name) (\(job.scheduleSummary), next \(nextIn))."))\n\n")
+                    } catch {
+                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                    }
+
+                case "run":
+                    guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                        Terminal.writeError("  \(p.dim("Usage: /cron run <id|name>"))\n\n")
+                        return false
+                    }
+                    Terminal.writeError("  \(p.dim("Running \(job.id) (\(job.name))..."))\n")
+                    do {
+                        let rec = try await CronRunner.runJob(
+                            job,
+                            preferredServerURL: activeServerURL(),
+                            source: "chat"
+                        )
+                        let badge = rec.status == "ok" ? p.ok("✓") : (rec.status == "cancelled" ? p.warn("■") : p.err("✗"))
+                        Terminal.writeError("  \(badge) \(p.dim("Finished (\(rec.status)) in \(String(format: "%.1fs", rec.durationMs / 1000.0)):"))\n")
+                        Terminal.writeError("  \(p.ink(rec.summary))\n\n")
+                    } catch {
+                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
+                    }
+
+                case "pause":
+                    guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                        Terminal.writeError("  \(p.dim("Usage: /cron pause <id|name>"))\n\n")
+                        return false
+                    }
+                    _ = try? CronStore.update(id: job.id) { j in j.enabled = false; j.nextRunAt = nil }
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Paused \(job.id) (\(job.name))."))\n\n")
+
+                case "resume":
+                    guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                        Terminal.writeError("  \(p.dim("Usage: /cron resume <id|name>"))\n\n")
+                        return false
+                    }
+                    if let updated = try? CronStore.update(id: job.id, mutate: { j in
+                        j.enabled = true
+                        j.nextRunAt = j.recomputedNextRunAt(after: Date())
+                    }) {
+                        let nextIn = CronScheduleSpec.formatRelative(until: updated.nextRunAt.map { Date(timeIntervalSince1970: $0) })
+                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Resumed \(updated.id) (next \(nextIn))."))\n\n")
+                    }
+
+                case "cancel", "stop":
+                    guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                        Terminal.writeError("  \(p.dim("Usage: /cron cancel <id|name>"))\n\n")
+                        return false
+                    }
+                    let stopped = CronRunner.cancel(jobId: job.id)
+                    if !stopped {
+                        _ = try? CronStore.update(id: job.id) { j in j.enabled = false; j.nextRunAt = nil }
+                    }
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim(stopped ? "Cancelled active run for \(job.id)." : "Paused \(job.id) (no active run)."))\n\n")
+
+                case "rm", "remove", "delete":
+                    guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                        Terminal.writeError("  \(p.dim("Usage: /cron rm <id|name>"))\n\n")
+                        return false
+                    }
+                    _ = CronRunner.cancel(jobId: job.id)
+                    _ = try? CronStore.remove(idOrName: job.id)
+                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed \(job.id) (\(job.name))."))\n\n")
+
+                case "logs":
+                    guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
+                        Terminal.writeError("  \(p.dim("Usage: /cron logs <id|name>"))\n\n")
+                        return false
+                    }
+                    let hist = CronStore.readRunHistory(for: job.id, limit: 8)
+                    if hist.isEmpty {
+                        Terminal.writeError("  \(p.dim("No runs recorded for \(job.id) yet."))\n\n")
+                    } else {
+                        let fmt = DateFormatter()
+                        fmt.dateFormat = "yyyy-MM-dd HH:mm"
+                        for rec in hist {
+                            let badge = rec.status == "ok" ? p.ok("✓") : (rec.status == "cancelled" ? p.warn("■") : p.err("✗"))
+                            Terminal.writeError("  \(badge) \(p.faint(fmt.string(from: Date(timeIntervalSince1970: rec.startedAt))))  \(p.dim(rec.summary))\n")
+                        }
+                        Terminal.writeError("\n")
+                    }
+
+                default:
+                    Terminal.writeError("  \(p.dim("Usage: /cron [list|add \"<when>\" <prompt>|run|pause|resume|cancel|rm|logs]"))\n\n")
+                }
+                return false
+
+            case "/undo":
+                pendingCorrectionNote = nil
+                discardPendingAskCorrection(printNotice: false)
+                await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false)
+
+                func formatUndoNames(_ names: [String]) -> String {
+                    if names.count == 2 { return "\(names[0]) and \(names[1])" }
+                    if names.count > 12 { return names.prefix(10).joined(separator: ", ") + ", and \(names.count - 10) more" }
+                    return CLIHarnessFormatting.list(names)
+                }
+
+                func undoTurnFiles(
+                    turnId: String?,
+                    commandChanged: [String],
+                    hadLargeCommandRun: Bool
+                ) -> String {
+                    var notes: [String] = []
+                    var restoredNames: [String] = []
+                    var removedNames: [String] = []
+                    var outsideNames: [String] = []
+                    if let ws = activeWorkspace, let tid = turnId {
+                        let res = editHistory.revertTurn(turnId: tid, in: ws, commandChanged: Set(commandChanged))
+                        for rev in res.restored {
+                            if let prev = rev.previousText, let restored = rev.restoredText {
+                                lockStore.adjustLocksAfterEdit(relativePath: rev.relativePath, beforeText: prev, afterText: restored)
+                            }
+                            restoredNames.append(rev.relativePath)
+                        }
+                        for rev in res.removed {
+                            _ = lockStore.unlock(relativePath: rev.relativePath)
+                            removedNames.append(rev.relativePath)
+                        }
+                        if !restoredNames.isEmpty {
+                            notes.append("Restored \(formatUndoNames(restoredNames.sorted())).")
+                        }
+                        if !removedNames.isEmpty {
+                            notes.append("Removed \(formatUndoNames(removedNames.sorted())).")
+                        }
+                        outsideNames = res.skippedChangedOutside
+                        if !outsideNames.isEmpty {
+                            let statePhrase = outsideNames.count == 1 ? "as it is, because it" : "as they are, because they"
+                            notes.append("Left \(formatUndoNames(outsideNames)) \(statePhrase) also changed outside da's edits.")
+                        }
+                        let skipped = Array(Set(res.skippedModified + res.skippedMissingBackup)).sorted()
+                        if !skipped.isEmpty {
+                            notes.append("Left \(formatUndoNames(skipped)) untouched (changed since the turn).")
+                        }
+                    }
+                    let handled = Set(restoredNames + removedNames + outsideNames)
+                    let cmdOnly = commandChanged.filter { !handled.contains($0) }.sorted()
+                    if !cmdOnly.isEmpty {
+                        let pronoun = cmdOnly.count == 1 ? "that as it is" : "those as they are"
+                        notes.append("Commands also changed \(formatUndoNames(cmdOnly)). /undo leaves \(pronoun).")
+                    } else if hadLargeCommandRun {
+                        notes.append("Commands also ran during that turn. /undo leaves files changed by commands as they are.")
+                    }
+                    return notes.isEmpty ? "" : " " + notes.joined(separator: " ")
+                }
+
+                // If the previous turn was stopped before it was appended to `turns`, undo ONLY
+                // that stopped turn's edits and never roll back the completed turn before it.
+                if let aborted = lastAbortedRetry,
+                   (aborted.turnId.map { editHistory.hasRecords(forTurnId: $0) } == true
+                    || !aborted.commandChangedFiles.isEmpty
+                    || aborted.hadLargeCommandRun) {
+                    lastAbortedRetry = nil
+                    let fileNote = undoTurnFiles(
+                        turnId: aborted.turnId,
+                        commandChanged: aborted.commandChangedFiles,
+                        hadLargeCommandRun: aborted.hadLargeCommandRun
+                    )
+                    Terminal.writeError(p.dim("Undid stopped turn (\(turns.count) turn\(turns.count == 1 ? "" : "s") remaining).\(fileNote)") + "\n\n")
+                    return false
+                }
+
+                lastAbortedRetry = nil
+                if let undone = rewindLastTurn(reason: "undo") {
+                    let fileNote = undoTurnFiles(
+                        turnId: undone.turnId,
+                        commandChanged: undone.commandChangedFiles,
+                        hadLargeCommandRun: undone.hadLargeCommandRun
+                    )
+                    Terminal.writeError(p.dim("Removed last turn (\(turns.count) turn\(turns.count == 1 ? "" : "s") remaining).\(fileNote)") + "\n\n")
+                } else {
+                    Terminal.writeError(p.dim("Nothing to undo.") + "\n\n")
+                }
+                return false
+
+            case "/retry", "/regen":
+                if let aborted = lastAbortedRetry {
+                    lastAbortedRetry = nil
+                    transcript.writeHistoryRewind(
+                        reason: "retry",
+                        removedTurns: 0,
+                        remainingTurns: turns.count,
+                        replacedTurnId: aborted.turnId
+                    )
+                    Terminal.writeError(p.dim("Regenerating reply...") + "\n")
+                    await executeUserTurn(
+                        aborted.rawRetryText,
+                        attachmentSourceText: aborted.attachmentSource,
+                        displayTranscriptText: aborted.displayText,
+                        forcePlanMode: aborted.forcePlanMode
+                    )
+                    return false
+                }
+                guard let last = rewindLastTurn(reason: "retry") else {
+                    Terminal.writeError(p.dim("No previous turn to retry.") + "\n\n")
+                    return false
+                }
+                Terminal.writeError(p.dim("Regenerating reply...") + "\n")
+                await executeUserTurn(
+                    last.rawRetryText ?? last.userText,
+                    attachmentSourceText: last.retryAttachmentSource,
+                    displayTranscriptText: last.retryDisplayText,
+                    forcePlanMode: last.retryForcePlanMode
+                )
+                return false
+
+            case "/model":
+                if arg.isEmpty {
+                    if TerminalPrompt.isInteractive {
+                        if let picked = ModelPicker.pickLLM(
+                            title: "Switch language model",
+                            extraDir: req.modelDir,
+                            palette: p
+                        ) {
+                            Terminal.writeError("\n")
+                            await switchModel(query: picked.id, editionPref: sessionEdition())
+                        }
+                    } else {
+                        Terminal.writeError(p.dim("Current model: \(activeModelID()) (\(activeEdition().rawValue)). Usage: /model <id>") + "\n\n")
+                    }
+                    return false
+                }
+                await switchModel(query: arg, editionPref: LLMCatalog.parseModelSpec(arg).edition ?? sessionEdition())
+                return false
+
+            case "/edition":
+                let normalizedArg = arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                let pref: LLMEditionPreference
+                if normalizedArg.isEmpty {
+                    pref = activeEdition() == .desertAntSilver ? .standard : .silver
+                } else if ["silver", "fast", "faster"].contains(normalizedArg) {
+                    pref = .silver
+                } else if ["standard", "std", "4-bit", "4bit", "quality"].contains(normalizedArg) {
+                    pref = .standard
+                } else if let direct = LLMEditionPreference(rawValue: normalizedArg) {
+                    pref = direct
+                } else {
+                    Terminal.writeError("  \(p.dim("Usage: /edition [silver|standard]"))\n\n")
+                    return false
+                }
+                await switchModel(query: activeModelID(), editionPref: pref)
+                return false
+
+            case "/context", "/ctx":
+                let trimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
+                if trimmed.isEmpty {
+                    var currentMsgs: [LLMMessage] = []
+                    if let sys = systemPrompt, !sys.isEmpty { currentMsgs.append(.system(sys)) }
+                    appendPriorTurns(into: &currentMsgs)
+                    let probeExecutor = ToolExecutor(
+                        specialists: toolsEnabled,
+                        mode: activeMode,
+                        workspace: activeWorkspace,
+                        web: webEnabled,
+                        permissions: toolPermissions,
+                        artifactStore: artifactStore
+                    )
+                    let breakdown = LocalContextEngine.analyze(
+                        messages: currentMsgs,
+                        modelID: activeModelID(),
+                        contextWindow: activeContextLength(),
+                        toolDefinitions: probeExecutor.isEmpty ? [] : probeExecutor.definitions(),
+                        kvCachedTokens: chatPrefixCache.lastReusedPrefixTokens,
+                        lastPromptTokens: lastPromptTokensSeen,
+                        artifactStore: artifactStore,
+                        lastStage: lastContextStage,
+                        lastSavedTokens: lastContextSavedTokens,
+                        lastCompactionMs: lastContextCompactionMs
+                    )
+                    let lines = LocalContextEngine.renderTerminalBreakdown(
+                        breakdown,
+                        maxContextWindow: activeMaxContextWindow(),
+                        modeLabel: (activeContextOption ?? .auto).displayLabel,
+                        contextNote: activeContextNote(),
+                        palette: p
+                    )
+                    for line in lines {
+                        Terminal.writeError("\(line)\n")
+                    }
+                    Terminal.writeError("\n")
+                    return false
+                }
+                let ctxParts = trimmed.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace).map(String.init)
+                let ctxSub = ctxParts.first?.lowercased() ?? ""
+                if ctxSub == "artifacts" || ctxSub == "list" {
+                    let items = artifactStore.list()
+                    if items.isEmpty {
+                        Terminal.writeError("  \(p.dim("No archived tool outputs in this session yet."))\n\n")
+                    } else {
+                        Terminal.writeError("  \(p.heading("Archived outputs"))  \(p.faint("(\(items.count) saved · use /context expand <id> [query])"))\n")
+                        for item in items {
+                            let sizeStr = item.bytes >= 1024
+                                ? String(format: "%.1fKB", Double(item.bytes) / 1024.0)
+                                : "\(item.bytes)B"
+                            Terminal.writeError("  \(p.model(item.id))  \(p.ink(item.tool))  \(p.dim(item.label))  \(p.faint("\(item.lines) lines · \(sizeStr)"))\n")
+                        }
+                        Terminal.writeError("\n")
+                    }
+                    return false
+                }
+                if ctxSub == "expand" || ctxSub == "show" {
+                    guard ctxParts.count >= 2 else {
+                        Terminal.writeError("  \(p.dim("Usage: /context expand <artifact-id> [query]"))\n\n")
+                        return false
+                    }
+                    let artID = ctxParts[1]
+                    let query = ctxParts.count >= 3 ? ctxParts[2] : nil
+                    guard let slice = artifactStore.read(id: artID, offset: 1, limit: 60, query: query) else {
+                        Terminal.writeError("  \(p.warn("No archived output found with id '\(artID)'. Run /context artifacts to list them."))\n\n")
+                        return false
+                    }
+                    Terminal.writeError("  \(p.model(slice.id))  \(p.dim("\(slice.tool) · \(slice.label) · lines \(slice.offset)-\(slice.offset + slice.returnedLines - 1) of \(slice.totalLines)"))\n")
+                    for line in slice.content.split(separator: "\n", omittingEmptySubsequences: false) {
+                        Terminal.writeError("  \(p.dim(String(line)))\n")
+                    }
+                    if slice.hasMore {
+                        Terminal.writeError("  \(p.faint("... more lines available; pass a query with /context expand \(artID) <query>"))\n")
+                    }
+                    Terminal.writeError("\n")
+                    return false
+                }
+                guard let parsed = LLMContextOption.parse(trimmed) else {
+                    Terminal.writeError("  \(p.dim("Usage: /context [auto|32k|64k|128k|256k|1m|max | artifacts | expand <id> [query]]"))\n\n")
+                    return false
+                }
+                await changeContext(parsed)
+                return false
+
+            default:
+                if let skill = SkillRegistry.resolve(slashCommand: cmd, workspace: activeWorkspace) {
+                    let expanded = SkillRegistry.expand(skill, arguments: arg)
+                    let usePlan = skill.preferredMode == "plan"
+                    if !out.options.quiet {
+                        let modeHint = usePlan ? " (plan mode)" : ""
+                        let sourceNote = skill.source == .project ? " from .desertant/commands/\(skill.name).md" : ""
+                        Terminal.writeError("  \(p.faint("▸")) \(p.dim("Running \(skill.slashName)\(sourceNote)\(modeHint)"))\n")
+                    }
+                    let userDisplay = arg.isEmpty ? skill.slashName : "\(skill.slashName) \(arg)"
+                    await executeUserTurn(
+                        expanded,
+                        attachmentSourceText: arg,
+                        displayTranscriptText: userDisplay,
+                        forcePlanMode: usePlan
+                    )
+                    return false
+                }
+                Terminal.writeError(p.dim("Unknown command \(cmd). Type /help or /skills for commands.") + "\n\n")
+                return false
+            }
+        }
+
+        while true {
+            let inputRaw: String
+            switch await readNextREPLInput() {
+            case .eof:
+                return
+            case .retry:
+                continue
+            case .line(let text):
+                inputRaw = text
             }
 
             let input = inputRaw.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -6116,2267 +8413,9 @@ enum ChatREPL {
                 let parts = input.split(separator: " ", maxSplits: 1).map(String.init)
                 let cmd = parts[0].lowercased()
                 let arg = parts.count > 1 ? parts[1].trimmingCharacters(in: .whitespacesAndNewlines) : ""
-
-                switch cmd {
-                case "/exit", "/quit":
-                    await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false)
-                    return
-
-                case "/help":
-                    var cmds: [(String, String)] = ChatSlashCommands.all.map { c in
-                        let sig = c.arguments.map { "\(c.name) \($0)" } ?? c.name
-                        return (sig, c.description)
-                    }
-                    if isDiffusionModel() {
-                        cmds.insert(contentsOf: [
-                            ("/preset fast|balanced|quality", "Apply DiffusionGemma speed/quality preset"),
-                            ("/canvas 64|128|256", "Set parallel diffusion canvas length"),
-                            ("/entropy <0.01..1.0>", "Set Entropy-Bound denoising threshold"),
-                            ("/steps <4..128>", "Set max denoising steps per canvas"),
-                        ], at: 2)
-                    }
-                    Terminal.writeError("\n")
-                    for (k, v) in cmds {
-                        Terminal.writeError("  \(p.model(k.padding(toLength: 32, withPad: " ", startingAt: 0)))\(p.dim(v))\n")
-                    }
-                    Terminal.writeError("\n  \(p.faint("Tip: press Esc during a reply to stop and keep partial output; type + Enter while working to queue your next message."))\n\n")
-                    continue
-
-                case "/rename", "/name":
-                    guard !arg.isEmpty else {
-                        if let current = sessionName {
-                            Terminal.writeError("  \(p.dim("Session title: \(current). Use /rename <title> to change it."))\n\n")
-                        } else {
-                            Terminal.writeError("  \(p.dim("Usage: /rename <title>"))\n\n")
-                        }
-                        continue
-                    }
-                    sessionName = arg
-                    transcript.writeSessionInfo(name: arg)
-                    syncStatusMetadata()
-                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Session renamed to \"\(arg)\"."))\n\n")
-                    continue
-
-                case "/new":
-                    startNewTranscriptFile(newTitle: arg.isEmpty ? nil : arg)
-                    let note = sessionName.map { "Started new chat \"\($0)\"." } ?? "Started a new chat."
-                    Terminal.writeError("  \(p.ok("✓")) \(p.dim(note))\n\n")
-                    continue
-
-                case "/compact":
-                    let compactTrimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
-                    let isFastFlag = compactTrimmed == "--fast" || compactTrimmed == "fast"
-                    let customFocus: String? = isFastFlag ? nil : (compactTrimmed.isEmpty ? nil : compactTrimmed)
-                    let didCompact = await performTurnCompaction(
-                        reason: .manual,
-                        customInstructions: customFocus,
-                        fastOnly: isFastFlag
-                    )
-                    status.setIdle(contextUsed: activePosition(), contextWindow: activeContextLength())
-                    if !didCompact {
-                        Terminal.writeError("  \(p.dim("Nothing to compact yet."))\n\n")
-                    }
-                    continue
-
-                case "/clear":
-                    startNewTranscriptFile()
-                    Terminal.writeError("  \(p.dim("Conversation cleared."))\n\n")
-                    continue
-
-                case "/tools":
-                    switch arg.lowercased() {
-                    case "on", "true", "enable":
-                        toolsEnabled = true
-                        transcript.writeSessionInfo(toolsEnabled: true)
-                        syncStatusMetadata()
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Local specialist tools enabled (\(Runners.all.count) models: voz, redact, tongue, emo, gist, eye, ...)."))\n\n")
-                    case "off", "false", "disable":
-                        toolsEnabled = false
-                        transcript.writeSessionInfo(toolsEnabled: false)
-                        syncStatusMetadata()
-                        if activeWorkspace == nil && !webEnabled { replayHistoryIntoSession() }
-                        Terminal.writeError("  \(p.dim(activeWorkspace == nil ? "Local specialist tools disabled." : "Local specialist tools disabled. Working folder tools stay on until /dir off."))\n\n")
-                    default:
-                        toolsEnabled.toggle()
-                        transcript.writeSessionInfo(toolsEnabled: toolsEnabled)
-                        syncStatusMetadata()
-                        if !toolsEnabled && activeWorkspace == nil && !webEnabled { replayHistoryIntoSession() }
-                        let state = toolsEnabled
-                            ? "enabled (\(Runners.all.count) local specialists)"
-                            : (activeWorkspace == nil ? "disabled" : "disabled. Working folder tools stay on until /dir off")
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Local specialist tools \(state)."))\n\n")
-                    }
-                    continue
-
-                case "/web":
-                    let webParts = arg.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-                    let webSub = webParts.first.map { String($0).lowercased() } ?? ""
-                    let webRest = webParts.count > 1 ? String(webParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                    switch webSub {
-                    case "always", "auto":
-                        webEnabled = true
-                        webAlwaysAllow = true
-                        globalPerms.alwaysAllowWeb = true
-                        try? PermissionStore.saveGlobal(globalPerms)
-                        toolPermissions.setAlwaysAllowWeb(true)
-                        transcript.writeSessionInfo(webEnabled: true)
-                        syncStatusMetadata()
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim(PermissionStore.webAlwaysAllowNotice)) \(p.faint("Run /web ask to ask each time."))\n\n")
-                        continue
-                    case "ask", "prompt":
-                        webAlwaysAllow = false
-                        globalPerms.alwaysAllowWeb = false
-                        try? PermissionStore.saveGlobal(globalPerms)
-                        if let ws = activeWorkspace, projectPerms.allowWeb {
-                            projectPerms.allowWeb = false
-                            try? PermissionStore.saveProject(projectPerms, in: ws)
-                        }
-                        toolPermissions.setAlwaysAllowWeb(false)
-                        toolPermissions.reset(kind: .network)
-                        syncStatusMetadata()
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Web browsing set to ask before each request."))\n\n")
-                        continue
-                    case "status":
-                        let st = TavilyAuth.status()
-                        let modeDesc: String = {
-                            switch st.mode {
-                            case .environmentKey: return "connected via TAVILY_API_KEY (\(st.maskedKey ?? "tvly-..."))"
-                            case .savedKey: return "connected with key \(st.maskedKey ?? "tvly-...")"
-                            case .oauth: return "signed in to Tavily (1,000 free searches/month)"
-                            case .keyless: return "free search, no account needed (run /web login for 1,000 free/mo)"
-                            }
-                        }()
-                        let approvalDesc = webAlwaysAllow ? "always allow (saved)" : "ask each time"
-                        Terminal.writeError("  \(p.dim("Web:")) \(webEnabled ? p.ok("on") : p.faint("off"))  ·  \(p.dim("Approvals:")) \(p.ink(approvalDesc))  ·  \(p.dim("Search:")) \(p.ink(modeDesc))\n\n")
-                        continue
-                    case "login":
-                        do {
-                            try await TavilyOAuth.runCLILogin(noBrowser: false) { authURL in
-                                Terminal.writeError("  \(p.dim("Opening Tavily in your browser (1,000 free searches/month, no credit card):")) \(p.ink(authURL.absoluteString))\n  \(p.faint("Waiting for sign-in to finish..."))\n")
-                            }
-                            webEnabled = true
-                            transcript.writeSessionInfo(webEnabled: true)
-                            syncStatusMetadata()
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Signed in to Tavily and turned web search and page reading on."))\n\n")
-                        } catch {
-                            Terminal.writeError("  \(p.err("Could not sign in to Tavily: \(error.localizedDescription)"))\n\n")
-                        }
-                        continue
-                    case "key":
-                        if webRest.lowercased() == "clear" || webRest.lowercased() == "remove" {
-                            let removed = (try? TavilyAuth.remove()) ?? false
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim(removed ? "Disconnected Tavily. Web search will use free search without an account." : "No saved Tavily sign-in to remove."))\n\n")
-                            continue
-                        }
-                        let rawKey: String
-                        if !webRest.isEmpty {
-                            rawKey = webRest
-                        } else if Terminal.isTTY(STDIN_FILENO) {
-                            Terminal.writeError("  \(p.dim("Create a free key (1,000 searches/month, no credit card) at \(TavilyAuth.dashboardURL)"))\n")
-                            rawKey = Auth.Login.prompt("  Paste Tavily API key: ")
-                        } else {
-                            Terminal.writeError("  \(p.warn("Use /web key (interactive prompt), /web key <tvly-...>, or /web key clear."))\n\n")
-                            continue
-                        }
-                        do {
-                            try TavilyAuth.saveAPIKey(rawKey)
-                            webEnabled = true
-                            transcript.writeSessionInfo(webEnabled: true)
-                            syncStatusMetadata()
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Connected to Tavily with key \(TavilyAuth.masked(rawKey)) and turned web search and page reading on."))\n\n")
-                        } catch {
-                            Terminal.writeError("  \(p.err("\(error.localizedDescription)"))\n\n")
-                        }
-                        continue
-                    case "logout":
-                        let removed = (try? TavilyAuth.remove()) ?? false
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim(removed ? "Disconnected Tavily. Web search will use free search without an account." : "No saved Tavily sign-in to remove."))\n\n")
-                        continue
-                    case "on", "true", "enable": webEnabled = true
-                    case "off", "false", "disable": webEnabled = false
-                    case "": webEnabled.toggle()
-                    default:
-                        Terminal.writeError("  \(p.warn("Use /web [on|off|always|ask|status|login|key|logout]."))\n\n")
-                        continue
-                    }
-                    if webEnabled {
-                        transcript.writeSessionInfo(webEnabled: true)
-                        syncStatusMetadata()
-                        let st = TavilyAuth.status()
-                        let authHint = st.mode == .keyless
-                            ? " Free search works right away; run /web login anytime for 1,000 free searches/month."
-                            : ""
-                        let approvalNote = webAlwaysAllow
-                            ? "Public requests run without asking (run /web ask to ask each time)."
-                            : "You approve each request before it goes out (run /web always to skip prompts)."
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Web search and page reading on. \(approvalNote)\(authHint)"))\n\n")
-                    } else {
-                        transcript.writeSessionInfo(webEnabled: false)
-                        toolPermissions.reset(kind: .network)
-                        syncStatusMetadata()
-                        if !toolsEnabled && activeWorkspace == nil { replayHistoryIntoSession() }
-                        Terminal.writeError("  \(p.dim("Web search and page reading off."))\n\n")
-                    }
-                    continue
-
-                case "/mode", "/plan":
-                    let rawTarget = cmd == "/plan"
-                        ? (arg.isEmpty ? "plan" : arg)
-                        : arg
-                    let trimmedTarget = rawTarget.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmedTarget.isEmpty {
-                        Terminal.writeError("  \(p.dim("Mode:")) \(activeMode == .autoEdit ? p.warn(activeMode.displayLabel) : p.ink(activeMode.displayLabel)) \(p.faint("(press Shift+Tab or run /mode plan | ask | auto-edit)"))\n\n")
-                        continue
-                    }
-                    guard let nextMode = HarnessMode.parse(trimmedTarget) else {
-                        Terminal.writeError("  \(p.warn("Use /mode [plan|ask|auto-edit] (or press Shift+Tab)."))\n\n")
-                        continue
-                    }
-                    if nextMode == .autoEdit {
-                        guard let ws = activeWorkspace else {
-                            Terminal.writeError("  \(p.warn("Connect a working folder first with /dir <folder>."))\n\n")
-                            continue
-                        }
-                        guard ws.writable else {
-                            Terminal.writeError("  \(p.warn("Working folder '\(ws.displayName)' is read-only. Reconnect it writable to use auto-edit."))\n\n")
-                            continue
-                        }
-                    }
-                    activeMode = nextMode
-                    autoEditEnabled = (nextMode == .autoEdit)
-                    toolPermissions.setAutoEdit(autoEditEnabled)
-                    syncStatusMetadata()
-                    switch nextMode {
-                    case .plan:
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Plan mode on. The assistant reads and plans without editing files or running commands. Press Shift+Tab or run /mode ask to apply."))\n\n")
-                    case .ask:
-                        if toolPermissions.isAllowAllEnabled {
-                            Terminal.writeError("  \(p.warn("!")) \(p.dim("Ask mode selected, but --allow-all is active for this session. Only /mode plan pauses writes; restart without --allow-all to re-enable prompts."))\n\n")
-                        } else {
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Ask mode on. Edits and commands ask for approval before running."))\n\n")
-                        }
-                    case .autoEdit:
-                        Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: activeWorkspace?.displayName)))\n\n")
-                    }
-                    continue
-
-                case "/check":
-                    guard isHarnessEnabled else {
-                        Terminal.writeError("  \(p.warn("The check needs Ant Stride, and this build does not have it."))\n\n")
-                        continue
-                    }
-                    switch arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() {
-                    case "on", "true", "enable": checkEnabled = true
-                    case "off", "false", "disable": checkEnabled = false
-                    case "": checkEnabled.toggle()
-                    default:
-                        Terminal.writeError("  \(p.warn("Use /check on or /check off."))\n\n")
-                        continue
-                    }
-                    syncStatusMetadata()
-                    Terminal.writeError("  \(p.dim(checkEnabled ? "The check after answers is on for this session." : "The check after answers is off for this session."))\n\n")
-                    continue
-
-                case "/scout":
-                    guard isHarnessEnabled else {
-                        Terminal.writeError("  \(p.warn("Desert Ant Scout needs Ant Stride, and this build does not have it."))\n\n")
-                        continue
-                    }
-                    let scoutArg = arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    switch scoutArg {
-                    case "", "status":
-                        syncStatusMetadata()
-                        let snap = ScoutRuntime.shared.currentStatus
-                        Terminal.writeError("  \(p.dim("Scout:")) \(p.ink(snap.oneLineSummary))\n\n")
-                    case "on", "true", "enable":
-                        scoutEnabled = true
-                        scoutOverrideEnvNoScout = true
-                        scoutDisableReason = nil
-                        syncScoutRuntime(forceRefresh: true)
-                        syncStatusMetadata()
-                        let snap = ScoutRuntime.shared.currentStatus
-                        Terminal.writeError("  \(p.dim("Scout:")) \(p.ink(snap.oneLineSummary))\n\n")
-                    case "off", "false", "disable":
-                        scoutEnabled = false
-                        scoutOverrideEnvNoScout = false
-                        scoutDisableReason = "turned off with /scout off"
-                        ScoutRuntime.shared.disable(reason: "turned off with /scout off")
-                        syncStatusMetadata()
-                        Terminal.writeError("  \(p.dim("Desert Ant Scout is off for this session."))\n\n")
-                    default:
-                        Terminal.writeError("  \(p.warn("Use /scout, /scout on, /scout off, or /scout status."))\n\n")
-                    }
-                    continue
-
-                case "/auto-edit", "/autoedit":
-                    let sub = arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    switch sub {
-                    case "":
-                        let stateLabel = autoEditEnabled ? "on" : "off"
-                        let savedNote = (autoEditEnabled && projectPerms.autoEdit) ? " (saved for this project)" : ""
-                        Terminal.writeError("  \(p.dim("Auto-edit:")) \(autoEditEnabled ? p.warn(stateLabel) : p.faint(stateLabel))\(p.faint(savedNote))\n")
-                        if autoEditEnabled {
-                            Terminal.writeError("  \(p.warn("!")) \(p.dim(PermissionStore.autoEditWarning(folderName: activeWorkspace?.displayName)))\n")
-                        } else {
-                            Terminal.writeError("  \(p.faint("Use /auto-edit on, /auto-edit save (for this project), or /auto-edit off."))\n")
-                        }
-                        Terminal.writeError("\n")
-                    case "on", "true", "enable", "save", "project":
-                        guard let ws = activeWorkspace else {
-                            Terminal.writeError("  \(p.warn("Connect a working folder first with /dir <folder>."))\n\n")
-                            continue
-                        }
-                        guard ws.writable else {
-                            Terminal.writeError("  \(p.warn("Working folder '\(ws.displayName)' is read-only. Reconnect it writable to use auto-edit."))\n\n")
-                            continue
-                        }
-                        autoEditEnabled = true
-                        activeMode = .autoEdit
-                        toolPermissions.setAutoEdit(true)
-                        if sub == "save" || sub == "project" {
-                            projectPerms.autoEdit = true
-                            try? PermissionStore.saveProject(projectPerms, in: ws)
-                            integrationCoordinator.recordCLIAutoEditWrite(true)
-                        }
-                        syncStatusMetadata()
-                        let savedTag = (sub == "save" || sub == "project") ? " Saved for \(ws.displayName)." : ""
-                        Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: ws.displayName)))\(p.dim(savedTag))\n\n")
-                    case "off", "false", "disable":
-                        autoEditEnabled = false
-                        if activeMode == .autoEdit { activeMode = .ask }
-                        toolPermissions.setAutoEdit(false)
-                        if let ws = activeWorkspace, projectPerms.autoEdit {
-                            projectPerms.autoEdit = false
-                            try? PermissionStore.saveProject(projectPerms, in: ws)
-                            integrationCoordinator.recordCLIAutoEditWrite(false)
-                        }
-                        syncStatusMetadata()
-                        if toolPermissions.isAllowAllEnabled {
-                            Terminal.writeError("  \(p.warn("!")) \(p.dim("Auto-edit is off, but --allow-all is active for this session. Restart without --allow-all to re-enable prompts."))\n\n")
-                        } else {
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Auto-edit is off. File edits ask before writing."))\n\n")
-                        }
-                    default:
-                        Terminal.writeError("  \(p.warn("Use /auto-edit [on|off|save]."))\n\n")
-                    }
-                    continue
-
-                case "/allow", "/permissions":
-                    let allowParts = arg.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-                    let allowSub = allowParts.first.map { String($0).lowercased() } ?? ""
-                    let allowRest = allowParts.count > 1 ? String(allowParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-
-                    func printPermissionsOverview() {
-                        if toolPermissions.isAllowAllEnabled {
-                            Terminal.writeError("  \(p.dim("Approvals:")) \(p.warn("allow-all (skipping all prompts this session)"))\n")
-                        }
-                        let editDesc = autoEditEnabled
-                            ? (projectPerms.autoEdit ? "on (saved for project)" : "on (session)")
-                            : "off (ask each edit)"
-                        let webDesc = webAlwaysAllow ? "always allow (saved)" : "ask each time"
-                        Terminal.writeError("  \(p.dim("Auto-edit:")) \(autoEditEnabled ? p.warn(editDesc) : p.ink(editDesc))  ·  \(p.dim("Web:")) \(p.ink(webDesc))\n")
-                        let pRules = toolPermissions.currentProjectRules
-                        if let ws = activeWorkspace {
-                            if pRules.isEmpty {
-                                Terminal.writeError("  \(p.dim("Project allowlist (\(ws.displayName)):")) \(p.faint("empty"))\n")
-                            } else {
-                                Terminal.writeError("  \(p.dim("Project allowlist (\(ws.displayName)):"))\n")
-                                for (idx, rule) in pRules.enumerated() {
-                                    Terminal.writeError("    \(p.faint("\(idx + 1).")) \(p.ink(rule.displayString))\n")
-                                }
-                            }
-                        }
-                        let sRules = toolPermissions.currentSessionRules
-                        if !sRules.isEmpty {
-                            Terminal.writeError("  \(p.dim("Session rules:")) \(p.ink(sRules.map(\.displayString).joined(separator: ", ")))\n")
-                        }
-                        let sGrants = toolPermissions.currentSessionGrants
-                        if !sGrants.isEmpty {
-                            let labels = sGrants.map { "\($0.kind.rawValue):\($0.scope)" }.joined(separator: ", ")
-                            Terminal.writeError("  \(p.dim("Session grants:")) \(p.faint(labels))\n")
-                        }
-                        Terminal.writeError("  \(p.faint("Add: /allow docs/*.md  ·  /allow web:docs.swift.org  ·  /allow rm <n>  ·  /allow clear"))\n\n")
-                    }
-
-                    switch allowSub {
-                    case "", "list", "status":
-                        printPermissionsOverview()
-                    case "clear":
-                        projectPerms.rules = []
-                        if let ws = activeWorkspace {
-                            try? PermissionStore.saveProject(projectPerms, in: ws)
-                        }
-                        toolPermissions.setProjectRules([], canSave: activeWorkspace != nil)
-                        toolPermissions.reset()
-                        syncStatusMetadata()
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Cleared project allowlist rules and session grants."))\n\n")
-                    case "rm", "remove", "delete":
-                        guard !allowRest.isEmpty else {
-                            Terminal.writeError("  \(p.warn("Pass a rule number or pattern: /allow rm 1 or /allow rm docs/*.md."))\n\n")
-                            continue
-                        }
-                        var updated = toolPermissions.currentProjectRules
-                        let removed: PermissionStore.Rule?
-                        if let idx = Int(allowRest), idx >= 1, idx <= updated.count {
-                            removed = updated.remove(at: idx - 1)
-                        } else if let parsed = try? PermissionStore.parseRule(allowRest),
-                                  let matchIdx = updated.firstIndex(of: parsed) {
-                            removed = updated.remove(at: matchIdx)
-                        } else if let matchIdx = updated.firstIndex(where: { $0.displayString.lowercased() == allowRest.lowercased() || $0.pattern.lowercased() == allowRest.lowercased() }) {
-                            removed = updated.remove(at: matchIdx)
-                        } else {
-                            removed = nil
-                        }
-                        guard let removed else {
-                            Terminal.writeError("  \(p.warn("No project allowlist rule matching '\(allowRest)'."))\n\n")
-                            continue
-                        }
-                        projectPerms.rules = updated
-                        if let ws = activeWorkspace {
-                            try? PermissionStore.saveProject(projectPerms, in: ws)
-                        }
-                        toolPermissions.setProjectRules(updated, canSave: activeWorkspace != nil)
-                        syncStatusMetadata()
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed allowlist rule \(removed.displayString)."))\n\n")
-                    case "web":
-                        webEnabled = true
-                        webAlwaysAllow = true
-                        globalPerms.alwaysAllowWeb = true
-                        try? PermissionStore.saveGlobal(globalPerms)
-                        toolPermissions.setAlwaysAllowWeb(true)
-                        transcript.writeSessionInfo(webEnabled: true)
-                        syncStatusMetadata()
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim(PermissionStore.webAlwaysAllowNotice))\n\n")
-                    case "edit", "edits":
-                        guard let ws = activeWorkspace, ws.writable else {
-                            Terminal.writeError("  \(p.warn("Connect a writable working folder first with /dir <folder>."))\n\n")
-                            continue
-                        }
-                        autoEditEnabled = true
-                        activeMode = .autoEdit
-                        toolPermissions.setAutoEdit(true)
-                        syncStatusMetadata()
-                        Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: ws.displayName)))\n\n")
-                    default:
-                        let rawPattern = allowSub == "add" ? allowRest : arg.trimmingCharacters(in: .whitespacesAndNewlines)
-                        do {
-                            let rule = try PermissionStore.parseRule(rawPattern)
-                            if let ws = activeWorkspace {
-                                if !projectPerms.rules.contains(rule) {
-                                    projectPerms.rules.append(rule)
-                                    try? PermissionStore.saveProject(projectPerms, in: ws)
-                                }
-                                toolPermissions.addProjectRule(rule)
-                                syncStatusMetadata()
-                                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Allowed \(rule.displayString) in \(ws.displayName) (saved)."))\n\n")
-                            } else {
-                                toolPermissions.addSessionRule(rule)
-                                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Allowed \(rule.displayString) for this session."))\n\n")
-                            }
-                        } catch {
-                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                        }
-                    }
-                    continue
-
-                case "/protect", "/warn-list":
-                    guard let ws = activeWorkspace else {
-                        Terminal.writeError("  \(p.warn("Connect a working folder first with /dir <folder>."))\n\n")
-                        continue
-                    }
-                    let pParts = arg.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-                    let pSub = pParts.first.map { String($0).lowercased() } ?? ""
-                    let pRest = pParts.count > 1 ? String(pParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                    switch pSub {
-                    case "", "list", "status":
-                        if projectPerms.protectedPaths.isEmpty {
-                            Terminal.writeError("  \(p.dim("Project protected paths (\(ws.displayName)):")) \(p.faint("none (built-in defaults still active)"))\n")
-                        } else {
-                            Terminal.writeError("  \(p.dim("Project protected paths (\(ws.displayName)):"))\n")
-                            for (idx, pat) in projectPerms.protectedPaths.enumerated() {
-                                Terminal.writeError("    \(p.faint("\(idx + 1).")) \(p.ink(pat))\n")
-                            }
-                        }
-                        Terminal.writeError("  \(p.faint("Built-in defaults always confirm: AGENTS.md, CI workflows, Package.swift, package.json, Cargo.toml, lockfiles, Dockerfile, Makefile."))\n")
-                        Terminal.writeError("  \(p.faint("Add with /protect <pattern> (e.g. chapters/final/** or pricing.md), remove with /protect rm <n|pattern>."))\n\n")
-                    case "clear":
-                        projectPerms.protectedPaths = []
-                        try? PermissionStore.saveProject(projectPerms, in: ws)
-                        syncStatusMetadata()
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Cleared custom protected paths for \(ws.displayName). Built-in defaults stay active."))\n\n")
-                    case "rm", "remove", "del", "delete":
-                        guard !pRest.isEmpty else {
-                            Terminal.writeError("  \(p.warn("Specify a protected path number or pattern to remove."))\n\n")
-                            continue
-                        }
-                        var updated = projectPerms.protectedPaths
-                        let removed: String?
-                        if let n = Int(pRest), n >= 1, n <= updated.count {
-                            removed = updated.remove(at: n - 1)
-                        } else if let idx = updated.firstIndex(where: { $0.lowercased() == pRest.lowercased() }) {
-                            removed = updated.remove(at: idx)
-                        } else {
-                            removed = nil
-                        }
-                        guard let removed else {
-                            Terminal.writeError("  \(p.warn("No custom protected path matched '\(pRest)'."))\n\n")
-                            continue
-                        }
-                        projectPerms.protectedPaths = updated
-                        try? PermissionStore.saveProject(projectPerms, in: ws)
-                        syncStatusMetadata()
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed protected path '\(removed)'."))\n\n")
-                    default:
-                        let rawPat = pSub == "add" ? pRest : arg.trimmingCharacters(in: .whitespacesAndNewlines)
-                        do {
-                            let norm = try ProtectedPaths.normalizePattern(rawPat)
-                            if !projectPerms.protectedPaths.contains(norm) {
-                                projectPerms.protectedPaths.append(norm)
-                                try? PermissionStore.saveProject(projectPerms, in: ws)
-                            }
-                            syncStatusMetadata()
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Protected '\(norm)' in \(ws.displayName). Edits will always ask before writing."))\n\n")
-                        } catch {
-                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                        }
-                    }
-                    continue
-
-                case "/code":
-                    let lang = CodeLanguage(rawValue: arg.lowercased()) ?? .swift
-                    guard let entry = LLMCatalog.resolve(activeModelID()) else {
-                        Terminal.writeError("  \(p.warn("SDK code export is available for curated catalog models."))\n\n")
-                        continue
-                    }
-                    let sample = turns.last?.userText ?? "Explain how memory-mapped weights speed up local inference."
-                    let snippet = SDKCodeGenerator.generateForLLM(
-                        entry: entry,
-                        edition: activeEdition(),
-                        language: lang,
-                        systemPrompt: systemPrompt,
-                        diffusion: activeDiffusionOptions(),
-                        samplePrompt: sample
-                    )
-                    let copied = LLMBenchShare.copyToClipboard(snippet.install + "\n\n" + snippet.code)
-                    let width = ChatChrome.cardWidth()
-                    Terminal.writeError("\n  \(p.model(entry.displayName))  \(p.dim(lang.displayName))  \(p.faint("SDK \(snippet.sdkVersion)"))\n")
-                    Terminal.writeError("  \(p.rule(width - 2))\n")
-                    for line in snippet.install.split(separator: "\n", omittingEmptySubsequences: false) {
-                        Terminal.writeError("  \(p.dim(String(line)))\n")
-                    }
-                    Terminal.writeError("\n")
-                    for line in snippet.code.split(separator: "\n", omittingEmptySubsequences: false) {
-                        Terminal.writeError("  \(String(line))\n")
-                    }
-                    Terminal.writeError("\n")
-                    if copied {
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Copied to clipboard."))\n\n")
-                    }
-                    continue
-
-                case "/sessions", "/load":
-                    let saved = ChatSessionStore.listLoaded(limit: 20)
-                    guard !saved.isEmpty else {
-                        Terminal.writeError("  \(p.dim("No saved sessions yet."))\n\n")
-                        continue
-                    }
-                    let myPID = ProcessInfo.processInfo.processIdentifier
-                    func switchToSavedFolderIfWanted(_ savedFolder: String?, mode: String?) async {
-                        guard let folder = savedFolder, !folder.isEmpty else { return }
-                        var isDir: ObjCBool = false
-                        guard FileManager.default.fileExists(atPath: folder, isDirectory: &isDir), isDir.boolValue else {
-                            return
-                        }
-                        let savedCanonical = URL(fileURLWithPath: folder).resolvingSymlinksInPath().standardizedFileURL.path
-                        let currentCanonical = URL(fileURLWithPath: activeCwd()).resolvingSymlinksInPath().standardizedFileURL.path
-                        #if os(macOS) || os(Windows)
-                        if savedCanonical.lowercased() == currentCanonical.lowercased() { return }
-                        #else
-                        if savedCanonical == currentCanonical { return }
-                        #endif
-
-                        let shortTarget = CacheLocation.displayPath(folder)
-                        let shortCurrent = CacheLocation.displayPath(activeCwd())
-                        if TerminalPrompt.isInteractive {
-                            let choice = TerminalPrompt.choose(
-                                "This chat belongs to \(shortTarget)",
-                                choices: [
-                                    PromptChoice(value: true, title: "Switch to \(shortTarget)", subtitle: "Use the chat's saved working folder", badge: "saved", badgeStyle: .accent),
-                                    PromptChoice(value: false, title: "Keep \(shortCurrent)", subtitle: "Stay in your current working folder"),
-                                ],
-                                palette: p
-                            )
-                            guard choice == true else { return }
-                            let writable = (mode != "ro")
-                            if let scope = try? WorkspaceScope(directory: folder, writable: writable) {
-                                if activeWorkspace?.rootURL != scope.rootURL {
-                                    toolPermissions.reset(kind: .write)
-                                    toolPermissions.reset(kind: .command)
-                                    editHistory = WorkspaceEditHistory(
-                                        storageDirectory: scope.stateDirectory,
-                                        workspaceRoot: scope.rootURL
-                                    )
-                                    lockStore = WorkspaceLockStore(storageDirectory: scope.stateDirectory)
-                                    resetSessionCommandEdits()
-                                    projectPerms = PermissionStore.loadProject(in: scope)
-                                    autoEditEnabled = PermissionStore.defaultAutoEdit(
-                                        for: scope,
-                                        explicitAutoEdit: req.autoEdit,
-                                        explicitAsk: req.ask,
-                                        projectPerms: projectPerms
-                                    )
-                                    if autoEditEnabled {
-                                        activeMode = .autoEdit
-                                    } else if activeMode == .autoEdit {
-                                        activeMode = .ask
-                                    }
-                                    toolPermissions.setAutoEdit(autoEditEnabled)
-                                    toolPermissions.setProjectRules(projectPerms.rules, canSave: true)
-                                    webAlwaysAllow = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
-                                    toolPermissions.setAlwaysAllowWeb(webAlwaysAllow)
-                                }
-                                activeWorkspace = scope
-                                activeWorkspaceProfile = WorkspaceProfile.inspect(workspace: scope, includeNotes: true)
-                                cachedWorkspacePromptBlock = activeWorkspaceProfile.map { WorkspaceProfile.promptBlock(from: $0, useHarness: isHarnessEnabled) }
-                                cachedSkills = SkillRegistry.loadAll(workspace: scope)
-                                integrationCoordinator.updateWorkspace(scope, lockStore: lockStore, projectPerms: projectPerms)
-                                if !isHarnessEnabled { toolsEnabled = true }
-                                await moveToPrivateServer()
-                            }
-                        } else {
-                            Terminal.writeError("  \(p.dim("Saved folder: \(shortTarget) (use /dir \(folder) to switch)."))\n")
-                        }
-                    }
-
-                    func applyLoadedSession(_ picked: ChatTranscript.LoadedSession) async {
-                        if picked.id == sessionID {
-                            Terminal.writeError("  \(p.dim("Already on session \"\(picked.displayTitle)\"."))\n\n")
-                            return
-                        }
-                        var openAsFork = false
-                        if !picked.isLegacyJSON,
-                           let openPid = ChatSessionLock.holderPID(
-                               forSessionId: picked.id,
-                               filePath: picked.filePath,
-                               excludingPID: myPID
-                           ) {
-                            if TerminalPrompt.isInteractive {
-                                let decision = TerminalPrompt.choose(
-                                    "\"\(picked.displayTitle)\" is open in process \(openPid)",
-                                    choices: [
-                                        PromptChoice(value: true, title: "Open a copy", subtitle: "Fork into a new session without touching the open chat", badge: "safe", badgeStyle: .accent),
-                                        PromptChoice(value: false, title: "Cancel", subtitle: "Stay on the current session"),
-                                    ],
-                                    palette: p
-                                )
-                                guard decision == true else { return }
-                                openAsFork = true
-                            } else {
-                                Terminal.writeError("  \(p.warn("Session \"\(picked.displayTitle)\" (\(picked.id)) is already open in process \(openPid). Close it first or start a copy with `\(Invocation.name) chat --resume \(picked.id) --fork`."))\n\n")
-                                return
-                            }
-                        }
-
-                        await switchToSavedFolderIfWanted(picked.workspace ?? picked.cwd, mode: picked.workspaceMode)
-
-                        sessionName = picked.name
-                        systemPrompt = picked.systemPrompt
-                        turns = picked.turns.map {
-                            ChatTurnRecord(
-                                userText: $0.userText,
-                                assistantText: $0.assistantText,
-                                transcriptMessages: $0.transcriptMessages,
-                                preTurnPosition: 0
-                            )
-                        }
-                        compactionSummary = picked.compactionSummary
-                        lastAbortedRetry = nil
-                        compactionReadFiles = picked.compactionReadFiles
-                        compactionModifiedFiles = picked.compactionModifiedFiles
-                        askBack = HarnessEngine.AskBackState()
-                        heldFold = HarnessEngine.FoldHoldState()
-                        lastCompletedCheckOutcome = nil
-                        pendingCorrectionNote = nil
-                        resetSessionCommandEdits()
-                        ChatMessageOrigin.shared.clear()
-                        totalGenerated = 0
-                        lastMetrics = nil
-
-                        if openAsFork {
-                            sessionID = ChatTranscript.newSessionID()
-                            transcript.rotate(newSessionId: sessionID, cwd: activeCwd())
-                            ChatTranscript.writeForkedHistory(
-                                from: picked,
-                                into: transcript,
-                                name: sessionName,
-                                cwd: activeCwd(),
-                                workspace: activeWorkspace?.rootURL.path,
-                                workspaceMode: activeWorkspace?.modeLabel,
-                                model: activeModelID(),
-                                displayName: activeDisplayName(),
-                                edition: editionSlug(activeEdition()),
-                                thinkingLevel: thinkingLevelLabel(),
-                                thinkingVisible: !hideThink,
-                                contextWindow: activeContextLength(),
-                                toolsEnabled: toolsEnabled,
-                                webEnabled: webEnabled,
-                                systemPrompt: systemPrompt,
-                                serverURL: activeServerURL()
-                            )
-                        } else if !picked.isLegacyJSON {
-                            sessionID = picked.id
-                            transcript.attach(sessionId: picked.id, filePath: picked.filePath)
-                            transcript.writeSessionInfo(
-                                name: sessionName,
-                                cwd: activeCwd(),
-                                workspace: activeWorkspace?.rootURL.path,
-                                workspaceMode: activeWorkspace?.modeLabel,
-                                toolsEnabled: toolsEnabled,
-                                webEnabled: webEnabled,
-                                pid: Int(myPID)
-                            )
-                        } else {
-                            sessionID = picked.id
-                            transcript.rotate(newSessionId: picked.id, cwd: activeCwd())
-                            writeFreshSessionHeader()
-                        }
-                        replayHistoryIntoSession()
-                        artifactStore = ContextArtifactStore(sessionId: sessionID)
-                        workboardStore = WorkspaceWorkboardStore()
-                        lastContextStage = .none
-                        lastContextSavedTokens = 0
-                        lastContextCompactionMs = 0
-                        lastPromptTokensSeen = 0
-                        syncStatusMetadata()
-                        let verb = openAsFork ? "Forked" : "Loaded"
-                        Terminal.writeError("\n  \(p.ok("↺")) \(p.dim("\(verb) \(turns.count) turns from \"\(picked.displayTitle)\"."))\n\n")
-                    }
-                    if !arg.isEmpty {
-                        if let idx = Int(arg), idx >= 1, idx <= saved.count {
-                            await applyLoadedSession(saved[idx - 1])
-                        } else if let found = ChatSessionStore.find(idOrName: arg) {
-                            await applyLoadedSession(found)
-                        } else {
-                            Terminal.writeError("  \(p.warn("No saved session matching '\(arg)'."))\n\n")
-                        }
-                    } else if TerminalPrompt.isInteractive {
-                        let statusHolders = ChatSessionLock.activeStatusHolders()
-                        let now = Date()
-                        let choices = saved.map { s -> PromptChoice<ChatTranscript.LoadedSession> in
-                            let folderHint = (s.workspace ?? s.cwd).map { " · \(CacheLocation.displayPath($0))" } ?? ""
-                            let recency = Sessions.relativeTime(from: Date(timeIntervalSince1970: s.updatedAt), now: now)
-                            let openPid: Int32? = {
-                                if let p = statusHolders.bySessionId[s.id], p != myPID { return p }
-                                if !s.isLegacyJSON, let lp = ChatSessionLock.probeLockHolder(forTranscriptPath: s.filePath), lp != myPID { return lp }
-                                return nil
-                            }()
-                            let badge: String?
-                            let style: PromptChoice<ChatTranscript.LoadedSession>.BadgeStyle
-                            if let pid = openPid {
-                                badge = "open (pid \(pid))"
-                                style = .warn
-                            } else if s.modelID == activeModelID() {
-                                badge = "same model"
-                                style = .accent
-                            } else {
-                                badge = nil
-                                style = .dim
-                            }
-                            return PromptChoice(
-                                value: s,
-                                title: s.displayTitle,
-                                subtitle: "\(s.modelID) · \(s.turns.count) \(s.turns.count == 1 ? "turn" : "turns") · \(recency)\(folderHint)",
-                                badge: badge,
-                                badgeStyle: style
-                            )
-                        }
-                        if let picked = TerminalPrompt.choose(
-                            "Resume a saved chat session",
-                            choices: choices,
-                            palette: p
-                        ) {
-                            await applyLoadedSession(picked)
-                        }
-                    } else {
-                        for (idx, s) in saved.prefix(10).enumerated() {
-                            Terminal.writeError("  \(idx + 1). \(p.model(s.id))  \(s.displayTitle)  \(p.dim("(\(s.modelID), \(s.turns.count) turns)"))\n")
-                        }
-                        Terminal.writeError("\n")
-                    }
-                    continue
-
-                case "/preset":
-                    guard isDiffusionModel() else {
-                        Terminal.writeError("  \(p.dim("Presets apply to DiffusionGemma models."))\n\n")
-                        continue
-                    }
-                    guard let preset = DiffusionPreset(rawValue: arg.lowercased()) else {
-                        let list = DiffusionPreset.allCases.map { "\($0.rawValue) (\($0.summary))" }.joined(separator: "  ·  ")
-                        Terminal.writeError("  \(p.dim("Usage: /preset fast | balanced | quality"))\n  \(p.faint(list))\n\n")
-                        continue
-                    }
-                    canvasLength = preset.canvasLength
-                    entropyBound = preset.entropyBound
-                    maxSteps = preset.maxSteps
-                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Diffusion preset \(preset.rawValue): \(preset.summary)."))\n\n")
-                    continue
-
-                case "/canvas":
-                    guard isDiffusionModel() else {
-                        Terminal.writeError("  \(p.dim("Canvas length applies to DiffusionGemma models."))\n\n")
-                        continue
-                    }
-                    guard let len = Int(arg), [64, 128, 256].contains(len) else {
-                        let cur = canvasLength ?? LLMDiffusionOptions.defaultCanvasLength
-                        Terminal.writeError("  \(p.dim("Canvas length: \(cur). Pass 64, 128, or 256 (e.g. `/canvas 128`)."))\n\n")
-                        continue
-                    }
-                    canvasLength = len
-                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Canvas length set to \(len) tokens."))\n\n")
-                    continue
-
-                case "/entropy":
-                    guard isDiffusionModel() else {
-                        Terminal.writeError("  \(p.dim("Entropy bound applies to DiffusionGemma models."))\n\n")
-                        continue
-                    }
-                    guard let h = Float(arg), h > 0, h <= 2.0 else {
-                        let cur = entropyBound ?? LLMDiffusionOptions.default.entropyBound
-                        Terminal.writeError("  \(p.dim(String(format: "Entropy bound: %.2f. Pass 0.01..1.0 (lower = higher quality, higher = faster).", cur)))\n\n")
-                        continue
-                    }
-                    entropyBound = h
-                    Terminal.writeError("  \(p.ok("✓")) \(p.dim(String(format: "Entropy bound set to %.2f.", h)))\n\n")
-                    continue
-
-                case "/steps":
-                    guard isDiffusionModel() else {
-                        Terminal.writeError("  \(p.dim("Max denoising steps apply to DiffusionGemma models."))\n\n")
-                        continue
-                    }
-                    guard let s = Int(arg), s >= 4, s <= 128 else {
-                        let cur = maxSteps ?? LLMDiffusionOptions.default.maxDenoisingSteps
-                        Terminal.writeError("  \(p.dim("Max denoising steps: \(cur). Pass 4..128 (e.g. `/steps 32`)."))\n\n")
-                        continue
-                    }
-                    maxSteps = s
-                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Max denoising steps set to \(s)."))\n\n")
-                    continue
-
-                case "/dir":
-                    func detachWorkingFolder() {
-                        activeWorkspace = nil
-                        activeWorkspaceProfile = nil
-                        cachedWorkspacePromptBlock = nil
-                        cachedSkills = SkillRegistry.loadAll(workspace: nil)
-                        projectPerms = PermissionStore.ProjectSettings()
-                        autoEditEnabled = false
-                        if activeMode == .autoEdit { activeMode = .ask }
-                        webAlwaysAllow = req.allowWeb || globalPerms.alwaysAllowWeb
-                        toolPermissions.setAutoEdit(false)
-                        toolPermissions.setAlwaysAllowWeb(webAlwaysAllow)
-                        toolPermissions.setProjectRules([], canSave: false)
-                        toolPermissions.reset(kind: .write)
-                        toolPermissions.reset(kind: .command)
-                        editHistory = WorkspaceEditHistory()
-                        lockStore = WorkspaceLockStore()
-                        resetSessionCommandEdits()
-                        integrationCoordinator.updateWorkspace(nil, lockStore: lockStore, projectPerms: projectPerms)
-                        transcript.writeSessionInfo(cwd: activeCwd(), workspace: nil, workspaceMode: nil)
-                        syncStatusMetadata()
-                        if !toolsEnabled && !webEnabled { replayHistoryIntoSession() }
-                        Terminal.writeError("  \(p.dim("Working folder detached for this session."))\n\n")
-                    }
-
-                    func connectWorkingFolder(_ targetPath: String, writable: Bool) async {
-                        do {
-                            let scope = try WorkspaceConfig.save(path: targetPath, writable: writable, createIfMissing: true)
-                            if activeWorkspace?.rootURL != scope.rootURL {
-                                toolPermissions.reset(kind: .write)
-                                toolPermissions.reset(kind: .command)
-                                editHistory = WorkspaceEditHistory(
-                                    storageDirectory: scope.stateDirectory,
-                                    workspaceRoot: scope.rootURL
-                                )
-                                lockStore = WorkspaceLockStore(storageDirectory: scope.stateDirectory)
-                                resetSessionCommandEdits()
-                                projectPerms = PermissionStore.loadProject(in: scope)
-                                autoEditEnabled = PermissionStore.defaultAutoEdit(
-                                    for: scope,
-                                    explicitAutoEdit: req.autoEdit,
-                                    explicitAsk: req.ask,
-                                    projectPerms: projectPerms
-                                )
-                                if autoEditEnabled {
-                                    activeMode = .autoEdit
-                                } else if activeMode == .autoEdit {
-                                    activeMode = .ask
-                                }
-                                toolPermissions.setAutoEdit(autoEditEnabled)
-                                toolPermissions.setProjectRules(projectPerms.rules, canSave: true)
-                                webAlwaysAllow = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
-                                toolPermissions.setAlwaysAllowWeb(webAlwaysAllow)
-                            }
-                            activeWorkspace = scope
-                            activeWorkspaceProfile = WorkspaceProfile.inspect(workspace: scope, includeNotes: true)
-                            cachedWorkspacePromptBlock = activeWorkspaceProfile.map { WorkspaceProfile.promptBlock(from: $0, useHarness: isHarnessEnabled) }
-                            cachedSkills = SkillRegistry.loadAll(workspace: scope)
-                            integrationCoordinator.updateWorkspace(scope, lockStore: lockStore, projectPerms: projectPerms)
-                            if !isHarnessEnabled { toolsEnabled = true }
-                            await moveToPrivateServer()
-                            transcript.writeSessionInfo(
-                                cwd: scope.rootURL.path,
-                                workspace: scope.rootURL.path,
-                                workspaceMode: scope.modeLabel
-                            )
-                            syncStatusMetadata()
-                            let modeText = scope.writable ? "read & write" : "read-only"
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working folder set to")) \(p.ink(scope.shortPath)) \(p.faint("(\(modeText), saved)"))\n\n")
-                            if autoEditEnabled {
-                                Terminal.writeError("  \(p.warn("!")) \(p.warn(PermissionStore.autoEditWarning(folderName: scope.displayName)))\n\n")
-                            }
-                        } catch {
-                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                        }
-                    }
-
-                    let lowerDirArg = arg.lowercased()
-                    if arg.isEmpty {
-                        if TerminalPrompt.isInteractive {
-                            enum DirPickAction {
-                                case nativePicker
-                                case selectPath(String)
-                                case customPath
-                                case toggleWritable
-                                case disconnect
-                            }
-                            var choices: [PromptChoice<DirPickAction>] = []
-                            if NativeFilePicker.isSupported {
-                                choices.append(PromptChoice(
-                                    value: .nativePicker,
-                                    title: "Choose folder in \(NativeFilePicker.platformPickerLabel)...",
-                                    subtitle: "Open the system folder picker",
-                                    badge: NativeFilePicker.platformPickerLabel,
-                                    badgeStyle: .accent
-                                ))
-                            }
-                            let recents = WorkspaceConfig.recentFolders(
-                                current: activeWorkspace,
-                                extraPaths: [activeCwd()],
-                                limit: 6
-                            )
-                            var seenKeys: Set<String> = []
-                            if let ws = activeWorkspace {
-                                seenKeys.insert(WorkspaceScope.normalizedPathKey(ws.rootURL.path))
-                            }
-                            for item in recents {
-                                let key = WorkspaceScope.normalizedPathKey(WorkspaceConfig.expandPath(item.path))
-                                guard !seenKeys.contains(key) else { continue }
-                                seenKeys.insert(key)
-                                choices.append(PromptChoice(
-                                    value: .selectPath(item.path),
-                                    title: item.displayName,
-                                    subtitle: item.path,
-                                    badge: "recent",
-                                    badgeStyle: .dim
-                                ))
-                            }
-                            let defaultKey = WorkspaceScope.normalizedPathKey(WorkspaceConfig.defaultFolderURL.path)
-                            if !seenKeys.contains(defaultKey) {
-                                choices.append(PromptChoice(
-                                    value: .selectPath(WorkspaceConfig.defaultDisplayPath),
-                                    title: "DesertAnt",
-                                    subtitle: WorkspaceConfig.defaultDisplayPath,
-                                    badge: "default",
-                                    badgeStyle: .dim
-                                ))
-                            }
-                            choices.append(PromptChoice(
-                                value: .customPath,
-                                title: "Type a folder path...",
-                                subtitle: "Enter any path such as ~/Documents/Notes"
-                            ))
-                            if let ws = activeWorkspace {
-                                choices.append(PromptChoice(
-                                    value: .toggleWritable,
-                                    title: ws.writable ? "Switch to read-only" : "Enable read & write",
-                                    subtitle: ws.shortPath,
-                                    badge: ws.writable ? "ro" : "rw",
-                                    badgeStyle: .model
-                                ))
-                                choices.append(PromptChoice(
-                                    value: .disconnect,
-                                    title: "Disconnect working folder",
-                                    subtitle: "Detach \(ws.displayName) for this session",
-                                    badge: "off",
-                                    badgeStyle: .warn
-                                ))
-                            }
-                            let hint = activeWorkspace.map {
-                                "Current: \($0.shortPath) (\($0.writable ? "read & write" : "read-only"))"
-                            } ?? "No working folder connected"
-                            if let action = TerminalPrompt.choose("Working folder", hint: hint, choices: choices, palette: p) {
-                                switch action {
-                                case .nativePicker:
-                                    do {
-                                        let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
-                                        if let picked = try NativeFilePicker.pickFolder(defaultDirectory: startDir) {
-                                            await connectWorkingFolder(picked, writable: activeWorkspace?.writable ?? true)
-                                        } else {
-                                            Terminal.writeError("  \(p.dim("Folder selection cancelled."))\n\n")
-                                        }
-                                    } catch {
-                                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                                    }
-                                case .selectPath(let pickedPath):
-                                    await connectWorkingFolder(pickedPath, writable: activeWorkspace?.writable ?? true)
-                                case .customPath:
-                                    Terminal.writeError("  \(p.dim("Folder path:")) ")
-                                    if let typed = TerminalPrompt.readLineInterruptible()?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                       !typed.isEmpty {
-                                        let unquoted = NativeFilePicker.splitShellPaths(typed).first ?? typed
-                                        await connectWorkingFolder(unquoted, writable: activeWorkspace?.writable ?? true)
-                                    } else {
-                                        Terminal.writeError("\n")
-                                    }
-                                case .toggleWritable:
-                                    if let ws = activeWorkspace {
-                                        await connectWorkingFolder(ws.rootURL.path, writable: !ws.writable)
-                                    }
-                                case .disconnect:
-                                    detachWorkingFolder()
-                                }
-                            } else {
-                                Terminal.writeError("\n")
-                            }
-                        } else if let ws = activeWorkspace {
-                            Terminal.writeError("  \(p.dim("Working folder:")) \(p.ink(ws.shortPath)) \(p.faint("(\(ws.writable ? "read & write" : "read-only"))"))\n\n")
-                        } else {
-                            Terminal.writeError("  \(p.dim("No working folder active. Run")) \(p.model("/dir ~/DesertAnt")) \(p.dim("to connect one."))\n\n")
-                        }
-                    } else if lowerDirArg == "off" || lowerDirArg == "clear" {
-                        detachWorkingFolder()
-                    } else if lowerDirArg == "pick" || lowerDirArg == "browse" {
-                        do {
-                            let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
-                            if let picked = try NativeFilePicker.pickFolder(defaultDirectory: startDir) {
-                                await connectWorkingFolder(picked, writable: activeWorkspace?.writable ?? true)
-                            } else {
-                                Terminal.writeError("  \(p.dim("Folder selection cancelled."))\n\n")
-                            }
-                        } catch {
-                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                        }
-                    } else {
-                        let cleanedArg = NativeFilePicker.splitShellPaths(arg).first ?? arg
-                        await connectWorkingFolder(cleanedArg, writable: true)
-                    }
-                    continue
-
-                case "/diff":
-                    guard let ws = activeWorkspace else {
-                        Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
-                        continue
-                    }
-                    let wantGitDiff = arg.lowercased() == "git" || arg.lowercased().hasPrefix("git ")
-                    let diffs = wantGitDiff ? [] : editHistory.cumulativeDiffs(in: ws)
-                    if !diffs.isEmpty {
-                        for (path, preview) in diffs {
-                            Terminal.writeError("  \(p.heading(path)) \(p.faint("(\(preview.statsLabel))"))\n")
-                            for line in TerminalApprovalPrompt.formatPreviewLines(preview.lines, palette: p) {
-                                Terminal.writeError("    \(line)\n")
-                            }
-                            Terminal.writeError("\n")
-                        }
-                    } else if WorkspaceGit.isGitRepository(at: ws.rootURL) {
-                        let pathFilter = wantGitDiff
-                            ? arg.dropFirst(3).trimmingCharacters(in: .whitespaces)
-                            : arg.trimmingCharacters(in: .whitespaces)
-                        var gitArgs = ["diff", "--no-color"]
-                        if !pathFilter.isEmpty, let resolved = try? ws.resolve(pathFilter) {
-                            gitArgs.append("--")
-                            gitArgs.append(ws.relativePath(for: resolved))
-                        }
-                        let res = WorkspaceGit.runGit(gitArgs, in: ws.rootURL)
-                        let text = res.stdoutText.trimmingCharacters(in: .newlines)
-                        if text.isEmpty {
-                            Terminal.writeError("  \(p.dim("No uncommitted Git changes or recorded session edits."))\n\n")
-                        } else {
-                            let truncated = WorkspaceGit.truncateOutput(text, maxLines: 160, maxBytes: 16 * 1024)
-                            for rawLine in WorkspaceDiff.splitLines(truncated.text) {
-                                if rawLine.hasPrefix("+") && !rawLine.hasPrefix("+++") {
-                                    Terminal.writeError("  \(p.ok(rawLine))\n")
-                                } else if rawLine.hasPrefix("-") && !rawLine.hasPrefix("---") {
-                                    Terminal.writeError("  \(p.err(rawLine))\n")
-                                } else if rawLine.hasPrefix("@@") || rawLine.hasPrefix("diff --git") {
-                                    Terminal.writeError("  \(p.model(rawLine))\n")
-                                } else {
-                                    Terminal.writeError("  \(p.dim(rawLine))\n")
-                                }
-                            }
-                            Terminal.writeError("\n")
-                        }
-                    } else {
-                        Terminal.writeError("  \(p.dim("No file edits recorded for this folder yet."))\n\n")
-                    }
-                    continue
-
-                case "/git":
-                    guard let ws = activeWorkspace else {
-                        Terminal.writeError("  \(p.dim("No working folder connected. Connect one with /dir <folder>."))\n\n")
-                        continue
-                    }
-                    guard WorkspaceGit.isGitRepository(at: ws.rootURL) else {
-                        Terminal.writeError("  \(p.dim("\(ws.displayName) is not a Git repository."))\n\n")
-                        continue
-                    }
-                    let gitParts = arg.split(separator: " ", maxSplits: 1).map(String.init)
-                    let sub = gitParts.first?.lowercased() ?? "status"
-                    let rest = gitParts.count > 1 ? gitParts[1].trimmingCharacters(in: .whitespaces) : ""
-                    switch sub {
-                    case "", "status", "st":
-                        if let summary = WorkspaceGit.repoSummary(in: ws) {
-                            var abParts: [String] = []
-                            if summary.ahead > 0 { abParts.append("↑\(summary.ahead)") }
-                            if summary.behind > 0 { abParts.append("↓\(summary.behind)") }
-                            let ab = abParts.isEmpty ? "" : " " + abParts.joined(separator: " ")
-                            Terminal.writeError("  \(p.heading(summary.branch))\(p.faint(ab))\n")
-                            if summary.fileStatus.isEmpty {
-                                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Working tree clean."))\n\n")
-                            } else {
-                                for (path, badge) in summary.fileStatus.sorted(by: { $0.key < $1.key }).prefix(40) {
-                                    let styledBadge = badge == "A" ? p.ok("A") : (badge == "?" ? p.faint("?") : p.warn("M"))
-                                    Terminal.writeError("  \(styledBadge)  \(p.ink(path))\n")
-                                }
-                                if summary.fileStatus.count > 40 {
-                                    Terminal.writeError("  \(p.faint("... and \(summary.fileStatus.count - 40) more changed files"))\n")
-                                }
-                                Terminal.writeError("\n")
-                            }
-                        }
-                    case "diff":
-                        var gitArgs = ["diff", "--no-color"]
-                        if rest == "--staged" || rest == "staged" {
-                            gitArgs.append("--cached")
-                        } else if !rest.isEmpty, let resolved = try? ws.resolve(rest) {
-                            gitArgs.append("--")
-                            gitArgs.append(ws.relativePath(for: resolved))
-                        }
-                        let res = WorkspaceGit.runGit(gitArgs, in: ws.rootURL)
-                        let text = res.stdoutText.trimmingCharacters(in: .newlines)
-                        if text.isEmpty {
-                            Terminal.writeError("  \(p.dim("No diff."))\n\n")
-                        } else {
-                            let truncated = WorkspaceGit.truncateOutput(text, maxLines: 160, maxBytes: 16 * 1024)
-                            for rawLine in WorkspaceDiff.splitLines(truncated.text) {
-                                if rawLine.hasPrefix("+") && !rawLine.hasPrefix("+++") {
-                                    Terminal.writeError("  \(p.ok(rawLine))\n")
-                                } else if rawLine.hasPrefix("-") && !rawLine.hasPrefix("---") {
-                                    Terminal.writeError("  \(p.err(rawLine))\n")
-                                } else if rawLine.hasPrefix("@@") || rawLine.hasPrefix("diff --git") {
-                                    Terminal.writeError("  \(p.model(rawLine))\n")
-                                } else {
-                                    Terminal.writeError("  \(p.dim(rawLine))\n")
-                                }
-                            }
-                            Terminal.writeError("\n")
-                        }
-                    case "log":
-                        let count = max(1, min(30, Int(rest) ?? 12))
-                        let res = WorkspaceGit.runGit(["log", "--no-color", "-n", "\(count)", "--format=%h  %ad  %s", "--date=short"], in: ws.rootURL)
-                        let lines = WorkspaceDiff.splitLines(res.stdoutText)
-                        if lines.isEmpty {
-                            Terminal.writeError("  \(p.dim("No commits yet."))\n\n")
-                        } else {
-                            for l in lines {
-                                let parts = l.split(separator: " ", maxSplits: 1).map(String.init)
-                                if parts.count == 2 {
-                                    Terminal.writeError("  \(p.model(parts[0])) \(p.dim(parts[1].trimmingCharacters(in: .whitespaces)))\n")
-                                } else {
-                                    Terminal.writeError("  \(p.dim(l))\n")
-                                }
-                            }
-                            Terminal.writeError("\n")
-                        }
-                    case "branch", "branches":
-                        let res = WorkspaceGit.runGit(["branch", "--no-color", "-vv"], in: ws.rootURL)
-                        for l in WorkspaceDiff.splitLines(res.stdoutText) {
-                            Terminal.writeError("  \(l.hasPrefix("*") ? p.ok(l) : p.dim(l))\n")
-                        }
-                        Terminal.writeError("\n")
-                    case "stash":
-                        let res = WorkspaceGit.runGit(["stash", "list"], in: ws.rootURL)
-                        let lines = WorkspaceDiff.splitLines(res.stdoutText)
-                        if lines.isEmpty {
-                            Terminal.writeError("  \(p.dim("No stashes."))\n\n")
-                        } else {
-                            for l in lines { Terminal.writeError("  \(p.dim(l))\n") }
-                            Terminal.writeError("\n")
-                        }
-                    default:
-                        Terminal.writeError("  \(p.dim("Usage: /git [status|diff|log|branch|stash]"))\n\n")
-                    }
-                    continue
-
-                case "/cron", "/schedule":
-                    let cronParts = arg.split(separator: " ", maxSplits: 1).map(String.init)
-                    let sub = cronParts.first?.lowercased() ?? "list"
-                    let rest = cronParts.count > 1 ? cronParts[1].trimmingCharacters(in: .whitespaces) : ""
-                    switch sub {
-                    case "", "list", "ls":
-                        let jobs = CronStore.loadAll()
-                        if jobs.isEmpty {
-                            Terminal.writeError("  \(p.dim("No scheduled tasks yet."))\n")
-                            Terminal.writeError("  \(p.faint("Try: /cron add \"daily at 09:00\" Summarize recent git changes"))\n")
-                            Terminal.writeError("  \(p.faint("  or /cron add \"in 15m\" Remind me to check tests"))\n\n")
-                        } else {
-                            for j in jobs {
-                                let active = CronStore.activeState(for: j.id)
-                                let dot = active != nil ? p.model("●") : (!j.enabled ? p.faint("○") : (j.lastStatus == "error" ? p.err("●") : p.ok("●")))
-                                let when = active != nil ? "running now" : (!j.enabled ? "paused" : CronScheduleSpec.formatRelative(until: j.nextRunAt.map { Date(timeIntervalSince1970: $0) }))
-                                Terminal.writeError("  \(dot) \(p.model(j.id))  \(p.ink(j.name))  \(p.faint("· \(j.scheduleSummary) · \(when)"))\n")
-                                if let s = j.lastSummary, !s.isEmpty {
-                                    let clip = s.count > 88 ? String(s.prefix(85)) + "..." : s
-                                    Terminal.writeError("    \(p.dim(clip))\n")
-                                }
-                            }
-                            Terminal.writeError("  \(p.faint("Commands: /cron add \"<when>\" <prompt> · /cron run <id> · /cron cancel <id> · /cron rm <id>"))\n\n")
-                        }
-
-                    case "add":
-                        let addArgs = LLMRun.splitQuotedTwoArgs(rest)
-                        guard addArgs.count == 2, !addArgs[0].isEmpty, !addArgs[1].isEmpty else {
-                            Terminal.writeError("  \(p.dim("Usage: /cron add \"<schedule>\" <prompt>"))\n")
-                            Terminal.writeError("  \(p.faint("Examples: /cron add \"every 30m\" Check notes for TODOs  ·  /cron add \"daily at 09:00\" Git digest"))\n\n")
-                            continue
-                        }
-                        do {
-                            let job = try CronStore.add(
-                                schedule: addArgs[0],
-                                prompt: addArgs[1],
-                                model: activeModelID(),
-                                edition: editionSlug(activeEdition()),
-                                dir: activeWorkspace?.rootURL.path,
-                                readOnly: true,
-                                tools: toolsEnabled
-                            )
-                            let nextIn = CronScheduleSpec.formatRelative(until: job.nextRunAt.map { Date(timeIntervalSince1970: $0) })
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Scheduled \(job.id): \(job.name) (\(job.scheduleSummary), next \(nextIn))."))\n\n")
-                        } catch {
-                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                        }
-
-                    case "run":
-                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
-                            Terminal.writeError("  \(p.dim("Usage: /cron run <id|name>"))\n\n")
-                            continue
-                        }
-                        Terminal.writeError("  \(p.dim("Running \(job.id) (\(job.name))..."))\n")
-                        do {
-                            let rec = try await CronRunner.runJob(
-                                job,
-                                preferredServerURL: activeServerURL(),
-                                source: "chat"
-                            )
-                            let badge = rec.status == "ok" ? p.ok("✓") : (rec.status == "cancelled" ? p.warn("■") : p.err("✗"))
-                            Terminal.writeError("  \(badge) \(p.dim("Finished (\(rec.status)) in \(String(format: "%.1fs", rec.durationMs / 1000.0)):"))\n")
-                            Terminal.writeError("  \(p.ink(rec.summary))\n\n")
-                        } catch {
-                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                        }
-
-                    case "pause":
-                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
-                            Terminal.writeError("  \(p.dim("Usage: /cron pause <id|name>"))\n\n")
-                            continue
-                        }
-                        _ = try? CronStore.update(id: job.id) { j in j.enabled = false; j.nextRunAt = nil }
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Paused \(job.id) (\(job.name))."))\n\n")
-
-                    case "resume":
-                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
-                            Terminal.writeError("  \(p.dim("Usage: /cron resume <id|name>"))\n\n")
-                            continue
-                        }
-                        if let updated = try? CronStore.update(id: job.id, mutate: { j in
-                            j.enabled = true
-                            j.nextRunAt = j.recomputedNextRunAt(after: Date())
-                        }) {
-                            let nextIn = CronScheduleSpec.formatRelative(until: updated.nextRunAt.map { Date(timeIntervalSince1970: $0) })
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Resumed \(updated.id) (next \(nextIn))."))\n\n")
-                        }
-
-                    case "cancel", "stop":
-                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
-                            Terminal.writeError("  \(p.dim("Usage: /cron cancel <id|name>"))\n\n")
-                            continue
-                        }
-                        let stopped = CronRunner.cancel(jobId: job.id)
-                        if !stopped {
-                            _ = try? CronStore.update(id: job.id) { j in j.enabled = false; j.nextRunAt = nil }
-                        }
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim(stopped ? "Cancelled active run for \(job.id)." : "Paused \(job.id) (no active run)."))\n\n")
-
-                    case "rm", "remove", "delete":
-                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
-                            Terminal.writeError("  \(p.dim("Usage: /cron rm <id|name>"))\n\n")
-                            continue
-                        }
-                        _ = CronRunner.cancel(jobId: job.id)
-                        _ = try? CronStore.remove(idOrName: job.id)
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed \(job.id) (\(job.name))."))\n\n")
-
-                    case "logs":
-                        guard !rest.isEmpty, let job = CronStore.find(idOrName: rest) else {
-                            Terminal.writeError("  \(p.dim("Usage: /cron logs <id|name>"))\n\n")
-                            continue
-                        }
-                        let hist = CronStore.readRunHistory(for: job.id, limit: 8)
-                        if hist.isEmpty {
-                            Terminal.writeError("  \(p.dim("No runs recorded for \(job.id) yet."))\n\n")
-                        } else {
-                            let fmt = DateFormatter()
-                            fmt.dateFormat = "yyyy-MM-dd HH:mm"
-                            for rec in hist {
-                                let badge = rec.status == "ok" ? p.ok("✓") : (rec.status == "cancelled" ? p.warn("■") : p.err("✗"))
-                                Terminal.writeError("  \(badge) \(p.faint(fmt.string(from: Date(timeIntervalSince1970: rec.startedAt))))  \(p.dim(rec.summary))\n")
-                            }
-                            Terminal.writeError("\n")
-                        }
-
-                    default:
-                        Terminal.writeError("  \(p.dim("Usage: /cron [list|add \"<when>\" <prompt>|run|pause|resume|cancel|rm|logs]"))\n\n")
-                    }
-                    continue
-
-                case "/history":
-                    guard activeWorkspace != nil else {
-                        Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
-                        continue
-                    }
-                    let filterPath = arg.isEmpty ? nil : arg
-                    let snaps = editHistory.summaries(for: filterPath, limit: 20)
-                    if snaps.isEmpty {
-                        Terminal.writeError("  \(p.dim("No saved file snapshots yet."))\n\n")
-                        continue
-                    }
-                    let fmt = DateFormatter()
-                    fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
-                    for s in snaps {
-                        let stats = "+\(s.addedLines) -\(s.removedLines)"
-                        Terminal.writeError("  \(p.model(s.id))  \(p.ink(s.relativePath))  \(p.faint(stats))  \(p.dim(fmt.string(from: s.timestamp)))\n")
-                    }
-                    if let dirPath = editHistory.backupDirectoryPath {
-                        Terminal.writeError("  \(p.faint("Backups: \(dirPath)"))\n")
-                    }
-                    Terminal.writeError("  \(p.faint("Restore any snapshot with /restore <id> (saves a safety backup first)."))\n\n")
-                    continue
-
-                case "/revert":
-                    guard let ws = activeWorkspace else {
-                        Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
-                        continue
-                    }
-                    do {
-                        let targetId = arg.isEmpty ? nil : arg
-                        let reverted = try editHistory.revert(id: targetId, in: ws)
-                        if let prev = reverted.previousText, let restored = reverted.restoredText {
-                            lockStore.adjustLocksAfterEdit(relativePath: reverted.relativePath, beforeText: prev, afterText: restored)
-                        }
-                        let action = reverted.removedCreatedFile ? "Removed created file" : "Reverted"
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("\(action) \(reverted.relativePath)."))\n\n")
-                    } catch {
-                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                    }
-                    continue
-
-                case "/restore":
-                    guard let ws = activeWorkspace else {
-                        Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
-                        continue
-                    }
-                    guard !arg.isEmpty else {
-                        Terminal.writeError("  \(p.dim("Usage: /restore <snapshot-id>  (list ids with /history)"))\n\n")
-                        continue
-                    }
-                    do {
-                        let parts = arg.split(separator: " ", maxSplits: 1).map(String.init)
-                        let snapId = parts[0]
-                        let state = parts.count > 1 ? parts[1] : "before"
-                        let restored = try editHistory.restore(id: snapId, state: state, in: ws)
-                        if restored.removedCreatedFile {
-                            _ = lockStore.unlock(relativePath: restored.relativePath)
-                            let safety = restored.safetyRecordId.map { " (saved previous copy as \($0))" } ?? ""
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed \(restored.relativePath) to restore pre-creation state of \(snapId)\(safety)."))\n\n")
-                        } else {
-                            if let prev = restored.previousText, let next = restored.restoredText {
-                                lockStore.adjustLocksAfterEdit(relativePath: restored.relativePath, beforeText: prev, afterText: next)
-                            }
-                            let safety = restored.safetyRecordId.map { " (saved current copy as \($0))" } ?? ""
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Restored \(restored.relativePath) from \(snapId)\(safety)."))\n\n")
-                        }
-                    } catch {
-                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                    }
-                    continue
-
-                case "/lock":
-                    guard let ws = activeWorkspace else {
-                        Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
-                        continue
-                    }
-                    let lockParts = LLMRun.splitQuotedTwoArgs(arg)
-                    guard lockParts.count == 2 else {
-                        Terminal.writeError("  \(p.dim("Usage: /lock <file> <line | start-end | heading>"))\n\n")
-                        continue
-                    }
-                    let rawFile = lockParts[0]
-                    let targetSpec = lockParts[1].trimmingCharacters(in: .whitespaces)
-                    do {
-                        let url = try ws.resolve(rawFile)
-                        let rel = ws.relativePath(for: url)
-                        let rawData = try WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB lock")
-                        guard let fullContent = String(data: rawData, encoding: .utf8) else {
-                            throw RunError("'\(rel)' is binary and cannot be locked by line.")
-                        }
-                        let totalLines = WorkspaceDiff.splitLines(fullContent).count
-                        guard totalLines > 0 else {
-                            throw RunError("'\(rel)' is empty; no lines to lock.")
-                        }
-                        let range: (start: Int, end: Int, label: String?)
-                        if let single = Int(targetSpec) {
-                            guard single >= 1 && single <= totalLines else {
-                                throw RunError("Line \(single) is out of range for \(rel) (1-\(totalLines)).")
-                            }
-                            range = (single, single, nil)
-                        } else if targetSpec.contains("-"),
-                                  let dash = targetSpec.firstIndex(of: "-"),
-                                  let s = Int(targetSpec[..<dash].trimmingCharacters(in: .whitespaces)),
-                                  let e = Int(targetSpec[targetSpec.index(after: dash)...].trimmingCharacters(in: .whitespaces)) {
-                            guard s >= 1 && e >= s && e <= totalLines else {
-                                throw RunError("Line range \(s)-\(e) is out of range for \(rel) (1-\(totalLines)).")
-                            }
-                            range = (s, e, nil)
-                        } else {
-                            let ext = (rel as NSString).pathExtension.lowercased()
-                            let outline = WorkspaceOutline.extract(from: fullContent, pathExtension: ext)
-                            let needle = targetSpec.lowercased()
-                            guard let match = outline.first(where: { $0.title.lowercased().contains(needle) }) else {
-                                throw RunError("Could not parse line range or find heading '\(targetSpec)' in \(rel).")
-                            }
-                            range = (match.line, match.endLine ?? match.line, match.title)
-                        }
-                        let added = lockStore.addLock(
-                            relativePath: rel,
-                            startLine: range.start,
-                            endLine: range.end,
-                            label: range.label,
-                            fileContent: fullContent
-                        )
-                        let preview = added.anchorText.isEmpty ? "" : "  \"\(added.anchorText)\""
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Locked \(added.relativePath) \(added.rangeLabel)\(preview)"))\n\n")
-                    } catch {
-                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                    }
-                    continue
-
-                case "/unlock":
-                    guard let ws = activeWorkspace else {
-                        Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
-                        continue
-                    }
-                    let uParts = LLMRun.splitQuotedTwoArgs(arg)
-                    guard !uParts.isEmpty, !uParts[0].isEmpty else {
-                        Terminal.writeError("  \(p.dim("Usage: /unlock <file> [line | start-end | all]"))\n\n")
-                        continue
-                    }
-                    let relPath = (try? ws.resolve(uParts[0])).map { ws.relativePath(for: $0) } ?? uParts[0]
-                    let removed: Int
-                    if uParts.count == 1 || uParts[1].lowercased() == "all" {
-                        removed = lockStore.unlock(relativePath: relPath)
-                    } else if let single = Int(uParts[1]) {
-                        removed = lockStore.unlock(relativePath: relPath, startLine: single, endLine: single)
-                    } else if let dash = uParts[1].firstIndex(of: "-"),
-                              let s = Int(uParts[1][..<dash].trimmingCharacters(in: .whitespaces)),
-                              let e = Int(uParts[1][uParts[1].index(after: dash)...].trimmingCharacters(in: .whitespaces)) {
-                        removed = lockStore.unlock(relativePath: relPath, startLine: s, endLine: e)
-                    } else {
-                        removed = lockStore.removeLock(id: uParts[1], relativePath: relPath) ? 1 : 0
-                    }
-                    if removed > 0 {
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed \(removed) \(removed == 1 ? "lock" : "locks") in \(relPath)."))\n\n")
-                    } else {
-                        let inlineCount = (try? ws.resolve(relPath))
-                            .flatMap { try? WorkspaceScope.readBounded(from: $0, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB") }
-                            .flatMap { String(data: $0, encoding: .utf8) }
-                            .map { WorkspaceLockStore.extractInlineLocks(relativePath: relPath, content: $0).count } ?? 0
-                        if inlineCount > 0 {
-                            Terminal.writeError("  \(p.dim("No stored locks removed in \(relPath). Inline da:lock markers must be removed directly in the file."))\n\n")
-                        } else {
-                            Terminal.writeError("  \(p.dim("No matching locks found in \(relPath)."))\n\n")
-                        }
-                    }
-                    continue
-
-                case "/locks":
-                    guard let ws = activeWorkspace else {
-                        Terminal.writeError("  \(p.dim("No working folder connected."))\n\n")
-                        continue
-                    }
-                    let list: [WorkspaceLock]
-                    if !arg.isEmpty {
-                        let cleanArg = arg.trimmingCharacters(in: CharacterSet(charactersIn: "\"' "))
-                        let rel = (try? ws.resolve(cleanArg)).map { ws.relativePath(for: $0) } ?? cleanArg
-                        let text = (try? ws.resolve(rel))
-                            .flatMap { try? WorkspaceScope.readBounded(from: $0, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "512 KB") }
-                            .flatMap { String(data: $0, encoding: .utf8) }
-                        list = lockStore.locks(for: rel, content: text)
-                    } else {
-                        list = lockStore.allUserLocks()
-                    }
-                    if list.isEmpty {
-                        Terminal.writeError("  \(p.dim("No active line locks. Lock a paragraph or headline with /lock <file> <start-end>."))\n\n")
-                        continue
-                    }
-                    for item in list {
-                        let tag = item.source == .inline ? " [inline]" : ""
-                        let preview = item.label ?? item.anchorText
-                        Terminal.writeError("  \(p.warn("🔒")) \(p.ink(item.relativePath)) \(p.model(item.shortRangeLabel))\(p.faint(tag))  \(p.dim(preview))\n")
-                    }
-                    Terminal.writeError("\n")
-                    continue
-
-                case "/agents":
-                    guard let ws = activeWorkspace else {
-                        Terminal.writeError("  \(p.dim("No working folder connected. Run /dir <folder> first."))\n\n")
-                        continue
-                    }
-                    let subParts = arg.split(separator: " ", maxSplits: 1).map(String.init)
-                    let subCmd = subParts.first?.lowercased() ?? ""
-                    if subCmd == "init" || subCmd == "new" {
-                        let tplRaw = subParts.count > 1 ? subParts[1].trimmingCharacters(in: .whitespaces).lowercased() : "writing"
-                        guard let template = WorkspaceAgents.Template(rawValue: tplRaw) else {
-                            Terminal.writeError("  \(p.warn("Unknown template '\(tplRaw)'. Use writing, notes, or code."))\n\n")
-                            continue
-                        }
-                        do {
-                            let created = try WorkspaceAgents.createStarter(in: ws, template: template)
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Created \(created.relativePath) (\(template.title), \(created.wordCount) words). It is now loaded automatically on every turn."))\n\n")
-                        } catch {
-                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                        }
-                    } else if subCmd == "edit" {
-                        do {
-                            if WorkspaceAgents.load(in: ws) == nil {
-                                _ = try WorkspaceAgents.createStarter(in: ws, template: .writing)
-                            }
-                            let agentsURL = try ws.resolve(WorkspaceAgents.load(in: ws)?.relativePath ?? "AGENTS.md")
-                            let env = ProcessInfo.processInfo.environment
-                            let visual = env["VISUAL"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            let editorVar = env["EDITOR"]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                            let chosenEditor = !visual.isEmpty ? visual : editorVar
-                            if !chosenEditor.isEmpty {
-                                let proc = Process()
-                                #if os(Windows)
-                                let comspec = env["ComSpec"] ?? "C:\\Windows\\System32\\cmd.exe"
-                                proc.executableURL = URL(fileURLWithPath: comspec)
-                                proc.arguments = ["/c", chosenEditor, agentsURL.path]
-                                #else
-                                proc.executableURL = URL(fileURLWithPath: "/bin/sh")
-                                proc.arguments = ["-c", "\(chosenEditor) \"$1\"", "_", agentsURL.path]
-                                #endif
-                                try proc.run()
-                                proc.waitUntilExit()
-                                if proc.terminationStatus != 0 {
-                                    Terminal.writeError("  \(p.warn("Editor exited with status \(proc.terminationStatus)."))\n\n")
-                                } else if let reloaded = WorkspaceAgents.load(in: ws) {
-                                    Terminal.writeError("  \(p.ok("✓")) \(p.dim("Reloaded \(reloaded.relativePath) (\(reloaded.wordCount) words)."))\n\n")
-                                }
-                            } else {
-                                Terminal.writeError("  \(p.dim("Set $EDITOR to open directly, or edit:")) \(p.ink(agentsURL.path))\n\n")
-                            }
-                        } catch {
-                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                        }
-                    } else {
-                        if let loadedAgents = WorkspaceAgents.load(in: ws) {
-                            Terminal.writeError("  \(p.ok("●")) \(p.heading(loadedAgents.relativePath)) \(p.faint("(\(loadedAgents.wordCount) words, \(loadedAgents.totalLines) lines)")) \(p.dim("active on every turn"))\n")
-                            for line in WorkspaceDiff.splitLines(loadedAgents.content).prefix(14) {
-                                Terminal.writeError("    \(p.dim(line))\n")
-                            }
-                            if loadedAgents.totalLines > 14 {
-                                Terminal.writeError("    \(p.faint("... \(loadedAgents.totalLines - 14) more lines"))\n")
-                            }
-                            Terminal.writeError("  \(p.faint("Run /agents edit to update in $EDITOR."))\n\n")
-                        } else {
-                            Terminal.writeError("  \(p.dim("No AGENTS.md in \(ws.displayName) yet."))\n")
-                            Terminal.writeError("  \(p.dim("Create one with")) \(p.model("/agents init")) \(p.dim("(writing),")) \(p.model("/agents init notes")) \(p.dim("or")) \(p.model("/agents init code"))\n\n")
-                        }
-                    }
-                    continue
-
-                case "/copy":
-                    guard let last = turns.last else {
-                        Terminal.writeError(p.dim("No reply to copy yet.") + "\n\n")
-                        continue
-                    }
-                    let wantCode = arg.lowercased() == "code"
-                    let payload: String
-                    let label: String
-                    if wantCode {
-                        guard let block = LLMRun.extractLastCodeBlock(from: last.assistantText) else {
-                            Terminal.writeError(p.dim("No fenced code block found in the last reply.") + "\n\n")
-                            continue
-                        }
-                        payload = block
-                        label = "last code block"
-                    } else {
-                        payload = last.assistantText
-                        label = "last reply"
-                    }
-                    let copied = LLMBenchShare.copyToClipboard(payload)
-                    if copied {
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Copied \(label) (\(payload.count) chars) to clipboard."))\n\n")
-                    } else {
-                        Terminal.writeError(p.warn("Could not copy to clipboard on this host.") + "\n\n")
-                    }
-                    continue
-
-                case "/undo":
-                    pendingCorrectionNote = nil
-                    discardPendingAskCorrection(printNotice: false)
-                    await stopActiveBackgroundCheck(writeStoppedRecord: true, printNotice: false)
-
-                    func formatUndoNames(_ names: [String]) -> String {
-                        if names.count == 2 { return "\(names[0]) and \(names[1])" }
-                        if names.count > 12 { return names.prefix(10).joined(separator: ", ") + ", and \(names.count - 10) more" }
-                        return CLIHarnessFormatting.list(names)
-                    }
-
-                    func undoTurnFiles(
-                        turnId: String?,
-                        commandChanged: [String],
-                        hadLargeCommandRun: Bool
-                    ) -> String {
-                        var notes: [String] = []
-                        var restoredNames: [String] = []
-                        var removedNames: [String] = []
-                        var outsideNames: [String] = []
-                        if let ws = activeWorkspace, let tid = turnId {
-                            let res = editHistory.revertTurn(turnId: tid, in: ws, commandChanged: Set(commandChanged))
-                            for rev in res.restored {
-                                if let prev = rev.previousText, let restored = rev.restoredText {
-                                    lockStore.adjustLocksAfterEdit(relativePath: rev.relativePath, beforeText: prev, afterText: restored)
-                                }
-                                restoredNames.append(rev.relativePath)
-                            }
-                            for rev in res.removed {
-                                _ = lockStore.unlock(relativePath: rev.relativePath)
-                                removedNames.append(rev.relativePath)
-                            }
-                            if !restoredNames.isEmpty {
-                                notes.append("Restored \(formatUndoNames(restoredNames.sorted())).")
-                            }
-                            if !removedNames.isEmpty {
-                                notes.append("Removed \(formatUndoNames(removedNames.sorted())).")
-                            }
-                            outsideNames = res.skippedChangedOutside
-                            if !outsideNames.isEmpty {
-                                let statePhrase = outsideNames.count == 1 ? "as it is, because it" : "as they are, because they"
-                                notes.append("Left \(formatUndoNames(outsideNames)) \(statePhrase) also changed outside da's edits.")
-                            }
-                            let skipped = Array(Set(res.skippedModified + res.skippedMissingBackup)).sorted()
-                            if !skipped.isEmpty {
-                                notes.append("Left \(formatUndoNames(skipped)) untouched (changed since the turn).")
-                            }
-                        }
-                        let handled = Set(restoredNames + removedNames + outsideNames)
-                        let cmdOnly = commandChanged.filter { !handled.contains($0) }.sorted()
-                        if !cmdOnly.isEmpty {
-                            let pronoun = cmdOnly.count == 1 ? "that as it is" : "those as they are"
-                            notes.append("Commands also changed \(formatUndoNames(cmdOnly)). /undo leaves \(pronoun).")
-                        } else if hadLargeCommandRun {
-                            notes.append("Commands also ran during that turn. /undo leaves files changed by commands as they are.")
-                        }
-                        return notes.isEmpty ? "" : " " + notes.joined(separator: " ")
-                    }
-
-                    // If the previous turn was stopped before it was appended to `turns`, undo ONLY
-                    // that stopped turn's edits and never roll back the completed turn before it.
-                    if let aborted = lastAbortedRetry,
-                       (aborted.turnId.map { editHistory.hasRecords(forTurnId: $0) } == true
-                        || !aborted.commandChangedFiles.isEmpty
-                        || aborted.hadLargeCommandRun) {
-                        lastAbortedRetry = nil
-                        let fileNote = undoTurnFiles(
-                            turnId: aborted.turnId,
-                            commandChanged: aborted.commandChangedFiles,
-                            hadLargeCommandRun: aborted.hadLargeCommandRun
-                        )
-                        Terminal.writeError(p.dim("Undid stopped turn (\(turns.count) turn\(turns.count == 1 ? "" : "s") remaining).\(fileNote)") + "\n\n")
-                        continue
-                    }
-
-                    lastAbortedRetry = nil
-                    if let undone = rewindLastTurn(reason: "undo") {
-                        let fileNote = undoTurnFiles(
-                            turnId: undone.turnId,
-                            commandChanged: undone.commandChangedFiles,
-                            hadLargeCommandRun: undone.hadLargeCommandRun
-                        )
-                        Terminal.writeError(p.dim("Removed last turn (\(turns.count) turn\(turns.count == 1 ? "" : "s") remaining).\(fileNote)") + "\n\n")
-                    } else {
-                        Terminal.writeError(p.dim("Nothing to undo.") + "\n\n")
-                    }
-                    continue
-
-                case "/retry", "/regen":
-                    if let aborted = lastAbortedRetry {
-                        lastAbortedRetry = nil
-                        transcript.writeHistoryRewind(
-                            reason: "retry",
-                            removedTurns: 0,
-                            remainingTurns: turns.count,
-                            replacedTurnId: aborted.turnId
-                        )
-                        Terminal.writeError(p.dim("Regenerating reply...") + "\n")
-                        await executeUserTurn(
-                            aborted.rawRetryText,
-                            attachmentSourceText: aborted.attachmentSource,
-                            displayTranscriptText: aborted.displayText,
-                            forcePlanMode: aborted.forcePlanMode
-                        )
-                        continue
-                    }
-                    guard let last = rewindLastTurn(reason: "retry") else {
-                        Terminal.writeError(p.dim("No previous turn to retry.") + "\n\n")
-                        continue
-                    }
-                    Terminal.writeError(p.dim("Regenerating reply...") + "\n")
-                    await executeUserTurn(
-                        last.rawRetryText ?? last.userText,
-                        attachmentSourceText: last.retryAttachmentSource,
-                        displayTranscriptText: last.retryDisplayText,
-                        forcePlanMode: last.retryForcePlanMode
-                    )
-                    continue
-
-                case "/file", "/attach":
-                    func attachSinglePath(_ rawPath: String) {
-                        let cleaned = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
-                        guard !cleaned.isEmpty else { return }
-                        if let img = ChatImageAttachments.resolveExistingImage(cleaned, baseDirectory: activeCwd()) {
-                            pendingImages.append(img)
-                            let size = LLMMemory.formatBytes(UInt64(img.byteCount))
-                            let visionNote = activeSupportsVision() ? "" : " (vision model needed for direct inspection)"
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Attached image \(img.displayPath) (\(size))\(visionNote)."))\n")
-                            return
-                        }
-                        let resolvedPath: String
-                        if let ws = activeWorkspace, !WorkspaceScope.isAbsolute(cleaned),
-                           let wsURL = try? ws.resolve(cleaned),
-                           FileManager.default.fileExists(atPath: wsURL.path) {
-                            resolvedPath = wsURL.path
-                        } else {
-                            resolvedPath = cleaned
-                        }
-                        do {
-                            let loadedAttach = try LLMFileAttachments.load(paths: [resolvedPath])
-                            for var f in loadedAttach {
-                                if resolvedPath != cleaned {
-                                    f = LLMFileAttachments.LoadedFile(
-                                        displayPath: cleaned,
-                                        content: f.content,
-                                        byteCount: f.byteCount,
-                                        truncated: f.truncated
-                                    )
-                                }
-                                pendingFiles.append(f)
-                                let size = LLMMemory.formatBytes(UInt64(f.byteCount))
-                                let truncNote = f.truncated ? " (truncated)" : ""
-                                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Attached \(f.displayPath) (\(size)\(truncNote))."))\n")
-                            }
-                        } catch {
-                            Terminal.writeError("  \(p.err("Error: \(LLMRuntime.formatError(error))"))\n")
-                        }
-                    }
-
-                    let lowerFileArg = arg.lowercased()
-                    if arg.isEmpty {
-                        if TerminalPrompt.isInteractive {
-                            enum FilePickAction {
-                                case nativePicker
-                                case workspacePicker
-                                case customPath
-                                case clearQueued
-                            }
-                            var choices: [PromptChoice<FilePickAction>] = []
-                            if NativeFilePicker.isSupported {
-                                choices.append(PromptChoice(
-                                    value: .nativePicker,
-                                    title: "Choose files in \(NativeFilePicker.platformPickerLabel)...",
-                                    subtitle: "Pick one or more images, code, or text files",
-                                    badge: NativeFilePicker.platformPickerLabel,
-                                    badgeStyle: .accent
-                                ))
-                            }
-                            if let ws = activeWorkspace {
-                                choices.append(PromptChoice(
-                                    value: .workspacePicker,
-                                    title: "Pick from \(ws.displayName)...",
-                                    subtitle: ws.shortPath,
-                                    badge: "folder",
-                                    badgeStyle: .model
-                                ))
-                            }
-                            choices.append(PromptChoice(
-                                value: .customPath,
-                                title: "Type or drop a file path...",
-                                subtitle: "Supports multiple dropped paths"
-                            ))
-                            let queuedCount = pendingFiles.count + pendingImages.count
-                            if queuedCount > 0 {
-                                let names = (pendingFiles.map(\.displayPath) + pendingImages.map(\.displayPath)).joined(separator: ", ")
-                                choices.append(PromptChoice(
-                                    value: .clearQueued,
-                                    title: "Clear queued attachments (\(queuedCount))",
-                                    subtitle: names,
-                                    badge: "clear",
-                                    badgeStyle: .warn
-                                ))
-                            }
-                            let hint = queuedCount > 0
-                                ? "Queued: \(queuedCount) \(queuedCount == 1 ? "file" : "files") for your next message"
-                                : "Attach files or images to your next message"
-                            if let action = TerminalPrompt.choose("Attach files", hint: hint, choices: choices, palette: p) {
-                                switch action {
-                                case .nativePicker:
-                                    do {
-                                        let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
-                                        let picked = try NativeFilePicker.pickFiles(defaultDirectory: startDir, allowMultiple: true)
-                                        if picked.isEmpty {
-                                            Terminal.writeError("  \(p.dim("File selection cancelled."))\n\n")
-                                        } else {
-                                            for path in picked { attachSinglePath(path) }
-                                            Terminal.writeError("\n")
-                                        }
-                                    } catch {
-                                        Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                                    }
-                                case .workspacePicker:
-                                    if let ws = activeWorkspace {
-                                        let listed = (try? ws.listFilesDetailed())?.entries ?? []
-                                        let sorted = listed.sorted { lhs, rhs in
-                                            let lDirty = lhs.gitStatus != nil
-                                            let rDirty = rhs.gitStatus != nil
-                                            if lDirty != rDirty { return lDirty }
-                                            return lhs.path.localizedCaseInsensitiveCompare(rhs.path) == .orderedAscending
-                                        }
-                                        let wsChoices = sorted.prefix(25).map { entry in
-                                            PromptChoice<String>(
-                                                value: entry.path,
-                                                title: entry.path,
-                                                subtitle: LLMMemory.formatBytes(UInt64(entry.bytes)),
-                                                badge: entry.gitStatus ?? (entry.kind == "image" ? "image" : nil),
-                                                badgeStyle: entry.gitStatus != nil ? .accent : .dim
-                                            )
-                                        }
-                                        if wsChoices.isEmpty {
-                                            Terminal.writeError("  \(p.dim("No files found in \(ws.displayName)."))\n\n")
-                                        } else if let rel = TerminalPrompt.choose("Attach from \(ws.displayName)", hint: "Showing \(wsChoices.count) of \(listed.count) files", choices: wsChoices, palette: p) {
-                                            attachSinglePath(rel)
-                                            Terminal.writeError("\n")
-                                        } else {
-                                            Terminal.writeError("\n")
-                                        }
-                                    }
-                                case .customPath:
-                                    Terminal.writeError("  \(p.dim("File path:")) ")
-                                    if let typed = TerminalPrompt.readLineInterruptible()?.trimmingCharacters(in: .whitespacesAndNewlines),
-                                       !typed.isEmpty {
-                                        let paths = NativeFilePicker.splitShellPaths(typed)
-                                        for path in (paths.isEmpty ? [typed] : paths) { attachSinglePath(path) }
-                                        Terminal.writeError("\n")
-                                    } else {
-                                        Terminal.writeError("\n")
-                                    }
-                                case .clearQueued:
-                                    pendingFiles.removeAll()
-                                    pendingImages.removeAll()
-                                    Terminal.writeError("  \(p.dim("Cleared queued file attachments."))\n\n")
-                                }
-                            } else {
-                                Terminal.writeError("\n")
-                            }
-                        } else if pendingFiles.isEmpty && pendingImages.isEmpty {
-                            Terminal.writeError(p.dim("Usage: /file <path>  (attaches a file or image to your next message)") + "\n\n")
-                        } else {
-                            let names = (pendingFiles.map(\.displayPath) + pendingImages.map(\.displayPath)).joined(separator: ", ")
-                            Terminal.writeError(p.dim("Queued for next turn: \(names). Pass `/file clear` to remove.") + "\n\n")
-                        }
-                        continue
-                    }
-                    if lowerFileArg == "clear" {
-                        pendingFiles.removeAll()
-                        pendingImages.removeAll()
-                        Terminal.writeError(p.dim("Cleared queued file attachments.") + "\n\n")
-                        continue
-                    }
-                    if lowerFileArg == "pick" || lowerFileArg == "browse" {
-                        do {
-                            let startDir = activeWorkspace?.rootURL.path ?? activeCwd()
-                            let picked = try NativeFilePicker.pickFiles(defaultDirectory: startDir, allowMultiple: true)
-                            if picked.isEmpty {
-                                Terminal.writeError("  \(p.dim("File selection cancelled."))\n\n")
-                            } else {
-                                for path in picked { attachSinglePath(path) }
-                                Terminal.writeError("\n")
-                            }
-                        } catch {
-                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                        }
-                        continue
-                    }
-                    let directPaths = NativeFilePicker.splitShellPaths(arg)
-                    for path in (directPaths.isEmpty ? [arg] : directPaths) {
-                        attachSinglePath(path)
-                    }
-                    Terminal.writeError("\n")
-                    continue
-
-                case "/system":
-                    if arg.isEmpty {
-                        if let sys = systemPrompt, !sys.isEmpty {
-                            Terminal.writeError(p.dim("System prompt: \(sys)") + "\n\n")
-                        } else {
-                            Terminal.writeError(p.dim("No system prompt set. Use `/system <prompt>` or `/system clear`.") + "\n\n")
-                        }
-                        continue
-                    }
-                    systemPrompt = arg.lowercased() == "clear" ? nil : arg
-                    startNewTranscriptFile()
-                    if let sys = systemPrompt {
-                        Terminal.writeError(p.dim("System prompt updated and conversation reset: \(sys)") + "\n\n")
-                    } else {
-                        Terminal.writeError(p.dim("System prompt cleared and conversation reset.") + "\n\n")
-                    }
-                    continue
-
-                case "/temp":
-                    if arg.isEmpty {
-                        let mode = temperatureMode(temperature)
-                        Terminal.writeError(p.dim(String(format: "Temperature: %.2f (%@). Use `/temp <0.0..2.0>`.", temperature, mode)) + "\n\n")
-                        continue
-                    }
-                    guard let val = Float(arg), val >= 0, val <= 2.0 else {
-                        Terminal.writeError(p.warn("Pass a number between 0 and 2.0, e.g. `/temp 0` or `/temp 0.7`.") + "\n\n")
-                        continue
-                    }
-                    temperature = val
-                    syncStatusMetadata()
-                    Terminal.writeError(p.dim(String(format: "Temperature set to %.2f (%@).", val, temperatureMode(val))) + "\n\n")
-                    continue
-
-                case "/max-tokens":
-                    if arg.isEmpty {
-                        let label = maxTokensOverride.map { "\($0)" } ?? "auto (uncapped, up to \(activeContextLength()) context)"
-                        Terminal.writeError(p.dim("Max tokens: \(label). Use `/max-tokens <n>` or `/max-tokens auto`.") + "\n\n")
-                        continue
-                    }
-                    if arg.lowercased() == "auto" {
-                        maxTokensOverride = nil
-                        syncStatusMetadata()
-                        Terminal.writeError(p.dim("Max tokens set to auto (uncapped, up to the remaining context window).") + "\n\n")
-                    } else if let n = Int(arg), n >= 1 {
-                        maxTokensOverride = n
-                        syncStatusMetadata()
-                        Terminal.writeError(p.dim("Max tokens set to \(n).") + "\n\n")
-                    } else {
-                        Terminal.writeError(p.warn("Pass a positive integer or `auto`, e.g. `/max-tokens 4096`.") + "\n\n")
-                    }
-                    continue
-
-                case "/think":
-                    switch arg.lowercased() {
-                    case "on":
-                        hideThink = false
-                        noThink = false
-                        transcript.writeThinkingLevelChange(thinkingLevel: "on", thinkingVisible: true)
-                        syncStatusMetadata()
-                        Terminal.writeError(p.dim("Thinking display enabled.") + "\n\n")
-                    case "off":
-                        hideThink = true
-                        noThink = true
-                        transcript.writeThinkingLevelChange(thinkingLevel: "off", thinkingVisible: false)
-                        syncStatusMetadata()
-                        Terminal.writeError(p.dim("Thinking display disabled.") + "\n\n")
-                    default:
-                        let state = hideThink ? "off" : "on"
-                        Terminal.writeError(p.dim("Thinking is \(state). Use `/think on` or `/think off`.") + "\n\n")
-                    }
-                    continue
-
-                case "/bench":
-                    runLoadedBenchmark()
-                    continue
-
-                case "/save":
-                    guard !turns.isEmpty else {
-                        Terminal.writeError(p.dim("No conversation turns to save yet.") + "\n\n")
-                        continue
-                    }
-                    let targetPath: String
-                    if !arg.isEmpty {
-                        targetPath = NSString(string: arg).expandingTildeInPath
-                    } else {
-                        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-                        targetPath = "desert-ant-chat-\(activeModelID())-\(stamp).md"
-                    }
-                    var lines: [String] = [
-                        "# Desert Ant Chat: \(activeDisplayName()) (\(activeEdition().rawValue))",
-                        "",
-                    ]
-                    if let sys = systemPrompt, !sys.isEmpty {
-                        lines.append("**System:** \(sys)")
-                        lines.append("")
-                    }
-                    for (idx, turn) in turns.enumerated() {
-                        lines.append("## Turn \(idx + 1)")
-                        lines.append("")
-                        lines.append("**User:**")
-                        lines.append("")
-                        lines.append(turn.userText)
-                        lines.append("")
-                        lines.append("**Assistant:**")
-                        lines.append("")
-                        lines.append(turn.assistantText)
-                        lines.append("")
-                    }
-                    do {
-                        try lines.joined(separator: "\n").write(toFile: targetPath, atomically: true, encoding: .utf8)
-                        Terminal.writeError("  \(p.ok("✓")) \(p.dim("Saved \(turns.count) turn(s) to \(targetPath)"))\n\n")
-                    } catch {
-                        Terminal.writeError(p.err("Could not save \(targetPath): \(error.localizedDescription)") + "\n\n")
-                    }
-                    continue
-
-                case "/model":
-                    if arg.isEmpty {
-                        if TerminalPrompt.isInteractive {
-                            if let picked = ModelPicker.pickLLM(
-                                title: "Switch language model",
-                                extraDir: req.modelDir,
-                                palette: p
-                            ) {
-                                Terminal.writeError("\n")
-                                await switchModel(query: picked.id, editionPref: sessionEdition())
-                            }
-                        } else {
-                            Terminal.writeError(p.dim("Current model: \(activeModelID()) (\(activeEdition().rawValue)). Usage: /model <id>") + "\n\n")
-                        }
-                        continue
-                    }
-                    await switchModel(query: arg, editionPref: LLMCatalog.parseModelSpec(arg).edition ?? sessionEdition())
-                    continue
-
-                case "/edition":
-                    let normalizedArg = arg.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-                    let pref: LLMEditionPreference
-                    if normalizedArg.isEmpty {
-                        pref = activeEdition() == .desertAntSilver ? .standard : .silver
-                    } else if ["silver", "fast", "faster"].contains(normalizedArg) {
-                        pref = .silver
-                    } else if ["standard", "std", "4-bit", "4bit", "quality"].contains(normalizedArg) {
-                        pref = .standard
-                    } else if let direct = LLMEditionPreference(rawValue: normalizedArg) {
-                        pref = direct
-                    } else {
-                        Terminal.writeError("  \(p.dim("Usage: /edition [silver|standard]"))\n\n")
-                        continue
-                    }
-                    await switchModel(query: activeModelID(), editionPref: pref)
-                    continue
-
-                case "/context", "/ctx":
-                    let trimmed = arg.trimmingCharacters(in: .whitespacesAndNewlines)
-                    if trimmed.isEmpty {
-                        var currentMsgs: [LLMMessage] = []
-                        if let sys = systemPrompt, !sys.isEmpty { currentMsgs.append(.system(sys)) }
-                        appendPriorTurns(into: &currentMsgs)
-                        let probeExecutor = ToolExecutor(
-                            specialists: toolsEnabled,
-                            mode: activeMode,
-                            workspace: activeWorkspace,
-                            web: webEnabled,
-                            permissions: toolPermissions,
-                            artifactStore: artifactStore
-                        )
-                        let breakdown = LocalContextEngine.analyze(
-                            messages: currentMsgs,
-                            modelID: activeModelID(),
-                            contextWindow: activeContextLength(),
-                            toolDefinitions: probeExecutor.isEmpty ? [] : probeExecutor.definitions(),
-                            kvCachedTokens: chatPrefixCache.lastReusedPrefixTokens,
-                            lastPromptTokens: lastPromptTokensSeen,
-                            artifactStore: artifactStore,
-                            lastStage: lastContextStage,
-                            lastSavedTokens: lastContextSavedTokens,
-                            lastCompactionMs: lastContextCompactionMs
-                        )
-                        let lines = LocalContextEngine.renderTerminalBreakdown(
-                            breakdown,
-                            maxContextWindow: activeMaxContextWindow(),
-                            modeLabel: (activeContextOption ?? .auto).displayLabel,
-                            contextNote: activeContextNote(),
-                            palette: p
-                        )
-                        for line in lines {
-                            Terminal.writeError("\(line)\n")
-                        }
-                        Terminal.writeError("\n")
-                        continue
-                    }
-                    let ctxParts = trimmed.split(maxSplits: 2, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace).map(String.init)
-                    let ctxSub = ctxParts.first?.lowercased() ?? ""
-                    if ctxSub == "artifacts" || ctxSub == "list" {
-                        let items = artifactStore.list()
-                        if items.isEmpty {
-                            Terminal.writeError("  \(p.dim("No archived tool outputs in this session yet."))\n\n")
-                        } else {
-                            Terminal.writeError("  \(p.heading("Archived outputs"))  \(p.faint("(\(items.count) saved · use /context expand <id> [query])"))\n")
-                            for item in items {
-                                let sizeStr = item.bytes >= 1024
-                                    ? String(format: "%.1fKB", Double(item.bytes) / 1024.0)
-                                    : "\(item.bytes)B"
-                                Terminal.writeError("  \(p.model(item.id))  \(p.ink(item.tool))  \(p.dim(item.label))  \(p.faint("\(item.lines) lines · \(sizeStr)"))\n")
-                            }
-                            Terminal.writeError("\n")
-                        }
-                        continue
-                    }
-                    if ctxSub == "expand" || ctxSub == "show" {
-                        guard ctxParts.count >= 2 else {
-                            Terminal.writeError("  \(p.dim("Usage: /context expand <artifact-id> [query]"))\n\n")
-                            continue
-                        }
-                        let artID = ctxParts[1]
-                        let query = ctxParts.count >= 3 ? ctxParts[2] : nil
-                        guard let slice = artifactStore.read(id: artID, offset: 1, limit: 60, query: query) else {
-                            Terminal.writeError("  \(p.warn("No archived output found with id '\(artID)'. Run /context artifacts to list them."))\n\n")
-                            continue
-                        }
-                        Terminal.writeError("  \(p.model(slice.id))  \(p.dim("\(slice.tool) · \(slice.label) · lines \(slice.offset)-\(slice.offset + slice.returnedLines - 1) of \(slice.totalLines)"))\n")
-                        for line in slice.content.split(separator: "\n", omittingEmptySubsequences: false) {
-                            Terminal.writeError("  \(p.dim(String(line)))\n")
-                        }
-                        if slice.hasMore {
-                            Terminal.writeError("  \(p.faint("... more lines available; pass a query with /context expand \(artID) <query>"))\n")
-                        }
-                        Terminal.writeError("\n")
-                        continue
-                    }
-                    guard let parsed = LLMContextOption.parse(trimmed) else {
-                        Terminal.writeError("  \(p.dim("Usage: /context [auto|32k|64k|128k|256k|1m|max | artifacts | expand <id> [query]]"))\n\n")
-                        continue
-                    }
-                    await changeContext(parsed)
-                    continue
-
-                case "/stats":
-                    let dirtyBytes = LLMMemory.currentDirtyBytes()
-                    let memory = dirtyBytes > 0 ? "  ·  \(LLMMemory.formatBytes(dirtyBytes)) memory" : ""
-                    if let last = lastMetrics {
-                        let line = LLMRuntime.formatTelemetryLine(last, edition: activeEdition())
-                        Terminal.writeError(p.dim("Last turn: \(line)") + "\n")
-                    }
-                    let serverNote = activeServerURL().map { "  ·  server \($0)" } ?? ""
-                    Terminal.writeError(
-                        p.dim("Session: \(turns.count) turns  ·  \(totalGenerated) tok  ·  context \(activePosition())/\(activeContextLength())\(memory)\(serverNote)") + "\n\n"
-                    )
-                    continue
-
-                case "/skills", "/commands":
-                    let sParts = arg.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-                    let sSub = sParts.first.map { String($0).lowercased() } ?? ""
-                    let sRest = sParts.count > 1 ? String(sParts[1]).trimmingCharacters(in: .whitespacesAndNewlines) : ""
-                    switch sSub {
-                    case "", "list":
-                        cachedSkills = SkillRegistry.loadAll(workspace: activeWorkspace)
-                        syncStatusMetadata()
-                        Terminal.writeError("\n  \(p.heading("Reusable skills")) \(p.faint("(invoke with /<name> [args])"))\n")
-                        for skill in cachedSkills {
-                            let tag = skill.source == .builtIn ? skill.category : "\(skill.category), \(skill.source.rawValue)"
-                            let modeTag = skill.preferredMode == "plan" ? " · plan" : ""
-                            let pad = String(repeating: " ", count: max(2, 16 - skill.slashName.count))
-                            Terminal.writeError("  \(p.model(skill.slashName))\(pad)\(p.dim(skill.description)) \(p.faint("(\(tag)\(modeTag))"))\n")
-                        }
-                        Terminal.writeError("\n  \(p.faint("Create one: /skills new <name> <instructions>  ·  Remove: /skills rm <name>"))\n")
-                        Terminal.writeError("  \(p.faint("Or drop plain .md files in .desertant/commands/ or ~/.config/desertant/commands/."))\n\n")
-                    case "new", "add":
-                        let newParts = sRest.split(maxSplits: 1, omittingEmptySubsequences: true, whereSeparator: \.isWhitespace)
-                        guard newParts.count == 2 else {
-                            Terminal.writeError("  \(p.warn("Usage: /skills new <name> <instructions>  (example: /skills new standup Summarize yesterday's git log into 3 bullets)"))\n\n")
-                            continue
-                        }
-                        let sName = String(newParts[0])
-                        let sPrompt = String(newParts[1]).trimmingCharacters(in: .whitespacesAndNewlines)
-                        do {
-                            let saved = try SkillRegistry.saveCustomSkill(
-                                name: sName,
-                                description: "",
-                                prompt: sPrompt,
-                                category: activeWorkspaceProfile?.kind == .writing ? "writing" : "general",
-                                workspace: activeWorkspace
-                            )
-                            cachedSkills = SkillRegistry.loadAll(workspace: activeWorkspace)
-                            syncStatusMetadata()
-                            Terminal.writeError("  \(p.ok("✓")) \(p.dim("Saved \(saved.slashName) (\(saved.source.rawValue)). Use \(saved.slashName) to run this skill."))\n\n")
-                        } catch {
-                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                        }
-                    case "rm", "remove", "delete":
-                        guard !sRest.isEmpty else {
-                            Terminal.writeError("  \(p.warn("Usage: /skills rm <name>"))\n\n")
-                            continue
-                        }
-                        do {
-                            let removed = try SkillRegistry.deleteCustomSkill(name: sRest, workspace: activeWorkspace)
-                            cachedSkills = SkillRegistry.loadAll(workspace: activeWorkspace)
-                            syncStatusMetadata()
-                            if let removed {
-                                Terminal.writeError("  \(p.ok("✓")) \(p.dim("Removed \(removed.source.rawValue) skill '/\(removed.name)'."))\n\n")
-                            } else {
-                                Terminal.writeError("  \(p.warn("No custom skill named '\(sRest)' was found (built-in skills stay available)."))\n\n")
-                            }
-                        } catch {
-                            Terminal.writeError("  \(p.warn("\(error)"))\n\n")
-                        }
-                    default:
-                        Terminal.writeError("  \(p.warn("Use /skills [list | new <name> <instructions> | rm <name>]."))\n\n")
-                    }
-                    continue
-
-                default:
-                    if let skill = SkillRegistry.resolve(slashCommand: cmd, workspace: activeWorkspace) {
-                        let expanded = SkillRegistry.expand(skill, arguments: arg)
-                        let usePlan = skill.preferredMode == "plan"
-                        if !out.options.quiet {
-                            let modeHint = usePlan ? " (plan mode)" : ""
-                            let sourceNote = skill.source == .project ? " from .desertant/commands/\(skill.name).md" : ""
-                            Terminal.writeError("  \(p.faint("▸")) \(p.dim("Running \(skill.slashName)\(sourceNote)\(modeHint)"))\n")
-                        }
-                        let userDisplay = arg.isEmpty ? skill.slashName : "\(skill.slashName) \(arg)"
-                        await executeUserTurn(
-                            expanded,
-                            attachmentSourceText: arg,
-                            displayTranscriptText: userDisplay,
-                            forcePlanMode: usePlan
-                        )
-                        continue
-                    }
-                    Terminal.writeError(p.dim("Unknown command \(cmd). Type /help or /skills for commands.") + "\n\n")
-                    continue
-                }
+                if handleSyncSlashCommand(cmd, arg) { continue }
+                if await handleAsyncSlashCommand(cmd, arg) { return }
+                continue
             }
 
             await executeUserTurn(input)
