@@ -470,13 +470,86 @@ enum LLMCatalog {
         return (trimmed, nil)
     }
 
+    /// Standalone CLI and Ant Stride companion models pinned in `stride-manifest.json`
+    /// (distributed directly from public Hugging Face repositories without an SDK binding).
+    static let companionModels: [CuratedLLM] = {
+        guard let data = Embedded.strideManifest.data(using: .utf8),
+              let root = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let models = root["models"] as? [[String: Any]] else {
+            return []
+        }
+        return models.compactMap { entry -> CuratedLLM? in
+            guard let id = entry["id"] as? String,
+                  let name = entry["name"] as? String else { return nil }
+            let summary = (entry["tagline"] as? String) ?? (entry["summary"] as? String) ?? ""
+            let weights = entry["weights"] as? [String: Any] ?? [:]
+            let upstream = entry["upstream"] as? [String: Any] ?? [:]
+            let runtime = entry["runtime"] as? [String: Any] ?? [:]
+            let tokenizer = entry["tokenizer"] as? [String: Any] ?? [:]
+            let familyStr = (entry["family"] as? String ?? "qwen35").lowercased()
+            let repo = weights["repo"] as? String
+            let revision = weights["revision"] as? String
+            let file = weights["file"] as? String
+            let sha256 = weights["sha256"] as? String
+            let bytes = (weights["bytes"] as? NSNumber)?.uint64Value ?? 0
+            let estMem = (runtime["estimatedMemoryBytes"] as? NSNumber)?.uint64Value ?? max(bytes, 1_600_000_000)
+            let minMem = (runtime["minimumMemoryBytes"] as? NSNumber)?.uint64Value ?? max(estMem, 2_147_483_648)
+            let maxPos = (runtime["maxPositions"] as? NSNumber)?.intValue ?? 262_144
+            let tokFile = (tokenizer["file"] as? String) ?? "tokenizer.json"
+            let upstreamModel = upstream["model"] as? String
+            let upstreamRev = upstream["revision"] as? String
+            let upstreamLic = (upstream["license"] as? String) ?? "Apache-2.0"
+
+            let chatFormat: LLMChatFormat = familyStr == "gemma4" ? .gemma4 : .chatML
+            let descriptor = LLMDescriptor(
+                id: id,
+                displayName: name,
+                family: familyStr == "gemma4" ? .gemma4 : .qwen35,
+                origin: .desertAnt,
+                upstreamModel: upstreamModel,
+                upstreamLicense: upstreamLic,
+                repo: repo,
+                revision: revision,
+                file: file,
+                sha256: sha256,
+                chatFormat: chatFormat,
+                tokenizerFile: tokFile,
+                approximateBytes: bytes,
+                estimatedMemoryBytes: estMem,
+                minimumMemoryBytes: minMem,
+                maxPositions: maxPos
+            )
+            let baseName = file.map { ($0 as NSString).lastPathComponent } ?? "\(id).antk"
+            let aliases: [String] = id == "ant-scout"
+                ? ["scout", "desert-ant-scout", "ant-scout-nl4"]
+                : []
+            return CuratedLLM(
+                id: id,
+                displayName: name,
+                aliases: aliases,
+                summary: summary,
+                chatFormat: chatFormat,
+                defaultEstimatedMemoryBytes: estMem,
+                descriptor: descriptor,
+                silverDescriptor: descriptor,
+                swiftDescriptorSymbol: nil,
+                silverFileNames: [baseName],
+                standardFileNames: [baseName],
+                subdirs: [id, "ant"],
+                tokenizerNames: [tokFile, "tokenizer.json"],
+                upstreamRepo: upstreamModel,
+                upstreamRevision: upstreamRev
+            )
+        }
+    }()
+
     static func resolve(_ query: String) -> CuratedLLM? {
         let (base, _) = parseModelSpec(query)
         let normalized = base.trimmingCharacters(in: .whitespacesAndNewlines)
             .lowercased()
             .replacingOccurrences(of: "_", with: "-")
         guard !normalized.isEmpty else { return nil }
-        for entry in all {
+        for entry in all + companionModels {
             if entry.id == normalized { return entry }
             if entry.aliases.contains(normalized) { return entry }
         }
@@ -495,6 +568,7 @@ enum LLMCatalog {
         case "qwen3.5-4b": "fast 4B"
         case "ministral-3-3b": "low-latency 3B"
         case "gemma-4-e2b": "compact 2B"
+        case "ant-scout": "2B CLI companion"
         default: "local LLM"
         }
     }
@@ -602,7 +676,8 @@ enum LLMCatalog {
         add(extraDir)
         addList(env["DAL_LLM_DIR"])
         addList(env["DAL_LLM_MODELS_DIR"])
-        add(CacheLocation.root)
+        let envCache = env["DESERTANT_CACHE"].flatMap { $0.isEmpty ? nil : $0 }
+        add(envCache ?? CacheLocation.root)
         add(((userHomeDirectory() as NSString).appendingPathComponent(".cache") as NSString)
             .appendingPathComponent("desert-ant-models"))
         return dirs
@@ -682,12 +757,14 @@ enum LLMCatalog {
         let fm = FileManager.default
         let weightURL = URL(fileURLWithPath: weightPath)
         let dir = weightURL.deletingLastPathComponent().path
+        let parentDir = weightURL.deletingLastPathComponent().deletingLastPathComponent().path
         let stem = weightURL.deletingPathExtension().lastPathComponent
 
         let immediate = [
             (dir as NSString).appendingPathComponent("tokenizer.json"),
             (dir as NSString).appendingPathComponent("\(stem).tokenizer.json"),
             (dir as NSString).appendingPathComponent("tokenizer-compat/tokenizer.json"),
+            (parentDir as NSString).appendingPathComponent("tokenizer.json"),
         ]
         for candidate in immediate where fm.fileExists(atPath: candidate) {
             return candidate

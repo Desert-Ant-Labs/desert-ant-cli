@@ -1422,17 +1422,22 @@ enum ChatTranscript {
             }
         }
 
-        func finishPendingTurn() {
+        func finishPendingTurn(forceKeep: Bool = false) {
             guard let userText = pendingUser else { return }
             flushToolBatchIntoMessages()
             let finalAssistant = pendingAssistantChunks.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             if !finalAssistant.isEmpty {
                 pendingMessages.append(.assistant(finalAssistant))
+            } else if pendingMessages.last?.role == .user && (pendingMessages.count > 1 || forceKeep) {
+                pendingMessages.append(.assistant(ChatREPL.interruptedPlaceholder))
+            } else if let last = pendingMessages.last, last.role == .assistant, last.content.contains("<tool_call>") {
+                pendingMessages.append(.user("<tool_response>\nStopped by user before running.\n</tool_response>"))
+                pendingMessages.append(.assistant(ChatREPL.interruptedPlaceholder))
             }
             if !finalAssistant.isEmpty || pendingMessages.count > 1 {
                 turns.append(ReconstructedTurn(
                     userText: userText,
-                    assistantText: finalAssistant,
+                    assistantText: finalAssistant.isEmpty ? ChatREPL.interruptedPlaceholder : finalAssistant,
                     transcriptMessages: pendingMessages
                 ))
             }
@@ -1526,6 +1531,16 @@ enum ChatTranscript {
                     compactionReadFiles = snap.compactionReadFiles
                     compactionModifiedFiles = snap.compactionModifiedFiles
                     discardPendingTurn()
+                } else if te.stopReason == "stopped" {
+                    let hasProgress = !pendingAssistantChunks.isEmpty
+                        || !pendingToolCalls.isEmpty
+                        || !pendingToolResponses.isEmpty
+                        || pendingMessages.count > 1
+                    if te.kept == true || hasProgress {
+                        finishPendingTurn(forceKeep: true)
+                    } else {
+                        discardPendingTurn()
+                    }
                 } else if explicitlyDropped || (aborted && pendingAssistantChunks.isEmpty && pendingToolCalls.isEmpty && pendingToolResponses.isEmpty) {
                     discardPendingTurn()
                 } else {

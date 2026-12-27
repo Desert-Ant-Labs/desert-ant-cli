@@ -84,6 +84,24 @@ enum PermissionStore {
         }
     }
 
+    /// Resolves whether a session in `workspace` should start in `auto-edit` mode.
+    /// New writable folder sessions default to `auto-edit` unless `--ask` is passed or the project's
+    /// saved `permissions.json` explicitly turned `autoEdit` off.
+    static func defaultAutoEdit(
+        for workspace: WorkspaceScope?,
+        explicitAutoEdit: Bool,
+        explicitAsk: Bool,
+        projectPerms: ProjectSettings
+    ) -> Bool {
+        guard let ws = workspace, ws.writable else { return false }
+        if explicitAsk { return false }
+        if explicitAutoEdit { return true }
+        if FileManager.default.fileExists(atPath: projectFile(in: ws).path) {
+            return projectPerms.autoEdit
+        }
+        return true
+    }
+
     /// Plain-language warning shown whenever auto-edit is turned on.
     static func autoEditWarning(folderName: String?) -> String {
         let target = (folderName?.isEmpty == false) ? folderName! : "the working folder"
@@ -309,16 +327,62 @@ enum PermissionStore {
     private static func normalizeCommandPattern(_ raw: String) throws -> String {
         let collapsed = raw.split(whereSeparator: \.isWhitespace).map(String.init).joined(separator: " ")
         guard !collapsed.isEmpty else {
-            throw ParseError.invalidPattern("Specify a command prefix after run:, such as run:swift test or run:pytest.")
+            throw ParseError.invalidPattern("Specify a command prefix after run:, such as run:swift test, run:pytest *, or run:read-only.")
+        }
+        let lower = collapsed.lowercased()
+        if lower == "read-only" || lower == "read-only:*" || lower == "readonly" {
+            return "run:read-only"
         }
         if collapsed == "*" || collapsed == "**" {
-            throw ParseError.invalidPattern("Wildcard run:* is not allowed. Allow specific prefixes such as run:swift test or run:pytest.")
+            throw ParseError.invalidPattern("Wildcard run:* is not allowed. Allow specific prefixes such as run:swift test *, run:pytest *, or run:read-only.")
         }
-        let safety = WorkspaceRunner.isDangerousCommand(collapsed)
+
+        // Allow safe argument-position globs (`*` and `?`) such as `run:swift test *`, `run:cat *`,
+        // `run:ls *`, or `run:swift test --filter Foo*`, while still forbidding shell metacharacters,
+        // wildcards in the binary or required subcommand, forbidden binaries, and dangerous flags.
+        let tokens = WorkspaceRunner.tokenizeWhitespace(collapsed)
+        guard let firstToken = tokens.first, !firstToken.isEmpty else {
+            throw ParseError.invalidPattern("Specify a command prefix after run:, such as run:swift test or run:pytest.")
+        }
+        if firstToken.contains("*") || firstToken.contains("?") {
+            throw ParseError.invalidPattern("Wildcards are not allowed in the executable name. Specify a command prefix such as run:swift test * or run:ls *.")
+        }
+
+        let bin = WorkspaceRunner.normalizeBinaryName(firstToken)
+        if WorkspaceRunner.subcommandRunners.contains(bin) {
+            guard tokens.count >= 2 else {
+                throw ParseError.invalidPattern("Command '\(bin)' needs an explicit safe subcommand (for example run:swift test * or run:git diff *).")
+            }
+            if tokens[1].contains("*") || tokens[1].contains("?") {
+                throw ParseError.invalidPattern("Wildcards are not allowed in the subcommand for '\(bin)'. Specify a safe subcommand such as run:\(bin) test *.")
+            }
+            if (bin == "python" || bin == "python3") && tokens.count >= 3 && tokens[1] == "-m" {
+                if tokens[2].contains("*") || tokens[2].contains("?") {
+                    throw ParseError.invalidPattern("Wildcards are not allowed in the Python module name (for example run:python3 -m pytest *).")
+                }
+            }
+            if bin == "swift" && tokens[1].lowercased() == "package" && tokens.count >= 3 {
+                if tokens[2].contains("*") || tokens[2].contains("?") {
+                    throw ParseError.invalidPattern("Wildcards are not allowed in the swift package subcommand.")
+                }
+            }
+        }
+
+        // Validate every non-glob character and check safety by substituting `*`/`?` in argument
+        // tokens with a harmless literal placeholder before running `isDangerousCommand`.
+        let sanitizedTokens: [String] = tokens.enumerated().map { idx, tok in
+            guard idx > 0 else { return tok }
+            var replaced = tok
+                .replacingOccurrences(of: "*", with: "arg")
+                .replacingOccurrences(of: "?", with: "a")
+            if replaced.isEmpty { replaced = "arg" }
+            return replaced
+        }
+        let safety = WorkspaceRunner.isDangerousCommand(sanitizedTokens.joined(separator: " "))
         if safety.dangerous {
             throw ParseError.invalidPattern(safety.reason ?? "This command always asks for confirmation and cannot be added to the allowlist.")
         }
-        return "run:\(collapsed.lowercased())"
+        return "run:\(lower)"
     }
 
     // MARK: - Matching
@@ -327,8 +391,20 @@ enum PermissionStore {
     static func matches(_ rule: Rule, action: ToolAction) -> Bool {
         guard !action.forcePrompt else { return false }
         guard rule.kind == action.kind else { return false }
-        let target = (action.kind == .command ? (action.matchTarget ?? action.scope) : action.scope)
-        return matches(kind: rule.kind, pattern: rule.pattern, scope: target, tool: action.tool)
+        if action.kind == .command {
+            let p = rule.pattern.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if p == "run:read-only" || p == "read-only" {
+                return action.scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "run:read-only"
+            }
+            if matches(kind: .command, pattern: rule.pattern, scope: action.matchTarget ?? action.scope, tool: action.tool) {
+                return true
+            }
+            if action.matchTarget != nil {
+                return matches(kind: .command, pattern: rule.pattern, scope: action.scope, tool: action.tool)
+            }
+            return false
+        }
+        return matches(kind: rule.kind, pattern: rule.pattern, scope: action.scope, tool: action.tool)
     }
 
     static func matches(
@@ -385,22 +461,46 @@ enum PermissionStore {
             let pRaw = pattern.lowercased().hasPrefix("run:") ? String(pattern.lowercased().dropFirst(4)) : pattern.lowercased()
             let sRaw = rawScope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let scopeCmd = sRaw.hasPrefix("run:") ? String(sRaw.dropFirst(4)) : sRaw
-            let pTokens = WorkspaceRunner.tokenizeWhitespace(pRaw)
+            if pRaw == "read-only" {
+                return scopeCmd == "read-only"
+            }
+            var pTokens = WorkspaceRunner.tokenizeWhitespace(pRaw)
             let sTokens = WorkspaceRunner.tokenizeWhitespace(scopeCmd)
-            guard !pTokens.isEmpty, sTokens.count >= pTokens.count else { return false }
-            return Array(sTokens.prefix(pTokens.count)) == pTokens
+            guard !pTokens.isEmpty else { return false }
+            // A trailing bare `*` token matches zero or more trailing arguments (`run:swift test *`
+            // matches both `swift test` and `swift test --filter Foo`).
+            while pTokens.count > 1 && (pTokens.last == "*" || pTokens.last == "**") {
+                pTokens.removeLast()
+            }
+            guard sTokens.count >= pTokens.count else { return false }
+            for idx in 0..<pTokens.count {
+                let pt = pTokens[idx]
+                let st = sTokens[idx]
+                if pt.contains("*") || pt.contains("?") {
+                    if !globMatch(pattern: pt, text: st, pathAware: false) {
+                        return false
+                    }
+                } else if pt != st {
+                    return false
+                }
+            }
+            return true
         }
     }
 
     /// True when `action` is an unlocked workspace file edit/write or a safe direct-exec
     /// build/test/lint command eligible for auto-edit mode. Protected paths, locked lines,
-    /// destructive Git actions, web requests, and unsafe shell commands stay ineligible.
+    /// destructive Git actions, outside-workspace read-only commands, web requests, and unsafe
+    /// shell commands stay ineligible.
     static func isAutoEditEligible(_ action: ToolAction) -> Bool {
         guard !action.forcePrompt else { return false }
         if action.kind == .write {
             return WorkspaceScope.isMutatingWorkspaceTool(action.tool)
         }
         if action.kind == .command {
+            if action.scope.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "run:read-only" {
+                return false
+            }
             return action.tool == WorkspaceRunner.toolName
         }
         return false

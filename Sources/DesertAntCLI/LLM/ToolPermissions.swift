@@ -966,8 +966,12 @@ enum TerminalApprovalPrompt {
                 }
                 continue
             }
-            if v == 0x0A && allowNewlines {
-                out.append(scalars[i])
+            if v == 0x0A {
+                if allowNewlines {
+                    out.append(scalars[i])
+                } else if out.last != UnicodeScalar(0x20) {
+                    out.append(UnicodeScalar(0x20)!)
+                }
             } else if v == 0x09 {
                 out.append(UnicodeScalar(0x20)!)
             } else if v < 0x20 || v == 0x7F || (v >= 0x80 && v <= 0x9F)

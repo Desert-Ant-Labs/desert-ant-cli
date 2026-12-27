@@ -345,4 +345,93 @@ final class WorkspaceRunnerTests: XCTestCase {
         XCTAssertEqual(clampedPlan.timeoutSeconds, WorkspaceRunner.maxTimeoutSeconds)
         XCTAssertEqual(WorkspaceRunner.maxTimeoutSeconds, 600)
     }
+
+    func testCompoundReadOnlyCommandsInsideAndOutsideWorkspaceAndAdversarialBypasses() throws {
+        let dir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sub = dir.appendingPathComponent("brand/notes", isDirectory: true)
+        try FileManager.default.createDirectory(at: sub, withIntermediateDirectories: true)
+        try "hello\n".write(to: dir.appendingPathComponent("CLAUDE.md"), atomically: true, encoding: .utf8)
+        try "note\n".write(to: sub.appendingPathComponent("chat1.md"), atomically: true, encoding: .utf8)
+
+        let ws = try WorkspaceScope(directory: dir.path, writable: true)
+
+        func planFor(_ cmd: String) throws -> WorkspaceRunner.PlannedCommand {
+            try WorkspaceRunner.plan(
+                call: ParsedToolCall(id: "c", name: WorkspaceRunner.toolName, arguments: .object(["command": .string(cmd)])),
+                in: ws
+            )
+        }
+
+        // 1. Compound read-only pipelines & chains staying inside the workspace -> zero prompt (action == nil).
+        let dirShellPath = dir.path.replacingOccurrences(of: "\\", with: "/")
+        let inWorkspaceCmds = [
+            "ls \(dirShellPath) 2>/dev/null && echo --- && ls \(dirShellPath)/brand/notes 2>/dev/null | head -20",
+            "cd \(dirShellPath) && git status --short | head -30; echo ---; git log --oneline -5 2>/dev/null; echo ---; ls brand/notes 2>/dev/null | head",
+            "cd \(dirShellPath) && find . -type f -newer CLAUDE.md -not -path '*/.git/*' 2>/dev/null | head -20; echo ---; ls -lt brand/notes; head -40 brand/notes/chat1.md",
+            "timeout 20 cat CLAUDE.md | head -80",
+            "V=\"\(dirShellPath)/brand/notes\"; ls \"$V\" 2>/dev/null | head -10",
+        ]
+        for cmd in inWorkspaceCmds {
+            let p = try planFor(cmd)
+            XCTAssertTrue(p.isReadOnlySafe, "Expected zero-prompt read-only for in-workspace: \(cmd)")
+            XCTAssertFalse(p.forcePrompt, "Expected forcePrompt=false for in-workspace: \(cmd)")
+            XCTAssertNil(p.action, "Expected nil action for in-workspace: \(cmd)")
+        }
+
+        // 2. Compound or single read-only commands reading outside workspace -> allowlistable `run:read-only` (not forcePrompt, not autoEdit).
+        let outsideDir = try makeTempDir()
+        defer { try? FileManager.default.removeItem(at: outsideDir) }
+        try "outside\n".write(to: outsideDir.appendingPathComponent("overview.md"), atomically: true, encoding: .utf8)
+        let outsideShellPath = outsideDir.path.replacingOccurrences(of: "\\", with: "/")
+
+        let readOnlyRule = try PermissionStore.parseRule("run:read-only")
+        let catStarRule = try PermissionStore.parseRule("run:cat *")
+
+        let outsidePipeline = try planFor("timeout 20 cat \(outsideShellPath)/overview.md | head -80")
+        XCTAssertFalse(outsidePipeline.isReadOnlySafe)
+        XCTAssertFalse(outsidePipeline.forcePrompt)
+        let outsideAction = try XCTUnwrap(outsidePipeline.action)
+        XCTAssertEqual(outsideAction.scope, "run:read-only")
+        XCTAssertFalse(PermissionStore.isAutoEditEligible(outsideAction))
+        XCTAssertTrue(PermissionStore.matches(readOnlyRule, action: outsideAction))
+
+        let outsideVar = try planFor("V=\"\(outsideShellPath)\"; ls \"$V\" 2>/dev/null | head -20")
+        XCTAssertFalse(outsideVar.forcePrompt)
+        let outsideVarAction = try XCTUnwrap(outsideVar.action)
+        XCTAssertEqual(outsideVarAction.scope, "run:read-only")
+        XCTAssertTrue(PermissionStore.matches(readOnlyRule, action: outsideVarAction))
+
+        let singleOutside = try planFor("cat \(outsideShellPath)/overview.md")
+        XCTAssertFalse(singleOutside.forcePrompt)
+        let singleOutsideAction = try XCTUnwrap(singleOutside.action)
+        XCTAssertEqual(singleOutsideAction.scope, "run:read-only")
+        XCTAssertTrue(PermissionStore.matches(readOnlyRule, action: singleOutsideAction))
+        XCTAssertTrue(PermissionStore.matches(catStarRule, action: singleOutsideAction))
+
+        // 3. Adversarial commands MUST STILL force one-time confirmation (`forcePrompt == true`).
+        let adversarialCmds = [
+            "echo $AWS_SECRET_ACCESS_KEY",
+            "ls && rm -rf .",
+            "ls $(id)",
+            "ls `id`",
+            "cat CLAUDE.md > /tmp/pwn.txt",
+            "cat CLAUDE.md >> /tmp/pwn.txt",
+            "find . -exec id \\;",
+            "find . -delete",
+            "ls & id",
+            "FOO=1 ls",
+            "cat < /etc/passwd",
+            "sort -o /tmp/out.txt CLAUDE.md",
+            "rg --pre=sh pattern CLAUDE.md",
+            "printf -v PWN hello",
+        ]
+        for cmd in adversarialCmds {
+            let p = try planFor(cmd)
+            XCTAssertFalse(p.isReadOnlySafe, "Adversarial command must NOT be read-only safe: \(cmd)")
+            XCTAssertTrue(p.forcePrompt, "Adversarial command MUST forcePrompt: \(cmd)")
+            let act = try XCTUnwrap(p.action)
+            XCTAssertFalse(PermissionStore.matches(readOnlyRule, action: act), "run:read-only must never match: \(cmd)")
+        }
+    }
 }

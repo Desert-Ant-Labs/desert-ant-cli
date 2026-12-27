@@ -27,12 +27,14 @@ enum WorkspaceRunner {
     static let defaultTimeoutSeconds = 45
     static let maxTimeoutSeconds = 600
     static let maxCapturedBytes = 256 * 1024
-    static let maxCondensedChars = 8_000
+    static let maxCondensedChars = 14_000
     /// Room for output that fits the window, just under what a tool result may take in total.
     static let maxWholeChars = 22_000
 
     struct PlannedCommand: Equatable, Sendable {
         let command: String
+        /// Optional relative working subdirectory (validated inside workspace jail).
+        let workdir: String?
         /// Strictly parsed direct-exec argv when `useShell == false`.
         let directArgv: [String]?
         let useShell: Bool
@@ -51,11 +53,28 @@ enum WorkspaceRunner {
             if isReadOnlySafe && !forcePrompt {
                 return nil
             }
+            let location = workdir.map { "\(workspaceName)/\($0)" } ?? workspaceName
+            let normalizedCmd = command
+                .replacingOccurrences(of: "\r\n", with: "\n")
+                .replacingOccurrences(of: "\r", with: "\n")
+            let isMultiline = normalizedCmd.contains("\n")
+            let headlineCmd: String = {
+                if isMultiline, let firstLine = normalizedCmd.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: true).first {
+                    return String(firstLine).trimmingCharacters(in: .whitespaces)
+                }
+                return normalizedCmd
+            }()
             let title: String = {
                 if let purpose, !purpose.isEmpty {
-                    return "Run \(purpose): `\(command)` in \(workspaceName)"
+                    return "Run \(purpose): `\(headlineCmd)` in \(location)"
                 }
-                return "Run `\(command)` in \(workspaceName)"
+                return "Run `\(headlineCmd)` in \(location)"
+            }()
+            let previewText: String = {
+                if isMultiline {
+                    return "\(normalizedCmd)\n\nFolder: \(location)\nTimeout: \(timeoutSeconds)s"
+                }
+                return "Folder: \(location)\nTimeout: \(timeoutSeconds)s"
             }()
             return ToolAction(
                 kind: .command,
@@ -63,7 +82,7 @@ enum WorkspaceRunner {
                 summary: title,
                 scope: scopePrefix,
                 matchTarget: matchTokens.isEmpty ? nil : "run:\(matchTokens.joined(separator: " "))",
-                preview: "Folder: \(workspaceName)\nTimeout: \(timeoutSeconds)s",
+                preview: previewText,
                 forcePrompt: forcePrompt,
                 warningLines: warningLines
             )
@@ -78,11 +97,12 @@ enum WorkspaceRunner {
         let effectiveDefault = max(1, min(maxTimeoutSeconds, defaultTimeoutSeconds))
         return ServeToolDefinition(
             name: toolName,
-            description: "Run a build, test, or lint command in '\(workspace.displayName)' (approval-gated; prefer single commands without shell chaining)." + WindowsShell.note,
+            description: "Run a bash command in '\(workspace.displayName)' (inspect files, search with rg/grep, run python/node scripts, tests, linters, git diff)." + WindowsShell.note,
             parameters: .object([
                 "type": .string("object"),
                 "properties": .object([
-                    "command": .object(["type": .string("string"), "description": .string("Command to run (e.g. 'swift test', 'pytest').")]),
+                    "command": .object(["type": .string("string"), "description": .string("Command to run (e.g. 'swift test', 'pytest', 'rg pattern src/').")]),
+                    "workdir": .object(["type": .string("string"), "description": .string("Optional relative subfolder inside the workspace.")]),
                     "purpose": .object(["type": .string("string"), "description": .string("Short reason shown on approval prompt.")]),
                     "timeout_seconds": .object(["type": .string("integer"), "description": .string("Timeout 1-\(maxTimeoutSeconds)s (default \(effectiveDefault)).")]),
                 ]),
@@ -249,6 +269,15 @@ enum WorkspaceRunner {
                 && (lower == "--script-shell" || lower.hasPrefix("--script-shell=")) {
                 return true
             }
+            if binary == "sort" && (lower == "-o" || lower.hasPrefix("-o") || lower.hasPrefix("--output")) {
+                return true
+            }
+            if binary == "rg" && (lower == "--pre" || lower.hasPrefix("--pre=")) {
+                return true
+            }
+            if binary == "printf" && (lower == "-v" || lower.hasPrefix("-v")) {
+                return true
+            }
         }
         return false
     }
@@ -404,12 +433,603 @@ enum WorkspaceRunner {
                 return false
             }
         }
-        // Pure read-only local directory/line inspection commands (workspace-scoped args only)
-        let readOnlyBins: Set<String> = ["ls", "pwd", "wc", "head", "tail", "stat", "file", "which"]
+        // Pure read-only local directory/file/search inspection commands (workspace-scoped args only)
+        let readOnlyBins: Set<String> = [
+            "ls", "pwd", "wc", "head", "tail", "stat", "file", "which",
+            "cat", "nl", "diff", "tree", "rg", "grep", "egrep", "fgrep", "sort", "uniq", "cut",
+        ]
         if readOnlyBins.contains(bin) {
+            // Reject output-writing flags such as `sort -o` or `rg --pre` / `grep -f` on arbitrary files
+            if bin == "sort" && tokens.dropFirst().contains(where: { $0 == "-o" || $0.hasPrefix("-o") || $0.hasPrefix("--output") }) {
+                return false
+            }
+            if bin == "rg" && tokens.dropFirst().contains(where: { $0 == "--pre" || $0.hasPrefix("--pre=") }) {
+                return false
+            }
             return true
         }
+        if bin == "find" {
+            let unsafeFindFlags: Set<String> = [
+                "-exec", "-execdir", "-ok", "-okdir", "-delete",
+                "-fls", "-fprint", "-fprint0", "-fprintf",
+            ]
+            return !tokens.dropFirst().contains { unsafeFindFlags.contains($0.lowercased()) }
+        }
         return false
+    }
+
+    struct CompoundReadOnlyAnalysis: Equatable, Sendable {
+        let allPathsInsideWorkspace: Bool
+        /// Normalized single-command tokens when the command has exactly one non-assignment, non-`cd` segment.
+        let singleCommandTokens: [String]?
+    }
+
+    /// Analyzes a shell command (including pipelines, `&&`/`||`/`;` chains, `2>/dev/null`, `2>&1`,
+    /// `timeout <n> ...`, quoted paths, `~` expansion, and command-local literal `VAR="..."` assignments)
+    /// to determine whether EVERY segment is strictly read-only inspection.
+    ///
+    /// Returns `nil` for any command containing command substitution (`$(...)`, backticks), process
+    /// substitution, background `&`, arbitrary redirection, undefined `$ENV` expansion, path-qualified
+    /// binaries, or non-read-only commands/flags (leaving those strictly `forcePrompt = true`).
+    static func analyzeCompoundReadOnly(
+        _ command: String,
+        workspaceRoot: URL,
+        initialDirectory: URL? = nil
+    ) -> CompoundReadOnlyAnalysis? {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        for scalar in trimmed.unicodeScalars {
+            if scalar == "\0" || scalar == "\n" || scalar == "\r"
+                || scalar == "\u{0085}" || scalar == "\u{2028}" || scalar == "\u{2029}"
+                || (scalar.value < 0x20 && scalar != "\t") {
+                return nil
+            }
+        }
+
+        // Split on unquoted `|`, `&&`, `||`, `;` while rejecting unsafe shell operators.
+        var rawSegments: [String] = []
+        var cur = ""
+        let chars = Array(trimmed)
+        var i = 0
+        var inSingle = false
+        var inDouble = false
+        while i < chars.count {
+            let c = chars[i]
+            if inSingle {
+                if c == "'" { inSingle = false }
+                cur.append(c)
+                i += 1
+                continue
+            }
+            if inDouble {
+                if c == "\\" {
+                    guard i + 1 < chars.count else { return nil }
+                    cur.append(c)
+                    cur.append(chars[i + 1])
+                    i += 2
+                    continue
+                }
+                if c == "`" { return nil }
+                if c == "$", i + 1 < chars.count, chars[i + 1] == "(" { return nil }
+                if c == "\"" { inDouble = false }
+                cur.append(c)
+                i += 1
+                continue
+            }
+            // Outside quotes
+            if c == "\\" {
+                guard i + 1 < chars.count else { return nil }
+                cur.append(c)
+                cur.append(chars[i + 1])
+                i += 2
+                continue
+            }
+            if c == "'" {
+                inSingle = true
+                cur.append(c)
+                i += 1
+                continue
+            }
+            if c == "\"" {
+                inDouble = true
+                cur.append(c)
+                i += 1
+                continue
+            }
+            if c == "`" || c == "(" || c == ")" || c == "{" || c == "}" || c == "<" || c == "#" {
+                return nil
+            }
+            if c == "$", i + 1 < chars.count, chars[i + 1] == "(" {
+                return nil
+            }
+            if c == ";" {
+                let seg = cur.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !seg.isEmpty else { return nil }
+                rawSegments.append(seg)
+                cur = ""
+                i += 1
+                continue
+            }
+            if c == "|" {
+                let seg = cur.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !seg.isEmpty else { return nil }
+                rawSegments.append(seg)
+                cur = ""
+                i += (i + 1 < chars.count && chars[i + 1] == "|") ? 2 : 1
+                continue
+            }
+            if c == "&" {
+                if i + 1 < chars.count && chars[i + 1] == "&" {
+                    let seg = cur.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !seg.isEmpty else { return nil }
+                    rawSegments.append(seg)
+                    cur = ""
+                    i += 2
+                    continue
+                }
+                // Allow `2>&1` / `>&1` / `>&2` fd merges only when immediately preceded by `>`.
+                if cur.last == ">", i + 1 < chars.count, (chars[i + 1] == "1" || chars[i + 1] == "2") {
+                    cur.append(c)
+                    i += 1
+                    continue
+                }
+                return nil
+            }
+            cur.append(c)
+            i += 1
+        }
+        guard !inSingle && !inDouble else { return nil }
+        let lastSeg = cur.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !lastSeg.isEmpty else { return nil }
+        rawSegments.append(lastSeg)
+
+        let homePath = FileManager.default.homeDirectoryForCurrentUser.path
+        let canonicalRoot = workspaceRoot.standardizedFileURL.resolvingSymlinksInPath()
+        var currentDir = (initialDirectory ?? workspaceRoot).standardizedFileURL.resolvingSymlinksInPath()
+        var allPathsInsideWorkspace = true
+        var definedVars: [String: String] = [:]
+        var nonControlSegments: [[String]] = []
+
+        func expandTilde(_ s: String) -> String {
+            if s == "~" { return homePath }
+            if s.hasPrefix("~/") { return homePath + String(s.dropFirst(1)) }
+            return s
+        }
+
+        func expandLocalVars(_ text: String) -> String? {
+            let arr = Array(text)
+            var out = ""
+            var idx = 0
+            while idx < arr.count {
+                if arr[idx] == "$" {
+                    idx += 1
+                    guard idx < arr.count else { return nil }
+                    var name = ""
+                    if arr[idx] == "{" {
+                        idx += 1
+                        while idx < arr.count && arr[idx] != "}" {
+                            name.append(arr[idx])
+                            idx += 1
+                        }
+                        guard idx < arr.count && arr[idx] == "}" else { return nil }
+                        idx += 1
+                    } else {
+                        while idx < arr.count && (arr[idx].isLetter || arr[idx].isNumber || arr[idx] == "_") {
+                            name.append(arr[idx])
+                            idx += 1
+                        }
+                    }
+                    guard !name.isEmpty, let val = definedVars[name] else { return nil }
+                    out += val
+                } else {
+                    out.append(arr[idx])
+                    idx += 1
+                }
+            }
+            return out
+        }
+
+        func isInsideWorkspace(_ candidate: URL) -> Bool {
+            let std = candidate.standardizedFileURL
+            let resolved: URL
+            if FileManager.default.fileExists(atPath: std.path) {
+                resolved = std.resolvingSymlinksInPath()
+            } else {
+                // Resolve symlinks on the deepest existing ancestor so `/var/...` vs `/private/var/...` matches.
+                var probe = std
+                var tail: [String] = []
+                while probe.path != "/" && !FileManager.default.fileExists(atPath: probe.path) {
+                    tail.append(probe.lastPathComponent)
+                    probe.deleteLastPathComponent()
+                }
+                var base = probe.resolvingSymlinksInPath()
+                for part in tail.reversed() {
+                    base.appendPathComponent(part)
+                }
+                resolved = base.standardizedFileURL
+            }
+            return resolved.path == canonicalRoot.path || resolved.path.hasPrefix(canonicalRoot.path + "/")
+        }
+
+        func isWindowsDrivePrefixed(_ s: String) -> Bool {
+            guard s.count >= 2 else { return false }
+            let first = s[s.startIndex]
+            let second = s[s.index(after: s.startIndex)]
+            return first.isASCII && first.isLetter && second == ":"
+        }
+
+        func resolveCandidatePath(_ raw: String, relativeTo base: URL) -> URL {
+            let expanded = expandTilde(raw)
+            if expanded.hasPrefix("/") || WorkspaceScope.isAbsolute(expanded) || isWindowsDrivePrefixed(expanded) {
+                return URL(fileURLWithPath: expanded).standardizedFileURL
+            }
+            return base.appendingPathComponent(expanded).standardizedFileURL
+        }
+
+        struct SegToken {
+            let text: String
+            let hadQuotes: Bool
+        }
+
+        func tokenizeSegment(_ seg: String) -> [SegToken]? {
+            var tokens: [SegToken] = []
+            let arr = Array(seg)
+            var idx = 0
+            while idx < arr.count {
+                while idx < arr.count && arr[idx].isWhitespace { idx += 1 }
+                guard idx < arr.count else { break }
+                var buf = ""
+                var hadQuotes = false
+                var sawAnyChar = false
+                while idx < arr.count && !arr[idx].isWhitespace {
+                    let ch = arr[idx]
+                    if ch == "'" {
+                        hadQuotes = true
+                        sawAnyChar = true
+                        idx += 1
+                        while idx < arr.count && arr[idx] != "'" {
+                            buf.append(arr[idx])
+                            idx += 1
+                        }
+                        guard idx < arr.count && arr[idx] == "'" else { return nil }
+                        idx += 1
+                    } else if ch == "\"" {
+                        hadQuotes = true
+                        sawAnyChar = true
+                        idx += 1
+                        var inner = ""
+                        while idx < arr.count && arr[idx] != "\"" {
+                            if arr[idx] == "\\" {
+                                guard idx + 1 < arr.count else { return nil }
+                                let nxt = arr[idx + 1]
+                                if nxt == "\"" || nxt == "\\" || nxt == "$" || nxt == "`" {
+                                    inner.append(nxt)
+                                } else {
+                                    inner.append("\\")
+                                    inner.append(nxt)
+                                }
+                                idx += 2
+                            } else {
+                                inner.append(arr[idx])
+                                idx += 1
+                            }
+                        }
+                        guard idx < arr.count && arr[idx] == "\"" else { return nil }
+                        idx += 1
+                        guard let expanded = expandLocalVars(inner) else { return nil }
+                        buf += expanded
+                    } else if ch == "\\" {
+                        guard idx + 1 < arr.count else { return nil }
+                        sawAnyChar = true
+                        buf.append(arr[idx + 1])
+                        idx += 2
+                    } else if ch == "$" {
+                        sawAnyChar = true
+                        // Collect `$VAR` or `${VAR}` and expand strictly from `definedVars`.
+                        var varExpr = "$"
+                        idx += 1
+                        guard idx < arr.count else { return nil }
+                        if arr[idx] == "{" {
+                            varExpr.append("{")
+                            idx += 1
+                            while idx < arr.count && arr[idx] != "}" {
+                                varExpr.append(arr[idx])
+                                idx += 1
+                            }
+                            guard idx < arr.count && arr[idx] == "}" else { return nil }
+                            varExpr.append("}")
+                            idx += 1
+                        } else {
+                            while idx < arr.count && (arr[idx].isLetter || arr[idx].isNumber || arr[idx] == "_") {
+                                varExpr.append(arr[idx])
+                                idx += 1
+                            }
+                        }
+                        guard let expanded = expandLocalVars(varExpr) else { return nil }
+                        buf += expanded
+                    } else {
+                        sawAnyChar = true
+                        buf.append(ch)
+                        idx += 1
+                    }
+                }
+                if sawAnyChar {
+                    tokens.append(SegToken(text: buf, hadQuotes: hadQuotes))
+                }
+            }
+            return tokens
+        }
+
+        func stripSafeRedirections(_ rawTokens: [SegToken]) -> [SegToken]? {
+            var out: [SegToken] = []
+            var idx = 0
+            while idx < rawTokens.count {
+                let tok = rawTokens[idx]
+                if !tok.hadQuotes {
+                    let t = tok.text
+                    if t == "2>/dev/null" || t == "2>&1" || t == "1>/dev/null" || t == ">/dev/null" {
+                        idx += 1
+                        continue
+                    }
+                    if t == "2>" || t == "1>" || t == ">" {
+                        guard idx + 1 < rawTokens.count, rawTokens[idx + 1].text == "/dev/null" else {
+                            return nil
+                        }
+                        idx += 2
+                        continue
+                    }
+                    if t.contains(">") || t.contains("<") {
+                        return nil
+                    }
+                }
+                out.append(tok)
+                idx += 1
+            }
+            return out
+        }
+
+        func isValidShellVarName(_ s: String) -> Bool {
+            guard let first = s.first, first.isLetter || first == "_" else { return false }
+            return s.allSatisfy { $0.isLetter || $0.isNumber || $0 == "_" }
+        }
+
+        func checkArgPathBoundary(_ rawArg: String) {
+            guard rawArg != "/dev/null" else { return }
+            // Check `--flag=value` payloads too.
+            let candidate: String
+            if rawArg.hasPrefix("-"), let eq = rawArg.firstIndex(of: "=") {
+                candidate = String(rawArg[rawArg.index(after: eq)...])
+            } else if rawArg.hasPrefix("-") {
+                if rawArg.dropFirst().contains(where: { $0 == "/" || $0 == "~" || $0 == "\\" }) {
+                    allPathsInsideWorkspace = false
+                }
+                return
+            } else {
+                candidate = rawArg
+            }
+            guard !candidate.isEmpty, candidate != "/dev/null" else { return }
+            let hasParentTraversal = candidate.split(separator: "/").contains("..")
+                || candidate.split(separator: "\\").contains("..")
+            let looksExternal = candidate.hasPrefix("/")
+                || candidate.hasPrefix("~")
+                || candidate.hasPrefix("\\")
+                || WorkspaceScope.isAbsolute(candidate)
+                || isWindowsDrivePrefixed(candidate)
+                || hasParentTraversal
+            if looksExternal {
+                if isWindowsDrivePrefixed(candidate) && !WorkspaceScope.isAbsolute(candidate) {
+                    // Drive-relative paths like `C:foo` cannot be safely resolved inside workspace.
+                    allPathsInsideWorkspace = false
+                    return
+                }
+                let resolved = resolveCandidatePath(candidate, relativeTo: currentDir)
+                if !isInsideWorkspace(resolved) {
+                    allPathsInsideWorkspace = false
+                }
+            } else if !isInsideWorkspace(currentDir) {
+                allPathsInsideWorkspace = false
+            }
+        }
+
+        let compoundReadOnlyBins: Set<String> = [
+            "ls", "pwd", "wc", "head", "tail", "stat", "file", "which",
+            "cat", "nl", "diff", "tree", "rg", "grep", "egrep", "fgrep",
+            "sort", "uniq", "cut", "tr", "basename", "dirname", "realpath",
+            "readlink", "du", "df", "uname", "date", "true", "false",
+        ]
+
+        for rawSeg in rawSegments {
+            guard let rawTokens = tokenizeSegment(rawSeg),
+                  let cleanTokens = stripSafeRedirections(rawTokens),
+                  !cleanTokens.isEmpty else {
+                return nil
+            }
+
+            // Pure command-local variable assignment: `VAR="literal"`
+            if cleanTokens.count == 1,
+               let eq = cleanTokens[0].text.firstIndex(of: "=") {
+                let lhs = String(cleanTokens[0].text[..<eq])
+                let rhs = String(cleanTokens[0].text[cleanTokens[0].text.index(after: eq)...])
+                if isValidShellVarName(lhs) {
+                    definedVars[lhs] = expandTilde(rhs)
+                    continue
+                }
+            }
+
+            var tokens = cleanTokens.map(\.text)
+            guard let firstTok = tokens.first, !firstTok.isEmpty else { return nil }
+            // Reject inline `FOO=1 cmd` env prefixes and path-qualified executables (`./ls`, `/bin/cat`).
+            if firstTok.contains("=") || firstTok.contains("/") || firstTok.contains("\\") {
+                return nil
+            }
+
+            // Unwrap a single leading `timeout [opts] <duration> <cmd...>`
+            if normalizeBinaryName(firstTok) == "timeout" {
+                var idx = 1
+                while idx < tokens.count && tokens[idx].hasPrefix("-") {
+                    let f = tokens[idx]
+                    if f == "-s" || f == "-k" || f == "--signal" || f == "--kill-after" {
+                        idx += 2
+                    } else if f.hasPrefix("--signal=") || f.hasPrefix("--kill-after=")
+                        || f == "--preserve-status" || f == "--foreground"
+                        || f == "-v" || f == "--verbose" {
+                        idx += 1
+                    } else {
+                        return nil
+                    }
+                }
+                guard idx + 1 < tokens.count else { return nil }
+                let dur = tokens[idx]
+                let durBody = (dur.hasSuffix("s") || dur.hasSuffix("m") || dur.hasSuffix("h")) ? String(dur.dropLast()) : dur
+                guard Double(durBody) != nil else { return nil }
+                tokens = Array(tokens[(idx + 1)...])
+                guard let innerFirst = tokens.first,
+                      !innerFirst.isEmpty,
+                      !innerFirst.contains("="),
+                      !innerFirst.contains("/"),
+                      !innerFirst.contains("\\") else {
+                    return nil
+                }
+            }
+
+            let bin = normalizeBinaryName(tokens[0])
+
+            if bin == "cd" {
+                guard tokens.count <= 2 else { return nil }
+                if tokens.count == 1 {
+                    currentDir = URL(fileURLWithPath: homePath).standardizedFileURL
+                } else {
+                    let target = tokens[1]
+                    guard target != "-" else { return nil }
+                    currentDir = resolveCandidatePath(target, relativeTo: currentDir)
+                }
+                if !isInsideWorkspace(currentDir) {
+                    allPathsInsideWorkspace = false
+                }
+                continue
+            }
+
+            if bin == "echo" {
+                nonControlSegments.append(tokens)
+                continue
+            }
+
+            if bin == "printf" {
+                // Reject bash `printf -v varname ...`
+                if tokens.dropFirst().contains(where: { $0 == "-v" || $0.hasPrefix("-v") }) {
+                    return nil
+                }
+                nonControlSegments.append(tokens)
+                continue
+            }
+
+            // Version probes (`swift --version`, `git --version`, etc.)
+            if tokens.count == 2 {
+                let arg = tokens[1].lowercased()
+                let versionBins: Set<String> = [
+                    "swift", "python", "python3", "node", "npm", "pnpm", "yarn", "bun",
+                    "cargo", "rustc", "go", "git", "zig", "dart", "flutter", "ruby",
+                    "java", "javac", "dotnet", "cmake", "xcodebuild",
+                ]
+                if versionBins.contains(bin) && (arg == "--version" || arg == "-version" || arg == "-v" || arg == "version") {
+                    nonControlSegments.append(tokens)
+                    continue
+                }
+            }
+
+            if bin == "git" {
+                guard tokens.count >= 2, !hasDangerousGitFlags(tokens) else { return nil }
+                let sub = tokens[1].lowercased()
+                switch sub {
+                case "status", "diff", "log", "show", "blame", "rev-parse", "describe":
+                    break
+                case "branch":
+                    let mutating = tokens.dropFirst(2).contains { tok in
+                        let l = tok.lowercased()
+                        if l.hasPrefix("-") {
+                            return l.contains("d") || l.contains("m") || l.contains("c") || l.contains("f")
+                                || l.hasPrefix("--set-upstream") || l.hasPrefix("--unset")
+                                || l.hasPrefix("--edit") || l.hasPrefix("--delete")
+                                || l.hasPrefix("--move") || l.hasPrefix("--copy")
+                        }
+                        return true
+                    }
+                    guard !mutating else { return nil }
+                case "tag":
+                    guard tokens.dropFirst(2).allSatisfy({ $0 == "-l" || $0 == "--list" }) else { return nil }
+                default:
+                    return nil
+                }
+                if !isInsideWorkspace(currentDir) {
+                    allPathsInsideWorkspace = false
+                }
+                for arg in tokens.dropFirst(2) {
+                    checkArgPathBoundary(arg)
+                }
+                nonControlSegments.append(tokens)
+                continue
+            }
+
+            if bin == "find" {
+                let unsafeFindFlags: Set<String> = [
+                    "-exec", "-execdir", "-ok", "-okdir", "-delete",
+                    "-fls", "-fprint", "-fprint0", "-fprintf",
+                ]
+                guard !tokens.dropFirst().contains(where: { unsafeFindFlags.contains($0.lowercased()) }) else {
+                    return nil
+                }
+                if !isInsideWorkspace(currentDir) {
+                    allPathsInsideWorkspace = false
+                }
+                var idx = 1
+                var sawExpression = false
+                while idx < tokens.count {
+                    let tok = tokens[idx]
+                    if !sawExpression {
+                        if tok.hasPrefix("-") || tok == "!" {
+                            sawExpression = true
+                        } else {
+                            checkArgPathBoundary(tok)
+                            idx += 1
+                            continue
+                        }
+                    }
+                    if tok == "-newer" || tok == "-samefile" || tok == "-anewer" || tok == "-cnewer" {
+                        if idx + 1 < tokens.count {
+                            checkArgPathBoundary(tokens[idx + 1])
+                            idx += 2
+                            continue
+                        }
+                    }
+                    idx += 1
+                }
+                nonControlSegments.append(tokens)
+                continue
+            }
+
+            if compoundReadOnlyBins.contains(bin) {
+                if bin == "sort" && tokens.dropFirst().contains(where: { $0 == "-o" || $0.hasPrefix("-o") || $0.hasPrefix("--output") }) {
+                    return nil
+                }
+                if bin == "rg" && tokens.dropFirst().contains(where: { $0 == "--pre" || $0.hasPrefix("--pre=") }) {
+                    return nil
+                }
+                for arg in tokens.dropFirst() {
+                    checkArgPathBoundary(arg)
+                }
+                nonControlSegments.append(tokens)
+                continue
+            }
+
+            return nil
+        }
+
+        guard !nonControlSegments.isEmpty else { return nil }
+        let single = nonControlSegments.count == 1 ? nonControlSegments[0].map(expandTilde) : nil
+        return CompoundReadOnlyAnalysis(
+            allPathsInsideWorkspace: allPathsInsideWorkspace,
+            singleCommandTokens: single
+        )
     }
 
     static func plan(
@@ -455,23 +1075,58 @@ enum WorkspaceRunner {
         }()
         let timeout = max(1, min(maxTimeoutSeconds, rawTimeout))
 
+        let workdir: String? = try {
+            guard case .string(let rawDir) = obj["workdir"] else { return nil }
+            let clean = rawDir.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !clean.isEmpty, clean != "." else { return nil }
+            let resolved = try workspace.resolve(clean)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: resolved.path, isDirectory: &isDir), isDir.boolValue else {
+                throw RunError("workdir '\(clean)' does not exist or is not a directory.")
+            }
+            return workspace.relativePath(for: resolved)
+        }()
         let safety = isDangerousCommand(command)
         let strictArgv = parseStrictDirectArgv(command)
-        let useShell = (strictArgv == nil) || safety.dangerous
-        let readOnlySafe = !useShell && strictArgv.map(isReadOnlySafeCommand) == true
-        let scope = canonicalScopePrefix(for: command)
-        let matchTokens = (!safety.dangerous ? (strictArgv ?? []) : [])
-        let warnings = safety.reason.map { [$0] } ?? []
+        let directReadOnlySafe = strictArgv.map(isReadOnlySafeCommand) == true
+        let initialDirURL: URL = {
+            if let wd = workdir, let resolved = try? workspace.resolve(wd) {
+                return resolved
+            }
+            return workspace.rootURL
+        }()
+        let compoundReadOnly: CompoundReadOnlyAnalysis? = directReadOnlySafe
+            ? nil
+            : analyzeCompoundReadOnly(command, workspaceRoot: workspace.rootURL, initialDirectory: initialDirURL)
+        let readOnlySafe = directReadOnlySafe || (compoundReadOnly?.allPathsInsideWorkspace == true)
+        let outsideReadOnly = !readOnlySafe && (compoundReadOnly != nil)
+        let useShell = (strictArgv == nil) || (safety.dangerous && !directReadOnlySafe)
+        let scope = outsideReadOnly ? "run:read-only" : canonicalScopePrefix(for: command)
+        let matchTokens: [String] = {
+            if outsideReadOnly {
+                return compoundReadOnly?.singleCommandTokens ?? ["read-only"]
+            }
+            return !safety.dangerous ? (strictArgv ?? []) : []
+        }()
+        let forcePrompt = readOnlySafe ? false : (outsideReadOnly ? false : safety.dangerous)
+        let warnings: [String] = {
+            if readOnlySafe { return [] }
+            if outsideReadOnly {
+                return ["Reads files outside \(workspace.displayName). Confirm once or allow read-only commands."]
+            }
+            return safety.reason.map { [$0] } ?? []
+        }()
 
         return PlannedCommand(
             command: command,
+            workdir: workdir,
             directArgv: useShell ? nil : strictArgv,
             useShell: useShell,
             purpose: purpose,
             timeoutSeconds: timeout,
             scopePrefix: scope,
             matchTokens: matchTokens,
-            forcePrompt: safety.dangerous,
+            forcePrompt: forcePrompt,
             isReadOnlySafe: readOnlySafe,
             warningLines: warnings,
             workspaceName: workspace.displayName
@@ -488,9 +1143,15 @@ enum WorkspaceRunner {
         isCancelled: @escaping @Sendable () -> Bool = { false }
     ) -> ToolExecutionResult {
         let start = Date().timeIntervalSinceReferenceDate
+        let runCwd: URL = {
+            if let wd = plan.workdir, let resolved = try? workspace.resolve(wd) {
+                return resolved
+            }
+            return workspace.rootURL
+        }()
         let run = runProcess(
             plan: plan,
-            cwd: workspace.rootURL,
+            cwd: runCwd,
             timeoutSeconds: plan.timeoutSeconds,
             isCancelled: isCancelled
         )
@@ -611,6 +1272,9 @@ enum WorkspaceRunner {
             }
             execPath = resolved
             argv = direct
+        } else if FileManager.default.isExecutableFile(atPath: "/bin/bash") {
+            execPath = "/bin/bash"
+            argv = ["bash", "-o", "pipefail", "-c", plan.command]
         } else {
             execPath = "/bin/sh"
             argv = ["sh", "-c", plan.command]

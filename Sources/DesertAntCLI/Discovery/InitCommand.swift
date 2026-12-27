@@ -756,6 +756,12 @@ struct InitCommand: AsyncParsableCommand {
                     let openBrowser = !alreadyConfigured && !exposure.isTailscale
                     let launchFlag = exposure.cliFlag ?? (openBrowser ? "--open" : nil)
                     let launchCmd = [me, "serve", entry.id, launchFlag].compactMap { $0 }.joined(separator: " ")
+                    try await prefetchScoutIfRecommended(
+                        for: entry,
+                        hasWorkspace: WorkspaceConfig.load() != nil,
+                        out: out,
+                        palette: p
+                    )
                     out.line()
                     out.line("  \(p.dim("Running:")) \(p.ink(launchCmd))")
                     out.line()
@@ -788,6 +794,12 @@ struct InitCommand: AsyncParsableCommand {
                     return
                 }
                 let activeWorkspace = try? WorkspaceConfig.resolveForSession(explicitDir: nil)
+                try await prefetchScoutIfRecommended(
+                    for: entry,
+                    hasWorkspace: activeWorkspace != nil,
+                    out: out,
+                    palette: p
+                )
                 out.line()
                 out.line("  \(p.dim("Running:")) \(p.ink("\(me) chat \(entry.id)"))")
                 out.line()
@@ -1030,6 +1042,54 @@ struct InitCommand: AsyncParsableCommand {
             out.line()
         case .skip:
             out.line()
+        }
+    }
+
+    /// Pre-downloads Desert Ant Scout (1.1GB) during `da init` when the user configured a working folder
+    /// and this machine has enough free memory headroom above the chosen primary model.
+    /// Fails open on network errors so setup always proceeds to launch the primary model.
+    private static func prefetchScoutIfRecommended(
+        for entry: CuratedLLM,
+        hasWorkspace: Bool,
+        out: Output,
+        palette p: Palette
+    ) async throws {
+        let mainMem = ScoutRuntime.estimatedMainModelBytes(
+            modelID: entry.id,
+            edition: entry.defaultEdition.edition
+        )
+        guard ScoutRuntime.shouldPrefetchInInit(
+            mainModelID: entry.id,
+            mainModelEstimatedBytes: mainMem,
+            hasWorkspace: hasWorkspace
+        ), let scoutEntry = LLMCatalog.resolve(ScoutRuntime.scoutModelID) else {
+            return
+        }
+
+        out.line()
+        let quietProgress = out.options.quiet || out.isJSON || !Terminal.isTTY(STDERR_FILENO)
+        let progress = Progress(palette: p, quiet: quietProgress)
+        progress.update(nil, label: "Downloading Desert Ant Scout (1.1GB companion)")
+        do {
+            let (_, alreadyDownloaded) = try await LLMRuntime.ensureDownloaded(
+                entry: scoutEntry,
+                editionPreference: nil,
+                backend: .auto,
+                checkHardware: false,
+                progress: progress,
+                quiet: out.options.quiet,
+                palette: p
+            )
+            progress.finish()
+            if !alreadyDownloaded {
+                out.line("  \(p.ok("✓")) \(p.dim("Desert Ant Scout ready (1.1GB companion for folder tasks)"))")
+            }
+        } catch is DownloadCancelledError {
+            progress.finish()
+            throw ExitCode(143)
+        } catch {
+            progress.finish()
+            out.line("  \(p.warn("!")) \(p.dim("Skipped Desert Ant Scout download (run `\(Invocation.name) pull scout` later)"))")
         }
     }
 

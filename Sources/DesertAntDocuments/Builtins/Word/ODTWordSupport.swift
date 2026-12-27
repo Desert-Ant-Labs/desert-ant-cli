@@ -54,15 +54,28 @@ extension WordExtension {
                 case "table":
                     tCount += 1
                     var rows: [[String]] = []
-                    for tr in child.children(localName: "table-row") {
+                    var tableRowNodes: [XMLNode] = []
+                    for tblChild in child.elementChildren {
+                        if tblChild.localName == "table-header-rows" || tblChild.localName == "table-row-group" {
+                            tableRowNodes.append(contentsOf: tblChild.children(localName: "table-row"))
+                        } else if tblChild.localName == "table-row" {
+                            tableRowNodes.append(tblChild)
+                        }
+                    }
+                    for tr in tableRowNodes {
                         var cells: [String] = []
-                        for tc in tr.children(localName: "table-cell") {
+                        let cellNodes = tr.elementChildren.filter { $0.localName == "table-cell" || $0.localName == "covered-table-cell" }
+                        for (cIdx, tc) in cellNodes.enumerated() {
+                            let isLast = cIdx == cellNodes.count - 1
+                            let repeatCount = min(64, max(1, Int(tc.attribute("number-columns-repeated") ?? "1") ?? 1))
                             let cellText = tc.children(localName: "p")
                                 .map { extractODTText($0).trimmingCharacters(in: .whitespacesAndNewlines) }
                                 .filter { !$0.isEmpty }
                                 .joined(separator: " ")
-                            cells.append(cellText)
+                            if isLast && cellText.isEmpty && repeatCount > 1 { continue }
+                            for _ in 0..<repeatCount { cells.append(cellText) }
                         }
+                        while let last = cells.last, last.isEmpty { cells.removeLast() }
                         if !cells.isEmpty { rows.append(cells) }
                     }
                     let headers = rows.first ?? []

@@ -221,7 +221,7 @@ final class WebFetchTests: XCTestCase {
 
     func testApprovalPromptSanitizesANSIEscapesAndControls() {
         let dirty = "Fetch https://example.com/\u{1B}[2K\r\u{1B}]0;title\u{07}real\nline2"
-        XCTAssertEqual(TerminalApprovalPrompt.sanitize(dirty, allowNewlines: false), "Fetch https://example.com/realline2")
+        XCTAssertEqual(TerminalApprovalPrompt.sanitize(dirty, allowNewlines: false), "Fetch https://example.com/real line2")
         XCTAssertEqual(TerminalApprovalPrompt.sanitize(dirty, allowNewlines: true), "Fetch https://example.com/real\nline2")
     }
 

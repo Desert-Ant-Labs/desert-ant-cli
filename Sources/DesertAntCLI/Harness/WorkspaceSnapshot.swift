@@ -111,37 +111,149 @@ struct WorkspaceSnapshot: Sendable {
         current(file).map { String(decoding: $0, as: UTF8.self) }
     }
 
-    /// The lines that differ from the file at the start, with their numbers. Nil when there are too many to read.
+    /// Unified context diff hunks (with 3 lines of surrounding context) from the start of the turn.
+    /// For small changed files (`<= 3_500` chars), includes the full numbered current file so
+    /// ordering, headings, blank lines, and table columns are directly visible.
     func changedLines(in file: String, limit: Int) -> String? {
-        guard let before = contents[file].map({ String(decoding: $0, as: UTF8.self) }), let after = text(of: file) else { return nil }
-        let old = before.components(separatedBy: "\n"), new = after.components(separatedBy: "\n")
-        guard old.count <= 2_000, new.count <= 2_000 else { return nil }
-        var lines: [(line: Int, order: Int, text: String)] = []
-        for change in new.difference(from: old) {
+        guard let after = text(of: file) else { return nil }
+        guard let beforeData = contents[file] else {
+            // New file: show full content if small, or structured head+tail preview instead of just line count.
+            let lines = after.components(separatedBy: "\n")
+            let cap = min(limit, 2_500)
+            guard cap >= 200 else { return nil }
+            var numbered: [String] = []
+            var used = 0
+            if after.count <= cap {
+                for (i, line) in lines.enumerated() {
+                    let row = "+ \(i + 1)| \(line)"
+                    numbered.append(row)
+                    used += row.count + 1
+                    if used > cap { break }
+                }
+                return "(new file, \(lines.count) lines)\n" + numbered.joined(separator: "\n")
+            }
+            let headLines = min(lines.count, 40)
+            for i in 0..<headLines {
+                let row = "+ \(i + 1)| \(lines[i])"
+                if used + row.count + 1 > cap * 2 / 3 { break }
+                numbered.append(row)
+                used += row.count + 1
+            }
+            numbered.append("  ... (\(lines.count) total lines) ...")
+            let tailStart = max(headLines, lines.count - 15)
+            for i in tailStart..<lines.count {
+                let row = "+ \(i + 1)| \(lines[i])"
+                if used + row.count + 1 > cap { break }
+                numbered.append(row)
+                used += row.count + 1
+            }
+            return "(new file, \(lines.count) lines)\n" + numbered.joined(separator: "\n")
+        }
+
+        let before = String(decoding: beforeData, as: UTF8.self)
+        let old = before.components(separatedBy: "\n")
+        let new = after.components(separatedBy: "\n")
+
+        guard old.count <= 2_500, new.count <= 2_500 else { return nil }
+        let diff = new.difference(from: old)
+        var removedOld: Set<Int> = []
+        var insertedNew: Set<Int> = []
+        for change in diff {
             switch change {
-            case .remove(let offset, let line, _): lines.append((offset + 1, 0, "- \(offset + 1)| \(line)"))
-            case .insert(let offset, let line, _): lines.append((offset + 1, 1, "+ \(offset + 1)| \(line)"))
+            case .remove(let offset, _, _): removedOld.insert(offset)
+            case .insert(let offset, _, _): insertedNew.insert(offset)
             }
         }
-        let text = lines.sorted { ($0.line, $0.order) < ($1.line, $1.order) }.map(\.text).joined(separator: "\n")
-        return text.count <= limit ? text : nil
+        guard !removedOld.isEmpty || !insertedNew.isEmpty else { return nil }
+
+        // Walk old & new in lockstep to produce ordered unified hunks with 3 lines of context.
+        enum Op { case same(Int, Int, String), del(Int, String), ins(Int, String) }
+        var ops: [Op] = []
+        var oi = 0
+        var ni = 0
+        while oi < old.count || ni < new.count {
+            if oi < old.count && removedOld.contains(oi) {
+                ops.append(.del(oi + 1, old[oi]))
+                oi += 1
+            } else if ni < new.count && insertedNew.contains(ni) {
+                ops.append(.ins(ni + 1, new[ni]))
+                ni += 1
+            } else if oi < old.count && ni < new.count {
+                ops.append(.same(oi + 1, ni + 1, new[ni]))
+                oi += 1
+                ni += 1
+            } else if oi < old.count {
+                ops.append(.del(oi + 1, old[oi]))
+                oi += 1
+            } else {
+                ops.append(.ins(ni + 1, new[ni]))
+                ni += 1
+            }
+        }
+
+        // Small/medium changed files (e.g. CHANGELOG.md, config JSON, docs, service modules): emit the ENTIRE file
+        // with exact + / - edit markers so both full ordering/headers AND what this turn changed are 100% clear.
+        let showFullSmallFile = after.count <= min(6_000, limit - 160) && new.count <= 200
+        var keep = [Bool](repeating: showFullSmallFile, count: ops.count)
+        if !showFullSmallFile {
+            let contextRadius = 3
+            for idx in ops.indices {
+                if case .same = ops[idx] { continue }
+                let lo = max(0, idx - contextRadius)
+                let hi = min(ops.count - 1, idx + contextRadius)
+                for j in lo...hi { keep[j] = true }
+            }
+        }
+
+        var out: [String] = showFullSmallFile ? ["(full file with +/- edits: +\(insertedNew.count)/-\(removedOld.count) lines, \(new.count) lines total)"] : []
+        var used = showFullSmallFile ? 64 : 0
+        var inGap = false
+        for idx in ops.indices {
+            if !keep[idx] {
+                if !out.isEmpty && !inGap {
+                    out.append("  ...")
+                    used += 6
+                    inGap = true
+                }
+                continue
+            }
+            inGap = false
+            let row: String
+            switch ops[idx] {
+            case .same(_, let nl, let text): row = "  \(nl)| \(text)"
+            case .del(let ol, let text): row = "- \(ol)| \(text)"
+            case .ins(let nl, let text): row = "+ \(nl)| \(text)"
+            }
+            if used + row.count + 1 > limit {
+                out.append("  ... (diff truncated)")
+                break
+            }
+            out.append(row)
+            used += row.count + 1
+        }
+        return out.isEmpty ? nil : out.joined(separator: "\n")
     }
 
-    /// What this turn did to the files: the changed lines of each file, or its name when they don't fit.
+    /// What this turn did to the files: context-rich diffs and new-file previews bounded cleanly.
     func changes(in paths: [String], limit: Int) -> String {
-        var left = limit, parts: [String] = []
-        for path in paths.prefix(40) where hasChanged(path) {
+        let changedPaths = paths.prefix(40).filter(hasChanged)
+        guard !changedPaths.isEmpty else { return "" }
+        var left = limit
+        var parts: [String] = []
+        for (idx, path) in changedPaths.enumerated() {
+            let remainingFiles = max(1, changedPaths.count - idx)
+            let perFileCap = min(left, max(2_200, min(limit * 2 / 3, (left / remainingFiles) * 2)))
             let part: String
-            if let lines = changedLines(in: path, limit: min(left, limit / 2)), !lines.isEmpty {
+            if let lines = changedLines(in: path, limit: perFileCap), !lines.isEmpty {
                 part = "\(path)\n\(lines)"
             } else if let text = text(of: path) {
                 part = "\(path): \(contents[path] == nil ? "new file" : "changed"), \(text.split(separator: "\n", omittingEmptySubsequences: false).count) lines"
             } else {
                 part = "\(path): removed"
             }
-            left -= part.count
+            left -= part.count + 2
             parts.append(part)
-            if left < 200 { break }
+            if left < 250 { break }
         }
         return parts.joined(separator: "\n\n")
     }

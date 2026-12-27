@@ -306,9 +306,74 @@ final class LineEditor {
         var savedDraft: [Character] = []
         var inPaste = false
         var pasteLastByteWasCR = false
+        var pushbackByte: UInt8? = nil
         var previousBelowCount = 0
         var lastMentionQuery: String? = nil
         var lastMentionItems: [MentionChoice] = []
+
+        func popByte(pollBackgroundReady: (() -> Bool)?) -> ReadBytePollOutcome {
+            if let b = pushbackByte {
+                pushbackByte = nil
+                return .byte(b)
+            }
+            return readNextByte(pollBackgroundReady: pollBackgroundReady)
+        }
+
+        func popRawByte() -> UInt8? {
+            if let b = pushbackByte {
+                pushbackByte = nil
+                return b
+            }
+            return readByte()
+        }
+
+        func peekByte(timeoutMs: Int32) -> UInt8? {
+            if let b = pushbackByte { return b }
+            guard let b = readByteWithTimeout(ms: timeoutMs) else { return nil }
+            pushbackByte = b
+            return b
+        }
+
+        func readUTF8FromInput(firstByte: UInt8) -> Character? {
+            let expectedLen: Int
+            if firstByte & 0x80 == 0 {
+                expectedLen = 1
+            } else if firstByte & 0xE0 == 0xC0 {
+                expectedLen = 2
+            } else if firstByte & 0xF0 == 0xE0 {
+                expectedLen = 3
+            } else if firstByte & 0xF8 == 0xF0 {
+                expectedLen = 4
+            } else {
+                return nil
+            }
+            var buf: [UInt8] = [firstByte]
+            for _ in 1..<expectedLen {
+                guard let next = popRawByte() else { return nil }
+                buf.append(next)
+            }
+            return String(bytes: buf, encoding: .utf8)?.first
+        }
+
+        func readEscapeFromInput() -> String? {
+            guard let b2 = peekByte(timeoutMs: 25) else { return nil }
+            pushbackByte = nil
+            var bytes: [UInt8] = [b2]
+            if b2 == 0x5B { // CSI '['
+                while bytes.count < 16 {
+                    guard let next = peekByte(timeoutMs: 25) else { break }
+                    pushbackByte = nil
+                    bytes.append(next)
+                    if next >= 0x40 && next <= 0x7E { break }
+                }
+            } else if b2 == 0x4F { // SS3 'O'
+                if let next = peekByte(timeoutMs: 25) {
+                    pushbackByte = nil
+                    bytes.append(next)
+                }
+            }
+            return String(bytes: bytes, encoding: .utf8)
+        }
 
         let promptVisibleCols = ChatChrome.visibleLength(prompt)
         if let chrome {
@@ -531,7 +596,7 @@ final class LineEditor {
                 return nil
             }()
             // A paste has to arrive whole, or its next lines are sent as messages of their own.
-            let pollOutcome = readNextByte(pollBackgroundReady: inPaste ? nil : pollCheck)
+            let pollOutcome = popByte(pollBackgroundReady: inPaste ? nil : pollCheck)
             let byte: UInt8
             switch pollOutcome {
             case .backgroundReady:
@@ -548,14 +613,16 @@ final class LineEditor {
 
             if inPaste {
                 if byte == 0x1B {
-                    if let seq = readEscapeSequence(), seq == "[201~" {
+                    if let seq = readEscapeFromInput(), seq == "[201~" {
                         inPaste = false
                         pasteLastByteWasCR = false
-                        if hasActiveBackgroundCheck, Self.isMessageStart(chars) {
+                        if hasActiveBackgroundCheck, Self.isMessageStart(chars), peekByte(timeoutMs: 0) == nil {
                             clearChrome(submittedText: nil)
                             return .startedMessage(draft: String(chars))
                         }
-                        redraw()
+                        if peekByte(timeoutMs: 0) == nil {
+                            redraw()
+                        }
                     }
                     continue
                 }
@@ -574,7 +641,7 @@ final class LineEditor {
                 if byte < 0x20 && byte != 0x09 {
                     continue
                 }
-                if let ch = readUTF8Character(firstByte: byte) {
+                if let ch = readUTF8FromInput(firstByte: byte) {
                     chars.insert(ch, at: cursor)
                     cursor += 1
                 }
@@ -598,7 +665,17 @@ final class LineEditor {
                     redraw()
                 }
 
-            case 0x0D, 0x0A: // Enter
+            case 0x0D, 0x0A: // Enter (or embedded newline inside an unbracketed multi-line paste)
+                if byte == 0x0D, peekByte(timeoutMs: 5) == 0x0A {
+                    pushbackByte = nil
+                }
+                // If more bytes arrive immediately (within 35ms), treat this newline as part of a
+                // multi-line paste/burst instead of splitting the pasted block into separate turns.
+                if peekByte(timeoutMs: 35) != nil {
+                    chars.insert("\n", at: cursor)
+                    cursor += 1
+                    continue
+                }
                 let text = String(chars)
                 clearChrome(submittedText: text)
                 return .line(text)
@@ -677,7 +754,7 @@ final class LineEditor {
                 redraw()
 
             case 0x1B: // Escape sequence
-                guard let seq = readEscapeSequence() else {
+                guard let seq = readEscapeFromInput() else {
                     if hasActiveBackgroundCheck || hasPendingCorrection {
                         let draft = String(chars)
                         clearChrome(submittedText: nil)
@@ -737,14 +814,17 @@ final class LineEditor {
 
             default:
                 guard byte >= 0x20 else { continue }
-                if let ch = readUTF8Character(firstByte: byte) {
+                if let ch = readUTF8FromInput(firstByte: byte) {
                     chars.insert(ch, at: cursor)
                     cursor += 1
-                    if hasActiveBackgroundCheck, cursor == chars.count, Self.isMessageStart(chars) {
+                    let burstActive = peekByte(timeoutMs: 0) != nil
+                    if !burstActive, hasActiveBackgroundCheck, cursor == chars.count, Self.isMessageStart(chars) {
                         clearChrome(submittedText: nil)
                         return .startedMessage(draft: String(chars))
                     }
-                    redraw()
+                    if !burstActive {
+                        redraw()
+                    }
                 }
             }
         }

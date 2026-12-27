@@ -20,6 +20,7 @@ enum ChatSlashCommands {
         "context-noop-skip",
         "direct-locks-write",
         "direct-permissions-write",
+        "embedded-scout",
         "live-file-watch",
         "paths-discovery",
         "queue-recall",
@@ -85,6 +86,7 @@ enum ChatSlashCommands {
         let planMode: Bool
         let atMentions: Bool
         let skills: Bool
+        let embeddedScout: Bool
     }
 
     struct CapabilitiesPayload: Encodable, Equatable, Sendable {
@@ -118,6 +120,7 @@ enum ChatSlashCommands {
         Command(name: "/mode", arguments: "[plan|ask|auto-edit]", description: "Switch between Plan first, Ask before editing, and Auto-edit (Shift+Tab)", aliases: ["/plan"], category: "workspace"),
         Command(name: "/auto-edit", arguments: "[on|off|save]", description: "Auto-approve unlocked edits and safe build/test commands (locked lines and Git still ask)", aliases: ["/autoedit"], category: "workspace"),
         Command(name: "/check", arguments: "[on|off]", description: "Turn the check after answers on or off", aliases: nil, category: "workspace"),
+        Command(name: "/scout", arguments: "[on|off|status]", description: "Turn Desert Ant Scout on or off, or show its status", aliases: nil, category: "workspace"),
         Command(name: "/allow", arguments: "[list|add <pattern>|rm <n|pattern>|clear]", description: "Manage project allowlist rules and approval settings", aliases: ["/permissions"], category: "workspace"),
         Command(name: "/protect", arguments: "[list|add <pattern>|rm <n|pattern>|clear]", description: "Manage files and folders that always ask for confirmation", aliases: ["/warn-list"], category: "workspace"),
         Command(name: "/dir", arguments: "[path|pick|off]", description: "Pick, connect, or detach the local working folder", aliases: nil, category: "workspace"),
@@ -205,9 +208,11 @@ enum ChatSlashCommands {
                 "--read-only",
                 "--web",
                 "--auto-edit",
+                "--ask",
                 "--allow-all",
                 "--yolo",
                 "--no-check",
+                "--no-scout",
                 "--allow-web",
                 "--allow",
                 "--max-rounds",
@@ -249,7 +254,8 @@ enum ChatSlashCommands {
                 protectedPaths: true,
                 planMode: true,
                 atMentions: true,
-                skills: true
+                skills: true,
+                embeddedScout: HarnessEngine.isHarnessEnabled
             )
         )
     }

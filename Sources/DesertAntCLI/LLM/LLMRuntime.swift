@@ -689,26 +689,59 @@ enum LLMRuntime {
             var tokenizerPath: String? = nil
             do {
                 let downloaded = try await DownloadState.runTracked(tracker: tracker) {
-                    let stored = try await store.download(weightSpec) { p in
-                        tracker.update(completedBytes: p.completedBytes, totalBytes: p.totalBytes)
-                        onBytes?(p.completedBytes, p.totalBytes)
-                        if p.totalBytes > 0 {
-                            let done = LLMMemory.formatBytes(UInt64(max(0, p.completedBytes)))
-                            let total = LLMMemory.formatBytes(UInt64(p.totalBytes))
-                            progress?.update(p.fraction, label: "Downloading \(entry.displayName)  \(done) of \(total)")
+                    final class MonotonicBytes: @unchecked Sendable {
+                        private let lock = NSLock()
+                        private var highest: Int64 = 0
+                        func advance(_ done: Int64) -> Int64 {
+                            lock.withLock {
+                                if done > highest { highest = done }
+                                return highest
+                            }
+                        }
+                    }
+                    let highWater = MonotonicBytes()
+                    let onProgress: @Sendable (DownloadProgress) -> Void = { p in
+                        let monotonicDone = highWater.advance(p.completedBytes)
+                        let effectiveTotal = max(p.totalBytes, monotonicDone)
+                        tracker.update(completedBytes: monotonicDone, totalBytes: effectiveTotal)
+                        onBytes?(monotonicDone, effectiveTotal)
+                        if effectiveTotal > 0 {
+                            let done = LLMMemory.formatBytes(UInt64(max(0, monotonicDone)))
+                            let total = LLMMemory.formatBytes(UInt64(effectiveTotal))
+                            let frac = min(1.0, Double(monotonicDone) / Double(effectiveTotal))
+                            progress?.update(frac, label: "Downloading \(entry.displayName)  \(done) of \(total)")
                         } else {
                             progress?.update(nil, label: "Downloading \(entry.displayName)")
                         }
                     }
-                    let wPath = URL(fileURLWithPath: stored.rootPath).appendingPathComponent(file).path
-                    tracker.markVerifying()
+
+                    // Fetch weights and sibling tokenizer in one ModelSpec when present so ModelStore
+                    // issues one Hub tree listing and reuses one Xet/HTTP session across both files.
+                    // If the optional tokenizer fails (missing or transient), fall back to weights alone
+                    // while keeping monotonic progress so completed weights are never lost.
+                    let tf = descriptor.tokenizerFile?.isEmpty == false ? descriptor.tokenizerFile : nil
+                    let stored: StoredModel
                     var tPath: String? = nil
-                    if let tf = descriptor.tokenizerFile, !tf.isEmpty {
-                        let tokSpec = ModelSpec(repo: repo, revision: revision, files: [tf])
-                        if let tokStored = try? await store.download(tokSpec) {
-                            tPath = URL(fileURLWithPath: tokStored.rootPath).appendingPathComponent(tf).path
+                    if let tf, tf != file {
+                        let combinedSpec = ModelSpec(repo: repo, revision: revision, files: [file, tf], sha256: shaMap)
+                        do {
+                            stored = try await store.download(combinedSpec, progress: onProgress)
+                            tPath = URL(fileURLWithPath: stored.rootPath).appendingPathComponent(tf).path
+                        } catch let storeErr as ModelStoreError {
+                            let isTokenizerMissing = storeErr.isMissingFile && "\(storeErr)".contains(tf)
+                            let weightAlreadyOnDisk = FileManager.default.fileExists(
+                                atPath: URL(fileURLWithPath: store.location(of: weightSpec)).appendingPathComponent(file).path
+                            )
+                            if isTokenizerMissing || (weightAlreadyOnDisk && !(tracker.isCancelled)) {
+                                stored = try await store.download(weightSpec, progress: onProgress)
+                            } else {
+                                throw storeErr
+                            }
                         }
+                    } else {
+                        stored = try await store.download(weightSpec, progress: onProgress)
                     }
+                    let wPath = URL(fileURLWithPath: stored.rootPath).appendingPathComponent(file).path
                     return (wPath, tPath)
                 }
                 weightPath = downloaded.0

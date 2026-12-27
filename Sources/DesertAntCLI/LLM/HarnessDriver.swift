@@ -76,6 +76,7 @@ enum HarnessDriver {
         var lastLoopDetection: GenerationLoopDetector.Detection? = nil
         var firstStepTtftMs: Double? = nil
         var cachedToolResults: [String: (call: ParsedToolCall, result: ToolExecutionResult)] = [:]
+        var currentUserRequest = ""
 
         var event: HarnessEngine.Event = .start
         while true {
@@ -96,6 +97,14 @@ enum HarnessDriver {
                     return hooks.toolDefs.filter { allowed.contains($0.name) }
                 }()
                 let llmMessages = req.messages.map(\.llmMessage)
+                if let latestUser = req.messages.reversed().first(where: {
+                    $0.role == "user"
+                        && !$0.content.hasPrefix("<tool_response")
+                        && !LocalContextEngine.isSyntheticSummaryMessage($0.content)
+                        && !$0.content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }) {
+                    currentUserRequest = String(latestUser.content.prefix(1_200))
+                }
                 let wireMsgs = ServeChatClient.toWireMessages(
                     llmMessages,
                     latestUserImages: req.includeTurnImages ? hooks.target.latestUserImages : []
@@ -253,6 +262,30 @@ enum HarnessDriver {
                 let wireMsgs = ServeChatClient.toWireMessages(aux.messages.map(\.llmMessage))
                 let isCancelledFn = hooks.isCancelled
                 let isBudgetFn = hooks.isBudgetExceeded
+                if LocalHelperClient.isCriticTag(aux.tag),
+                   LocalHelperClient.isCriticEnabled {
+                    if let criticReply = await LocalHelperClient.completeCritic(
+                        messages: aux.messages,
+                        maxTokens: aux.maxTokens,
+                        temperature: aux.temperature,
+                        seed: aux.seed,
+                        noThink: aux.noThink,
+                        reasoningEffort: aux.reasoningEffort,
+                        timeoutSeconds: LocalHelperClient.criticTimeoutSeconds,
+                        isCancelled: { isCancelledFn() || isBudgetFn() }
+                    ) {
+                        event = .auxReply(
+                            tag: aux.tag,
+                            content: criticReply,
+                            failed: isCancelledFn() || isBudgetFn()
+                        )
+                        continue
+                    }
+                    if isCancelledFn() || isBudgetFn() {
+                        event = .auxReply(tag: aux.tag, content: "", failed: true)
+                        continue
+                    }
+                }
                 do {
                     let res = try await ServeChatClient.streamCompletion(
                         baseURL: hooks.target.baseURL,
@@ -344,15 +377,70 @@ enum HarnessDriver {
                 }
 
                 hooks.toolUI?.onEndTool(parsed)
-                let (rawBounded, _) = LocalContextEngine.offloadToolPayloadIfLarge(
-                    HarnessEngine.compactReadPayload(exec.jsonPayload, tool: parsed.name, readsInStep: compactReadsInStep),
-                    toolName: parsed.name,
-                    label: ChatChrome.formatToolArgs(parsed.arguments, maxChars: 48),
-                    modelID: hooks.target.modelID,
-                    contextWindow: latestContextWindow,
-                    maxInlineBytes: maxResultBytes,
-                    artifactStore: hooks.activeExecutor.artifactStore
+                let compactText = HarnessEngine.compactReadPayload(
+                    exec.jsonPayload,
+                    tool: parsed.name,
+                    readsInStep: compactReadsInStep
                 )
+                let argSummary = ChatChrome.formatToolArgs(parsed.arguments, maxChars: 48)
+                let distillCancelledFn = hooks.isCancelled
+                let distillBudgetFn = hooks.isBudgetExceeded
+                let rawBounded: String
+                if !exec.isError,
+                   !exec.declined,
+                   !distillCancelledFn(),
+                   !distillBudgetFn(),
+                   let artifactStore = hooks.activeExecutor.artifactStore,
+                   LocalHelperClient.isDistillEnabled,
+                   LocalHelperClient.shouldDistill(
+                       toolName: parsed.name,
+                       arguments: parsed.arguments,
+                       argSummary: argSummary,
+                       payloadBytes: compactText.utf8.count
+                   ),
+                   let distilled = await LocalHelperClient.distillToolOutput(
+                       taskContext: currentUserRequest,
+                       toolName: parsed.name,
+                       toolArgs: argSummary,
+                       rawOutput: compactText,
+                       isCancelled: { distillCancelledFn() || distillBudgetFn() }
+                   ),
+                   LocalHelperClient.isDistillationWorthwhile(
+                       distilled: distilled,
+                       originalBytes: compactText.utf8.count
+                   ) {
+                    let entry = artifactStore.store(
+                        tool: parsed.name,
+                        label: argSummary,
+                        content: exec.jsonPayload
+                    )
+                    let header = LocalHelperClient.distilledHeader(
+                        rawBytes: exec.jsonPayload.utf8.count,
+                        artifactID: entry.id
+                    )
+                    let candidate = header + "\n" + distilled
+                    if candidate.utf8.count > maxResultBytes {
+                        let (trimmed, _) = ChatCompaction.trimToolPayload(
+                            candidate,
+                            toolName: parsed.name,
+                            maxBytes: max(512, maxResultBytes)
+                        )
+                        rawBounded = trimmed
+                    } else {
+                        rawBounded = candidate
+                    }
+                } else {
+                    let (offloaded, _) = LocalContextEngine.offloadToolPayloadIfLarge(
+                        compactText,
+                        toolName: parsed.name,
+                        label: argSummary,
+                        modelID: hooks.target.modelID,
+                        contextWindow: latestContextWindow,
+                        maxInlineBytes: maxResultBytes,
+                        artifactStore: hooks.activeExecutor.artifactStore
+                    )
+                    rawBounded = offloaded
+                }
                 if hooks.isBudgetExceeded() && !hooks.isCancelled() {
                     event = .stopped(reason: "budget")
                     continue

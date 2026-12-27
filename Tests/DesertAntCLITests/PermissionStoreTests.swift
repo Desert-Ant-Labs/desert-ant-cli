@@ -404,4 +404,172 @@ final class PermissionStoreTests: XCTestCase {
         _ = guardObj.recordAndEvaluate(call: ParsedToolCall(id: "e1", name: "workspace_edit_file", arguments: .object(["path": .string("note.txt")])), result: okEdit)
         XCTAssertNil(guardObj.hardLoopReason)
     }
+
+    func testMultilineCommandConfirmationPreservesNewlinesAndIndentation() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-multiline-cmd-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let ws = try WorkspaceScope(directory: dir.path, writable: true)
+        let script = """
+        python3 - <<'EOF'
+        import csv
+        for r in [1, 2]:
+            print(r)
+        EOF
+        """
+        let planned = try WorkspaceRunner.plan(
+            call: ParsedToolCall(
+                id: "c1",
+                name: WorkspaceRunner.toolName,
+                arguments: .object(["command": .string(script)])
+            ),
+            in: ws
+        )
+        let action = try XCTUnwrap(planned.action)
+        // Headline summary must be concise single-line (first line only), never flattened body text.
+        XCTAssertFalse(action.summary.contains("\n"))
+        XCTAssertTrue(action.summary.contains("python3 - <<'EOF'"))
+        XCTAssertFalse(action.summary.contains("import csv"))
+
+        // Context lines preserve each script line and leading Python indentation.
+        let context = try XCTUnwrap(ChatStatusFile.makeContextLines(from: [], fallbackPreview: action.preview))
+        XCTAssertTrue(context.contains("import csv"))
+        XCTAssertTrue(context.contains("    print(r)"))
+        XCTAssertTrue(context.contains("EOF"))
+
+        // Single-line sanitize turns newlines into spaces rather than gluing adjacent tokens.
+        let flat = TerminalApprovalPrompt.sanitize("import csv\nfrom decimal import Decimal", allowNewlines: false)
+        XCTAssertEqual(flat, "import csv from decimal import Decimal")
+    }
+
+    func testWildcardCommandAllowlistRulesAndDefaultAutoEditAndAskFlag() throws {
+        // 1. Safe wildcard `run:` rules parse and match cleanly.
+        let swiftWild = try PermissionStore.parseRule("run:swift test *")
+        XCTAssertEqual(swiftWild.pattern, "run:swift test *")
+        let swiftFilterWild = try PermissionStore.parseRule("run:swift test --filter Foo*")
+        let pytestWild = try PermissionStore.parseRule("run:pytest *")
+        let readOnly = try PermissionStore.parseRule("run:read-only")
+        XCTAssertEqual(readOnly.pattern, "run:read-only")
+
+        let actSwiftBare = ToolAction(kind: .command, tool: WorkspaceRunner.toolName, summary: "Run swift test", scope: "run:swift test", matchTarget: "run:swift test")
+        let actSwiftFiltered = ToolAction(kind: .command, tool: WorkspaceRunner.toolName, summary: "Run swift test", scope: "run:swift test", matchTarget: "run:swift test --filter FooBar --parallel")
+        let actSwiftOther = ToolAction(kind: .command, tool: WorkspaceRunner.toolName, summary: "Run swift test", scope: "run:swift test", matchTarget: "run:swift test --filter Other")
+        let actPytest = ToolAction(kind: .command, tool: WorkspaceRunner.toolName, summary: "Run pytest", scope: "run:pytest", matchTarget: "run:pytest -q tests/")
+
+        XCTAssertTrue(PermissionStore.matches(swiftWild, action: actSwiftBare))
+        XCTAssertTrue(PermissionStore.matches(swiftWild, action: actSwiftFiltered))
+        XCTAssertTrue(PermissionStore.matches(swiftFilterWild, action: actSwiftFiltered))
+        XCTAssertFalse(PermissionStore.matches(swiftFilterWild, action: actSwiftOther))
+        XCTAssertTrue(PermissionStore.matches(pytestWild, action: actPytest))
+        XCTAssertFalse(PermissionStore.matches(readOnly, action: actSwiftBare))
+
+        // Unsafe wildcards remain strictly rejected.
+        for bad in [
+            "run:*", "run:**", "run:py*", "run:git *", "run:swift *",
+            "run:python3 *", "run:python3 -m *", "run:rm *", "run:sudo *",
+            "run:bash *", "run:git diff --output=*", "run:go test -exec *",
+        ] {
+            XCTAssertThrowsError(try PermissionStore.parseRule(bad), "Expected reject for \(bad)")
+        }
+
+        // 2. Default auto-edit for new writable folder sessions + `--ask` opt-out + saved project preference.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-default-autoedit-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let writableWS = try WorkspaceScope(directory: dir.path, writable: true)
+        let readOnlyWS = try WorkspaceScope(directory: dir.path, writable: false)
+
+        XCTAssertTrue(PermissionStore.defaultAutoEdit(for: writableWS, explicitAutoEdit: false, explicitAsk: false, projectPerms: .init()))
+        XCTAssertFalse(PermissionStore.defaultAutoEdit(for: writableWS, explicitAutoEdit: false, explicitAsk: true, projectPerms: .init()))
+        XCTAssertFalse(PermissionStore.defaultAutoEdit(for: readOnlyWS, explicitAutoEdit: false, explicitAsk: false, projectPerms: .init()))
+        XCTAssertFalse(PermissionStore.defaultAutoEdit(for: nil, explicitAutoEdit: false, explicitAsk: false, projectPerms: .init()))
+
+        // When permissions.json explicitly saves autoEdit=false, defaultAutoEdit respects it unless --auto-edit is passed.
+        try PermissionStore.saveProject(.init(autoEdit: false), in: writableWS)
+        let loadedOff = PermissionStore.loadProject(in: writableWS)
+        XCTAssertFalse(PermissionStore.defaultAutoEdit(for: writableWS, explicitAutoEdit: false, explicitAsk: false, projectPerms: loadedOff))
+        XCTAssertTrue(PermissionStore.defaultAutoEdit(for: writableWS, explicitAutoEdit: true, explicitAsk: false, projectPerms: loadedOff))
+
+        // 3. CLI `--ask` parsing and mutual-exclusion validation.
+        let chatAsk = try Chat.parse(["qwen3.5-4b", "--ask"])
+        XCTAssertTrue(chatAsk.ask)
+        let runAsk = try Run.parse(["qwen3.5-4b", "hi", "--dir", "/tmp", "--ask"])
+        XCTAssertTrue(runAsk.ask)
+        XCTAssertThrowsError(try Chat.parse(["qwen3.5-4b", "--ask", "--auto-edit"]))
+        XCTAssertThrowsError(try Chat.parse(["qwen3.5-4b", "--ask", "--allow-all"]))
+        XCTAssertThrowsError(try Run.parse(["qwen3.5-4b", "hi", "--dir", "/tmp", "--ask", "--auto-edit"]))
+        XCTAssertThrowsError(try Run.parse(["qwen3.5-4b", "hi", "--dir", "/tmp", "--ask", "--yolo"]))
+        XCTAssertTrue(ChatSlashCommands.capabilities().flags.contains("--ask"))
+    }
+
+    func testInterruptedTurnWithToolProgressIsPreservedForContinue() throws {
+        // Empty input returns nil; stopping before any tool call still preserves the user's prompt so "continue" works.
+        XCTAssertNil(ChatREPL.interruptedTurnMessages(from: [], finalReply: ""))
+        let earlyStop = try XCTUnwrap(ChatREPL.interruptedTurnMessages(from: [.user("Write a blog outline")], finalReply: ""))
+        XCTAssertEqual(earlyStop.map(\.role), [.user, .assistant])
+        XCTAssertEqual(earlyStop[0].content, "Write a blog outline")
+        XCTAssertEqual(earlyStop[1].content, ChatREPL.interruptedPlaceholder)
+
+        // Stop after tool progress keeps user request + tool trace and closes cleanly with an assistant message.
+        let raw: [LLMMessage] = [
+            .user("Write a blog outline for CLI 1.5"),
+            .assistant("<tool_call>{\"name\":\"workspace_read_file\",\"arguments\":{\"path\":\"CLAUDE.md\"}}</tool_call>"),
+            .user("<tool_response name=\"workspace_read_file\" id=\"c1\">\n{\"content\":\"rules\"}\n</tool_response>"),
+        ]
+        let preserved = try XCTUnwrap(ChatREPL.interruptedTurnMessages(from: raw, finalReply: ""))
+        XCTAssertEqual(preserved.count, 4)
+        XCTAssertEqual(preserved.first?.role, .user)
+        XCTAssertEqual(preserved.first?.content, "Write a blog outline for CLI 1.5")
+        XCTAssertEqual(preserved.last?.role, .assistant)
+        XCTAssertEqual(preserved.last?.content, ChatREPL.interruptedPlaceholder)
+
+        // Dangling tool call without response is balanced before ending on assistant.
+        let dangling: [LLMMessage] = [
+            .user("Inspect repo"),
+            .assistant("<tool_call>{\"name\":\"workspace_run\",\"arguments\":{\"command\":\"ls\"}}</tool_call>"),
+        ]
+        let balanced = try XCTUnwrap(ChatREPL.interruptedTurnMessages(from: dangling, finalReply: ""))
+        XCTAssertEqual(balanced.map(\.role), [.user, .assistant, .user, .assistant])
+
+        // Transcript load preserves BOTH new (`kept: true`) and legacy (`stopReason: stopped, kept: false`) stopped turns with tool progress,
+        // and balances dangling tool calls on resume.
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-interrupted-load-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let writer = ChatTranscript.Writer(sessionId: "int01", cwd: "/tmp/dal", sessionsDirectory: dir.path)
+        writer.writeSessionHeader(
+            name: nil, cwd: "/tmp/dal", workspace: "/tmp/dal", workspaceMode: "rw",
+            model: "qwen3.5-35b-a3b", displayName: "Qwen", edition: "silver",
+            thinkingLevel: "on", thinkingVisible: false, contextWindow: 65536,
+            toolsEnabled: true, webEnabled: false, pid: 123, systemPrompt: nil, serverURL: nil
+        )
+        writer.writeUser(text: "Write a blog outline")
+        writer.writeToolCall(callId: "c1", tool: "workspace_read_file", arguments: .object(["path": .string("CLAUDE.md")]))
+        writer.writeToolResult(callId: "c1", tool: "workspace_read_file", text: "ok", payload: "{\"content\":\"rules\"}", isError: false, declined: false, elapsedMs: 5)
+        writer.writeTurnEnd(
+            stopReason: "stopped",
+            kept: false, // Legacy CLI wrote kept: false on interrupted tool turns
+            usage: ChatTranscript.Usage(promptTokens: 0, completionTokens: 0, totalTokens: 0, contextUsed: 100, contextWindow: 65536),
+            metrics: nil
+        )
+        writer.writeUser(text: "Continue")
+        writer.writeToolCall(callId: "c2", tool: "workspace_list_files", arguments: .object([:]))
+        writer.writeTurnEnd(
+            stopReason: "stopped",
+            kept: true,
+            usage: ChatTranscript.Usage(promptTokens: 0, completionTokens: 0, totalTokens: 0, contextUsed: 200, contextWindow: 65536),
+            metrics: nil
+        )
+
+        let loaded = try XCTUnwrap(ChatTranscript.loadSession(from: writer.filePath))
+        XCTAssertEqual(loaded.turns.count, 2)
+        XCTAssertEqual(loaded.turns[0].userText, "Write a blog outline")
+        XCTAssertEqual(loaded.turns[0].transcriptMessages.last?.role, .assistant)
+        XCTAssertEqual(loaded.turns[1].userText, "Continue")
+        XCTAssertEqual(loaded.turns[1].transcriptMessages.map(\.role), [.user, .assistant, .user, .assistant])
+    }
 }

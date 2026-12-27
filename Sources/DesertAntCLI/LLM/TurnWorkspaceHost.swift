@@ -61,9 +61,64 @@ extension HarnessEngine.WorkspaceCheckState {
         }
 
         var referencedRuleTexts: [String: String] = [:]
-        for file in snapshot.files.subtracting(changed) where FileKind.isText(file) && request.contains((file as NSString).lastPathComponent) {
+        var docChars = 0
+        let docCap = 44_000
+        let sortedFiles = snapshot.files.sorted()
+        // 1. Unchanged text files explicitly named in the request (used by cleanSpecPrompt & LastCheckAudit).
+        for file in sortedFiles where !changed.contains(file) && FileKind.isText(file) && request.contains((file as NSString).lastPathComponent) {
             if let text = snapshot.text(of: file) {
                 referencedRuleTexts[file] = text
+                docChars += text.count
+            }
+        }
+        // 2. Project convention & documentation files (root or docs/ .md/.txt/.rst), prioritized so
+        // conventions/rules/style/guides ALWAYS load before area/reference docs.
+        func docPriority(_ path: String) -> Int {
+            let lower = path.lowercased()
+            if lower.contains("convention") || lower.contains("rule") || lower.contains("contributing")
+                || lower.contains("style") || lower.contains("guide") || lower.contains("checklist")
+                || lower.contains("agents") || lower.contains("spec") || lower.contains("handbook") {
+                return 0
+            }
+            if lower.contains("changelog") || lower.contains("readme") || lower.contains("release") {
+                return 1
+            }
+            return 2
+        }
+        let docCandidates = sortedFiles.filter { file in
+            guard referencedRuleTexts[file] == nil else { return false }
+            let lower = file.lowercased()
+            let isDocExt = lower.hasSuffix(".md") || lower.hasSuffix(".txt") || lower.hasSuffix(".rst")
+            guard isDocExt else { return false }
+            let depth = file.filter { $0 == "/" }.count
+            guard depth == 0 || lower.hasPrefix("docs/") || lower.hasPrefix("doc/") || lower.hasPrefix("notes/") || lower.hasPrefix("rules/") || lower.hasPrefix("specs/") else { return false }
+            if lower.contains(".env") || lower.contains("secret") || lower.contains("credential") || lower.contains("token") {
+                return false
+            }
+            return true
+        }.sorted { a, b in
+            let pa = docPriority(a), pb = docPriority(b)
+            if pa != pb { return pa < pb }
+            return a < b
+        }
+        for file in docCandidates where docChars < docCap {
+            if changed.contains(file) {
+                // For modified docs (e.g. CHANGELOG.md, README.md), include top 60 lines from original
+                // snapshot so header/formatting/ordering conventions remain visible.
+                if let before = snapshot[file].map({ String(decoding: $0, as: UTF8.self) }) {
+                    let header = before.components(separatedBy: "\n").prefix(60).joined(separator: "\n")
+                    let trimmed = String(header.prefix(min(4_000, docCap - docChars)))
+                    if !trimmed.isEmpty {
+                        referencedRuleTexts["\(file) (header before edits)"] = trimmed
+                        docChars += trimmed.count
+                    }
+                }
+            } else if let text = snapshot.text(of: file), text.count <= 16_000 {
+                let kept = String(text.prefix(min(10_000, docCap - docChars)))
+                if !kept.isEmpty {
+                    referencedRuleTexts[file] = kept
+                    docChars += kept.count
+                }
             }
         }
 

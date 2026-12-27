@@ -69,27 +69,45 @@ extension SpreadsheetExtension {
             }
 
             var cells: [CellCoordinate: SheetCell] = [:]
-            if archive.contains(normalizedTarget),
-               let sheetXML = try? archive.readUTF8(normalizedTarget),
-               let sheetRoot = try? XMLMini.parse(sheetXML),
-               let sheetData = sheetRoot.firstChild(localName: "sheetData") {
-                for rowNode in sheetData.children(localName: "row") {
-                    for cNode in rowNode.children(localName: "c") {
-                        guard let ref = cNode.attribute("r"), let coord = CellCoordinate.parse(ref) else { continue }
-                        let type = cNode.attribute("t")
-                        let style = cNode.attribute("s")
-                        let formula = cNode.firstChild(localName: "f")?.allText()
-                        var value: String?
-                        if type == "inlineStr" {
-                            value = cNode.firstChild(localName: "is")?.descendants(localName: "t").map { $0.allText() }.joined()
-                        } else if let vText = cNode.firstChild(localName: "v")?.allText() {
-                            if type == "s", let ssIdx = Int(vText), ssIdx >= 0, ssIdx < sharedStrings.count {
-                                value = sharedStrings[ssIdx]
-                            } else {
-                                value = vText
+            if archive.contains(normalizedTarget) {
+                let sheetXML = try archive.readUTF8(normalizedTarget)
+                let sheetRoot = try XMLMini.parse(sheetXML)
+                if let sheetData = sheetRoot.firstChild(localName: "sheetData") {
+                    var sharedMasters: [String: (origin: CellCoordinate, formula: String)] = [:]
+                    for rowNode in sheetData.children(localName: "row") {
+                        for cNode in rowNode.children(localName: "c") {
+                            guard let ref = cNode.attribute("r"), let coord = CellCoordinate.parse(ref) else { continue }
+                            let type = cNode.attribute("t")
+                            let style = cNode.attribute("s")
+                            var formula: String? = nil
+                            if let fNode = cNode.firstChild(localName: "f") {
+                                let rawF = fNode.allText()
+                                let isShared = fNode.attribute("t")?.lowercased() == "shared"
+                                if isShared, let si = fNode.attribute("si") {
+                                    if !rawF.isEmpty {
+                                        sharedMasters[si] = (coord, rawF)
+                                        formula = rawF
+                                    } else if let master = sharedMasters[si] {
+                                        let dCol = coord.col - master.origin.col
+                                        let dRow = coord.row - master.origin.row
+                                        formula = Self.shiftFormulaReferences(master.formula, dCol: dCol, dRow: dRow)
+                                    }
+                                } else if !rawF.isEmpty {
+                                    formula = rawF
+                                }
                             }
+                            var value: String?
+                            if type == "inlineStr" {
+                                value = cNode.firstChild(localName: "is")?.descendants(localName: "t").map { $0.allText() }.joined()
+                            } else if let vText = cNode.firstChild(localName: "v")?.allText() {
+                                if type == "s", let ssIdx = Int(vText), ssIdx >= 0, ssIdx < sharedStrings.count {
+                                    value = sharedStrings[ssIdx]
+                                } else {
+                                    value = vText
+                                }
+                            }
+                            cells[coord] = SheetCell(coord: coord, rawValue: value, formula: formula, type: type, styleIndex: style)
                         }
-                        cells[coord] = SheetCell(coord: coord, rawValue: value, formula: formula, type: type, styleIndex: style)
                     }
                 }
             }
@@ -319,7 +337,7 @@ extension SpreadsheetExtension {
                    let existingF = existingCell.firstChild(localName: "f"),
                    let fType = existingF.attribute("t"), !fType.isEmpty,
                    let cellF = cell.formula, !cellF.isEmpty,
-                   existingF.allText() == cellF {
+                   (existingF.allText() == cellF || (fType.lowercased() == "shared" && existingF.allText().isEmpty)) {
                     if let t = cell.type, t == "str" || t == "b" || t == "e" {
                         existingCell.setAttribute("t", value: t)
                     } else {
@@ -425,6 +443,92 @@ extension SpreadsheetExtension {
             }
             wb.archive.setUTF8("xl/workbook.xml", text: wbRoot.serialize(xmlDeclaration: true))
         }
+    }
+
+    /// Shifts relative A1 cell references in a shared Excel formula by `(dCol, dRow)`,
+    /// honoring `$` absolute locks and skipping quoted string literals and function names.
+    static func shiftFormulaReferences(_ formula: String, dCol: Int, dRow: Int) -> String {
+        guard dCol != 0 || dRow != 0 else { return formula }
+        let chars = Array(formula)
+        let n = chars.count
+        var out = ""
+        var i = 0
+        while i < n {
+            let ch = chars[i]
+            if ch == "\"" {
+                out.append(ch)
+                i += 1
+                while i < n {
+                    out.append(chars[i])
+                    if chars[i] == "\"" {
+                        if i + 1 < n && chars[i + 1] == "\"" {
+                            out.append(chars[i + 1])
+                            i += 2
+                            continue
+                        }
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+            if ch == "'" {
+                out.append(ch)
+                i += 1
+                while i < n {
+                    out.append(chars[i])
+                    if chars[i] == "'" {
+                        i += 1
+                        break
+                    }
+                    i += 1
+                }
+                continue
+            }
+            let prevIsIdent: Bool = {
+                guard i > 0 else { return false }
+                let p = chars[i - 1]
+                return p.isLetter || p.isNumber || p == "_" || p == "."
+            }()
+            if !prevIsIdent && (ch == "$" || (ch >= "A" && ch <= "Z") || (ch >= "a" && ch <= "z")) {
+                var j = i
+                var absCol = false
+                if j < n && chars[j] == "$" { absCol = true; j += 1 }
+                let colStart = j
+                while j < n && ((chars[j] >= "A" && chars[j] <= "Z") || (chars[j] >= "a" && chars[j] <= "z")) {
+                    j += 1
+                }
+                let colLen = j - colStart
+                if colLen >= 1 && colLen <= 3 {
+                    var absRow = false
+                    if j < n && chars[j] == "$" { absRow = true; j += 1 }
+                    let rowStart = j
+                    while j < n && chars[j] >= "0" && chars[j] <= "9" { j += 1 }
+                    let rowLen = j - rowStart
+                    let nextIsForbidden: Bool = {
+                        guard j < n else { return false }
+                        let nx = chars[j]
+                        return nx.isLetter || nx.isNumber || nx == "_" || nx == "(" || nx == "!"
+                    }()
+                    if rowLen >= 1 && !nextIsForbidden {
+                        let colStr = String(chars[colStart..<(colStart + colLen)]).uppercased()
+                        let rowStr = String(chars[rowStart..<(rowStart + rowLen)])
+                        if let coord = CellCoordinate.parse("\(colStr)\(rowStr)") {
+                            let newCol = absCol ? coord.col : max(1, coord.col + dCol)
+                            let newRow = absRow ? coord.row : max(1, coord.row + dRow)
+                            let shiftedCol = CellCoordinate.columnLetters(newCol)
+                            out.append((absCol ? "$" : "") + shiftedCol + (absRow ? "$" : "") + String(newRow))
+                            i = j
+                            continue
+                        }
+                    }
+                }
+            }
+            out.append(ch)
+            i += 1
+        }
+        return out
     }
 
     static func minimalXLSXData(sheetName: String) -> Data {

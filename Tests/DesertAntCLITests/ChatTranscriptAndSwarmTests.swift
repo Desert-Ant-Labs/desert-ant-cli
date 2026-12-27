@@ -662,6 +662,8 @@ final class ChatTranscriptAndSwarmTests: XCTestCase {
         let plain = Palette(enabled: false)
         let narrowWidth = ChatChrome.cardWidth(columns: 50) // 46 cols
         XCTAssertEqual(narrowWidth, 46)
+        XCTAssertEqual(ChatChrome.composerWidth(columns: 50), 46)
+        XCTAssertEqual(ChatChrome.composerWidth(columns: 160), 156)
 
         let line50 = ChatChrome.formatStatusLine(
             displayName: "Gemma 4 E4B",

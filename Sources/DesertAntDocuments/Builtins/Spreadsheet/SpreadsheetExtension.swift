@@ -354,6 +354,18 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
 
     public func validate(at url: URL) -> [DocumentValidationIssue] {
         let ext = url.pathExtension.lowercased()
+        if ext == "ods" {
+            do {
+                let archive = try OOXMLArchive(url: url)
+                guard archive.contains("content.xml") else {
+                    return [DocumentValidationIssue(code: "missing_content_xml", message: "ODS is missing content.xml.")]
+                }
+                _ = try XMLMini.parse(try archive.readUTF8("content.xml"))
+                return []
+            } catch {
+                return [DocumentValidationIssue(code: "corrupt_ods", message: error.localizedDescription)]
+            }
+        }
         guard ext == "xlsx" || ext == "xlsm" else { return [] }
         guard let data = try? Data(contentsOf: url) else {
             return [DocumentValidationIssue(code: "read_error", message: "Could not read workbook bytes.")]

@@ -49,6 +49,9 @@ struct Run: AsyncParsableCommand {
     @Flag(name: .customLong("no-spec"), help: "Disable speculative decoding for a language model.")
     var noSpec = false
 
+    @Flag(name: .customLong("no-scout"), help: "Turn off Desert Ant Scout for this run.")
+    var noScout = false
+
     @Option(name: .long, help: "Compute backend for a language model: auto (default), gpu, metal, cuda, vulkan, or cpu.")
     var backend: LLMBackendPreference = .auto
 
@@ -100,8 +103,11 @@ struct Run: AsyncParsableCommand {
     @Flag(name: .customLong("allow-web"), help: "Turn web search and page reading on and run public requests without asking. Local addresses stay blocked.")
     var allowWeb = false
 
-    @Flag(name: .customLong("auto-edit"), help: "Apply file edits in --dir without asking. Locked lines and Git actions still ask.")
+    @Flag(name: .customLong("auto-edit"), help: "Apply file edits in --dir without asking (default for new writable folders). Locked lines and Git actions still ask.")
     var autoEdit = false
+
+    @Flag(name: .long, help: "Ask before each file edit or build/test command instead of starting in auto-edit mode.")
+    var ask = false
 
     @Flag(name: [.customLong("allow-all"), .customLong("yolo")], help: "Approve all file edits, Git actions, shell commands, and web requests without asking, even without a terminal. Never saved.")
     var allowAll = false
@@ -144,6 +150,12 @@ struct Run: AsyncParsableCommand {
         }
         if autoEdit && readOnly {
             throw ValidationError("Pass either --auto-edit or --read-only, not both.")
+        }
+        if autoEdit && ask {
+            throw ValidationError("Pass either --auto-edit or --ask, not both.")
+        }
+        if allowAll && ask {
+            throw ValidationError("Pass either --allow-all or --ask, not both.")
         }
         if allowAll && readOnly {
             throw ValidationError("Pass either --allow-all or --read-only, not both.")
@@ -202,7 +214,9 @@ struct Run: AsyncParsableCommand {
             enableTools: tools || workspace != nil,
             enableWeb: web || allowWeb,
             autoEdit: autoEdit,
+            ask: ask,
             allowAll: allowAll,
+            noScout: noScout,
             allowWeb: allowWeb,
             allowRules: parsedAllowRules,
             maxRounds: maxRounds > 0 ? maxRounds : nil,

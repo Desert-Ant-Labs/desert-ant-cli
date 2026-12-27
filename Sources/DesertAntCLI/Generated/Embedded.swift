@@ -3427,6 +3427,75 @@ enum Embedded {
 }
 """###
 
+    static let strideManifest = ###"""
+{
+  "schemaVersion": 1,
+  "strideVersion": "0.2.4",
+  "abi": 2,
+  "org": {
+    "name": "Desert Ant Labs",
+    "github": "Desert-Ant-Labs",
+    "huggingface": "desert-ant-labs",
+    "site": "https://desertant.com"
+  },
+  "license": {
+    "default": "Apache-2.0",
+    "file": "LICENSE.md"
+  },
+  "models": [
+    {
+      "id": "ant-scout",
+      "name": "Desert Ant Scout",
+      "tagline": "Compact 2B-class local companion model for tool-output condensation, edit-anchor recovery, and independent check auditing.",
+      "summary": "Trained .antk companion model for Desert Ant CLI, distributed directly through a public Hugging Face repository.",
+      "family": "qwen35",
+      "modalities": [
+        "text"
+      ],
+      "origin": "trained",
+      "lifecycle": "beta",
+      "visibility": "public",
+      "home": "desert-ant-cli",
+      "card": "docs/models/ant-scout.md",
+      "upstream": {
+        "model": "Qwen/Qwen3.5-2B",
+        "revision": "15852e8c16360a2fea060d615a32b45270f8a8fc",
+        "url": "https://huggingface.co/Qwen/Qwen3.5-2B",
+        "license": "Apache-2.0"
+      },
+      "weights": {
+        "source": "hub",
+        "repo": "desert-ant-labs/ant-scout",
+        "url": "https://huggingface.co/desert-ant-labs/ant-scout",
+        "revision": "v0.1.0",
+        "file": "ant/ant-scout.antk",
+        "sha256": "69960900e6ec247aff8d86a9faad97de8965a9c257b82a7efd6ff7f473e084ac",
+        "bytes": 1097973792,
+        "precision": "nl4",
+        "hasMtp": true
+      },
+      "tokenizer": {
+        "file": "tokenizer.json",
+        "sha256": "a5cd9732badce41de57e6efce8302930ded1c1188c5f81feb2bd6c24c4a1941f",
+        "bytes": 19989339
+      },
+      "tokenizerConfig": {
+        "file": "tokenizer_config.json",
+        "sha256": "f6fdf337c2c5f4ed8190168a772c83f5c9364d225abae63223fde372e3cfb71f",
+        "bytes": 1466
+      },
+      "runtime": {
+        "chatFormat": "qwen35",
+        "maxPositions": 262144,
+        "defaultContext": 32768,
+        "estimatedMemoryBytes": 1600000000,
+        "minimumMemoryBytes": 2147483648
+      }
+    }
+  ]
+}
+"""###
+
     /// The docs, index first, then docs/*.md by file name.
     static let docs: [(name: String, markdown: String)] = [
         (name: "index", markdown: ###"""
@@ -3790,9 +3859,22 @@ Before an approved edit writes to disk, desertant checks that the file was not m
 - **Long tasks:** When the conversation gets too long for the context window, the model first writes down what's left to do and which rules apply. Older results then make room, and the model goes on with your messages, the files it changed, and those notes.
 - **Loops:** A model that repeats a step is told so, and after the third time it only sees the last result. A model that keeps reading without getting further is stopped.
 - **Large output:** The model sees up to 22,000 characters of a command's output, and the numbers of the lines that were left out. A list of a large folder ends with the number of files in each subfolder.
-- **The check:** After an answer that changed files, the model checks its work in a private copy of the folder. When something was wrong, `da` corrects the files or tells you what it isn't sure about. The first answer stays on screen while the check runs. On Windows, the check runs before the turn ends. The check stops when you start typing a new message, so the model is ready for it. Small models, Plan mode, and turns with commands that may have changed something outside the folder have no check. Pass `--no-check` to turn it off, or type `/check off` in the chat.
+- **The check:** After an answer that changed files, the model checks its work in a private copy of the folder. On data-analysis tasks that answer with numbers from workspace files, Ant Stride also runs a read-only Python check against the raw data before finishing. When something was wrong, `da` corrects the files or tells you what it isn't sure about. The first answer stays on screen while the check runs. On Windows, the check runs before the turn ends. The check stops when you start typing a new message, so the model is ready for it. Small models, Plan mode, and turns with commands that may have changed something outside the folder have no check. Pass `--no-check` to turn it off, or type `/check off` in the chat.
 
 Ant Stride opens no files and no connections. The open-source CLI does the reading, the editing, and the asking, so every permission, lock, and backup on this page applies. A CLI you build from source works without it.
+
+## Desert Ant Scout
+
+[Desert Ant Scout](models/ant-scout.md) (`ant-scout`, 1.1GB) is a 2B companion model trained for 32 languages that runs in-process alongside your main model during folder tasks in `da chat --dir` and `da run --dir` with no separate server or port:
+
+- **Lazy load and automatic unload:** Scout stays unloaded until a folder session hits a large tool output, a mismatched edit anchor, or a verification check. Short turns pay zero extra memory or startup time. When you set up a working folder in `da init`, `da init` downloads `ant-scout` once if your machine has headroom; otherwise `da chat --dir` downloads weights once in the background when the session starts (skipping offline and CI environments, or disks with under 2GB free) and prints a one-line notice. One-shot `da run --dir` uses cached weights immediately without starting a background download. Scout releases its weights from memory after 10 minutes of idle time and unloads when the session exits.
+- **Memory-aware context sizing:** After reserving OS headroom and the main model's memory and KV cache, Scout runs at 32K context with at least 5GB of free headroom and 16K with 2.8-5GB of headroom. On discrete GPUs whose VRAM is filled by the main model, Scout falls back to host CPU RAM automatically when at least 12GB of RAM is available (24GB for 32K). On smaller machines, Scout stays off.
+- **What Scout handles:** Condensing large command and search outputs to the exact lines and paths relevant to your request (saving the raw output as an expandable artifact), recovering exact anchors when a file edit misses whitespace or context, and running independent post-reply checks in `da chat --dir`.
+- **Controls:** Download weights ahead of time with `da pull scout`. Turn Scout off for one run with `--no-scout` or globally with `DESERTANT_NO_SCOUT=1`, or toggle and inspect it inside chat with `/scout`, `/scout on`, and `/scout off`. Set `DESERTANT_SCOUT_PATH` to point at a local `.antk` file or directory, or set `DESERTANT_HELPER_URL` and `DESERTANT_CRITIC_URL` to route calls to a shared server instead.
+
+## Native PDF and Office documents
+
+Inside a working folder, `da chat`, `da run`, and `da serve` inspect and edit PDF, Word (`.docx`), Excel (`.xlsx`), PowerPoint (`.pptx`), and OpenDocument (`.odt`, `.ods`) files directly through `workspace_edit_document` without corrupting formatting, shared formulas, charts, comments, tracked changes, or AcroForm fields. Every document edit follows the same folder jail, diff summary, approval prompt, and on-disk backup snapshot rules as text and code files.
 
 ## Modes, `@` mentions, protected paths, and slash skills
 
@@ -3804,9 +3886,9 @@ Ant Stride opens no files and no connections. The open-source CLI does the readi
 ## Approvals, auto-edit, and project allowlists
 
 - **In `da chat`:** Each edit prints a word-wrapped diff preview and asks: `y` approves that change once, `a` approves edits to that file for the rest of the session, `p` adds that file to the project allowlist, `d` prints the full diff, and Enter or `n` declines.
-- **Auto-edit mode:** Pass `--auto-edit` to `da chat` or `da run`, or run `/auto-edit on` (`/auto-edit save` to keep it on for the project) inside chat. Auto-edit shows a warning and applies unlocked file edits in the working folder without asking. Locked lines and destructive Git actions (`commit`, `checkout`, `discard`, `stash`) still ask, and every edit saves a backup snapshot (`/revert` or `/history`).
+- **Auto-edit mode:** New writable folder sessions start in auto-edit mode by default (pass `--ask` to start in Ask mode, or use `/auto-edit off` / `/auto-edit save` inside chat). Auto-edit applies unlocked file edits and safe build or test commands in the working folder without asking. Protected paths, locked lines, destructive Git actions (`commit`, `checkout`, `discard`, `stash`), and unsafe shell commands still ask, and every edit saves a backup snapshot (`/revert` or `/history`).
 - **Unattended mode (`--allow-all` / `--yolo`):** For headless automation, CI, or sandboxed coding evaluations with no terminal, pass `--allow-all` (alias `--yolo`) to `da run` or `da chat`. Every file edit, Git action, shell command, and enabled web request runs without prompting. This flag is never saved to `permissions.json` and cannot be combined with `--read-only`. Combine with `--max-rounds <n>` (defaults to `0`, unlimited) and `--command-timeout <seconds>` (1 to 600s, default 45s) to control long agent runs.
-- **Project allowlist:** Run `/allow <pattern>` inside `da chat` (or pass `--allow <pattern>` on the command line) to pre-approve specific file globs (`docs/*.md`, `src/**`, `README.md`), safe command prefixes (`run:swift test`, `run:npm test`), safe Git staging (`git:stage`, `git:unstage`), or public web hosts (`web:docs.swift.org`, `web:*.github.com`). Rules are saved outside your folder in the workspace state directory (`permissions.json`, `0600`) so Git stays clean and untrusted repos cannot grant themselves permissions. Run `/allow` to inspect rules, `/allow rm <n>` to remove one, or `/allow clear` to reset.
+- **Project allowlist:** Run `/allow <pattern>` inside `da chat` (or pass `--allow <pattern>` on the command line) to pre-approve specific file globs (`docs/*.md`, `src/**`, `README.md`), safe command prefixes and argument wildcards (`run:swift test *`, `run:pytest *`, `run:cat *`, `run:read-only`), safe Git staging (`git:stage`, `git:unstage`), or public web hosts (`web:docs.swift.org`, `web:*.github.com`). Compound read-only inspection commands staying inside the working folder run without prompting; outside-folder read-only commands prompt once with `run:read-only` session and project approval options. Rules are saved outside your folder in the workspace state directory (`permissions.json`, `0600`) so Git stays clean and untrusted repos cannot grant themselves permissions. Run `/allow` to inspect rules, `/allow rm <n>` to remove one, or `/allow clear` to reset.
 - **In `da serve` (Web Chat):** Direct tool writes remain blocked (`403`). Proposed edits stage into a plan and open in the split-pane Document and Diff Canvas with inline word-level highlights. Click **Apply**, **Allow `<file>`**, **Allow in project**, or **Decline**. Open **Settings** to toggle **Auto-edit files** (with warning) or edit the **Project allowlist**.
 
 ## Protected line and paragraph locks
@@ -5184,9 +5266,11 @@ da chat --list-commands --json
     "--read-only",
     "--web",
     "--auto-edit",
+    "--ask",
     "--allow-all",
     "--yolo",
     "--no-check",
+    "--no-scout",
     "--allow-web",
     "--allow",
     "--max-rounds",

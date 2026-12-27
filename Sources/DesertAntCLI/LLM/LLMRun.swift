@@ -311,8 +311,10 @@ enum LLMRun {
         /// Offers web_search and web_fetch; the person approves each request unless `allowWeb` is set.
         let enableWeb: Bool
         let autoEdit: Bool
+        let ask: Bool
         let allowAll: Bool
         let noCheck: Bool
+        let noScout: Bool
         let allowWeb: Bool
         let allowRules: [PermissionStore.Rule]
         let maxRounds: Int?
@@ -358,8 +360,10 @@ enum LLMRun {
             enableTools: Bool = false,
             enableWeb: Bool = false,
             autoEdit: Bool = false,
+            ask: Bool = false,
             allowAll: Bool = false,
             noCheck: Bool = false,
+            noScout: Bool = false,
             allowWeb: Bool = false,
             allowRules: [PermissionStore.Rule] = [],
             maxRounds: Int? = nil,
@@ -402,8 +406,10 @@ enum LLMRun {
             self.enableTools = enableTools
             self.enableWeb = enableWeb
             self.autoEdit = autoEdit
+            self.ask = ask
             self.allowAll = allowAll
             self.noCheck = noCheck
+            self.noScout = noScout
             self.allowWeb = allowWeb
             self.allowRules = allowRules
             self.maxRounds = maxRounds
@@ -773,7 +779,12 @@ enum LLMRun {
         }
         let globalPerms = PermissionStore.loadGlobal()
         let projectPerms = req.workspace.map { PermissionStore.loadProject(in: $0) } ?? PermissionStore.ProjectSettings()
-        let effectiveAutoEdit = (req.workspace?.writable == true) && (req.autoEdit || projectPerms.autoEdit)
+        let effectiveAutoEdit = PermissionStore.defaultAutoEdit(
+            for: req.workspace,
+            explicitAutoEdit: req.autoEdit,
+            explicitAsk: req.ask,
+            projectPerms: projectPerms
+        )
         let effectiveAllowWeb = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
         if req.allowAll && !out.options.quiet && !out.isJSON {
             Terminal.writeError("  \(out.palette.warn("!")) \(out.palette.warn(PermissionStore.allowAllWarning(folderName: req.workspace?.displayName)))\n")
@@ -785,6 +796,30 @@ enum LLMRun {
         let oneShotArtifacts: ContextArtifactStore? = hasAnyTools
             ? ContextArtifactStore(sessionId: "run_\(UUID().uuidString.prefix(8).lowercased())")
             : nil
+        let oneShotWorkboard: WorkspaceWorkboardStore? = req.workspace != nil ? WorkspaceWorkboardStore() : nil
+        if req.workspace != nil {
+            let env = ProcessInfo.processInfo.environment
+            let mainMem = ScoutRuntime.estimatedMainModelBytes(
+                modelID: loaded.modelID,
+                edition: loaded.edition,
+                fallbackBytes: loaded.fileSizeBytes
+            )
+            let mainKV = ScoutRuntime.Plan.estimatedMainKVBytes(contextLength: session.contextLength)
+            ScoutRuntime.shared.activate(options: ScoutRuntime.SessionOptions(
+                mainModelID: loaded.modelID,
+                mainModelEstimatedBytes: mainMem,
+                mainContextKVEstimateBytes: mainKV,
+                hasWorkspace: true,
+                explicitNoScout: req.noScout,
+                explicitDisableReason: req.noScout ? "disabled by --no-scout" : nil,
+                externalHelperURL: LocalHelperClient.normalizedBaseURL(env["DESERTANT_HELPER_URL"]),
+                externalCriticURL: LocalHelperClient.normalizedBaseURL(env["DESERTANT_CRITIC_URL"]),
+                modelDir: req.modelDir,
+                preferredBackend: req.backend,
+                allowDownload: false
+            ))
+        }
+        defer { ScoutRuntime.shared.deactivate() }
         let executor = ToolExecutor(
             specialists: req.enableTools,
             workspace: req.workspace,
@@ -814,6 +849,7 @@ enum LLMRun {
             editHistory: oneShotHistory,
             lockStore: oneShotLocks,
             artifactStore: oneShotArtifacts,
+            workboard: oneShotWorkboard,
             allowedAttachmentPaths: allowedAttachments,
             commandTimeoutSeconds: req.commandTimeout ?? WorkspaceRunner.defaultTimeoutSeconds
         )
@@ -1075,11 +1111,56 @@ enum LLMRun {
                     if !out.options.quiet && !out.isJSON {
                         ChatChrome.printToolCall(exec, palette: out.palette)
                     }
-                    let (rawBounded, _) = ChatCompaction.trimToolPayload(
-                        exec.jsonPayload,
-                        toolName: call.name,
-                        maxBytes: respBudget
-                    )
+                    let oneShotArgSummary = ChatChrome.formatToolArgs(call.arguments, maxChars: 48)
+                    let rawBounded: String
+                    if let artifactStore = oneShotArtifacts,
+                       !exec.isError,
+                       !exec.declined,
+                       LocalHelperClient.isDistillEnabled,
+                       LocalHelperClient.shouldDistill(
+                           toolName: call.name,
+                           arguments: call.arguments,
+                           argSummary: oneShotArgSummary,
+                           payloadBytes: exec.jsonPayload.utf8.count
+                       ),
+                       let distilled = await LocalHelperClient.distillToolOutput(
+                           taskContext: prompt,
+                           toolName: call.name,
+                           toolArgs: oneShotArgSummary,
+                           rawOutput: exec.jsonPayload
+                       ),
+                       LocalHelperClient.isDistillationWorthwhile(
+                           distilled: distilled,
+                           originalBytes: exec.jsonPayload.utf8.count
+                       ) {
+                        let entry = artifactStore.store(
+                            tool: call.name,
+                            label: oneShotArgSummary,
+                            content: exec.jsonPayload
+                        )
+                        let header = LocalHelperClient.distilledHeader(
+                            rawBytes: exec.jsonPayload.utf8.count,
+                            artifactID: entry.id
+                        )
+                        let candidate = header + "\n" + distilled
+                        if candidate.utf8.count > respBudget {
+                            let (trimmed, _) = ChatCompaction.trimToolPayload(
+                                candidate,
+                                toolName: call.name,
+                                maxBytes: max(512, respBudget)
+                            )
+                            rawBounded = trimmed
+                        } else {
+                            rawBounded = candidate
+                        }
+                    } else {
+                        let (trimmed, _) = ChatCompaction.trimToolPayload(
+                            exec.jsonPayload,
+                            toolName: call.name,
+                            maxBytes: respBudget
+                        )
+                        rawBounded = trimmed
+                    }
                     let hint = loopGuard.recordAndEvaluate(call: call, result: exec)
                     let boundedPayload = BasicToolLoopGuard.attachLoopNotice(hint, to: rawBounded)
                     let responseXML = ToolBlock.text(call, boundedPayload)
