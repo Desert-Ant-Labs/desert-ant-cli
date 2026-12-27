@@ -43,6 +43,11 @@ print(find(json.load(sys.stdin)) or "")
   esac) >&2
 fi
 scratch=()
+build_flags=()
+if [[ "$(uname -s)" == "Linux" && "$(uname -m)" == "aarch64" ]] && command -v ld.gold >/dev/null 2>&1; then
+  # AArch64 BL range is +/-128MB; keep ld.gold veneer groups under 32MB as the binary grows.
+  build_flags+=(-Xlinker --stub-group-size=0x2000000)
+fi
 if [[ "$(uname -s)" == MINGW* ]]; then
   # Keep the Windows scratch directory short so linking and launching DesertAntCLITests
   # stays under Win32 MAX_PATH / command-line limits (WindowsError Code=206).
@@ -71,12 +76,12 @@ print(find(json.load(sys.stdin)) or "")
 fi
 
 echo "Building."
-swift build ${scratch[@]+"${scratch[@]}"} 2>&1 | grep -E "error:|Build complete" || true
+swift build ${scratch[@]+"${scratch[@]}"} ${build_flags[@]+"${build_flags[@]}"} 2>&1 | grep -E "error:|Build complete" || true
 
 # No --filter: it puts every test name in one command, which is too long for Windows.
 echo "Testing."
 test_log="$(mktemp)"
-if swift test ${scratch[@]+"${scratch[@]}"} >"$test_log" 2>&1; then
+if swift test ${scratch[@]+"${scratch[@]}"} ${build_flags[@]+"${build_flags[@]}"} >"$test_log" 2>&1; then
   grep -E "error:|Executed .* tests" "$test_log" | tail -1 || true
 else
   # A crash ends the run without a summary, so name the test that was running.
