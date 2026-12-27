@@ -208,6 +208,7 @@ enum ChatSlashCommands {
                 "--read-only",
                 "--web",
                 "--auto-edit",
+                "--ask",
                 "--allow-all",
                 "--yolo",
                 "--no-check",

@@ -311,6 +311,7 @@ enum LLMRun {
         /// Offers web_search and web_fetch; the person approves each request unless `allowWeb` is set.
         let enableWeb: Bool
         let autoEdit: Bool
+        let ask: Bool
         let allowAll: Bool
         let noCheck: Bool
         let noScout: Bool
@@ -359,6 +360,7 @@ enum LLMRun {
             enableTools: Bool = false,
             enableWeb: Bool = false,
             autoEdit: Bool = false,
+            ask: Bool = false,
             allowAll: Bool = false,
             noCheck: Bool = false,
             noScout: Bool = false,
@@ -404,6 +406,7 @@ enum LLMRun {
             self.enableTools = enableTools
             self.enableWeb = enableWeb
             self.autoEdit = autoEdit
+            self.ask = ask
             self.allowAll = allowAll
             self.noCheck = noCheck
             self.noScout = noScout
@@ -776,7 +779,12 @@ enum LLMRun {
         }
         let globalPerms = PermissionStore.loadGlobal()
         let projectPerms = req.workspace.map { PermissionStore.loadProject(in: $0) } ?? PermissionStore.ProjectSettings()
-        let effectiveAutoEdit = (req.workspace?.writable == true) && (req.autoEdit || projectPerms.autoEdit)
+        let effectiveAutoEdit = PermissionStore.defaultAutoEdit(
+            for: req.workspace,
+            explicitAutoEdit: req.autoEdit,
+            explicitAsk: req.ask,
+            projectPerms: projectPerms
+        )
         let effectiveAllowWeb = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
         if req.allowAll && !out.options.quiet && !out.isJSON {
             Terminal.writeError("  \(out.palette.warn("!")) \(out.palette.warn(PermissionStore.allowAllWarning(folderName: req.workspace?.displayName)))\n")

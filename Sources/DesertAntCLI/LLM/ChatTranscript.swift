@@ -1428,11 +1428,13 @@ enum ChatTranscript {
             let finalAssistant = pendingAssistantChunks.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
             if !finalAssistant.isEmpty {
                 pendingMessages.append(.assistant(finalAssistant))
+            } else if pendingMessages.count > 1 && pendingMessages.last?.role == .user {
+                pendingMessages.append(.assistant(ChatREPL.interruptedPlaceholder))
             }
             if !finalAssistant.isEmpty || pendingMessages.count > 1 {
                 turns.append(ReconstructedTurn(
                     userText: userText,
-                    assistantText: finalAssistant,
+                    assistantText: finalAssistant.isEmpty ? ChatREPL.interruptedPlaceholder : finalAssistant,
                     transcriptMessages: pendingMessages
                 ))
             }

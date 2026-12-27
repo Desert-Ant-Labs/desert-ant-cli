@@ -5,6 +5,33 @@ import LLM
 /// instances, live per-line JSONL transcripts, single-key approvals, Esc cancellation,
 /// queued input while working, and full session resume with tool-call history.
 enum ChatREPL {
+    static let interruptedPlaceholder = "(Stopped by user before finishing.)"
+
+    /// Builds a role-alternating message slice for a turn interrupted by the user after tool
+    /// progress or partial output, so a follow-up message like "continue" keeps the user's
+    /// request and completed tool calls instead of starting blank. Returns `nil` if no tool
+    /// progress and no reply text exist yet.
+    static func interruptedTurnMessages(
+        from rawMessages: [LLMMessage],
+        finalReply: String
+    ) -> [LLMMessage]? {
+        let trimmedReply = finalReply.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !rawMessages.isEmpty, rawMessages.count > 1 || !trimmedReply.isEmpty else {
+            return nil
+        }
+        var out = rawMessages
+        if !trimmedReply.isEmpty && out.last?.role != .assistant {
+            out.append(.assistant(trimmedReply))
+        }
+        if out.last?.role == .user {
+            out.append(.assistant(interruptedPlaceholder))
+        } else if let last = out.last, last.role == .assistant, last.content.contains("<tool_call>") {
+            out.append(.user("<tool_response>\nStopped by user before running.\n</tool_response>"))
+            out.append(.assistant(interruptedPlaceholder))
+        }
+        return out
+    }
+
     struct RemoteState {
         let server: ServeDiscovery.LiveServer
         var modelID: String
@@ -737,7 +764,12 @@ enum ChatREPL {
             pendingAskCorrection?.privateCopy.cleanup()
             ScoutRuntime.shared.deactivate()
         }
-        var autoEditEnabled = (activeWorkspace?.writable == true) && (req.autoEdit || projectPerms.autoEdit)
+        var autoEditEnabled = PermissionStore.defaultAutoEdit(
+            for: activeWorkspace,
+            explicitAutoEdit: req.autoEdit,
+            explicitAsk: req.ask,
+            projectPerms: projectPerms
+        )
         var activeMode: HarnessMode = autoEditEnabled ? .autoEdit : .ask
         var webAlwaysAllow = req.allowWeb || globalPerms.alwaysAllowWeb || projectPerms.allowWeb
 
@@ -923,6 +955,11 @@ enum ChatREPL {
         toolPermissions.setPersistenceHooks(
             onSaveProjectRule: { rule in
                 guard let ws = activeWorkspace else { return }
+                let hadProjectFile = FileManager.default.fileExists(atPath: PermissionStore.projectFile(in: ws).path)
+                if !hadProjectFile && autoEditEnabled && ws.writable {
+                    projectPerms.autoEdit = true
+                    integrationCoordinator.recordCLIAutoEditWrite(true)
+                }
                 if !projectPerms.rules.contains(rule) {
                     projectPerms.rules.append(rule)
                 }
@@ -2858,16 +2895,17 @@ enum ChatREPL {
             /// (chosen at build time: active when compiled without `-DANTSTRIDE`).
             func runRemoteTurn130(_ initialRemote: RemoteState) async {
                 var remote = initialRemote
+                var convo: [LLMMessage] = []
+                var turnStartIndex = 0
                 do {
                     let toolDefs = executor.isEmpty ? [] : executor.definitions()
-                    var convo: [LLMMessage] = []
                     if !executor.isEmpty {
                         convo.append(.system(buildToolSystemMessage(overrideMode: turnMode)))
                     } else if let sys = systemPrompt, !sys.isEmpty {
                         convo.append(.system(sys))
                     }
                     appendPriorTurns(into: &convo)
-                    var turnStartIndex = convo.count
+                    turnStartIndex = convo.count
                     convo.append(.user(userText))
 
                     let maxToolRounds: Int? = executor.isEmpty ? 0 : req.maxRounds.flatMap { $0 > 0 ? $0 : nil }
@@ -3527,7 +3565,7 @@ enum ChatREPL {
                             )
                             Terminal.writeError("  " + p.warn(fb.headline) + "\n")
                             Terminal.writeError("  " + p.dim(fb.hint) + "\n\n")
-                        } else if wasStopped && (midTurnLLMSummarized || finalReply.isEmpty) {
+                        } else if wasStopped && (midTurnLLMSummarized || Self.interruptedTurnMessages(from: turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [], finalReply: finalReply) == nil) {
                             let rolledBack = midTurnLLMSummarized
                             if rolledBack {
                                 rollbackTurnState(
@@ -3559,12 +3597,16 @@ enum ChatREPL {
                                 : "(stopped; use /retry if needed)"
                             Terminal.writeError("  " + p.warn(stopMsg) + "\n\n")
                         } else {
-                            let recordedMessages = turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [.user(userText), .assistant(finalReply)]
-                            let keptTurn = !finalReply.isEmpty || recordedMessages.count > 1
+                            let rawTurnMessages = turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [.user(userText), .assistant(finalReply)]
+                            let recordedMessages = wasStopped
+                                ? (Self.interruptedTurnMessages(from: rawTurnMessages, finalReply: finalReply) ?? rawTurnMessages)
+                                : rawTurnMessages
+                            let effectiveAssistantText = finalReply.isEmpty && wasStopped ? Self.interruptedPlaceholder : finalReply
+                            let keptTurn = !effectiveAssistantText.isEmpty || recordedMessages.count > 1
                             if keptTurn {
                                 turns.append(ChatTurnRecord(
                                     userText: userText,
-                                    assistantText: finalReply,
+                                    assistantText: effectiveAssistantText,
                                     transcriptMessages: recordedMessages,
                                     preTurnPosition: preTurnPosition,
                                     turnId: currentTurnId,
@@ -3587,7 +3629,10 @@ enum ChatREPL {
                             )
                             if wasStopped {
                                 _ = inputMonitor.clearQueue()
-                                Terminal.writeError("  " + p.warn("(stopped; partial reply kept, use /undo or /retry if needed)") + "\n\n")
+                                let stoppedNote = finalReply.isEmpty
+                                    ? "(stopped; progress kept, say continue or use /undo or /retry)"
+                                    : "(stopped; partial reply kept, use /undo or /retry if needed)"
+                                Terminal.writeError("  " + p.warn(stoppedNote) + "\n\n")
                             } else {
                                 while let nextQ = inputMonitor.dequeueNext() {
                                     pendingQueuedInputs.append(nextQ)
@@ -3607,13 +3652,33 @@ enum ChatREPL {
                                 turnId: currentTurnId
                             )
                         }
-                        lastAbortedRetry = AbortedRetryInput(
-                            rawRetryText: rawUserText,
-                            attachmentSource: attachmentSourceText,
-                            displayText: displayTranscriptText,
-                            forcePlanMode: forcePlanMode,
-                            turnId: currentTurnId
-                        )
+                        let keptMsgs = !midTurnLLMSummarized
+                            ? Self.interruptedTurnMessages(
+                                from: turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [],
+                                finalReply: ""
+                            )
+                            : nil
+                        if let keptMsgs {
+                            turns.append(ChatTurnRecord(
+                                userText: userText,
+                                assistantText: Self.interruptedPlaceholder,
+                                transcriptMessages: keptMsgs,
+                                preTurnPosition: preTurnPosition,
+                                turnId: currentTurnId,
+                                rawRetryText: rawUserText,
+                                retryAttachmentSource: attachmentSourceText,
+                                retryDisplayText: displayTranscriptText,
+                                retryForcePlanMode: forcePlanMode
+                            ))
+                        } else {
+                            lastAbortedRetry = AbortedRetryInput(
+                                rawRetryText: rawUserText,
+                                attachmentSource: attachmentSourceText,
+                                displayText: displayTranscriptText,
+                                forcePlanMode: forcePlanMode,
+                                turnId: currentTurnId
+                            )
+                        }
                         let cancelledUsage = ChatTranscript.Usage(
                             promptTokens: 0,
                             completionTokens: 0,
@@ -3623,13 +3688,16 @@ enum ChatREPL {
                         )
                         transcript.writeTurnEnd(
                             stopReason: "stopped",
-                            kept: false,
+                            kept: keptMsgs != nil,
                             error: nil,
                             usage: cancelledUsage,
                             metrics: nil
                         )
                         _ = inputMonitor.clearQueue()
-                        Terminal.writeError("  \(p.dim("Stopped."))\n\n")
+                        let stoppedMsg = keptMsgs != nil
+                            ? p.warn("(stopped; progress kept, say continue or use /undo or /retry)")
+                            : p.dim("Stopped.")
+                        Terminal.writeError("  \(stoppedMsg)\n\n")
                     }
                     return
                 } catch {
@@ -3641,18 +3709,40 @@ enum ChatREPL {
                                 turnId: currentTurnId
                             )
                         }
-                        lastAbortedRetry = AbortedRetryInput(
-                            rawRetryText: rawUserText,
-                            attachmentSource: attachmentSourceText,
-                            displayText: displayTranscriptText,
-                            forcePlanMode: forcePlanMode,
-                            turnId: currentTurnId,
-                            commandChangedFiles: turnCommandChangedFiles.sorted(),
-                            hadLargeCommandRun: turnHadLargeCommandRun
-                        )
+                        let keptMsgs = !midTurnLLMSummarized
+                            ? Self.interruptedTurnMessages(
+                                from: turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [],
+                                finalReply: ""
+                            )
+                            : nil
+                        if let keptMsgs {
+                            turns.append(ChatTurnRecord(
+                                userText: userText,
+                                assistantText: Self.interruptedPlaceholder,
+                                transcriptMessages: keptMsgs,
+                                preTurnPosition: preTurnPosition,
+                                turnId: currentTurnId,
+                                rawRetryText: rawUserText,
+                                retryAttachmentSource: attachmentSourceText,
+                                retryDisplayText: displayTranscriptText,
+                                retryForcePlanMode: forcePlanMode,
+                                commandChangedFiles: turnCommandChangedFiles.sorted(),
+                                hadLargeCommandRun: turnHadLargeCommandRun
+                            ))
+                        } else {
+                            lastAbortedRetry = AbortedRetryInput(
+                                rawRetryText: rawUserText,
+                                attachmentSource: attachmentSourceText,
+                                displayText: displayTranscriptText,
+                                forcePlanMode: forcePlanMode,
+                                turnId: currentTurnId,
+                                commandChangedFiles: turnCommandChangedFiles.sorted(),
+                                hadLargeCommandRun: turnHadLargeCommandRun
+                            )
+                        }
                         transcript.writeTurnEnd(
                             stopReason: "stopped",
-                            kept: false,
+                            kept: keptMsgs != nil,
                             error: nil,
                             usage: ChatTranscript.Usage(
                                 promptTokens: 0,
@@ -3664,7 +3754,10 @@ enum ChatREPL {
                             metrics: nil
                         )
                         _ = inputMonitor.clearQueue()
-                        Terminal.writeError("  \(p.dim("Stopped."))\n\n")
+                        let stoppedMsg = keptMsgs != nil
+                            ? p.warn("(stopped; progress kept, say continue or use /undo or /retry)")
+                            : p.dim("Stopped.")
+                        Terminal.writeError("  \(stoppedMsg)\n\n")
                         return
                     }
                     if midTurnLLMSummarized {
@@ -3700,20 +3793,21 @@ enum ChatREPL {
                     await runRemoteTurn130(remote)
                     return
                 }
+                var convo: [LLMMessage] = []
+                var turnStartIndex = 0
                 do {
                     let toolDefs = executor.isEmpty ? [] : executor.definitions()
                     let lowerModelID = remote.modelID.lowercased()
                     let defaultStatic = lowerModelID.hasPrefix("muse") || lowerModelID.hasPrefix("gemma") || lowerModelID.hasPrefix("ministral")
                     let staticPref = defaultStatic
                     let useStaticSystem = staticPref && !executor.isEmpty && activeWorkspace != nil
-                    var convo: [LLMMessage] = []
                     if !executor.isEmpty {
                         convo.append(.system(useStaticSystem ? buildStaticSystemMessage(overrideMode: turnMode) : buildToolSystemMessage(overrideMode: turnMode)))
                     } else if let sys = systemPrompt, !sys.isEmpty {
                         convo.append(.system(sys))
                     }
                     appendPriorTurns(into: &convo)
-                    var turnStartIndex = convo.count
+                    turnStartIndex = convo.count
                     if useStaticSystem && turns.isEmpty {
                         let wsCtx = buildWorkspaceContextBlock()
                         let opening = wsCtx.isEmpty ? userText : "\(wsCtx)\n\n\(userText)"
@@ -4501,7 +4595,7 @@ enum ChatREPL {
                             )
                             Terminal.writeError("  " + p.warn(fb.headline) + "\n")
                             Terminal.writeError("  " + p.dim(fb.hint) + "\n\n")
-                        } else if wasStopped && (midTurnLLMSummarized || finalReply.isEmpty) {
+                        } else if wasStopped && (midTurnLLMSummarized || Self.interruptedTurnMessages(from: turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [], finalReply: finalReply) == nil) {
                             let rolledBack = midTurnLLMSummarized
                             if rolledBack {
                                 rollbackTurnState(
@@ -4535,12 +4629,16 @@ enum ChatREPL {
                                 : "(stopped; use /retry if needed)"
                             Terminal.writeError("  " + p.warn(stopMsg) + "\n\n")
                         } else {
-                            let recordedMessages = turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [.user(userText), .assistant(finalReply)]
-                            let keptTurn = !finalReply.isEmpty || recordedMessages.count > 1
+                            let rawTurnMessages = turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [.user(userText), .assistant(finalReply)]
+                            let recordedMessages = wasStopped
+                                ? (Self.interruptedTurnMessages(from: rawTurnMessages, finalReply: finalReply) ?? rawTurnMessages)
+                                : rawTurnMessages
+                            let effectiveAssistantText = finalReply.isEmpty && wasStopped ? Self.interruptedPlaceholder : finalReply
+                            let keptTurn = !effectiveAssistantText.isEmpty || recordedMessages.count > 1
                             if keptTurn {
                                 turns.append(ChatTurnRecord(
                                     userText: userText,
-                                    assistantText: finalReply,
+                                    assistantText: effectiveAssistantText,
                                     transcriptMessages: recordedMessages,
                                     preTurnPosition: preTurnPosition,
                                     turnId: currentTurnId,
@@ -4582,7 +4680,10 @@ enum ChatREPL {
                                     pendingBgLaunch = nil
                                 }
                                 _ = inputMonitor.clearQueue()
-                                Terminal.writeError("  " + p.warn("(stopped; partial reply kept, use /undo or /retry if needed)") + "\n\n")
+                                let stoppedNote = finalReply.isEmpty
+                                    ? "(stopped; progress kept, say continue or use /undo or /retry)"
+                                    : "(stopped; partial reply kept, use /undo or /retry if needed)"
+                                Terminal.writeError("  " + p.warn(stoppedNote) + "\n\n")
                             } else {
                                 while let nextQ = inputMonitor.dequeueNext() {
                                     pendingQueuedInputs.append(nextQ)
@@ -4659,15 +4760,37 @@ enum ChatREPL {
                                 turnId: currentTurnId
                             )
                         }
-                        lastAbortedRetry = AbortedRetryInput(
-                            rawRetryText: rawUserText,
-                            attachmentSource: attachmentSourceText,
-                            displayText: displayTranscriptText,
-                            forcePlanMode: forcePlanMode,
-                            turnId: currentTurnId,
-                            commandChangedFiles: turnCommandChangedFiles.sorted(),
-                            hadLargeCommandRun: turnHadLargeCommandRun
-                        )
+                        let keptMsgs = !midTurnLLMSummarized
+                            ? Self.interruptedTurnMessages(
+                                from: turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [],
+                                finalReply: ""
+                            )
+                            : nil
+                        if let keptMsgs {
+                            turns.append(ChatTurnRecord(
+                                userText: userText,
+                                assistantText: Self.interruptedPlaceholder,
+                                transcriptMessages: keptMsgs,
+                                preTurnPosition: preTurnPosition,
+                                turnId: currentTurnId,
+                                rawRetryText: rawUserText,
+                                retryAttachmentSource: attachmentSourceText,
+                                retryDisplayText: displayTranscriptText,
+                                retryForcePlanMode: forcePlanMode,
+                                commandChangedFiles: turnCommandChangedFiles.sorted(),
+                                hadLargeCommandRun: turnHadLargeCommandRun
+                            ))
+                        } else {
+                            lastAbortedRetry = AbortedRetryInput(
+                                rawRetryText: rawUserText,
+                                attachmentSource: attachmentSourceText,
+                                displayText: displayTranscriptText,
+                                forcePlanMode: forcePlanMode,
+                                turnId: currentTurnId,
+                                commandChangedFiles: turnCommandChangedFiles.sorted(),
+                                hadLargeCommandRun: turnHadLargeCommandRun
+                            )
+                        }
                         let cancelledUsage = ChatTranscript.Usage(
                             promptTokens: 0,
                             completionTokens: 0,
@@ -4677,13 +4800,16 @@ enum ChatREPL {
                         )
                         transcript.writeTurnEnd(
                             stopReason: "stopped",
-                            kept: false,
+                            kept: keptMsgs != nil,
                             error: nil,
                             usage: cancelledUsage,
                             metrics: nil
                         )
                         _ = inputMonitor.clearQueue()
-                        Terminal.writeError("  \(p.dim("Stopped."))\n\n")
+                        let stoppedMsg = keptMsgs != nil
+                            ? p.warn("(stopped; progress kept, say continue or use /undo or /retry)")
+                            : p.dim("Stopped.")
+                        Terminal.writeError("  \(stoppedMsg)\n\n")
                     }
                     return
                 } catch {
@@ -4695,18 +4821,40 @@ enum ChatREPL {
                                 turnId: currentTurnId
                             )
                         }
-                        lastAbortedRetry = AbortedRetryInput(
-                            rawRetryText: rawUserText,
-                            attachmentSource: attachmentSourceText,
-                            displayText: displayTranscriptText,
-                            forcePlanMode: forcePlanMode,
-                            turnId: currentTurnId,
-                            commandChangedFiles: turnCommandChangedFiles.sorted(),
-                            hadLargeCommandRun: turnHadLargeCommandRun
-                        )
+                        let keptMsgs = !midTurnLLMSummarized
+                            ? Self.interruptedTurnMessages(
+                                from: turnStartIndex < convo.count ? Array(convo[turnStartIndex...]) : [],
+                                finalReply: ""
+                            )
+                            : nil
+                        if let keptMsgs {
+                            turns.append(ChatTurnRecord(
+                                userText: userText,
+                                assistantText: Self.interruptedPlaceholder,
+                                transcriptMessages: keptMsgs,
+                                preTurnPosition: preTurnPosition,
+                                turnId: currentTurnId,
+                                rawRetryText: rawUserText,
+                                retryAttachmentSource: attachmentSourceText,
+                                retryDisplayText: displayTranscriptText,
+                                retryForcePlanMode: forcePlanMode,
+                                commandChangedFiles: turnCommandChangedFiles.sorted(),
+                                hadLargeCommandRun: turnHadLargeCommandRun
+                            ))
+                        } else {
+                            lastAbortedRetry = AbortedRetryInput(
+                                rawRetryText: rawUserText,
+                                attachmentSource: attachmentSourceText,
+                                displayText: displayTranscriptText,
+                                forcePlanMode: forcePlanMode,
+                                turnId: currentTurnId,
+                                commandChangedFiles: turnCommandChangedFiles.sorted(),
+                                hadLargeCommandRun: turnHadLargeCommandRun
+                            )
+                        }
                         transcript.writeTurnEnd(
                             stopReason: "stopped",
-                            kept: false,
+                            kept: keptMsgs != nil,
                             error: nil,
                             usage: ChatTranscript.Usage(
                                 promptTokens: 0,
@@ -4718,7 +4866,10 @@ enum ChatREPL {
                             metrics: nil
                         )
                         _ = inputMonitor.clearQueue()
-                        Terminal.writeError("  \(p.dim("Stopped."))\n\n")
+                        let stoppedMsg = keptMsgs != nil
+                            ? p.warn("(stopped; progress kept, say continue or use /undo or /retry)")
+                            : p.dim("Stopped.")
+                        Terminal.writeError("  \(stoppedMsg)\n\n")
                         return
                     }
                     if midTurnLLMSummarized {
@@ -5296,15 +5447,38 @@ enum ChatREPL {
                                 turnId: currentTurnId
                             )
                         }
-                        lastAbortedRetry = AbortedRetryInput(
-                            rawRetryText: rawUserText,
-                            attachmentSource: attachmentSourceText,
-                            displayText: displayTranscriptText,
-                            forcePlanMode: forcePlanMode,
-                            turnId: currentTurnId,
-                            commandChangedFiles: turnCommandChangedFiles.sorted(),
-                            hadLargeCommandRun: turnHadLargeCommandRun
-                        )
+                        let keptMsgs = !midTurnLLMSummarized
+                            ? Self.interruptedTurnMessages(
+                                from: adjustedTurnStart < convo.count ? Array(convo[adjustedTurnStart...]) : [],
+                                finalReply: ""
+                            )
+                            : nil
+                        if let keptMsgs {
+                            turns.append(ChatTurnRecord(
+                                userText: userText,
+                                assistantText: Self.interruptedPlaceholder,
+                                userImages: localDecodedImages,
+                                transcriptMessages: keptMsgs,
+                                preTurnPosition: preTurnPosition,
+                                turnId: currentTurnId,
+                                rawRetryText: rawUserText,
+                                retryAttachmentSource: attachmentSourceText,
+                                retryDisplayText: displayTranscriptText,
+                                retryForcePlanMode: forcePlanMode,
+                                commandChangedFiles: turnCommandChangedFiles.sorted(),
+                                hadLargeCommandRun: turnHadLargeCommandRun
+                            ))
+                        } else {
+                            lastAbortedRetry = AbortedRetryInput(
+                                rawRetryText: rawUserText,
+                                attachmentSource: attachmentSourceText,
+                                displayText: displayTranscriptText,
+                                forcePlanMode: forcePlanMode,
+                                turnId: currentTurnId,
+                                commandChangedFiles: turnCommandChangedFiles.sorted(),
+                                hadLargeCommandRun: turnHadLargeCommandRun
+                            )
+                        }
                         let cancelledUsage = ChatTranscript.Usage(
                             promptTokens: 0,
                             completionTokens: 0,
@@ -5314,13 +5488,16 @@ enum ChatREPL {
                         )
                         transcript.writeTurnEnd(
                             stopReason: "stopped",
-                            kept: false,
+                            kept: keptMsgs != nil,
                             error: nil,
                             usage: cancelledUsage,
                             metrics: nil
                         )
                         _ = inputMonitor.clearQueue()
-                        Terminal.writeError("  \(p.dim("Stopped."))\n\n")
+                        let stoppedMsg = keptMsgs != nil
+                            ? p.warn("(stopped; progress kept, say continue or use /undo or /retry)")
+                            : p.dim("Stopped.")
+                        Terminal.writeError("  \(stoppedMsg)\n\n")
                         return
                     }
 
@@ -5367,7 +5544,7 @@ enum ChatREPL {
                             )
                             Terminal.writeError("  " + p.warn(fb.headline) + "\n")
                             Terminal.writeError("  " + p.dim(fb.hint) + "\n\n")
-                        } else if toolTurnInterrupted && (midTurnLLMSummarized || finalReply.isEmpty) {
+                        } else if toolTurnInterrupted && (midTurnLLMSummarized || Self.interruptedTurnMessages(from: adjustedTurnStart < convo.count ? Array(convo[adjustedTurnStart...]) : [], finalReply: finalReply) == nil) {
                             let rolledBack = midTurnLLMSummarized
                             rollbackTurnState(
                                 to: preTurnSnapshot,
@@ -5399,12 +5576,16 @@ enum ChatREPL {
                                 : "(stopped; use /retry if needed)"
                             Terminal.writeError("  " + p.warn(stopMsg) + "\n\n")
                         } else {
-                            let recordedMessages = adjustedTurnStart < convo.count ? Array(convo[adjustedTurnStart...]) : [.user(userText), .assistant(finalReply)]
-                            let keptTurn = !finalReply.isEmpty || recordedMessages.count > 1
+                            let rawTurnMessages = adjustedTurnStart < convo.count ? Array(convo[adjustedTurnStart...]) : [.user(userText), .assistant(finalReply)]
+                            let recordedMessages = toolTurnInterrupted
+                                ? (Self.interruptedTurnMessages(from: rawTurnMessages, finalReply: finalReply) ?? rawTurnMessages)
+                                : rawTurnMessages
+                            let effectiveAssistantText = finalReply.isEmpty && toolTurnInterrupted ? Self.interruptedPlaceholder : finalReply
+                            let keptTurn = !effectiveAssistantText.isEmpty || recordedMessages.count > 1
                             if keptTurn {
                                 turns.append(ChatTurnRecord(
                                     userText: userText,
-                                    assistantText: finalReply,
+                                    assistantText: effectiveAssistantText,
                                     userImages: localDecodedImages,
                                     transcriptMessages: recordedMessages,
                                     preTurnPosition: preTurnPosition,
@@ -5430,7 +5611,10 @@ enum ChatREPL {
                             )
                             if toolTurnInterrupted {
                                 _ = inputMonitor.clearQueue()
-                                Terminal.writeError("  " + p.warn("(stopped; partial reply kept, use /undo or /retry if needed)") + "\n\n")
+                                let stoppedNote = finalReply.isEmpty
+                                    ? "(stopped; progress kept, say continue or use /undo or /retry)"
+                                    : "(stopped; partial reply kept, use /undo or /retry if needed)"
+                                Terminal.writeError("  " + p.warn(stoppedNote) + "\n\n")
                             } else {
                                 while let nextQ = inputMonitor.dequeueNext() {
                                     pendingQueuedInputs.append(nextQ)
@@ -6532,7 +6716,12 @@ enum ChatREPL {
                                     lockStore = WorkspaceLockStore(storageDirectory: scope.stateDirectory)
                                     resetSessionCommandEdits()
                                     projectPerms = PermissionStore.loadProject(in: scope)
-                                    autoEditEnabled = scope.writable && (req.autoEdit || projectPerms.autoEdit)
+                                    autoEditEnabled = PermissionStore.defaultAutoEdit(
+                                        for: scope,
+                                        explicitAutoEdit: req.autoEdit,
+                                        explicitAsk: req.ask,
+                                        projectPerms: projectPerms
+                                    )
                                     if autoEditEnabled {
                                         activeMode = .autoEdit
                                     } else if activeMode == .autoEdit {
@@ -6809,7 +6998,12 @@ enum ChatREPL {
                                 lockStore = WorkspaceLockStore(storageDirectory: scope.stateDirectory)
                                 resetSessionCommandEdits()
                                 projectPerms = PermissionStore.loadProject(in: scope)
-                                autoEditEnabled = scope.writable && (req.autoEdit || projectPerms.autoEdit)
+                                autoEditEnabled = PermissionStore.defaultAutoEdit(
+                                    for: scope,
+                                    explicitAutoEdit: req.autoEdit,
+                                    explicitAsk: req.ask,
+                                    projectPerms: projectPerms
+                                )
                                 if autoEditEnabled {
                                     activeMode = .autoEdit
                                 } else if activeMode == .autoEdit {
