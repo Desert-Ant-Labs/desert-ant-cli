@@ -507,8 +507,12 @@ final class PermissionStoreTests: XCTestCase {
     }
 
     func testInterruptedTurnWithToolProgressIsPreservedForContinue() throws {
-        // Immediate stop before any tool work returns nil (nothing to keep).
-        XCTAssertNil(ChatREPL.interruptedTurnMessages(from: [.user("Write a blog outline")], finalReply: ""))
+        // Empty input returns nil; stopping before any tool call still preserves the user's prompt so "continue" works.
+        XCTAssertNil(ChatREPL.interruptedTurnMessages(from: [], finalReply: ""))
+        let earlyStop = try XCTUnwrap(ChatREPL.interruptedTurnMessages(from: [.user("Write a blog outline")], finalReply: ""))
+        XCTAssertEqual(earlyStop.map(\.role), [.user, .assistant])
+        XCTAssertEqual(earlyStop[0].content, "Write a blog outline")
+        XCTAssertEqual(earlyStop[1].content, ChatREPL.interruptedPlaceholder)
 
         // Stop after tool progress keeps user request + tool trace and closes cleanly with an assistant message.
         let raw: [LLMMessage] = [
@@ -531,7 +535,8 @@ final class PermissionStoreTests: XCTestCase {
         let balanced = try XCTUnwrap(ChatREPL.interruptedTurnMessages(from: dangling, finalReply: ""))
         XCTAssertEqual(balanced.map(\.role), [.user, .assistant, .user, .assistant])
 
-        // Transcript load preserves a stopped turn with `kept: true` and strict user/assistant alternation.
+        // Transcript load preserves BOTH new (`kept: true`) and legacy (`stopReason: stopped, kept: false`) stopped turns with tool progress,
+        // and balances dangling tool calls on resume.
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("da-interrupted-load-\(UUID().uuidString)", isDirectory: true)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -547,14 +552,24 @@ final class PermissionStoreTests: XCTestCase {
         writer.writeToolResult(callId: "c1", tool: "workspace_read_file", text: "ok", payload: "{\"content\":\"rules\"}", isError: false, declined: false, elapsedMs: 5)
         writer.writeTurnEnd(
             stopReason: "stopped",
-            kept: true,
+            kept: false, // Legacy CLI wrote kept: false on interrupted tool turns
             usage: ChatTranscript.Usage(promptTokens: 0, completionTokens: 0, totalTokens: 0, contextUsed: 100, contextWindow: 65536),
+            metrics: nil
+        )
+        writer.writeUser(text: "Continue")
+        writer.writeToolCall(callId: "c2", tool: "workspace_list_files", arguments: .object([:]))
+        writer.writeTurnEnd(
+            stopReason: "stopped",
+            kept: true,
+            usage: ChatTranscript.Usage(promptTokens: 0, completionTokens: 0, totalTokens: 0, contextUsed: 200, contextWindow: 65536),
             metrics: nil
         )
 
         let loaded = try XCTUnwrap(ChatTranscript.loadSession(from: writer.filePath))
-        XCTAssertEqual(loaded.turns.count, 1)
+        XCTAssertEqual(loaded.turns.count, 2)
         XCTAssertEqual(loaded.turns[0].userText, "Write a blog outline")
         XCTAssertEqual(loaded.turns[0].transcriptMessages.last?.role, .assistant)
+        XCTAssertEqual(loaded.turns[1].userText, "Continue")
+        XCTAssertEqual(loaded.turns[1].transcriptMessages.map(\.role), [.user, .assistant, .user, .assistant])
     }
 }

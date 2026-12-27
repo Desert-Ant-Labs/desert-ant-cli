@@ -7,18 +7,15 @@ import LLM
 enum ChatREPL {
     static let interruptedPlaceholder = "(Stopped by user before finishing.)"
 
-    /// Builds a role-alternating message slice for a turn interrupted by the user after tool
-    /// progress or partial output, so a follow-up message like "continue" keeps the user's
-    /// request and completed tool calls instead of starting blank. Returns `nil` if no tool
-    /// progress and no reply text exist yet.
+    /// Builds a role-alternating message slice for a turn interrupted by the user so a follow-up
+    /// message like "continue" keeps the user's request and any completed tool calls instead of
+    /// starting blank.
     static func interruptedTurnMessages(
         from rawMessages: [LLMMessage],
         finalReply: String
     ) -> [LLMMessage]? {
+        guard !rawMessages.isEmpty else { return nil }
         let trimmedReply = finalReply.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !rawMessages.isEmpty, rawMessages.count > 1 || !trimmedReply.isEmpty else {
-            return nil
-        }
         var out = rawMessages
         if !trimmedReply.isEmpty && out.last?.role != .assistant {
             out.append(.assistant(trimmedReply))
@@ -5855,17 +5852,23 @@ enum ChatREPL {
                     Terminal.writeError("  " + p.warn(fb.headline) + "\n")
                     Terminal.writeError("  " + p.dim(fb.hint) + "\n\n")
                 } else if wasInterrupted && rawMarkdownReply.isEmpty {
-                    rollbackTurnState(to: preTurnSnapshot)
-                    lastAbortedRetry = AbortedRetryInput(
+                    let keptMsgs: [LLMMessage] = [localUserMessage, .assistant(Self.interruptedPlaceholder)]
+                    turns.append(ChatTurnRecord(
+                        userText: effectiveVisionPrompt,
+                        assistantText: Self.interruptedPlaceholder,
+                        userImages: localDecodedImages,
+                        transcriptMessages: keptMsgs,
+                        preTurnPosition: preTurnPosition,
+                        turnId: currentTurnId,
                         rawRetryText: rawUserText,
-                        attachmentSource: attachmentSourceText,
-                        displayText: displayTranscriptText,
-                        forcePlanMode: forcePlanMode,
-                        turnId: currentTurnId
-                    )
+                        retryAttachmentSource: attachmentSourceText,
+                        retryDisplayText: displayTranscriptText,
+                        retryForcePlanMode: forcePlanMode
+                    ))
+                    replayHistoryIntoSession()
                     transcript.writeTurnEnd(
                         stopReason: "stopped",
-                        kept: false,
+                        kept: true,
                         usage: makeTurnUsage(
                             metrics: result.metrics,
                             contextUsed: session.position,
@@ -5874,7 +5877,7 @@ enum ChatREPL {
                         metrics: makeTurnMetrics(result.metrics)
                     )
                     _ = inputMonitor.clearQueue()
-                    Terminal.writeError("  " + p.warn("(stopped; use /retry if needed)") + "\n\n")
+                    Terminal.writeError("  " + p.warn("(stopped; prompt kept, say continue or use /undo or /retry)") + "\n\n")
                 } else {
                     let keptTurn = !rawMarkdownReply.isEmpty
                     if keptTurn {

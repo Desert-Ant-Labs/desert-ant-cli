@@ -39,6 +39,14 @@ struct TurnInputState: Sendable {
         return .cancelled
     }
 
+    /// Appends a newline inside a multi-line paste burst without submitting the draft yet.
+    mutating func appendPastedNewline() -> Event {
+        utf8Pending.removeAll()
+        expectedUTF8Count = 0
+        draft.append("\n")
+        return .draftChanged(draft)
+    }
+
     /// Processes a single non-escape byte (or a pasted byte).
     mutating func handleByte(_ byte: UInt8) -> Event? {
         if byte == 0x03 { // Ctrl-C
@@ -435,19 +443,38 @@ final class TurnInputMonitor: @unchecked Sendable {
     }
 
     private func readerLoop() {
+        var pushbackByte: UInt8? = nil
+
+        func readOneNonBlocking() -> Int {
+            var b: UInt8 = 0
+            let n = read(STDIN_FILENO, &b, 1)
+            if n == 1 {
+                pushbackByte = b
+                return 1
+            }
+            return n
+        }
+
         while shouldContinueReading() {
-            var byte: UInt8 = 0
-            let n = read(STDIN_FILENO, &byte, 1)
-            if n < 0 {
-                if errno == EINTR || errno == EAGAIN {
+            let byte: UInt8
+            if let b = pushbackByte {
+                pushbackByte = nil
+                byte = b
+            } else {
+                var b: UInt8 = 0
+                let n = read(STDIN_FILENO, &b, 1)
+                if n < 0 {
+                    if errno == EINTR || errno == EAGAIN {
+                        usleep(15_000)
+                        continue
+                    }
+                    break
+                }
+                if n == 0 {
                     usleep(15_000)
                     continue
                 }
-                break
-            }
-            if n == 0 {
-                usleep(15_000)
-                continue
+                byte = b
             }
             guard shouldContinueReading() else { break }
 
@@ -476,6 +503,27 @@ final class TurnInputMonitor: @unchecked Sendable {
                     processEscapeSequence(seq)
                 }
                 continue
+            }
+
+            if byte == 0x0D || byte == 0x0A {
+                // Collapse CRLF and coalesce unbracketed multi-line paste bursts so pasting a
+                // multi-line message while a turn is running queues one message instead of many.
+                if byte == 0x0D {
+                    usleep(5_000)
+                    if readOneNonBlocking() == 1, pushbackByte == 0x0A {
+                        pushbackByte = nil
+                    }
+                }
+                var hasMore = (pushbackByte != nil)
+                if !hasMore {
+                    usleep(25_000)
+                    hasMore = (readOneNonBlocking() == 1)
+                }
+                if hasMore {
+                    let event = lock.withLock { state.appendPastedNewline() }
+                    dispatchEvent(event)
+                    continue
+                }
             }
 
             processByte(byte)

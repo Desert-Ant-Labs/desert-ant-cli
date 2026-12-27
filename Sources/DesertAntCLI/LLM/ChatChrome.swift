@@ -408,6 +408,12 @@ enum ChatChrome {
         min(max(24, columns - 4), 84)
     }
 
+    /// Full terminal width (minus 2-column margins on each side) for composer rules,
+    /// status bar, and header card so wide terminals never leave half-width rails.
+    static func composerWidth(columns: Int = Terminal.columns) -> Int {
+        max(24, columns - 4)
+    }
+
     /// Visible character width of a string with ANSI CSI escape sequences removed.
     static func visibleLength(_ s: String) -> Int {
         var count = 0
@@ -556,7 +562,7 @@ enum ChatChrome {
         serverURL: String? = nil,
         palette p: Palette
     ) {
-        let width = cardWidth()
+        let width = composerWidth()
         let edBadge = edition == .desertAntSilver
             ? p.silverBadge()
             : p.editionLabel(edition.shortLabel)
@@ -786,7 +792,7 @@ enum ChatChrome {
         palette p: Palette
     ) -> LineEditor.ComposerChrome? {
         guard p.enabled else { return nil }
-        let width = cardWidth()
+        let width = composerWidth()
         let rule = "  " + p.rule(width)
         let wsLabel: String? = workspace.map { ws in
             var s = "\(ws.displayName) (\(ws.modeLabel))"
