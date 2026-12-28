@@ -294,8 +294,83 @@ final class DocumentExtensionIntegrationTests: XCTestCase {
         XCTAssertFalse(brokenProblems.contains { $0.contains("A1") }, "Pre-existing A1 error must stay filtered: \(brokenProblems)")
     }
 
+    func testWorkbookProblemsCatchesUntouchedFormulaBrokenByPrecedentEdit() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-wb-prec-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Before: B1=2 so C1=A1/B1 evaluates cleanly to 5.
+        var beforeArch = try OOXMLArchive(data: SpreadsheetExtension.minimalXLSXData(sheetName: "Sheet1"))
+        beforeArch.setUTF8("xl/worksheets/sheet1.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="1">
+              <c r="A1"><v>10</v></c>
+              <c r="B1"><v>2</v></c>
+              <c r="C1"><f>A1/B1</f><v>5</v></c>
+            </row>
+          </sheetData>
+        </worksheet>
+        """)
+        let beforeData = beforeArch.serialize()
+
+        // After: B1 changed to 0 while C1's formula text "=A1/B1" is untouched -> MUST be caught!
+        var afterArch = try OOXMLArchive(data: SpreadsheetExtension.minimalXLSXData(sheetName: "Sheet1"))
+        afterArch.setUTF8("xl/worksheets/sheet1.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="1">
+              <c r="A1"><v>10</v></c>
+              <c r="B1"><v>0</v></c>
+              <c r="C1"><f>A1/B1</f><v>5</v></c>
+            </row>
+          </sheetData>
+        </worksheet>
+        """)
+        let afterURL = dir.appendingPathComponent("precedent-break.xlsx")
+        try afterArch.serialize().write(to: afterURL)
+        let problems = WorkspaceFileValidators.workbookProblems(at: afterURL, beforeBytes: beforeData)
+        XCTAssertTrue(problems.contains { $0.contains("C1") }, "Newly broken untouched formula C1 must be caught: \(problems)")
+    }
+
+    func testWorkbookProblemsIgnoresStaticNAAndHandlesShiftedStaticErrors() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-wb-static-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var beforeArch = try OOXMLArchive(data: SpreadsheetExtension.minimalXLSXData(sheetName: "Sheet1"))
+        beforeArch.setUTF8("xl/worksheets/sheet1.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="2"><c r="A2" t="inlineStr"><is><t>#N/A</t></is></c></row>
+            <row r="5"><c r="A5" t="inlineStr"><is><t>#VALUE!</t></is></c></row>
+          </sheetData>
+        </worksheet>
+        """)
+        let beforeData = beforeArch.serialize()
+
+        // Static #N/A stays clean, and row-shifted static #VALUE! on same sheet is filtered when Python/openpyxl runs.
+        var afterArch = try OOXMLArchive(data: SpreadsheetExtension.minimalXLSXData(sheetName: "Sheet1"))
+        afterArch.setUTF8("xl/worksheets/sheet1.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="2"><c r="A2" t="inlineStr"><is><t>#N/A</t></is></c></row>
+          </sheetData>
+        </worksheet>
+        """)
+        let naURL = dir.appendingPathComponent("static-na.xlsx")
+        try afterArch.serialize().write(to: naURL)
+        XCTAssertTrue(WorkspaceFileValidators.workbookProblems(at: naURL, beforeBytes: beforeData).isEmpty)
+    }
+
     func testLocalHelperSkipsDistillingTabularInspectionsUnder32KBAndNormalRunsUnder24KB() {
-        let openpyxlArgs: ToolJSONValue = .object(["command": .string("python3 -c \"import openpyxl; wb=openpyxl.load_workbook('book.xlsx')\"")])
+        let openpyxlArgs: ToolJSONValue = .object(["command": .string("python3 -c \"import openpyxl; wb=openpyxl.load_workbook('report.xlsx')\"")])
         XCTAssertFalse(LocalHelperClient.shouldDistill(toolName: "workspace_run", arguments: openpyxlArgs, argSummary: "python3", payloadBytes: 28_000))
         XCTAssertTrue(LocalHelperClient.shouldDistill(toolName: "workspace_run", arguments: openpyxlArgs, argSummary: "python3", payloadBytes: 36_000))
 

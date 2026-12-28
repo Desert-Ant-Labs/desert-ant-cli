@@ -381,6 +381,11 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
             return [DocumentValidationIssue(code: "corrupt_xlsx", message: error.localizedDescription)]
         }
 
+        // When an authoritative external evaluator (such as LibreOffice) already recalculated and
+        // audited cell values, stop after structural ZIP/XML validation so stale cached XML values
+        // or shifted static error rows cannot contradict the authoritative pass.
+        guard evaluateFormulas else { return [] }
+
         var issues: [DocumentValidationIssue] = []
         let formulaErrors: Set<String> = ["#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!"]
 
@@ -388,7 +393,7 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
             for coord in sheet.cells.keys.sorted() {
                 guard let cell = sheet.cells[coord] else { continue }
                 let val = cell.displayValue
-                let upperVal = val.uppercased()
+                let upperVal = val.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
                 let hasFormula = cell.formula.map { !$0.isEmpty } ?? false
                 // Static non-formula "#N/A" cells are frequently intentional dataset values
                 // (e.g. "keep only #N/A rows"); only flag "#N/A" when produced by a formula.
@@ -401,7 +406,7 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
                     ))
                     continue
                 }
-                if evaluateFormulas, let formula = cell.formula, !formula.isEmpty, !Self.usesUnsupportedFormulaSyntax(formula) {
+                if let formula = cell.formula, !formula.isEmpty, !Self.usesUnsupportedFormulaSyntax(formula) {
                     let evaluated = evaluateFormula(formula, inSheet: sheet.name, workbook: wb)
                     if case .error(let errCode) = evaluated, errCode != "#NAME?" {
                         // Skip #NAME? for exotic Excel functions not yet in native evaluator; catch real #DIV/0!, #REF!, #VALUE!.

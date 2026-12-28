@@ -362,5 +362,178 @@ final class DocumentFormatHardeningTests: XCTestCase {
         XCTAssertTrue(outXML.contains("<w:del "), "Tracked multi-paragraph replacement must emit <w:del>")
         XCTAssertTrue(outXML.contains("<w:ins "), "Tracked multi-paragraph replacement must emit <w:ins>")
         XCTAssertTrue(outXML.contains("Article 28(3) of Regulation (EU) 2016/679"))
+        // Both original paragraphs should remain represented inside <w:del> so Reject restores them cleanly.
+        XCTAssertTrue(outXML.contains("OPTION 1: Article 28(3)"))
+        XCTAssertTrue(outXML.contains("OPTION 2: Article 29(3) of Regulation (EU) 2018/1725]"))
+    }
+
+    func testWordMultiParagraphReplaceIsolatesTableCellsAndTablesAndSupportsReplaceAllAndHint() throws {
+        let dir = try makeTempDir("word-multiparagraph-isolation")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let docxURL = dir.appendingPathComponent("table-isolation.docx")
+
+        var archive = try OOXMLArchive(data: WordExtension.minimalDOCXData(title: "Isolation"))
+        archive.setUTF8("word/document.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body>
+            <w:p><w:r><w:t>Before table text</w:t></w:r></w:p>
+            <w:tbl>
+              <w:tr>
+                <w:tc><w:p><w:r><w:t>CellAlpha</w:t></w:r></w:p></w:tc>
+                <w:tc><w:p><w:r><w:t>CellBeta</w:t></w:r></w:p></w:tc>
+              </w:tr>
+            </w:tbl>
+            <w:p><w:r><w:t>After table text</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Prefix: First line</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Second line :Suffix</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Prefix: First line</w:t></w:r></w:p>
+            <w:p><w:r><w:t>Second line :Suffix</w:t></w:r></w:p>
+            <w:sectPr/>
+          </w:body>
+        </w:document>
+        """)
+        try archive.serialize().write(to: docxURL)
+
+        let word = WordExtension()
+
+        // Must NOT match across separate table cells.
+        XCTAssertThrowsError(try word.planEdit(
+            at: docxURL,
+            operations: [
+                DocumentOperation(op: "replace_text", params: [
+                    "old": .string("CellAlpha CellBeta"),
+                    "new": .string("MERGED"),
+                ]),
+            ],
+            options: DocumentEditOptions(trackChanges: false, author: "Test")
+        ))
+
+        // Must NOT jump across a <w:tbl> separating two body paragraphs.
+        XCTAssertThrowsError(try word.planEdit(
+            at: docxURL,
+            operations: [
+                DocumentOperation(op: "replace_text", params: [
+                    "old": .string("Before table text After table text"),
+                    "new": .string("JUMPED"),
+                ]),
+            ],
+            options: DocumentEditOptions(trackChanges: false, author: "Test")
+        ))
+
+        // Near-miss error should include closest paragraph hint.
+        do {
+            _ = try word.planEdit(
+                at: docxURL,
+                operations: [
+                    DocumentOperation(op: "replace_text", params: [
+                        "old": .string("Before table text WITH TYPO"),
+                        "new": .string("X"),
+                    ]),
+                ],
+                options: DocumentEditOptions(trackChanges: false, author: "Test")
+            )
+            XCTFail("Expected near-miss replace_text to throw")
+        } catch {
+            XCTAssertTrue(error.localizedDescription.contains("Closest paragraph text"), "Expected closest paragraph hint: \(error)")
+        }
+
+        // Plain (tracked: false) replaceAll: true across 2 sibling multi-paragraph spans must update both and preserve prefix/suffix.
+        let plainPlan = try word.planEdit(
+            at: docxURL,
+            operations: [
+                DocumentOperation(op: "replace_text", params: [
+                    "old": .string("First line Second line"),
+                    "new": .string("Combined"),
+                    "all": .bool(true),
+                    "track_changes": .bool(false),
+                ]),
+            ],
+            options: DocumentEditOptions(trackChanges: false, author: "Test")
+        )
+        let plainXML = try OOXMLArchive(data: plainPlan.proposedBytes).readUTF8("word/document.xml")
+        XCTAssertEqual(plainXML.components(separatedBy: "Prefix: Combined :Suffix").count - 1, 2)
+    }
+
+    func testXLSXUnsupportedFormulaSyntaxRespectsStringLiterals() throws {
+        let dir = try makeTempDir("xlsx-syntax-literals")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let xlsxURL = dir.appendingPathComponent("syntax.xlsx")
+
+        var archive = try OOXMLArchive(data: SpreadsheetExtension.minimalXLSXData(sheetName: "Sheet1"))
+        archive.setUTF8("xl/worksheets/sheet1.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="1">
+              <c r="A1" t="inlineStr"><is><t>@</t></is></c>
+              <c r="B1"><f>_xlfn.XLOOKUP(A1,A1:A1,A1:A1)</f><v>@</v></c>
+              <c r="C1"><f>IF(A1="@",1/0,2)</f></c>
+              <c r="D1"><f>[External.xlsx]Sheet1!A1+1</f><v>2</v></c>
+            </row>
+          </sheetData>
+        </worksheet>
+        """)
+        try archive.serialize().write(to: xlsxURL)
+
+        let xl = SpreadsheetExtension()
+        let issues = xl.validate(at: xlsxURL, evaluateFormulas: true)
+        XCTAssertFalse(issues.contains { $0.location == "Sheet1!B1" }, "_xlfn formula must be skipped")
+        XCTAssertFalse(issues.contains { $0.location == "Sheet1!D1" }, "External workbook ref must be skipped")
+        XCTAssertTrue(issues.contains { $0.location == "Sheet1!C1" && $0.code == "formula_eval_error" }, "Quoted @ in IF must still evaluate and catch 1/0: \(issues)")
+    }
+
+    func testPDFFillFormReportsRemainingUnfilledTextFields() throws {
+        // Minimal valid PDF 1.4 with two AcroForm text fields ("FirstName" and "LastName").
+        let objects: [String] = [
+            "1 0 obj\n<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>\nendobj\n",
+            "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n",
+            "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R] >>\nendobj\n",
+            "4 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T (FirstName) /V () /Rect [50 700 200 720] /P 3 0 R >>\nendobj\n",
+            "5 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T (LastName) /V () /Rect [50 660 200 680] /P 3 0 R >>\nendobj\n",
+        ]
+        var pdf = "%PDF-1.4\n"
+        var offsets: [Int] = []
+        for obj in objects {
+            offsets.append(pdf.utf8.count)
+            pdf.append(obj)
+        }
+        let xrefPos = pdf.utf8.count
+        pdf.append("xref\n0 \(objects.count + 1)\n0000000000 65535 f \n")
+        for off in offsets {
+            pdf.append(String(format: "%010d 00000 n \n", off))
+        }
+        pdf.append("trailer\n<< /Size \(objects.count + 1) /Root 1 0 R >>\nstartxref\n\(xrefPos)\n%%EOF\n")
+
+        let dir = try makeTempDir("pdf-fill-summary")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pdfURL = dir.appendingPathComponent("form.pdf")
+        let origData = Data(pdf.utf8)
+        try origData.write(to: pdfURL)
+
+        let ext = PDFExtension()
+        // Test cross-platform path directly
+        let crossPlan = try ext.planEditCrossPlatform(
+            at: pdfURL,
+            beforeData: origData,
+            operations: [
+                DocumentOperation(op: "fill_form", params: ["fields": .object(["FirstName": .string("Ada")])])
+            ],
+            options: DocumentEditOptions()
+        )
+        XCTAssertTrue(crossPlan.summary.contains("Remaining unfilled text fields (1)"), "Cross-platform summary should report 1 remaining field: \(crossPlan.summary)")
+        XCTAssertTrue(crossPlan.summary.contains("LastName"), "Cross-platform summary should name LastName: \(crossPlan.summary)")
+        XCTAssertFalse(crossPlan.summary.contains("FirstName"), "Filled field FirstName should not be listed as unfilled: \(crossPlan.summary)")
+
+        // Test platform default planEdit (PDFKit on macOS, PurePDFEditor on Linux/Windows)
+        let nativePlan = try ext.planEdit(
+            at: pdfURL,
+            operations: [
+                DocumentOperation(op: "fill_form", params: ["fields": .object(["FirstName": .string("Ada")])])
+            ],
+            options: DocumentEditOptions()
+        )
+        XCTAssertTrue(nativePlan.summary.contains("Remaining unfilled text fields (1)"), "Native summary should report 1 remaining field: \(nativePlan.summary)")
+        XCTAssertTrue(nativePlan.summary.contains("LastName"), "Native summary should name LastName: \(nativePlan.summary)")
     }
 }

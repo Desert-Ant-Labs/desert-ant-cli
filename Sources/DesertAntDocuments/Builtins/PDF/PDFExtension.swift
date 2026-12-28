@@ -324,21 +324,30 @@ public struct PDFExtension: DocumentExtension, Sendable {
                     }
                 }
                 var unfilledByPage: [String] = []
+                var totalUnfilled = 0
                 for i in 0..<doc.pageCount {
                     guard let page = doc.page(at: i) else { continue }
+                    var seenOnPage: Set<String> = []
                     var missingOnPage: [String] = []
                     for ann in page.annotations where ann.type == "Widget" {
                         guard ann.widgetFieldType == .text, let name = ann.fieldName, !name.isEmpty else { continue }
                         let cur = (ann.widgetStringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
-                        if cur.isEmpty { missingOnPage.append(name) }
+                        if cur.isEmpty, seenOnPage.insert(name).inserted {
+                            missingOnPage.append(name)
+                        }
                     }
                     if !missingOnPage.isEmpty {
-                        unfilledByPage.append("Page \(i + 1): \(missingOnPage.prefix(6).joined(separator: ", "))")
+                        totalUnfilled += missingOnPage.count
+                        let shown = missingOnPage.prefix(6).joined(separator: ", ")
+                        let overflow = missingOnPage.count > 6 ? " (+\(missingOnPage.count - 6) more)" : ""
+                        unfilledByPage.append("Page \(i + 1): \(shown)\(overflow)")
                     }
                 }
-                let unfilledNote = unfilledByPage.isEmpty
+                let pageSummary = unfilledByPage.prefix(4).joined(separator: "; ")
+                let pageOverflow = unfilledByPage.count > 4 ? "; +\(unfilledByPage.count - 4) more page(s)" : ""
+                let unfilledNote = totalUnfilled == 0
                     ? ""
-                    : ". Remaining unfilled text fields: \(unfilledByPage.prefix(4).joined(separator: "; "))"
+                    : ". Remaining unfilled text fields (\(totalUnfilled)): \(pageSummary)\(pageOverflow)"
                 summaries.append("Filled \(filled) form field(s)\(unfilledNote)")
 
             case "rotate_pages":
@@ -489,12 +498,22 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 let (nextData, filled) = try PurePDFEditor.fillForm(data: workingData, fields: fields)
                 workingData = nextData
                 let afterStore = PurePDFEditor.unpackObjects(from: workingData)
-                let remaining = PurePDFEditor.extractFormFields(from: afterStore)
-                    .filter { $0.fieldType == "Tx" && $0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                let extractedFields = PurePDFEditor.extractFormFields(from: afterStore)
+                let fieldObjNums = Set(extractedFields.map(\.objNum))
+                var seenNames: Set<String> = []
+                let remaining = extractedFields
+                    .filter { f in
+                        f.fieldType == "Tx"
+                            && f.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            && !f.kidObjNums.contains(where: { fieldObjNums.contains($0) })
+                    }
                     .map(\.name)
+                    .filter { seenNames.insert($0).inserted }
+                let shownRem = remaining.prefix(12).joined(separator: ", ")
+                let remOverflow = remaining.count > 12 ? " (+\(remaining.count - 12) more)" : ""
                 let remNote = remaining.isEmpty
                     ? ""
-                    : ". Remaining unfilled text fields (\(remaining.count)): \(remaining.prefix(12).joined(separator: ", "))"
+                    : ". Remaining unfilled text fields (\(remaining.count)): \(shownRem)\(remOverflow)"
                 summaries.append("Filled \(filled) form field(s)\(remNote)")
 
             case "rotate_pages":

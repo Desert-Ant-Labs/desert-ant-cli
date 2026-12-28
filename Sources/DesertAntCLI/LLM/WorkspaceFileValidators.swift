@@ -286,7 +286,7 @@ enum WorkspaceFileValidators {
 
         if let python {
             let script = """
-            import os, shutil, subprocess, sys, tempfile
+            import os, pathlib, shutil, subprocess, sys, tempfile
             try:
                 import openpyxl
             except ImportError:
@@ -299,6 +299,7 @@ enum WorkspaceFileValidators {
                 has_formula = False
                 formulas = {}
                 static_errs = {}
+                static_vals = {}
                 for name in wb.sheetnames:
                     ws = wb[name]
                     for row in ws.iter_rows():
@@ -308,8 +309,11 @@ enum WorkspaceFileValidators {
                                 if v.startswith("="):
                                     has_formula = True
                                     formulas[(name, c.coordinate)] = v
-                                elif v.upper() != "#N/A" and any(v.startswith(e) for e in errs):
-                                    static_errs[(name, c.coordinate)] = f"{name}!{c.coordinate} has error {v}"
+                                else:
+                                    v_up = v.strip().upper()
+                                    if not v_up.startswith("#N/A") and any(v.startswith(e) for e in errs):
+                                        static_errs[(name, c.coordinate)] = f"{name}!{c.coordinate} has error {v}"
+                                        static_vals[(name, c.coordinate)] = v_up
                 calc_errs = {}
                 recalc_ok = False
                 if has_formula and use_soffice and shutil.which("soffice"):
@@ -317,10 +321,11 @@ enum WorkspaceFileValidators {
                     profile = os.path.join(tmp, "lo-profile")
                     try:
                         r = subprocess.run(
-                            ["soffice", f"-env:UserInstallation=file://{profile}", "--headless", "--convert-to", "xlsx", "--outdir", tmp, p],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12
+                            ["soffice", f"-env:UserInstallation={pathlib.Path(profile).as_uri()}", "--headless", "--convert-to", "xlsx", "--outdir", tmp, p],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10
                         )
-                        out_path = os.path.join(tmp, os.path.basename(p))
+                        out_name = os.path.splitext(os.path.basename(p))[0] + ".xlsx"
+                        out_path = os.path.join(tmp, out_name)
                         if r.returncode == 0 and os.path.exists(out_path):
                             recalc_ok = True
                             wbv = openpyxl.load_workbook(out_path, data_only=True)
@@ -331,7 +336,7 @@ enum WorkspaceFileValidators {
                                         v = c.value
                                         if isinstance(v, str) and any(v.startswith(e) for e in errs):
                                             f = formulas.get((name, c.coordinate), "")
-                                            if not f and v.upper() == "#N/A":
+                                            if not f and v.strip().upper().startswith("#N/A"):
                                                 continue
                                             extra = f" (formula {f})" if f else ""
                                             calc_errs[(name, c.coordinate)] = f"{name}!{c.coordinate} evaluates to {v}{extra}"
@@ -341,10 +346,10 @@ enum WorkspaceFileValidators {
                         shutil.rmtree(tmp, ignore_errors=True)
                 elif not has_formula:
                     recalc_ok = True
-                return formulas, static_errs, calc_errs, recalc_ok
+                return formulas, static_errs, static_vals, calc_errs, recalc_ok
 
             try:
-                formulas, static_errs, calc_errs, recalc_ok = scan_book(path, True)
+                formulas, static_errs, static_vals, calc_errs, recalc_ok = scan_book(path, True)
             except Exception as e:
                 print(f"Could not open workbook: {e}")
                 sys.exit(0)
@@ -354,19 +359,22 @@ enum WorkspaceFileValidators {
             all_errs.update(calc_errs)
             if all_errs and before_path and os.path.exists(before_path):
                 try:
-                    b_formulas, b_static, b_calc, _ = scan_book(before_path, bool(calc_errs))
+                    b_formulas, b_static, b_static_vals, b_calc, b_recalc_ok = scan_book(before_path, bool(calc_errs))
                     b_err_keys = set(b_static.keys()) | set(b_calc.keys())
-                    # Also collect non-formula error tokens present anywhere in before_path
-                    # so row deletion/sorting shifting static error rows does not false-alarm.
-                    b_static_tokens = {msg.rsplit(" ", 1)[-1].upper() for msg in b_static.values()}
+                    # Scope row-shift static error deduplication per sheet using exact raw error tokens
+                    # so deleting/sorting rows on one sheet does not false-alarm, while new errors on
+                    # another sheet are still reported.
+                    b_static_sheet_tokens = {(sheet, val) for (sheet, _), val in b_static_vals.items()}
                     filtered = {}
                     for k, msg in all_errs.items():
-                        # Skip cells that already had an error in the original workbook, or untouched identical formulas.
+                        # Skip cells that already had an error in the original workbook.
                         if k in b_err_keys:
                             continue
-                        if k in formulas and b_formulas.get(k) == formulas.get(k):
+                        # Only fall back to identical-formula skipping when before_path could not be recalculated;
+                        # when b_recalc_ok is True, newly broken untouched formulas (e.g. from precedent edits) MUST be caught.
+                        if not b_recalc_ok and k in formulas and b_formulas.get(k) == formulas.get(k):
                             continue
-                        if k not in formulas and msg.rsplit(" ", 1)[-1].upper() in b_static_tokens:
+                        if k not in formulas and (k[0], static_vals.get(k, "")) in b_static_sheet_tokens:
                             continue
                         filtered[k] = msg
                     all_errs = filtered
@@ -380,7 +388,11 @@ enum WorkspaceFileValidators {
             proc.arguments = ["-I", "-X", "utf8", "-c", script, url.path, tempBeforeURL?.path ?? ""]
             proc.currentDirectoryURL = FileManager.default.temporaryDirectory
             let baseEnv = ProcessInfo.processInfo.environment
-            let safeKeys = ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR"]
+            let safeKeys = [
+                "PATH", "PATHEXT", "COMSPEC", "HOME", "USERPROFILE",
+                "APPDATA", "LOCALAPPDATA", "TMPDIR", "TEMP", "TMP",
+                "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR",
+            ]
             proc.environment = Dictionary(uniqueKeysWithValues: safeKeys.compactMap { k in
                 baseEnv.first(where: { $0.key.uppercased() == k }).map { ($0.key, $0.value) }
             })
@@ -396,7 +408,7 @@ enum WorkspaceFileValidators {
                     try? outHandle.close()
                     outDone.signal()
                 }
-                let deadline = ProcessInfo.processInfo.systemUptime + 18.0
+                let deadline = ProcessInfo.processInfo.systemUptime + (tempBeforeURL != nil ? 26.0 : 16.0)
                 while proc.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
                     Thread.sleep(forTimeInterval: 0.05)
                 }

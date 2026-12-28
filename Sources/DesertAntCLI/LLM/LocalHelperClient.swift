@@ -472,7 +472,7 @@ enum LocalHelperClient {
             return false
         }
         let lower = cmd.lowercased()
-        let markers = ["openpyxl", "read_csv", "read_excel", "book.xlsx", ".xlsx", ".xls", ".ods", ".csv", "csv.reader", "csv.dictreader"]
+        let markers = ["openpyxl", "read_csv", "read_excel", ".xlsx", ".xls", ".ods", ".csv", "csv.reader", "csv.dictreader"]
         return markers.contains { lower.contains($0) }
     }
 

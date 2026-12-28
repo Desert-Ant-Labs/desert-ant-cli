@@ -574,13 +574,13 @@ public struct WordExtension: DocumentExtension, Sendable {
                     if !replaceAll && count > 0 { break }
                 }
                 if count == 0 {
-                    // Fallback: target may span 2..6 consecutive paragraphs (e.g. multi-line clause
-                    // placeholders in legal DOCX files). Match across adjacent paragraphs using
-                    // whitespace/punctuation normalization and apply tracked or plain edits cleanly.
+                    // Fallback: target may span 2..6 consecutive sibling paragraphs within the same
+                    // container (e.g. multi-line clause placeholders in legal DOCX files).
                     count += replaceAcrossConsecutiveParagraphs(
                         in: body,
                         old: old,
                         new: replacement,
+                        replaceAll: replaceAll,
                         tracked: track,
                         author: author,
                         date: isoDate,
@@ -1077,101 +1077,211 @@ public struct WordExtension: DocumentExtension, Sendable {
         archive.setUTF8("word/comments.xml", text: commentsRoot.serialize(xmlDeclaration: true))
     }
 
-    /// Fallback when a `replace_text` target spans 2..6 consecutive `<w:p>` paragraphs (common in
-    /// legal/contract DOCX placeholders). Replaces the matched span across those paragraphs,
-    /// preserving tracked `<w:del>`/`<w:ins>` markup when `tracked == true`.
+    /// Collects maximal contiguous runs of sibling `<w:p>` elements within each container
+    /// (`body`, `<w:sdtContent>`, `<w:tc>`), never merging across tables, separate table cells,
+    /// or nested drawing textboxes.
+    private func collectContiguousParagraphGroups(in container: XMLNode) -> [[XMLNode]] {
+        var groups: [[XMLNode]] = []
+        var currentRun: [XMLNode] = []
+        func flushRun() {
+            if currentRun.count >= 2 {
+                groups.append(currentRun)
+            }
+            currentRun.removeAll(keepingCapacity: true)
+        }
+        for child in container.elementChildren {
+            switch child.localName {
+            case "p":
+                currentRun.append(child)
+            case "sdt":
+                flushRun()
+                if let content = child.firstChild(localName: "sdtContent") {
+                    groups.append(contentsOf: collectContiguousParagraphGroups(in: content))
+                }
+            case "tbl":
+                flushRun()
+                for tr in child.children(localName: "tr") {
+                    for tc in tr.children(localName: "tc") {
+                        groups.append(contentsOf: collectContiguousParagraphGroups(in: tc))
+                    }
+                }
+            default:
+                flushRun()
+            }
+        }
+        flushRun()
+        return groups
+    }
+
+    private func hasOpaqueStructuralChildren(_ p: XMLNode) -> Bool {
+        let protectedNames: Set<String> = [
+            "commentRangeStart", "commentRangeEnd", "commentReference",
+            "bookmarkStart", "bookmarkEnd", "drawing", "pict", "object",
+            "hyperlink", "ins", "del",
+        ]
+        for node in p.elementChildren {
+            if protectedNames.contains(node.localName) { return true }
+            if node.localName == "r" {
+                for rChild in node.elementChildren where protectedNames.contains(rChild.localName) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    /// Fallback when a `replace_text` target spans 2..6 consecutive sibling `<w:p>` paragraphs
+    /// within the same container. Replaces the matched span across those paragraphs, preserving
+    /// tracked `<w:del>`/`<w:ins>` markup when `tracked == true` so both Accept and Reject in
+    /// Word remain faithful.
     private func replaceAcrossConsecutiveParagraphs(
         in body: XMLNode,
         old: String,
         new: String,
+        replaceAll: Bool,
         tracked: Bool,
         author: String,
         date: String,
         revID: inout Int
     ) -> Int {
-        let paragraphs = body.descendants(localName: "p")
-        guard paragraphs.count >= 2 else { return 0 }
-        let texts = paragraphs.map { extractParagraphText($0, includeTrackedChanges: false) }
+        let groups = collectContiguousParagraphGroups(in: body)
+        var totalReplaced = 0
 
-        for startIdx in 0..<(paragraphs.count - 1) {
-            var combined = texts[startIdx]
-            var offsets: [(pIdx: Int, start: Int, end: Int)] = [(startIdx, 0, combined.count)]
-            let maxEnd = min(paragraphs.count, startIdx + 6)
-            for endIdx in (startIdx + 1)..<maxEnd {
-                combined.append(" ")
-                let pStart = combined.count
-                combined.append(texts[endIdx])
-                offsets.append((endIdx, pStart, combined.count))
-                guard let bounds = findMatchBounds(in: combined, target: old) else { continue }
-                // Ensure the match actually starts inside `startIdx` and reaches `endIdx`.
-                guard bounds.start < offsets[0].end, bounds.end > offsets.last!.start else { continue }
+        for paragraphs in groups {
+            let texts = paragraphs.map { extractParagraphText($0, includeTrackedChanges: false) }
+            var startIdx = 0
+            while startIdx < paragraphs.count - 1 {
+                var combined = texts[startIdx]
+                var offsets: [(pIdx: Int, start: Int, end: Int)] = [(startIdx, 0, combined.count)]
+                let maxEnd = min(paragraphs.count, startIdx + 6)
+                var matchedEndIdx: Int? = nil
 
-                let chars = Array(combined)
-                let matchedText = String(chars[bounds.start..<bounds.end])
-                let firstPara = paragraphs[startIdx]
-                let firstStyle = firstPara.firstChild(localName: "r")?.firstChild(localName: "rPr")
-                let prefixInFirst = String(Array(texts[startIdx]).prefix(bounds.start))
-                let endLocal = max(0, bounds.end - offsets.last!.start)
-                let suffixInLast = String(Array(texts[endIdx]).dropFirst(endLocal))
+                for endIdx in (startIdx + 1)..<maxEnd {
+                    combined.append(" ")
+                    let pStart = combined.count
+                    combined.append(texts[endIdx])
+                    offsets.append((endIdx, pStart, combined.count))
+                    guard let bounds = findMatchBounds(in: combined, target: old) else { continue }
+                    // Ensure the match actually starts inside `startIdx` and reaches `endIdx`.
+                    guard bounds.start < offsets[0].end, bounds.end > offsets.last!.start else { continue }
+                    // Never silently strip comments, bookmarks, drawings, hyperlinks, or prior tracked changes.
+                    let spanParagraphs = paragraphs[startIdx...endIdx]
+                    guard !spanParagraphs.contains(where: hasOpaqueStructuralChildren) else { continue }
 
-                if tracked {
-                    let fullOldFirst = prefixInFirst + matchedText + suffixInLast
-                    let fullNewFirst = prefixInFirst + new + suffixInLast
-                    // Rebuild first paragraph with prefix + <w:del> + <w:ins> + suffix
-                    let pPr = firstPara.firstChild(localName: "pPr")
-                    firstPara.children = pPr.map { [.element($0)] } ?? []
-                    if !prefixInFirst.isEmpty {
-                        firstPara.children.append(.element(makeRunNode(text: prefixInFirst, style: firstStyle)))
+                    let firstPara = paragraphs[startIdx]
+                    let firstStyle = firstPara.firstChild(localName: "r")?.firstChild(localName: "rPr")
+                    let firstChars = Array(texts[startIdx])
+                    let clampedStart = min(bounds.start, firstChars.count)
+                    let prefixInFirst = String(firstChars.prefix(clampedStart))
+                    let deletedInFirst = String(firstChars.dropFirst(clampedStart))
+
+                    let lastChars = Array(texts[endIdx])
+                    let endLocal = min(lastChars.count, max(0, bounds.end - offsets.last!.start))
+                    let deletedInLast = String(lastChars.prefix(endLocal))
+                    let suffixInLast = String(lastChars.dropFirst(endLocal))
+
+                    if tracked {
+                        let firstPPr = firstPara.firstChild(localName: "pPr")
+                        firstPara.children = firstPPr.map { [.element($0)] } ?? []
+                        if !prefixInFirst.isEmpty {
+                            firstPara.children.append(.element(makeRunNode(text: prefixInFirst, style: firstStyle)))
+                        }
+                        if !deletedInFirst.isEmpty {
+                            let delID = String(revID); revID += 1
+                            var delChildren: [XMLNode.XMLChild] = []
+                            if let s = firstStyle { delChildren.append(.element(s)) }
+                            delChildren.append(.element(XMLNode(name: "w:delText", attributes: [("xml:space", "preserve")], children: [.text(deletedInFirst)])))
+                            firstPara.children.append(.element(XMLNode(
+                                name: "w:del",
+                                attributes: [("w:id", delID), ("w:author", author), ("w:date", date)],
+                                children: [.element(XMLNode(name: "w:r", children: delChildren))]
+                            )))
+                        }
+                        if !new.isEmpty {
+                            let insID = String(revID); revID += 1
+                            firstPara.children.append(.element(XMLNode(
+                                name: "w:ins",
+                                attributes: [("w:id", insID), ("w:author", author), ("w:date", date)],
+                                children: [.element(makeRunNode(text: new, style: firstStyle))]
+                            )))
+                        }
+                        for mid in (startIdx + 1)..<endIdx {
+                            let p = paragraphs[mid]
+                            let midText = texts[mid]
+                            let midStyle = p.firstChild(localName: "r")?.firstChild(localName: "rPr")
+                            let pPr = p.firstChild(localName: "pPr")
+                            p.children = pPr.map { [.element($0)] } ?? []
+                            if !midText.isEmpty {
+                                let delID = String(revID); revID += 1
+                                var delChildren: [XMLNode.XMLChild] = []
+                                if let s = midStyle { delChildren.append(.element(s)) }
+                                delChildren.append(.element(XMLNode(name: "w:delText", attributes: [("xml:space", "preserve")], children: [.text(midText)])))
+                                p.children.append(.element(XMLNode(
+                                    name: "w:del",
+                                    attributes: [("w:id", delID), ("w:author", author), ("w:date", date)],
+                                    children: [.element(XMLNode(name: "w:r", children: delChildren))]
+                                )))
+                            }
+                        }
+                        let lastPara = paragraphs[endIdx]
+                        let lastStyle = lastPara.firstChild(localName: "r")?.firstChild(localName: "rPr")
+                        let lastPPr = lastPara.firstChild(localName: "pPr")
+                        lastPara.children = lastPPr.map { [.element($0)] } ?? []
+                        if !deletedInLast.isEmpty {
+                            let delID = String(revID); revID += 1
+                            var delChildren: [XMLNode.XMLChild] = []
+                            if let s = lastStyle { delChildren.append(.element(s)) }
+                            delChildren.append(.element(XMLNode(name: "w:delText", attributes: [("xml:space", "preserve")], children: [.text(deletedInLast)])))
+                            lastPara.children.append(.element(XMLNode(
+                                name: "w:del",
+                                attributes: [("w:id", delID), ("w:author", author), ("w:date", date)],
+                                children: [.element(XMLNode(name: "w:r", children: delChildren))]
+                            )))
+                        }
+                        if !suffixInLast.isEmpty {
+                            lastPara.children.append(.element(makeRunNode(text: suffixInLast, style: lastStyle)))
+                        }
+                    } else {
+                        rewriteParagraphContent(firstPara, text: prefixInFirst + new + suffixInLast, runStyle: firstStyle)
+                        for mid in (startIdx + 1)...endIdx {
+                            let p = paragraphs[mid]
+                            let pPr = p.firstChild(localName: "pPr")
+                            p.children = pPr.map { [.element($0)] } ?? []
+                        }
                     }
-                    let delID = String(revID); revID += 1
-                    var delChildren: [XMLNode.XMLChild] = []
-                    if let s = firstStyle { delChildren.append(.element(s)) }
-                    delChildren.append(.element(XMLNode(name: "w:delText", attributes: [("xml:space", "preserve")], children: [.text(matchedText)])))
-                    firstPara.children.append(.element(XMLNode(
-                        name: "w:del",
-                        attributes: [("w:id", delID), ("w:author", author), ("w:date", date)],
-                        children: [.element(XMLNode(name: "w:r", children: delChildren))]
-                    )))
-                    if !new.isEmpty {
-                        let insID = String(revID); revID += 1
-                        firstPara.children.append(.element(XMLNode(
-                            name: "w:ins",
-                            attributes: [("w:id", insID), ("w:author", author), ("w:date", date)],
-                            children: [.element(makeRunNode(text: new, style: firstStyle))]
-                        )))
-                    }
-                    if !suffixInLast.isEmpty {
-                        firstPara.children.append(.element(makeRunNode(text: suffixInLast, style: firstStyle)))
-                    }
-                    _ = (fullOldFirst, fullNewFirst)
+
+                    totalReplaced += 1
+                    matchedEndIdx = endIdx
+                    break
+                }
+
+                if let consumedEnd = matchedEndIdx {
+                    if !replaceAll { return totalReplaced }
+                    startIdx = consumedEnd + 1
                 } else {
-                    rewriteParagraphContent(firstPara, text: prefixInFirst + new + suffixInLast, runStyle: firstStyle)
+                    startIdx += 1
                 }
-
-                // Clear the consumed trailing paragraphs (preserving `<w:pPr>` so XML stays valid).
-                for mid in (startIdx + 1)...endIdx {
-                    let p = paragraphs[mid]
-                    let pPr = p.firstChild(localName: "pPr")
-                    p.children = pPr.map { [.element($0)] } ?? []
-                }
-                return 1
             }
         }
-        return 0
+        return totalReplaced
     }
 
     /// Finds the closest paragraph snippet matching the leading words of `target` to help callers
     /// fix their `old` anchor without abandoning native tracked-change edits.
     private func closestParagraphHint(in body: XMLNode, target: String) -> String? {
         let normTarget = normalizeForFuzzyMatch(target).normalized.lowercased()
-        let probe = String(normTarget.prefix(24)).trimmingCharacters(in: .whitespaces)
-        guard probe.count >= 6 else { return nil }
-        for p in body.descendants(localName: "p") {
-            let txt = extractParagraphText(p, includeTrackedChanges: false)
-            let normTxt = normalizeForFuzzyMatch(txt).normalized.lowercased()
-            if normTxt.contains(probe) {
-                let clipped = txt.count > 220 ? String(txt.prefix(220)) + "..." : txt
-                return clipped
+        let probes = [24, 14].compactMap { len -> String? in
+            let p = String(normTarget.prefix(len)).trimmingCharacters(in: .whitespaces)
+            return p.count >= 6 ? p : nil
+        }
+        guard !probes.isEmpty else { return nil }
+        let paragraphs = body.descendants(localName: "p").map { p -> (raw: String, norm: String) in
+            let raw = extractParagraphText(p, includeTrackedChanges: false)
+            return (raw, normalizeForFuzzyMatch(raw).normalized.lowercased())
+        }
+        for probe in probes {
+            if let match = paragraphs.first(where: { $0.norm.contains(probe) }) {
+                return match.raw.count > 220 ? String(match.raw.prefix(220)) + "..." : match.raw
             }
         }
         return nil
