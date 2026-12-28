@@ -388,7 +388,11 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
             for coord in sheet.cells.keys.sorted() {
                 guard let cell = sheet.cells[coord] else { continue }
                 let val = cell.displayValue
-                if formulaErrors.contains(val.uppercased()) {
+                let upperVal = val.uppercased()
+                let hasFormula = cell.formula.map { !$0.isEmpty } ?? false
+                // Static non-formula "#N/A" cells are frequently intentional dataset values
+                // (e.g. "keep only #N/A rows"); only flag "#N/A" when produced by a formula.
+                if formulaErrors.contains(upperVal) && (hasFormula || upperVal != "#N/A") {
                     issues.append(DocumentValidationIssue(
                         severity: .error,
                         code: "formula_error",

@@ -308,7 +308,7 @@ enum WorkspaceFileValidators {
                                 if v.startswith("="):
                                     has_formula = True
                                     formulas[(name, c.coordinate)] = v
-                                elif any(v.startswith(e) for e in errs):
+                                elif v.upper() != "#N/A" and any(v.startswith(e) for e in errs):
                                     static_errs[(name, c.coordinate)] = f"{name}!{c.coordinate} has error {v}"
                 calc_errs = {}
                 recalc_ok = False
@@ -331,6 +331,8 @@ enum WorkspaceFileValidators {
                                         v = c.value
                                         if isinstance(v, str) and any(v.startswith(e) for e in errs):
                                             f = formulas.get((name, c.coordinate), "")
+                                            if not f and v.upper() == "#N/A":
+                                                continue
                                             extra = f" (formula {f})" if f else ""
                                             calc_errs[(name, c.coordinate)] = f"{name}!{c.coordinate} evaluates to {v}{extra}"
                     except Exception:
@@ -354,12 +356,17 @@ enum WorkspaceFileValidators {
                 try:
                     b_formulas, b_static, b_calc, _ = scan_book(before_path, bool(calc_errs))
                     b_err_keys = set(b_static.keys()) | set(b_calc.keys())
+                    # Also collect non-formula error tokens present anywhere in before_path
+                    # so row deletion/sorting shifting static error rows does not false-alarm.
+                    b_static_tokens = {msg.rsplit(" ", 1)[-1].upper() for msg in b_static.values()}
                     filtered = {}
                     for k, msg in all_errs.items():
                         # Skip cells that already had an error in the original workbook, or untouched identical formulas.
                         if k in b_err_keys:
                             continue
                         if k in formulas and b_formulas.get(k) == formulas.get(k):
+                            continue
+                        if k not in formulas and msg.rsplit(" ", 1)[-1].upper() in b_static_tokens:
                             continue
                         filtered[k] = msg
                     all_errs = filtered

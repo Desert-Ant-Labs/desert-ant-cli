@@ -148,12 +148,12 @@ final class LocalHelperClientTests: XCTestCase {
             argSummary: "Sources/App/Parser.swift",
             payloadBytes: 18_000
         ))
-        // Noisy test/build command > 12 KB is eligible
+        // Noisy test/build command > 24 KB is eligible
         XCTAssertTrue(LocalHelperClient.shouldDistill(
             toolName: "workspace_run",
             arguments: .object(["command": .string("swift test")]),
             argSummary: "swift test",
-            payloadBytes: 14_000
+            payloadBytes: 26_000
         ))
         // Explicit sed -n viewer <= 24 KB stays verbatim
         XCTAssertFalse(LocalHelperClient.shouldDistill(
@@ -166,15 +166,15 @@ final class LocalHelperClientTests: XCTestCase {
             toolName: "workspace_search_files",
             arguments: .object(["query": .string("planMutation")]),
             argSummary: "planMutation",
-            payloadBytes: 14_000
+            payloadBytes: 26_000
         ))
 
-        // Below threshold (<= 12,000 bytes)
+        // Below threshold (<= 24,000 bytes)
         XCTAssertFalse(LocalHelperClient.shouldDistill(
             toolName: "workspace_run",
             arguments: .object(["command": .string("swift test")]),
             argSummary: "swift test",
-            payloadBytes: 12_000
+            payloadBytes: 24_000
         ))
 
         // Error output or non-eligible tool

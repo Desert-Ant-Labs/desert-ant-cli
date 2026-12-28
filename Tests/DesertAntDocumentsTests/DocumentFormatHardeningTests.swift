@@ -310,5 +310,57 @@ final class DocumentFormatHardeningTests: XCTestCase {
         // With evaluateFormulas: false (when LibreOffice is authoritative), formula evaluation is skipped.
         let issuesNoEval = xl.validate(at: xlsxURL, evaluateFormulas: false)
         XCTAssertTrue(issuesNoEval.isEmpty)
+
+        // Static non-formula #N/A dataset cells must NOT be flagged as formula errors.
+        var naArchive = try OOXMLArchive(data: SpreadsheetExtension.minimalXLSXData(sheetName: "Sheet1"))
+        naArchive.setUTF8("xl/worksheets/sheet1.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="2"><c r="C2" t="e"><v>#N/A</v></c></row>
+          </sheetData>
+        </worksheet>
+        """)
+        let naURL = dir.appendingPathComponent("na-rows.xlsx")
+        try naArchive.serialize().write(to: naURL)
+        XCTAssertTrue(xl.validate(at: naURL, evaluateFormulas: true).isEmpty)
+    }
+
+    func testWordReplaceTextMatchesAcrossConsecutiveParagraphsWithTrackChanges() throws {
+        let dir = try makeTempDir("word-multiparagraph")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let docxURL = dir.appendingPathComponent("clauses.docx")
+
+        var archive = try OOXMLArchive(data: WordExtension.minimalDOCXData(title: "Clauses"))
+        archive.setUTF8("word/document.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">
+          <w:body>
+            <w:p><w:r><w:t>[choose relevant option: OPTION 1: Article 28(3)</w:t></w:r></w:p>
+            <w:p><w:r><w:t>OPTION 2: Article 29(3) of Regulation (EU) 2018/1725]</w:t></w:r></w:p>
+            <w:sectPr/>
+          </w:body>
+        </w:document>
+        """)
+        try archive.serialize().write(to: docxURL)
+
+        let word = WordExtension()
+        let plan = try word.planEdit(
+            at: docxURL,
+            operations: [
+                DocumentOperation(op: "replace_text", params: [
+                    "old": .string("[choose relevant option: OPTION 1: Article 28(3) OPTION 2: Article 29(3) of Regulation (EU) 2018/1725]"),
+                    "new": .string("Article 28(3) of Regulation (EU) 2016/679"),
+                    "track_changes": .bool(true),
+                    "author": .string("EU Legal Review"),
+                ]),
+            ],
+            options: DocumentEditOptions(trackChanges: false, author: "Default")
+        )
+        let outArchive = try OOXMLArchive(data: plan.proposedBytes)
+        let outXML = try outArchive.readUTF8("word/document.xml")
+        XCTAssertTrue(outXML.contains("<w:del "), "Tracked multi-paragraph replacement must emit <w:del>")
+        XCTAssertTrue(outXML.contains("<w:ins "), "Tracked multi-paragraph replacement must emit <w:ins>")
+        XCTAssertTrue(outXML.contains("Article 28(3) of Regulation (EU) 2016/679"))
     }
 }

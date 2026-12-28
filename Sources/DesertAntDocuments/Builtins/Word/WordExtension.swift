@@ -573,7 +573,26 @@ public struct WordExtension: DocumentExtension, Sendable {
                     count += replacedHere
                     if !replaceAll && count > 0 { break }
                 }
-                guard count > 0 else { throw DocumentError("Text '\(old)' not found in document.") }
+                if count == 0 {
+                    // Fallback: target may span 2..6 consecutive paragraphs (e.g. multi-line clause
+                    // placeholders in legal DOCX files). Match across adjacent paragraphs using
+                    // whitespace/punctuation normalization and apply tracked or plain edits cleanly.
+                    count += replaceAcrossConsecutiveParagraphs(
+                        in: body,
+                        old: old,
+                        new: replacement,
+                        tracked: track,
+                        author: author,
+                        date: isoDate,
+                        revID: &nextRevID
+                    )
+                }
+                guard count > 0 else {
+                    if let hint = closestParagraphHint(in: body, target: old) {
+                        throw DocumentError("Text '\(old)' not found in document. Closest paragraph text: \"\(hint)\"")
+                    }
+                    throw DocumentError("Text '\(old)' not found in document.")
+                }
                 summaries.append("Replaced '\(old)' -> '\(replacement)' (\(count)x\(track ? ", tracked" : ""))")
 
             case "append_paragraph", "add_paragraph":
@@ -1056,5 +1075,105 @@ public struct WordExtension: DocumentExtension, Sendable {
         )
         commentsRoot.children.append(.element(commentNode))
         archive.setUTF8("word/comments.xml", text: commentsRoot.serialize(xmlDeclaration: true))
+    }
+
+    /// Fallback when a `replace_text` target spans 2..6 consecutive `<w:p>` paragraphs (common in
+    /// legal/contract DOCX placeholders). Replaces the matched span across those paragraphs,
+    /// preserving tracked `<w:del>`/`<w:ins>` markup when `tracked == true`.
+    private func replaceAcrossConsecutiveParagraphs(
+        in body: XMLNode,
+        old: String,
+        new: String,
+        tracked: Bool,
+        author: String,
+        date: String,
+        revID: inout Int
+    ) -> Int {
+        let paragraphs = body.descendants(localName: "p")
+        guard paragraphs.count >= 2 else { return 0 }
+        let texts = paragraphs.map { extractParagraphText($0, includeTrackedChanges: false) }
+
+        for startIdx in 0..<(paragraphs.count - 1) {
+            var combined = texts[startIdx]
+            var offsets: [(pIdx: Int, start: Int, end: Int)] = [(startIdx, 0, combined.count)]
+            let maxEnd = min(paragraphs.count, startIdx + 6)
+            for endIdx in (startIdx + 1)..<maxEnd {
+                combined.append(" ")
+                let pStart = combined.count
+                combined.append(texts[endIdx])
+                offsets.append((endIdx, pStart, combined.count))
+                guard let bounds = findMatchBounds(in: combined, target: old) else { continue }
+                // Ensure the match actually starts inside `startIdx` and reaches `endIdx`.
+                guard bounds.start < offsets[0].end, bounds.end > offsets.last!.start else { continue }
+
+                let chars = Array(combined)
+                let matchedText = String(chars[bounds.start..<bounds.end])
+                let firstPara = paragraphs[startIdx]
+                let firstStyle = firstPara.firstChild(localName: "r")?.firstChild(localName: "rPr")
+                let prefixInFirst = String(Array(texts[startIdx]).prefix(bounds.start))
+                let endLocal = max(0, bounds.end - offsets.last!.start)
+                let suffixInLast = String(Array(texts[endIdx]).dropFirst(endLocal))
+
+                if tracked {
+                    let fullOldFirst = prefixInFirst + matchedText + suffixInLast
+                    let fullNewFirst = prefixInFirst + new + suffixInLast
+                    // Rebuild first paragraph with prefix + <w:del> + <w:ins> + suffix
+                    let pPr = firstPara.firstChild(localName: "pPr")
+                    firstPara.children = pPr.map { [.element($0)] } ?? []
+                    if !prefixInFirst.isEmpty {
+                        firstPara.children.append(.element(makeRunNode(text: prefixInFirst, style: firstStyle)))
+                    }
+                    let delID = String(revID); revID += 1
+                    var delChildren: [XMLNode.XMLChild] = []
+                    if let s = firstStyle { delChildren.append(.element(s)) }
+                    delChildren.append(.element(XMLNode(name: "w:delText", attributes: [("xml:space", "preserve")], children: [.text(matchedText)])))
+                    firstPara.children.append(.element(XMLNode(
+                        name: "w:del",
+                        attributes: [("w:id", delID), ("w:author", author), ("w:date", date)],
+                        children: [.element(XMLNode(name: "w:r", children: delChildren))]
+                    )))
+                    if !new.isEmpty {
+                        let insID = String(revID); revID += 1
+                        firstPara.children.append(.element(XMLNode(
+                            name: "w:ins",
+                            attributes: [("w:id", insID), ("w:author", author), ("w:date", date)],
+                            children: [.element(makeRunNode(text: new, style: firstStyle))]
+                        )))
+                    }
+                    if !suffixInLast.isEmpty {
+                        firstPara.children.append(.element(makeRunNode(text: suffixInLast, style: firstStyle)))
+                    }
+                    _ = (fullOldFirst, fullNewFirst)
+                } else {
+                    rewriteParagraphContent(firstPara, text: prefixInFirst + new + suffixInLast, runStyle: firstStyle)
+                }
+
+                // Clear the consumed trailing paragraphs (preserving `<w:pPr>` so XML stays valid).
+                for mid in (startIdx + 1)...endIdx {
+                    let p = paragraphs[mid]
+                    let pPr = p.firstChild(localName: "pPr")
+                    p.children = pPr.map { [.element($0)] } ?? []
+                }
+                return 1
+            }
+        }
+        return 0
+    }
+
+    /// Finds the closest paragraph snippet matching the leading words of `target` to help callers
+    /// fix their `old` anchor without abandoning native tracked-change edits.
+    private func closestParagraphHint(in body: XMLNode, target: String) -> String? {
+        let normTarget = normalizeForFuzzyMatch(target).normalized.lowercased()
+        let probe = String(normTarget.prefix(24)).trimmingCharacters(in: .whitespaces)
+        guard probe.count >= 6 else { return nil }
+        for p in body.descendants(localName: "p") {
+            let txt = extractParagraphText(p, includeTrackedChanges: false)
+            let normTxt = normalizeForFuzzyMatch(txt).normalized.lowercased()
+            if normTxt.contains(probe) {
+                let clipped = txt.count > 220 ? String(txt.prefix(220)) + "..." : txt
+                return clipped
+            }
+        }
+        return nil
     }
 }

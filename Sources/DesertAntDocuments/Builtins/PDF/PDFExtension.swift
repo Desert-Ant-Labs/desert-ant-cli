@@ -323,7 +323,23 @@ public struct PDFExtension: DocumentExtension, Sendable {
                         }
                     }
                 }
-                summaries.append("Filled \(filled) form field(s)")
+                var unfilledByPage: [String] = []
+                for i in 0..<doc.pageCount {
+                    guard let page = doc.page(at: i) else { continue }
+                    var missingOnPage: [String] = []
+                    for ann in page.annotations where ann.type == "Widget" {
+                        guard ann.widgetFieldType == .text, let name = ann.fieldName, !name.isEmpty else { continue }
+                        let cur = (ann.widgetStringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if cur.isEmpty { missingOnPage.append(name) }
+                    }
+                    if !missingOnPage.isEmpty {
+                        unfilledByPage.append("Page \(i + 1): \(missingOnPage.prefix(6).joined(separator: ", "))")
+                    }
+                }
+                let unfilledNote = unfilledByPage.isEmpty
+                    ? ""
+                    : ". Remaining unfilled text fields: \(unfilledByPage.prefix(4).joined(separator: "; "))"
+                summaries.append("Filled \(filled) form field(s)\(unfilledNote)")
 
             case "rotate_pages":
                 let pages = op.params["pages"]?.arrayValue?.compactMap(\.intValue) ?? Array(1...max(1, doc.pageCount))
@@ -472,7 +488,14 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 }
                 let (nextData, filled) = try PurePDFEditor.fillForm(data: workingData, fields: fields)
                 workingData = nextData
-                summaries.append("Filled \(filled) form field(s)")
+                let afterStore = PurePDFEditor.unpackObjects(from: workingData)
+                let remaining = PurePDFEditor.extractFormFields(from: afterStore)
+                    .filter { $0.fieldType == "Tx" && $0.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+                    .map(\.name)
+                let remNote = remaining.isEmpty
+                    ? ""
+                    : ". Remaining unfilled text fields (\(remaining.count)): \(remaining.prefix(12).joined(separator: ", "))"
+                summaries.append("Filled \(filled) form field(s)\(remNote)")
 
             case "rotate_pages":
                 let store = PurePDFEditor.unpackObjects(from: workingData)

@@ -293,4 +293,14 @@ final class DocumentExtensionIntegrationTests: XCTestCase {
         XCTAssertTrue(brokenProblems.contains { $0.contains("B1") }, "New B1 error must be reported: \(brokenProblems)")
         XCTAssertFalse(brokenProblems.contains { $0.contains("A1") }, "Pre-existing A1 error must stay filtered: \(brokenProblems)")
     }
+
+    func testLocalHelperSkipsDistillingTabularInspectionsUnder32KBAndNormalRunsUnder24KB() {
+        let openpyxlArgs: ToolJSONValue = .object(["command": .string("python3 -c \"import openpyxl; wb=openpyxl.load_workbook('book.xlsx')\"")])
+        XCTAssertFalse(LocalHelperClient.shouldDistill(toolName: "workspace_run", arguments: openpyxlArgs, argSummary: "python3", payloadBytes: 28_000))
+        XCTAssertTrue(LocalHelperClient.shouldDistill(toolName: "workspace_run", arguments: openpyxlArgs, argSummary: "python3", payloadBytes: 36_000))
+
+        let genericArgs: ToolJSONValue = .object(["command": .string("git log -p")])
+        XCTAssertFalse(LocalHelperClient.shouldDistill(toolName: "workspace_run", arguments: genericArgs, argSummary: "git log", payloadBytes: 18_000))
+        XCTAssertTrue(LocalHelperClient.shouldDistill(toolName: "workspace_run", arguments: genericArgs, argSummary: "git log", payloadBytes: 28_000))
+    }
 }
