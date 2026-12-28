@@ -3430,7 +3430,7 @@ enum Embedded {
     static let strideManifest = ###"""
 {
   "schemaVersion": 1,
-  "strideVersion": "0.2.4",
+  "strideVersion": "0.2.5",
   "abi": 2,
   "org": {
     "name": "Desert Ant Labs",
@@ -7970,29 +7970,29 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 
 .chat-empty {
   margin: auto 0;
-  padding: 2rem 0 1.5rem;
+  padding: 1.5rem 0 1rem;
   display: flex;
   flex-direction: column;
   align-items: center;
   text-align: center;
-  gap: 10px;
+  gap: 7px;
 }
 
 .chat-empty-mark {
   display: grid;
   place-items: center;
-  width: 58px;
-  height: 58px;
+  width: 44px;
+  height: 44px;
   margin-bottom: 4px;
-  border-radius: 16px;
+  border-radius: 12px;
   corner-shape: squircle;
   background: var(--chat-popover-bg);
   box-shadow: var(--chat-glass-shadow), 0 0 0 1px var(--chat-border);
 }
 
 .chat-empty-mark svg {
-  width: 42px;
-  height: 40px;
+  width: 30px;
+  height: 29px;
   display: block;
 }
 
@@ -8007,19 +8007,19 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
 .chat-empty-title {
   margin: 0;
   font-family: var(--chat-font-ui);
-  font-size: 1.625rem;
+  font-size: 1.125rem;
   font-weight: 600;
-  letter-spacing: -0.03em;
-  line-height: 1.15;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
   color: var(--chat-ink);
 }
 
 .chat-empty-sub {
   margin: 0;
-  max-width: 32rem;
-  font-size: 0.9rem;
+  max-width: 28rem;
+  font-size: 0.8125rem;
   color: var(--chat-ink-muted);
-  line-height: 1.52;
+  line-height: 1.55;
   text-wrap: balance;
 }
 
@@ -8029,7 +8029,7 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   align-items: center;
   justify-content: center;
   gap: 6px;
-  margin-top: 2px;
+  margin-top: 4px;
 }
 
 .chat-empty-meta .empty-bench-pill {
@@ -8050,68 +8050,6 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   font-weight: 500;
   line-height: 1;
   vertical-align: middle;
-}
-
-.chat-starters {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  grid-auto-rows: 1fr;
-  gap: 10px;
-  width: 100%;
-  max-width: 35rem;
-  margin-top: 16px;
-}
-
-.chat-starter {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 13px 15px;
-  text-align: left;
-  background: var(--chat-glass-bg);
-  backdrop-filter: var(--chat-glass-blur);
-  -webkit-backdrop-filter: var(--chat-glass-blur);
-  border: 0;
-  border-radius: var(--chat-radius-card);
-  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
-  cursor: pointer;
-  transition: transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 180ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 180ms ease;
-}
-
-.chat-starter:hover {
-  transform: translateY(-2px);
-  box-shadow: var(--chat-glass-shadow-hover), var(--chat-glass-rim);
-}
-
-.chat-starter:active {
-  transform: translateY(0) scale(0.99);
-}
-
-.chat-starter:focus-visible {
-  outline: none;
-  box-shadow: var(--chat-composer-focus-shadow);
-}
-
-.chat-starter-title {
-  width: 100%;
-  font-size: 0.875rem;
-  font-weight: 500;
-  color: var(--chat-ink);
-  line-height: 1.32;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.chat-starter-sub {
-  width: 100%;
-  font-size: 0.775rem;
-  color: var(--chat-ink-muted);
-  line-height: 1.38;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
 }
 
 /* --- Messages ------------------------------------------------------------ */
@@ -10274,9 +10212,9 @@ html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
   display: block;
   width: 100%;
   box-sizing: border-box;
-  min-height: 3.75rem;
+  min-height: 3.15rem;
   max-height: 15rem;
-  padding: 16px 20px 10px;
+  padding: 14px 18px 8px;
   border: 0;
   background: transparent;
   color: var(--chat-ink);
@@ -10296,7 +10234,7 @@ html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 4px 11px 11px;
+  padding: 4px 10px 10px;
 }
 
 .composer-bar-left,
@@ -10335,7 +10273,7 @@ html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
 }
 
 .composer-attach-wrap {
-  position: relative;
+  position: static;
   display: inline-flex;
 }
 
@@ -10634,8 +10572,8 @@ html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
 
 /* Composer buttons */
 .composer-bar .chat-icon-btn {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0;
   border-radius: 999px;
@@ -10643,7 +10581,7 @@ html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
   background: var(--chat-fill);
   color: var(--chat-ink-secondary);
   box-shadow: none;
-  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
 }
 
 .composer-bar .chat-icon-btn:hover {
@@ -10655,23 +10593,40 @@ html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
   transform: scale(0.94);
 }
 
+.composer-bar .composer-options-btn[aria-expanded="true"] {
+  background: var(--chat-surface);
+  color: var(--chat-ink);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.08), 0 0 0 1px var(--chat-border-strong), var(--chat-card-rim);
+}
+
 .composer-pill {
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 34px;
-  padding: 0 13px;
+  height: 30px;
+  padding: 0 11px;
+  flex: none;
+  white-space: nowrap;
   background: var(--chat-fill);
   border: 0;
   border-radius: 999px;
   corner-shape: round;
   color: var(--chat-ink-muted);
   font-family: var(--chat-font-ui);
-  font-size: 0.78rem;
+  font-size: 0.76rem;
   font-weight: 500;
   line-height: 1;
   cursor: pointer;
   transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease, transform 120ms ease;
+}
+
+.composer-pill[hidden] {
+  display: none;
+}
+
+.composer-tools-off-btn {
+  box-shadow: inset 0 0 0 1px var(--chat-border-strong);
+  color: var(--chat-ink-muted);
 }
 
 .composer-pill:hover {
@@ -10713,7 +10668,7 @@ html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
 }
 
 .composer-tools-wrap {
-  position: relative;
+  position: static;
   display: inline-flex;
   align-items: center;
 }
@@ -10751,23 +10706,184 @@ html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
   display: none;
 }
 
-/* Tools popover */
+/* Unified composer options & tools popover */
 .tools-popover {
   position: absolute;
   left: 0;
   bottom: calc(100% + 10px);
-  width: min(23rem, calc(100vw - 32px));
-  max-height: min(24.5rem, calc(100dvh - 10.5rem));
+  width: min(23rem, calc(100vw - 24px));
+  max-height: min(30rem, calc(100dvh - 10rem));
   display: flex;
   flex-direction: column;
   background: var(--chat-popover-bg);
   border: 0;
-  border-radius: 16px;
+  border-radius: 18px;
   corner-shape: round;
   box-shadow: var(--chat-glass-shadow-hover), 0 0 0 1px var(--chat-border-strong);
   overflow: hidden;
   z-index: 25;
   animation: tools-popover-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.opt-section {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-bottom: 1px solid var(--chat-border);
+  flex: none;
+}
+
+.opt-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  box-sizing: border-box;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 11px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--chat-ink);
+  text-align: left;
+  font-family: var(--chat-font-ui);
+}
+
+.opt-row--action,
+.opt-row--toggle {
+  cursor: pointer;
+  transition: background-color 130ms ease;
+}
+
+.opt-row--action:hover,
+.opt-row--action:focus-visible,
+.opt-row--toggle:hover,
+.opt-row--toggle:focus-visible {
+  background: var(--chat-fill);
+  outline: none;
+}
+
+.opt-row-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.opt-row-icon {
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  background: var(--chat-fill);
+  color: var(--chat-ink-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.opt-row-icon .app-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.opt-row-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.opt-row-title {
+  font-size: 0.785rem;
+  font-weight: 500;
+  color: var(--chat-ink);
+  line-height: 1.25;
+}
+
+.opt-row-sub {
+  font-size: 0.7rem;
+  color: var(--chat-ink-muted);
+  line-height: 1.28;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.opt-row-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+  color: var(--chat-ink-muted);
+}
+
+.opt-row-value {
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+}
+
+.opt-row-value.is-active {
+  color: var(--chat-info);
+}
+
+.opt-row-chev {
+  display: inline-flex;
+  align-items: center;
+  color: var(--chat-ink-faint);
+}
+
+.opt-row-chev .app-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.opt-segmented {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px;
+  border-radius: 9px;
+  background: var(--chat-fill);
+  box-shadow: inset 0 0 0 1px var(--chat-border);
+  flex: none;
+}
+
+.opt-seg-btn {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.72rem;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.opt-seg-btn[hidden] {
+  display: none;
+}
+
+.opt-seg-btn:hover {
+  color: var(--chat-ink);
+}
+
+.opt-seg-btn[aria-checked="true"] {
+  background: var(--chat-popover-bg);
+  color: var(--chat-ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), 0 0 0 0.5px var(--chat-border-strong);
+}
+
+html[data-theme="dark"] .opt-seg-btn[aria-checked="true"] {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
 }
 
 /* Slash command autocomplete popover + inline /help card */
@@ -10955,7 +11071,7 @@ html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
 
 .tools-popover-title-row {
   display: inline-flex;
-  align-items: center;
+  align-items: baseline;
   gap: 7px;
   min-width: 0;
 }
@@ -11162,26 +11278,30 @@ html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
   transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 150ms ease;
 }
 
-html[data-theme="dark"] .tools-popover-item[aria-checked="false"] .tools-popover-switch-thumb {
+html[data-theme="dark"] .tools-popover-item[aria-checked="false"] .tools-popover-switch-thumb,
+html[data-theme="dark"] .opt-row--toggle[aria-checked="false"] .tools-popover-switch-thumb {
   background: rgba(245, 244, 238, 0.75);
 }
 
-.tools-popover-item[aria-checked="true"] .tools-popover-switch {
+.tools-popover-item[aria-checked="true"] .tools-popover-switch,
+.opt-row--toggle[aria-checked="true"] .tools-popover-switch {
   background: var(--chat-info);
   box-shadow: none;
 }
 
-html[data-theme="dark"] .tools-popover-item[aria-checked="true"] .tools-popover-switch-thumb {
+html[data-theme="dark"] .tools-popover-item[aria-checked="true"] .tools-popover-switch-thumb,
+html[data-theme="dark"] .opt-row--toggle[aria-checked="true"] .tools-popover-switch-thumb {
   background: #101216;
 }
 
-.tools-popover-item[aria-checked="true"] .tools-popover-switch-thumb {
+.tools-popover-item[aria-checked="true"] .tools-popover-switch-thumb,
+.opt-row--toggle[aria-checked="true"] .tools-popover-switch-thumb {
   transform: translateX(14px);
 }
 
 .composer-send {
-  width: 34px;
-  height: 34px;
+  width: 32px;
+  height: 32px;
   padding: 0;
   border: 0 !important;
   border-radius: 999px !important;
@@ -12012,26 +12132,27 @@ dialog.studio-modal {
 
 .chat-toast-wrap {
   position: absolute;
-  bottom: 8.75rem;
+  top: calc(var(--chat-top-clearance, 5.25rem) + 4px);
+  bottom: auto;
   left: 50%;
-  max-width: calc(100vw - 32px);
+  width: max-content;
+  max-width: calc(100vw - 24px);
   z-index: 30;
   pointer-events: none;
   opacity: 0;
-  transform: translate(-50%, 8px);
+  transform: translate(-50%, -8px);
   transition: opacity 180ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
 .chat-toast-wrap .app-toast {
   background: var(--chat-popover-bg);
   border: 0;
-  border-radius: 20px;
+  border-radius: 999px;
   corner-shape: round;
   box-shadow: var(--chat-glass-shadow), 0 0 0 1px var(--chat-border-strong);
-  padding: 9px 16px;
-  max-width: min(32rem, calc(100vw - 32px));
-  width: fit-content;
-  text-wrap: balance;
+  padding: 8px 15px;
+  max-width: min(32rem, calc(100vw - 24px));
+  width: max-content;
 }
 
 .chat-toast-wrap .app-toast-text {
@@ -12128,25 +12249,86 @@ dialog.studio-modal {
   .bench-hero {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .chat-starters {
-    grid-template-columns: 1fr;
-  }
   .settings-grid {
     grid-template-columns: 1fr;
   }
   .user-bubble {
     max-width: 92%;
   }
+  .chat-composer-wrap {
+    padding: 12px 12px max(10px, env(safe-area-inset-bottom));
+  }
+  .chat-composer {
+    border-radius: 22px;
+  }
+  .composer-input {
+    min-height: 2.85rem;
+    padding: 12px 14px 6px;
+    font-size: 0.9375rem;
+    line-height: 1.45;
+  }
+  .composer-bar {
+    padding: 4px 8px 8px;
+    gap: 6px;
+  }
+  .composer-bar-left {
+    flex-wrap: nowrap;
+    gap: 5px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .composer-bar-left::-webkit-scrollbar {
+    display: none;
+  }
+  .composer-bar .chat-icon-btn {
+    width: 30px;
+    height: 30px;
+    flex: none;
+  }
+  .composer-pill {
+    height: 28px;
+    padding: 0 9px;
+    gap: 4px;
+    font-size: 0.73rem;
+  }
+  .composer-folder-btn {
+    max-width: 8.5rem;
+  }
+  .composer-send {
+    width: 30px;
+    height: 30px;
+  }
+  .composer-hint {
+    margin-top: 5px;
+    padding: 0 6px;
+  }
+  .chat-toast-wrap {
+    top: 58px;
+  }
+  .chat-toast-wrap .app-toast {
+    padding: 7px 13px;
+    font-size: 0.78rem;
+  }
+  .composer-attach-wrap,
   .composer-tools-wrap {
     position: static;
   }
+  .attach-popover,
   .tools-popover {
     left: 0;
     right: 0;
     width: auto;
     max-width: none;
     bottom: calc(100% + 8px);
-    max-height: min(20.5rem, calc(100dvh - 9.5rem));
+    max-height: min(26rem, calc(100dvh - 9.5rem));
+  }
+}
+
+@media (max-width: 380px) {
+  .chat-brand-name {
+    display: none;
   }
 }
 
@@ -14747,8 +14929,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   <style>
     html[data-theme="dark"], html[data-theme="dark"] body { color-scheme: dark; background: #101216; color: #f5f4ee; }
     html[data-theme="light"], html[data-theme="light"] body { color-scheme: light; background: #fbfaf4; color: #0e1113; }
-    html[data-theme="dark"] :where(button, input, textarea, select, dialog) { color-scheme: dark; background-color: transparent; color: #f5f4ee; }
-    html[data-theme="light"] :where(button, input, textarea, select, dialog) { color-scheme: light; }
+    :where(html[data-theme="dark"] :is(button, input, textarea, select, dialog)) { color-scheme: dark; background-color: transparent; color: #f5f4ee; }
+    :where(html[data-theme="light"] :is(button, input, textarea, select, dialog)) { color-scheme: light; }
     html.da-booting body { opacity: 0; }
   </style>
   <link rel="stylesheet" href="/assets/brand/tokens.css">
@@ -14827,7 +15009,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
             <button class="empty-bench-pill" id="empty-files-btn" type="button" hidden>Browse Files</button>
             <button class="empty-bench-pill" id="empty-bench-btn" type="button">Run Benchmark</button>
           </div>
-          <div class="chat-starters" id="starters"></div>
         </section>
       </div>
     </main>
@@ -15015,12 +15196,49 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
               </div>
             </div>
             <div class="composer-tools-wrap" id="tools-wrap">
-              <button class="composer-pill composer-tools-btn" id="tools-toggle" type="button" aria-pressed="true" aria-haspopup="menu" aria-expanded="false" aria-controls="tools-popover" title="Choose local tools">
+              <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn composer-options-btn" id="tools-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="tools-popover" title="Folder, edit mode, web search, and local tools" aria-label="Chat options">
                 <span id="tools-toggle-icon"></span>
-                <span id="tools-toggle-label">Tools</span>
-                <span class="composer-pill-badge" id="tools-toggle-count" hidden>0</span>
               </button>
-              <div class="tools-popover" id="tools-popover" role="menu" aria-label="Local tools" hidden>
+              <div class="tools-popover" id="tools-popover" role="dialog" aria-label="Chat options" hidden>
+                <div class="opt-section">
+                  <button class="opt-row opt-row--action" id="opt-folder-row" type="button">
+                    <span class="opt-row-left">
+                      <span class="opt-row-icon" id="opt-folder-icon"></span>
+                      <span class="opt-row-copy">
+                        <span class="opt-row-title">Working folder</span>
+                        <span class="opt-row-sub" id="opt-folder-sub">Not connected</span>
+                      </span>
+                    </span>
+                    <span class="opt-row-right">
+                      <span class="opt-row-value" id="opt-folder-action">Add</span>
+                      <span class="opt-row-chev" id="opt-folder-chev"></span>
+                    </span>
+                  </button>
+                  <div class="opt-row opt-row--mode">
+                    <span class="opt-row-left">
+                      <span class="opt-row-icon" id="opt-mode-icon"></span>
+                      <span class="opt-row-copy">
+                        <span class="opt-row-title">Edit mode</span>
+                        <span class="opt-row-sub" id="opt-mode-sub">Ask before editing</span>
+                      </span>
+                    </span>
+                    <div class="opt-segmented" id="opt-mode-segmented" role="radiogroup" aria-label="Edit mode">
+                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="ask" aria-checked="true">Ask</button>
+                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="plan" aria-checked="false">Plan</button>
+                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="auto-edit" aria-checked="false" hidden>Auto</button>
+                    </div>
+                  </div>
+                  <button class="opt-row opt-row--toggle" id="opt-web-row" type="button" role="switch" aria-checked="false">
+                    <span class="opt-row-left">
+                      <span class="opt-row-icon" id="opt-web-icon"></span>
+                      <span class="opt-row-copy">
+                        <span class="opt-row-title">Web search</span>
+                        <span class="opt-row-sub" id="opt-web-sub">Ask before each request</span>
+                      </span>
+                    </span>
+                    <span class="tools-popover-switch" aria-hidden="true"><span class="tools-popover-switch-thumb"></span></span>
+                  </button>
+                </div>
                 <div class="tools-popover-head">
                   <div class="tools-popover-title-row">
                     <span class="tools-popover-title">Tools</span>
@@ -15034,19 +15252,23 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
                 <div class="tools-popover-list" id="tools-popover-list"></div>
               </div>
             </div>
-            <button class="composer-pill composer-folder-btn" id="workspace-btn" type="button" aria-pressed="false" title="Configure local working folder">
+            <button class="composer-pill composer-folder-btn" id="workspace-btn" type="button" aria-pressed="false" title="Configure local working folder" hidden>
               <span class="composer-pill-dot" aria-hidden="true"></span>
               <span id="workspace-btn-icon"></span>
               <span id="workspace-btn-label">Add folder</span>
             </button>
-            <button class="composer-pill composer-mode-btn" id="mode-toggle-btn" type="button" title="Switch mode: Ask before editing, Plan first, or Auto-edit (Shift+Tab)">
+            <button class="composer-pill composer-mode-btn" id="mode-toggle-btn" type="button" title="Switch mode: Ask before editing, Plan first, or Auto-edit (Shift+Tab)" hidden>
               <span class="composer-pill-dot" aria-hidden="true"></span>
               <span id="mode-toggle-label">Ask</span>
             </button>
-            <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Search the web and read public pages. You approve each request.">
+            <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Web search is on. Click to turn off." hidden>
               <span class="composer-pill-dot" aria-hidden="true"></span>
               <span id="web-toggle-icon"></span>
               <span>Web</span>
+            </button>
+            <button class="composer-pill composer-tools-off-btn" id="tools-off-chip" type="button" title="Local tools are off. Click to manage." hidden>
+              <span id="tools-off-chip-icon"></span>
+              <span>Tools off</span>
             </button>
           </div>
           <div class="composer-bar-right">
@@ -15493,109 +15715,6 @@ let benchmark = null;
 
 const MAX_TOOL_ROUNDS = 0; // 0 = unlimited; user Stop/Esc, auto-compaction, and loop detection bound runs.
 
-const STARTERS = [
-  { title: "Summarize architecture trade-offs", sub: "Local vs cloud inference in a table", prompt: "Compare running small local models on-device vs cloud APIs across latency, privacy, cost, and offline reliability. Present it as a concise Markdown table." },
-  { title: "Write a Swift snippet", sub: "Human-readable byte size formatter", prompt: "Write a Swift function formatBytes(_ bytes: Int64) -> String that formats values under 1024 as integer B and larger values in KB, MB, or GB to one decimal place (1024-byte units), with three print examples." },
-  { title: "Use a local tool", sub: "Check current time and run a calculation", prompt: "What is the current local time, and what percentage speedup is 474 tok/s over 275 tok/s?" },
-  { title: "Explain a concept clearly", sub: "Quantization and KV cache explained", prompt: "Explain how 4-bit weight quantization and KV cache memory interact during long-context decoding in three short paragraphs." },
-];
-
-function currentStarters() {
-  if (state.workspace?.active && state.workspace?.displayName) {
-    const folder = state.workspace.displayName;
-    if (state.workspace.workspaceKind === "writing" || state.workspace.isObsidianVault) {
-      return [
-        {
-          title: "Proofread a draft",
-          sub: "Fix typos and awkward phrasing, keep your voice",
-          prompt: `/proofread Check the main draft in ${folder} and suggest minimal targeted fixes.`,
-        },
-        {
-          title: "Tighten a section",
-          sub: "Cut filler and sharpen prose without losing detail",
-          prompt: `/tighten Read the outline of the main note in ${folder} and tighten the opening section.`,
-        },
-        {
-          title: "Outline before writing",
-          sub: "Plan headings and word counts (read-only)",
-          prompt: `/outline Inspect ${folder} and propose a clear heading outline for the next draft.`,
-        },
-        {
-          title: "Summarize notes",
-          sub: "Bottom line, key points, and open questions",
-          prompt: `/summarize List the key notes in ${folder} and summarize the main takeaways and open questions.`,
-        },
-      ];
-    }
-    if (state.workspace.workspaceKind === "code") {
-      const testCmd = state.workspace.detectedCommands?.[0];
-      return [
-        {
-          title: "Review recent changes",
-          sub: "Inspect Git diff for bugs and edge cases (Plan mode)",
-          prompt: "/review",
-        },
-        {
-          title: `Explain ${folder}`,
-          sub: "Plain-English walkthrough of the codebase",
-          prompt: `/explain Give me a concise architecture overview of ${folder}.`,
-        },
-        testCmd
-          ? {
-              title: `Run ${testCmd.label}`,
-              sub: `Verify with ${testCmd.command} (asks first)`,
-              prompt: `Run ${testCmd.command} and summarize any failures.`,
-            }
-          : {
-              title: "Plan a change first",
-              sub: "Inspect files and outline steps before editing",
-              prompt: "List the key source files and help me plan my next change before editing anything.",
-            },
-        {
-          title: "Summarize TODOs & status",
-          sub: "Git status, branch, and open items",
-          prompt: "Check git status and recent commits, and summarize where work stands.",
-        },
-      ];
-    }
-    return [
-      {
-        title: `Explore ${folder}`,
-        sub: "List files and summarize key notes",
-        prompt: "List the files in my working folder and give me a concise overview of what is in there.",
-      },
-      {
-        title: "Tighten a draft",
-        sub: "Read an outline and tighten prose",
-        prompt: "/tighten Read the outline of the main Markdown file in my working folder and tighten the opening with one focused edit.",
-      },
-      {
-        title: "Proofread a file",
-        sub: "Fix typos while keeping your voice",
-        prompt: `/proofread Check the main document in ${folder} and suggest minimal targeted fixes.`,
-      },
-      {
-        title: "Summarize folder",
-        sub: "Key points and open questions",
-        prompt: `/summarize List the key files in ${folder} and summarize the main points and open questions.`,
-      },
-    ];
-  }
-  return STARTERS;
-}
-
-function renderStarters() {
-  const startersEl = el("starters");
-  if (!startersEl) return;
-  const list = currentStarters();
-  startersEl.innerHTML = list.map((s, idx) =>
-    `<button class="chat-starter" type="button" data-starter="${idx}">` +
-      `<span class="chat-starter-title">${escapeHTML(s.title)}</span>` +
-      `<span class="chat-starter-sub">${escapeHTML(s.sub)}</span>` +
-    `</button>`
-  ).join("");
-}
-
 function formatElapsed(seconds, { final = false } = {}) {
   const clamped = Math.max(0, Number(seconds) || 0);
   if (clamped >= 60) {
@@ -15873,7 +15992,12 @@ function init() {
   if (docsExt) docsExt.innerHTML = ICONS.externalLink;
   el("new-chat-btn").innerHTML = `${ICONS.plus}<span>New</span>`;
   el("attach-btn").innerHTML = ICONS.paperclip;
-  el("tools-toggle-icon").innerHTML = ICONS.wrench;
+  el("tools-toggle-icon").innerHTML = ICONS.tune;
+  el("opt-folder-icon").innerHTML = ICONS.folder;
+  el("opt-folder-chev").innerHTML = ICONS.chevronRight;
+  el("opt-mode-icon").innerHTML = ICONS.shield;
+  el("opt-web-icon").innerHTML = ICONS.globe;
+  el("tools-off-chip-icon").innerHTML = ICONS.wrench;
   el("workspace-btn-icon").innerHTML = ICONS.folder;
   el("workspace-close").innerHTML = ICONS.x;
   el("send-btn").innerHTML = ICONS.send;
@@ -15901,22 +16025,10 @@ function init() {
     writable: Boolean(BOOT.workspaceWritable),
   });
   el("empty-title").textContent = BOOT.displayName;
-  el("empty-sub").textContent = `Running locally on ${BOOT.hardware}. Everything stays on this machine.`;
+  el("empty-sub").textContent = "Everything stays on this machine. Write, code, or drop files and folders to work on documents and spreadsheets.";
   el("input").placeholder = state.workspace.active
     ? "Message, @ for files, or / for commands..."
     : "Message, or / for commands...";
-
-  const startersEl = el("starters");
-  renderStarters();
-  startersEl.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-starter]");
-    if (!btn || state.busy) return;
-    const item = currentStarters()[Number(btn.dataset.starter)];
-    if (!item) return;
-    el("input").value = item.prompt;
-    autoGrowInput();
-    submitPrompt();
-  });
 
   applyTheme(state.theme);
   applyToolbarMinimized(loadToolbarMinimized());
@@ -16146,9 +16258,9 @@ function bindEvents() {
   const webBtn = el("web-toggle-btn");
   const webIcon = el("web-toggle-icon");
   if (webIcon) {
-    webIcon.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`;
+    webIcon.innerHTML = ICONS.globe;
   }
-  webBtn?.addEventListener("click", () => {
+  const toggleWebSearch = () => {
     setWebEnabled(!state.webEnabled);
     showToast(
       state.webEnabled
@@ -16156,6 +16268,24 @@ function bindEvents() {
         : "Web off",
       state.webEnabled ? "success" : ""
     );
+  };
+  webBtn?.addEventListener("click", toggleWebSearch);
+  el("opt-web-row")?.addEventListener("click", toggleWebSearch);
+  el("opt-folder-row")?.addEventListener("click", () => {
+    closeToolsPopover();
+    openWorkspaceModal();
+  });
+  el("opt-mode-segmented")?.addEventListener("click", (e) => {
+    const seg = e.target.closest("[data-opt-mode]");
+    if (!seg) return;
+    const next = seg.dataset.optMode;
+    if (next && next !== state.mode) {
+      void setWebMode(next);
+    }
+  });
+  el("tools-off-chip")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openToolsPopover();
   });
 
   el("set-web-always")?.addEventListener("change", (e) => {
@@ -17504,32 +17634,35 @@ function updateWorkspacePill(ws) {
       emptyFilesBtn.innerHTML = `${ICONS.folder}<span>Open ${escapeHTML(state.workspace.displayName)}</span>`;
     }
   }
-  renderStarters();
   if (!state.workspace.active) {
     workspacePane?.close();
   }
   const btn = el("workspace-btn");
   const label = el("workspace-btn-label");
-  if (!btn || !label) return;
-  if (state.workspace.active && state.workspace.displayName) {
-    btn.setAttribute("aria-pressed", "true");
-    const gitTag = state.workspace.gitBranch
-      ? `${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
-      : "";
-    label.textContent = gitTag
-      ? `${state.workspace.displayName} · ${gitTag}`
-      : (state.workspace.hasAgentsFile ? `${state.workspace.displayName} · AGENTS.md` : state.workspace.displayName);
-    const agentsNote = state.workspace.hasAgentsFile
-      ? ` · AGENTS.md active (${state.workspace.agentsWords} words)`
-      : "";
-    const gitNote = gitTag ? ` · git ${gitTag}` : "";
-    btn.title = `${state.workspace.path || state.workspace.displayName} (${state.workspace.writable ? "read & write" : "read-only"})${gitNote}${agentsNote} · click to manage`;
-  } else {
-    btn.setAttribute("aria-pressed", "false");
-    label.textContent = "Add folder";
-    const defPath = state.workspace.defaultPath;
-    btn.title = `Connect a local working folder (for example ${defPath})`;
+  if (btn && label) {
+    if (state.workspace.active && state.workspace.displayName) {
+      btn.hidden = false;
+      btn.setAttribute("aria-pressed", "true");
+      const gitTag = state.workspace.gitBranch
+        ? `${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
+        : "";
+      label.textContent = gitTag
+        ? `${state.workspace.displayName} · ${gitTag}`
+        : (state.workspace.hasAgentsFile ? `${state.workspace.displayName} · AGENTS.md` : state.workspace.displayName);
+      const agentsNote = state.workspace.hasAgentsFile
+        ? ` · AGENTS.md active (${state.workspace.agentsWords} words)`
+        : "";
+      const gitNote = gitTag ? ` · git ${gitTag}` : "";
+      btn.title = `${state.workspace.path || state.workspace.displayName} (${state.workspace.writable ? "read & write" : "read-only"})${gitNote}${agentsNote} · click to manage`;
+    } else {
+      btn.hidden = true;
+      btn.setAttribute("aria-pressed", "false");
+      label.textContent = "Add folder";
+      const defPath = state.workspace.defaultPath;
+      btn.title = `Connect a local working folder (for example ${defPath})`;
+    }
   }
+  syncOptionsPopover();
 }
 
 async function fetchWorkspace() {
@@ -17969,11 +18102,54 @@ function toggleSingleTool(toolName) {
   syncToolsPill();
 }
 
+function syncOptionsPopover() {
+  const folderSub = el("opt-folder-sub");
+  const folderAction = el("opt-folder-action");
+  if (folderSub && folderAction) {
+    if (state.workspace.active && state.workspace.displayName) {
+      const gitTag = state.workspace.gitBranch
+        ? ` · ${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
+        : "";
+      const rwTag = state.workspace.writable ? "" : " · read-only";
+      folderSub.textContent = `${state.workspace.displayName}${gitTag}${rwTag}`;
+      folderAction.textContent = "Manage";
+      folderAction.classList.add("is-active");
+    } else {
+      folderSub.textContent = "Not connected";
+      folderAction.textContent = "Add";
+      folderAction.classList.remove("is-active");
+    }
+  }
+
+  const modeSub = el("opt-mode-sub");
+  if (modeSub) {
+    modeSub.textContent = state.mode === "plan"
+      ? "Plan first (read-only)"
+      : (state.mode === "auto-edit" ? "Auto-edit unlocked files" : "Ask before editing");
+  }
+  const canAuto = Boolean(state.workspace.active && state.workspace.writable && state.permissions.canConfigure);
+  for (const seg of document.querySelectorAll("#opt-mode-segmented [data-opt-mode]")) {
+    const mode = seg.dataset.optMode;
+    if (mode === "auto-edit") seg.hidden = !canAuto;
+    seg.setAttribute("aria-checked", String(state.mode === mode));
+  }
+
+  const webRow = el("opt-web-row");
+  const webSub = el("opt-web-sub");
+  if (webRow) webRow.setAttribute("aria-checked", String(Boolean(state.webEnabled)));
+  if (webSub) {
+    webSub.textContent = state.permissions.alwaysAllowWeb
+      ? "Always allowed"
+      : "Ask before each request";
+  }
+}
+
 function openToolsPopover() {
   const pop = el("tools-popover");
   const pill = el("tools-toggle");
   if (!pop || !pill) return;
   state.toolsPopoverOpen = true;
+  syncOptionsPopover();
   renderToolsPopover();
   pop.hidden = false;
   pill.setAttribute("aria-expanded", "true");
@@ -18049,17 +18225,22 @@ function buildSessionSystemPrompt(activeTools, effectiveMode = state.mode) {
 function syncModePill() {
   const btn = el("mode-toggle-btn");
   const lbl = el("mode-toggle-label");
-  if (!btn || !lbl) return;
-  btn.classList.remove("is-plan", "is-auto");
-  if (state.mode === "plan") {
-    lbl.textContent = "Plan";
-    btn.classList.add("is-plan");
-  } else if (state.mode === "auto-edit") {
-    lbl.textContent = "Auto-edit";
-    btn.classList.add("is-auto");
-  } else {
-    lbl.textContent = "Ask";
+  if (btn && lbl) {
+    btn.classList.remove("is-plan", "is-auto");
+    if (state.mode === "plan") {
+      lbl.textContent = "Plan";
+      btn.classList.add("is-plan");
+      btn.hidden = false;
+    } else if (state.mode === "auto-edit") {
+      lbl.textContent = "Auto-edit";
+      btn.classList.add("is-auto");
+      btn.hidden = false;
+    } else {
+      lbl.textContent = "Ask";
+      btn.hidden = true;
+    }
   }
+  syncOptionsPopover();
 }
 
 function setWebMode(nextMode, { skipConfirm = false } = {}) {
@@ -18200,17 +18381,17 @@ function updateMentionPopover() {
 
 function syncToolsPill() {
   const pill = el("tools-toggle");
-  const badge = el("tools-toggle-count");
-  if (!pill) return;
-  const enabledCount = activeToolDefinitions().length;
-  const active = Boolean(state.settings.tools) && enabledCount > 0;
-  pill.setAttribute("aria-pressed", String(active));
-  const labelEl = el("tools-toggle-label");
-  if (labelEl) labelEl.textContent = "Tools";
-  if (badge) {
-    badge.hidden = !active;
-    badge.textContent = String(enabledCount);
+  const offChip = el("tools-off-chip");
+  const totalCount = state.tools.length;
+  const enabledCount = activeLocalToolCount();
+  const toolsOff = totalCount > 0 && (!state.settings.tools || enabledCount === 0);
+  if (offChip) {
+    offChip.hidden = !toolsOff;
   }
+  if (pill) {
+    pill.classList.toggle("has-active-options", Boolean(state.workspace.active || state.webEnabled || state.mode !== "ask" || toolsOff));
+  }
+  syncOptionsPopover();
   if (state.toolsPopoverOpen) {
     renderToolsPopover();
   }
@@ -21254,7 +21435,11 @@ function renderWebSearchSettings() {
 function setWebEnabled(next) {
   state.webEnabled = Boolean(next);
   if (!state.webEnabled) state.allowedWebHosts.clear();
-  el("web-toggle-btn")?.setAttribute("aria-pressed", String(state.webEnabled));
+  const webBtn = el("web-toggle-btn");
+  if (webBtn) {
+    webBtn.hidden = !state.webEnabled;
+    webBtn.setAttribute("aria-pressed", String(state.webEnabled));
+  }
   syncToolsPill();
 }
 
@@ -25090,6 +25275,8 @@ export const ICONS = {
   paperclip: icon(`<path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7.07-7.07l9.2-9.2a3.3 3.3 0 1 1 4.67 4.67l-9.2 9.2a1.65 1.65 0 0 1-2.34-2.34L16 7"/>`),
   wrench: icon(`<path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.1-3.1a5 5 0 0 1-6.9 6.9l-6.6 6.6a2.1 2.1 0 0 1-3-3l6.6-6.6a5 5 0 0 1 6.9-6.9l-3.1 3.1z"/>`),
   sliders: icon(`<path d="M4 6h16"/><circle cx="9" cy="6" r="2"/><path d="M4 12h16"/><circle cx="15" cy="12" r="2"/><path d="M4 18h16"/><circle cx="11" cy="18" r="2"/>`),
+  tune: icon(`<path d="M4 8h9"/><path d="M17 8h3"/><circle cx="15" cy="8" r="2"/><path d="M4 16h3"/><path d="M11 16h9"/><circle cx="9" cy="16" r="2"/>`),
+  globe: icon(`<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3a13.5 13.5 0 0 1 3.6 9 13.5 13.5 0 0 1-3.6 9 13.5 13.5 0 0 1-3.6-9A13.5 13.5 0 0 1 12 3z"/>`),
   sun: icon(`<circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="M4.93 4.93l1.41 1.41"/><path d="M17.66 17.66l1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="M6.34 17.66l-1.41 1.41"/><path d="M19.07 4.93l-1.41 1.41"/>`),
   moon: icon(`<path d="M20.5 14.5A8.5 8.5 0 0 1 9.5 3.5a8.5 8.5 0 1 0 11 11z"/>`),
   monitor: icon(`<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8"/><path d="M12 16v4"/>`),
@@ -29774,7 +29961,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   /* Radii */
   --chat-radius-bubble: 22px;
   --chat-radius-card: 18px;
-  --chat-radius-composer: 28px;
+  --chat-radius-composer: 24px;
   --chat-radius-media: 14px;
   --chat-radius-modal: 24px;
 }

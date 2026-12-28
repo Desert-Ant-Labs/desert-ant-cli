@@ -1117,7 +1117,8 @@ public struct WordExtension: DocumentExtension, Sendable {
         let protectedNames: Set<String> = [
             "commentRangeStart", "commentRangeEnd", "commentReference",
             "bookmarkStart", "bookmarkEnd", "drawing", "pict", "object",
-            "hyperlink", "ins", "del",
+            "hyperlink", "ins", "del", "fldChar", "instrText",
+            "footnoteReference", "endnoteReference",
         ]
         for node in p.elementChildren {
             if protectedNames.contains(node.localName) { return true }

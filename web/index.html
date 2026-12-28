@@ -27,8 +27,8 @@
   <style>
     html[data-theme="dark"], html[data-theme="dark"] body { color-scheme: dark; background: #101216; color: #f5f4ee; }
     html[data-theme="light"], html[data-theme="light"] body { color-scheme: light; background: #fbfaf4; color: #0e1113; }
-    html[data-theme="dark"] :where(button, input, textarea, select, dialog) { color-scheme: dark; background-color: transparent; color: #f5f4ee; }
-    html[data-theme="light"] :where(button, input, textarea, select, dialog) { color-scheme: light; }
+    :where(html[data-theme="dark"] :is(button, input, textarea, select, dialog)) { color-scheme: dark; background-color: transparent; color: #f5f4ee; }
+    :where(html[data-theme="light"] :is(button, input, textarea, select, dialog)) { color-scheme: light; }
     html.da-booting body { opacity: 0; }
   </style>
   <link rel="stylesheet" href="/assets/brand/tokens.css">
@@ -107,7 +107,6 @@
             <button class="empty-bench-pill" id="empty-files-btn" type="button" hidden>Browse Files</button>
             <button class="empty-bench-pill" id="empty-bench-btn" type="button">Run Benchmark</button>
           </div>
-          <div class="chat-starters" id="starters"></div>
         </section>
       </div>
     </main>
@@ -295,12 +294,49 @@
               </div>
             </div>
             <div class="composer-tools-wrap" id="tools-wrap">
-              <button class="composer-pill composer-tools-btn" id="tools-toggle" type="button" aria-pressed="true" aria-haspopup="menu" aria-expanded="false" aria-controls="tools-popover" title="Choose local tools">
+              <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn composer-options-btn" id="tools-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="tools-popover" title="Folder, edit mode, web search, and local tools" aria-label="Chat options">
                 <span id="tools-toggle-icon"></span>
-                <span id="tools-toggle-label">Tools</span>
-                <span class="composer-pill-badge" id="tools-toggle-count" hidden>0</span>
               </button>
-              <div class="tools-popover" id="tools-popover" role="menu" aria-label="Local tools" hidden>
+              <div class="tools-popover" id="tools-popover" role="dialog" aria-label="Chat options" hidden>
+                <div class="opt-section">
+                  <button class="opt-row opt-row--action" id="opt-folder-row" type="button">
+                    <span class="opt-row-left">
+                      <span class="opt-row-icon" id="opt-folder-icon"></span>
+                      <span class="opt-row-copy">
+                        <span class="opt-row-title">Working folder</span>
+                        <span class="opt-row-sub" id="opt-folder-sub">Not connected</span>
+                      </span>
+                    </span>
+                    <span class="opt-row-right">
+                      <span class="opt-row-value" id="opt-folder-action">Add</span>
+                      <span class="opt-row-chev" id="opt-folder-chev"></span>
+                    </span>
+                  </button>
+                  <div class="opt-row opt-row--mode">
+                    <span class="opt-row-left">
+                      <span class="opt-row-icon" id="opt-mode-icon"></span>
+                      <span class="opt-row-copy">
+                        <span class="opt-row-title">Edit mode</span>
+                        <span class="opt-row-sub" id="opt-mode-sub">Ask before editing</span>
+                      </span>
+                    </span>
+                    <div class="opt-segmented" id="opt-mode-segmented" role="radiogroup" aria-label="Edit mode">
+                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="ask" aria-checked="true">Ask</button>
+                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="plan" aria-checked="false">Plan</button>
+                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="auto-edit" aria-checked="false" hidden>Auto</button>
+                    </div>
+                  </div>
+                  <button class="opt-row opt-row--toggle" id="opt-web-row" type="button" role="switch" aria-checked="false">
+                    <span class="opt-row-left">
+                      <span class="opt-row-icon" id="opt-web-icon"></span>
+                      <span class="opt-row-copy">
+                        <span class="opt-row-title">Web search</span>
+                        <span class="opt-row-sub" id="opt-web-sub">Ask before each request</span>
+                      </span>
+                    </span>
+                    <span class="tools-popover-switch" aria-hidden="true"><span class="tools-popover-switch-thumb"></span></span>
+                  </button>
+                </div>
                 <div class="tools-popover-head">
                   <div class="tools-popover-title-row">
                     <span class="tools-popover-title">Tools</span>
@@ -314,19 +350,23 @@
                 <div class="tools-popover-list" id="tools-popover-list"></div>
               </div>
             </div>
-            <button class="composer-pill composer-folder-btn" id="workspace-btn" type="button" aria-pressed="false" title="Configure local working folder">
+            <button class="composer-pill composer-folder-btn" id="workspace-btn" type="button" aria-pressed="false" title="Configure local working folder" hidden>
               <span class="composer-pill-dot" aria-hidden="true"></span>
               <span id="workspace-btn-icon"></span>
               <span id="workspace-btn-label">Add folder</span>
             </button>
-            <button class="composer-pill composer-mode-btn" id="mode-toggle-btn" type="button" title="Switch mode: Ask before editing, Plan first, or Auto-edit (Shift+Tab)">
+            <button class="composer-pill composer-mode-btn" id="mode-toggle-btn" type="button" title="Switch mode: Ask before editing, Plan first, or Auto-edit (Shift+Tab)" hidden>
               <span class="composer-pill-dot" aria-hidden="true"></span>
               <span id="mode-toggle-label">Ask</span>
             </button>
-            <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Search the web and read public pages. You approve each request.">
+            <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Web search is on. Click to turn off." hidden>
               <span class="composer-pill-dot" aria-hidden="true"></span>
               <span id="web-toggle-icon"></span>
               <span>Web</span>
+            </button>
+            <button class="composer-pill composer-tools-off-btn" id="tools-off-chip" type="button" title="Local tools are off. Click to manage." hidden>
+              <span id="tools-off-chip-icon"></span>
+              <span>Tools off</span>
             </button>
           </div>
           <div class="composer-bar-right">

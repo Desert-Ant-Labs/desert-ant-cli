@@ -77,7 +77,7 @@
   /* Radii */
   --chat-radius-bubble: 22px;
   --chat-radius-card: 18px;
-  --chat-radius-composer: 28px;
+  --chat-radius-composer: 24px;
   --chat-radius-media: 14px;
   --chat-radius-modal: 24px;
 }

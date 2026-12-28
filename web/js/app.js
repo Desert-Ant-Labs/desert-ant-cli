@@ -50,109 +50,6 @@ let benchmark = null;
 
 const MAX_TOOL_ROUNDS = 0; // 0 = unlimited; user Stop/Esc, auto-compaction, and loop detection bound runs.
 
-const STARTERS = [
-  { title: "Summarize architecture trade-offs", sub: "Local vs cloud inference in a table", prompt: "Compare running small local models on-device vs cloud APIs across latency, privacy, cost, and offline reliability. Present it as a concise Markdown table." },
-  { title: "Write a Swift snippet", sub: "Human-readable byte size formatter", prompt: "Write a Swift function formatBytes(_ bytes: Int64) -> String that formats values under 1024 as integer B and larger values in KB, MB, or GB to one decimal place (1024-byte units), with three print examples." },
-  { title: "Use a local tool", sub: "Check current time and run a calculation", prompt: "What is the current local time, and what percentage speedup is 474 tok/s over 275 tok/s?" },
-  { title: "Explain a concept clearly", sub: "Quantization and KV cache explained", prompt: "Explain how 4-bit weight quantization and KV cache memory interact during long-context decoding in three short paragraphs." },
-];
-
-function currentStarters() {
-  if (state.workspace?.active && state.workspace?.displayName) {
-    const folder = state.workspace.displayName;
-    if (state.workspace.workspaceKind === "writing" || state.workspace.isObsidianVault) {
-      return [
-        {
-          title: "Proofread a draft",
-          sub: "Fix typos and awkward phrasing, keep your voice",
-          prompt: `/proofread Check the main draft in ${folder} and suggest minimal targeted fixes.`,
-        },
-        {
-          title: "Tighten a section",
-          sub: "Cut filler and sharpen prose without losing detail",
-          prompt: `/tighten Read the outline of the main note in ${folder} and tighten the opening section.`,
-        },
-        {
-          title: "Outline before writing",
-          sub: "Plan headings and word counts (read-only)",
-          prompt: `/outline Inspect ${folder} and propose a clear heading outline for the next draft.`,
-        },
-        {
-          title: "Summarize notes",
-          sub: "Bottom line, key points, and open questions",
-          prompt: `/summarize List the key notes in ${folder} and summarize the main takeaways and open questions.`,
-        },
-      ];
-    }
-    if (state.workspace.workspaceKind === "code") {
-      const testCmd = state.workspace.detectedCommands?.[0];
-      return [
-        {
-          title: "Review recent changes",
-          sub: "Inspect Git diff for bugs and edge cases (Plan mode)",
-          prompt: "/review",
-        },
-        {
-          title: `Explain ${folder}`,
-          sub: "Plain-English walkthrough of the codebase",
-          prompt: `/explain Give me a concise architecture overview of ${folder}.`,
-        },
-        testCmd
-          ? {
-              title: `Run ${testCmd.label}`,
-              sub: `Verify with ${testCmd.command} (asks first)`,
-              prompt: `Run ${testCmd.command} and summarize any failures.`,
-            }
-          : {
-              title: "Plan a change first",
-              sub: "Inspect files and outline steps before editing",
-              prompt: "List the key source files and help me plan my next change before editing anything.",
-            },
-        {
-          title: "Summarize TODOs & status",
-          sub: "Git status, branch, and open items",
-          prompt: "Check git status and recent commits, and summarize where work stands.",
-        },
-      ];
-    }
-    return [
-      {
-        title: `Explore ${folder}`,
-        sub: "List files and summarize key notes",
-        prompt: "List the files in my working folder and give me a concise overview of what is in there.",
-      },
-      {
-        title: "Tighten a draft",
-        sub: "Read an outline and tighten prose",
-        prompt: "/tighten Read the outline of the main Markdown file in my working folder and tighten the opening with one focused edit.",
-      },
-      {
-        title: "Proofread a file",
-        sub: "Fix typos while keeping your voice",
-        prompt: `/proofread Check the main document in ${folder} and suggest minimal targeted fixes.`,
-      },
-      {
-        title: "Summarize folder",
-        sub: "Key points and open questions",
-        prompt: `/summarize List the key files in ${folder} and summarize the main points and open questions.`,
-      },
-    ];
-  }
-  return STARTERS;
-}
-
-function renderStarters() {
-  const startersEl = el("starters");
-  if (!startersEl) return;
-  const list = currentStarters();
-  startersEl.innerHTML = list.map((s, idx) =>
-    `<button class="chat-starter" type="button" data-starter="${idx}">` +
-      `<span class="chat-starter-title">${escapeHTML(s.title)}</span>` +
-      `<span class="chat-starter-sub">${escapeHTML(s.sub)}</span>` +
-    `</button>`
-  ).join("");
-}
-
 function formatElapsed(seconds, { final = false } = {}) {
   const clamped = Math.max(0, Number(seconds) || 0);
   if (clamped >= 60) {
@@ -430,7 +327,12 @@ function init() {
   if (docsExt) docsExt.innerHTML = ICONS.externalLink;
   el("new-chat-btn").innerHTML = `${ICONS.plus}<span>New</span>`;
   el("attach-btn").innerHTML = ICONS.paperclip;
-  el("tools-toggle-icon").innerHTML = ICONS.wrench;
+  el("tools-toggle-icon").innerHTML = ICONS.tune;
+  el("opt-folder-icon").innerHTML = ICONS.folder;
+  el("opt-folder-chev").innerHTML = ICONS.chevronRight;
+  el("opt-mode-icon").innerHTML = ICONS.shield;
+  el("opt-web-icon").innerHTML = ICONS.globe;
+  el("tools-off-chip-icon").innerHTML = ICONS.wrench;
   el("workspace-btn-icon").innerHTML = ICONS.folder;
   el("workspace-close").innerHTML = ICONS.x;
   el("send-btn").innerHTML = ICONS.send;
@@ -458,22 +360,10 @@ function init() {
     writable: Boolean(BOOT.workspaceWritable),
   });
   el("empty-title").textContent = BOOT.displayName;
-  el("empty-sub").textContent = `Running locally on ${BOOT.hardware}. Everything stays on this machine.`;
+  el("empty-sub").textContent = "Everything stays on this machine. Write, code, or drop files and folders to work on documents and spreadsheets.";
   el("input").placeholder = state.workspace.active
     ? "Message, @ for files, or / for commands..."
     : "Message, or / for commands...";
-
-  const startersEl = el("starters");
-  renderStarters();
-  startersEl.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-starter]");
-    if (!btn || state.busy) return;
-    const item = currentStarters()[Number(btn.dataset.starter)];
-    if (!item) return;
-    el("input").value = item.prompt;
-    autoGrowInput();
-    submitPrompt();
-  });
 
   applyTheme(state.theme);
   applyToolbarMinimized(loadToolbarMinimized());
@@ -703,9 +593,9 @@ function bindEvents() {
   const webBtn = el("web-toggle-btn");
   const webIcon = el("web-toggle-icon");
   if (webIcon) {
-    webIcon.innerHTML = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><path d="M2 12h20"/><path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/></svg>`;
+    webIcon.innerHTML = ICONS.globe;
   }
-  webBtn?.addEventListener("click", () => {
+  const toggleWebSearch = () => {
     setWebEnabled(!state.webEnabled);
     showToast(
       state.webEnabled
@@ -713,6 +603,24 @@ function bindEvents() {
         : "Web off",
       state.webEnabled ? "success" : ""
     );
+  };
+  webBtn?.addEventListener("click", toggleWebSearch);
+  el("opt-web-row")?.addEventListener("click", toggleWebSearch);
+  el("opt-folder-row")?.addEventListener("click", () => {
+    closeToolsPopover();
+    openWorkspaceModal();
+  });
+  el("opt-mode-segmented")?.addEventListener("click", (e) => {
+    const seg = e.target.closest("[data-opt-mode]");
+    if (!seg) return;
+    const next = seg.dataset.optMode;
+    if (next && next !== state.mode) {
+      void setWebMode(next);
+    }
+  });
+  el("tools-off-chip")?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    openToolsPopover();
   });
 
   el("set-web-always")?.addEventListener("change", (e) => {
@@ -2061,32 +1969,35 @@ function updateWorkspacePill(ws) {
       emptyFilesBtn.innerHTML = `${ICONS.folder}<span>Open ${escapeHTML(state.workspace.displayName)}</span>`;
     }
   }
-  renderStarters();
   if (!state.workspace.active) {
     workspacePane?.close();
   }
   const btn = el("workspace-btn");
   const label = el("workspace-btn-label");
-  if (!btn || !label) return;
-  if (state.workspace.active && state.workspace.displayName) {
-    btn.setAttribute("aria-pressed", "true");
-    const gitTag = state.workspace.gitBranch
-      ? `${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
-      : "";
-    label.textContent = gitTag
-      ? `${state.workspace.displayName} · ${gitTag}`
-      : (state.workspace.hasAgentsFile ? `${state.workspace.displayName} · AGENTS.md` : state.workspace.displayName);
-    const agentsNote = state.workspace.hasAgentsFile
-      ? ` · AGENTS.md active (${state.workspace.agentsWords} words)`
-      : "";
-    const gitNote = gitTag ? ` · git ${gitTag}` : "";
-    btn.title = `${state.workspace.path || state.workspace.displayName} (${state.workspace.writable ? "read & write" : "read-only"})${gitNote}${agentsNote} · click to manage`;
-  } else {
-    btn.setAttribute("aria-pressed", "false");
-    label.textContent = "Add folder";
-    const defPath = state.workspace.defaultPath;
-    btn.title = `Connect a local working folder (for example ${defPath})`;
+  if (btn && label) {
+    if (state.workspace.active && state.workspace.displayName) {
+      btn.hidden = false;
+      btn.setAttribute("aria-pressed", "true");
+      const gitTag = state.workspace.gitBranch
+        ? `${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
+        : "";
+      label.textContent = gitTag
+        ? `${state.workspace.displayName} · ${gitTag}`
+        : (state.workspace.hasAgentsFile ? `${state.workspace.displayName} · AGENTS.md` : state.workspace.displayName);
+      const agentsNote = state.workspace.hasAgentsFile
+        ? ` · AGENTS.md active (${state.workspace.agentsWords} words)`
+        : "";
+      const gitNote = gitTag ? ` · git ${gitTag}` : "";
+      btn.title = `${state.workspace.path || state.workspace.displayName} (${state.workspace.writable ? "read & write" : "read-only"})${gitNote}${agentsNote} · click to manage`;
+    } else {
+      btn.hidden = true;
+      btn.setAttribute("aria-pressed", "false");
+      label.textContent = "Add folder";
+      const defPath = state.workspace.defaultPath;
+      btn.title = `Connect a local working folder (for example ${defPath})`;
+    }
   }
+  syncOptionsPopover();
 }
 
 async function fetchWorkspace() {
@@ -2526,11 +2437,54 @@ function toggleSingleTool(toolName) {
   syncToolsPill();
 }
 
+function syncOptionsPopover() {
+  const folderSub = el("opt-folder-sub");
+  const folderAction = el("opt-folder-action");
+  if (folderSub && folderAction) {
+    if (state.workspace.active && state.workspace.displayName) {
+      const gitTag = state.workspace.gitBranch
+        ? ` · ${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
+        : "";
+      const rwTag = state.workspace.writable ? "" : " · read-only";
+      folderSub.textContent = `${state.workspace.displayName}${gitTag}${rwTag}`;
+      folderAction.textContent = "Manage";
+      folderAction.classList.add("is-active");
+    } else {
+      folderSub.textContent = "Not connected";
+      folderAction.textContent = "Add";
+      folderAction.classList.remove("is-active");
+    }
+  }
+
+  const modeSub = el("opt-mode-sub");
+  if (modeSub) {
+    modeSub.textContent = state.mode === "plan"
+      ? "Plan first (read-only)"
+      : (state.mode === "auto-edit" ? "Auto-edit unlocked files" : "Ask before editing");
+  }
+  const canAuto = Boolean(state.workspace.active && state.workspace.writable && state.permissions.canConfigure);
+  for (const seg of document.querySelectorAll("#opt-mode-segmented [data-opt-mode]")) {
+    const mode = seg.dataset.optMode;
+    if (mode === "auto-edit") seg.hidden = !canAuto;
+    seg.setAttribute("aria-checked", String(state.mode === mode));
+  }
+
+  const webRow = el("opt-web-row");
+  const webSub = el("opt-web-sub");
+  if (webRow) webRow.setAttribute("aria-checked", String(Boolean(state.webEnabled)));
+  if (webSub) {
+    webSub.textContent = state.permissions.alwaysAllowWeb
+      ? "Always allowed"
+      : "Ask before each request";
+  }
+}
+
 function openToolsPopover() {
   const pop = el("tools-popover");
   const pill = el("tools-toggle");
   if (!pop || !pill) return;
   state.toolsPopoverOpen = true;
+  syncOptionsPopover();
   renderToolsPopover();
   pop.hidden = false;
   pill.setAttribute("aria-expanded", "true");
@@ -2606,17 +2560,22 @@ function buildSessionSystemPrompt(activeTools, effectiveMode = state.mode) {
 function syncModePill() {
   const btn = el("mode-toggle-btn");
   const lbl = el("mode-toggle-label");
-  if (!btn || !lbl) return;
-  btn.classList.remove("is-plan", "is-auto");
-  if (state.mode === "plan") {
-    lbl.textContent = "Plan";
-    btn.classList.add("is-plan");
-  } else if (state.mode === "auto-edit") {
-    lbl.textContent = "Auto-edit";
-    btn.classList.add("is-auto");
-  } else {
-    lbl.textContent = "Ask";
+  if (btn && lbl) {
+    btn.classList.remove("is-plan", "is-auto");
+    if (state.mode === "plan") {
+      lbl.textContent = "Plan";
+      btn.classList.add("is-plan");
+      btn.hidden = false;
+    } else if (state.mode === "auto-edit") {
+      lbl.textContent = "Auto-edit";
+      btn.classList.add("is-auto");
+      btn.hidden = false;
+    } else {
+      lbl.textContent = "Ask";
+      btn.hidden = true;
+    }
   }
+  syncOptionsPopover();
 }
 
 function setWebMode(nextMode, { skipConfirm = false } = {}) {
@@ -2757,17 +2716,17 @@ function updateMentionPopover() {
 
 function syncToolsPill() {
   const pill = el("tools-toggle");
-  const badge = el("tools-toggle-count");
-  if (!pill) return;
-  const enabledCount = activeToolDefinitions().length;
-  const active = Boolean(state.settings.tools) && enabledCount > 0;
-  pill.setAttribute("aria-pressed", String(active));
-  const labelEl = el("tools-toggle-label");
-  if (labelEl) labelEl.textContent = "Tools";
-  if (badge) {
-    badge.hidden = !active;
-    badge.textContent = String(enabledCount);
+  const offChip = el("tools-off-chip");
+  const totalCount = state.tools.length;
+  const enabledCount = activeLocalToolCount();
+  const toolsOff = totalCount > 0 && (!state.settings.tools || enabledCount === 0);
+  if (offChip) {
+    offChip.hidden = !toolsOff;
   }
+  if (pill) {
+    pill.classList.toggle("has-active-options", Boolean(state.workspace.active || state.webEnabled || state.mode !== "ask" || toolsOff));
+  }
+  syncOptionsPopover();
   if (state.toolsPopoverOpen) {
     renderToolsPopover();
   }
@@ -5811,7 +5770,11 @@ function renderWebSearchSettings() {
 function setWebEnabled(next) {
   state.webEnabled = Boolean(next);
   if (!state.webEnabled) state.allowedWebHosts.clear();
-  el("web-toggle-btn")?.setAttribute("aria-pressed", String(state.webEnabled));
+  const webBtn = el("web-toggle-btn");
+  if (webBtn) {
+    webBtn.hidden = !state.webEnabled;
+    webBtn.setAttribute("aria-pressed", String(state.webEnabled));
+  }
   syncToolsPill();
 }
 
