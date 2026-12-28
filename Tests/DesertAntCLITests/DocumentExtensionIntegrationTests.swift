@@ -1,4 +1,4 @@
-import DesertAntDocuments
+@testable import DesertAntDocuments
 import Foundation
 import XCTest
 @testable import DesertAntCLI
@@ -234,5 +234,63 @@ final class DocumentExtensionIntegrationTests: XCTestCase {
         let escRes = await executor.execute(escapeCall)
         XCTAssertTrue(escRes.isError, "PDF merge outside workspace MUST be blocked!")
         #endif
+    }
+
+    func testWorkbookProblemsFiltersPreExistingErrorsAndCatchesNewErrors() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-wb-diff-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var beforeArch = try OOXMLArchive(data: SpreadsheetExtension.minimalXLSXData(sheetName: "Sheet1"))
+        beforeArch.setUTF8("xl/worksheets/sheet1.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="1">
+              <c r="A1"><f>1/0</f></c>
+              <c r="B1"><v>10</v></c>
+            </row>
+          </sheetData>
+        </worksheet>
+        """)
+        let beforeData = beforeArch.serialize()
+
+        // Same workbook with only B1 updated to a valid value -> pre-existing A1 error must be filtered out!
+        var cleanAfterArch = try OOXMLArchive(data: SpreadsheetExtension.minimalXLSXData(sheetName: "Sheet1"))
+        cleanAfterArch.setUTF8("xl/worksheets/sheet1.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="1">
+              <c r="A1"><f>1/0</f></c>
+              <c r="B1"><v>42</v></c>
+            </row>
+          </sheetData>
+        </worksheet>
+        """)
+        let cleanURL = dir.appendingPathComponent("clean.xlsx")
+        try cleanAfterArch.serialize().write(to: cleanURL)
+        let cleanProblems = WorkspaceFileValidators.workbookProblems(at: cleanURL, beforeBytes: beforeData)
+        XCTAssertTrue(cleanProblems.isEmpty, "Pre-existing A1 error should be filtered out: \(cleanProblems)")
+
+        // Now introduce a NEW division-by-zero in B1 -> must be caught!
+        var brokenAfterArch = try OOXMLArchive(data: SpreadsheetExtension.minimalXLSXData(sheetName: "Sheet1"))
+        brokenAfterArch.setUTF8("xl/worksheets/sheet1.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="1">
+              <c r="A1"><f>1/0</f></c>
+              <c r="B1"><f>5/0</f></c>
+            </row>
+          </sheetData>
+        </worksheet>
+        """)
+        let brokenURL = dir.appendingPathComponent("broken.xlsx")
+        try brokenAfterArch.serialize().write(to: brokenURL)
+        let brokenProblems = WorkspaceFileValidators.workbookProblems(at: brokenURL, beforeBytes: beforeData)
+        XCTAssertTrue(brokenProblems.contains { $0.contains("B1") }, "New B1 error must be reported: \(brokenProblems)")
+        XCTAssertFalse(brokenProblems.contains { $0.contains("A1") }, "Pre-existing A1 error must stay filtered: \(brokenProblems)")
     }
 }

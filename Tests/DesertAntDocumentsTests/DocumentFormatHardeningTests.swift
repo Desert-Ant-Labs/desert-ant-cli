@@ -278,4 +278,37 @@ final class DocumentFormatHardeningTests: XCTestCase {
         try Data("not a zip".utf8).write(to: badOds)
         XCTAssertFalse(xl.validate(at: badOds).isEmpty)
     }
+
+    func testXLSXValidateSkipsStructuredTableRefsAndRespectsEvaluateFormulasFlag() throws {
+        let dir = try makeTempDir("xlsx-structured-refs")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let xlsxURL = dir.appendingPathComponent("payroll.xlsx")
+
+        var archive = try OOXMLArchive(data: SpreadsheetExtension.minimalXLSXData(sheetName: "NOMINA"))
+        archive.setUTF8("xl/worksheets/sheet1.xml", text: """
+        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+        <worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">
+          <sheetData>
+            <row r="1"><c r="A1" t="inlineStr"><is><t>Val</t></is></c><c r="B1" t="inlineStr"><is><t>Rate</t></is></c><c r="C1" t="inlineStr"><is><t>DivZero</t></is></c></row>
+            <row r="2">
+              <c r="A2"><v>10</v></c>
+              <c r="B2"><f>(VLOOKUP(tblNomina[[#This Row],[WORKER]],tblEmpleados[[NOMBRE]:[DEDUCCIONES]],3,FALSE))/7</f><v>1071.43</v></c>
+              <c r="C2"><f>1/0</f></c>
+            </row>
+          </sheetData>
+        </worksheet>
+        """)
+        try archive.serialize().write(to: xlsxURL)
+
+        let xl = SpreadsheetExtension()
+        // With evaluateFormulas: true, structured table ref B2 must NOT emit a false #VALUE!,
+        // while genuine division-by-zero C2 MUST still be caught.
+        let issuesWithEval = xl.validate(at: xlsxURL, evaluateFormulas: true)
+        XCTAssertFalse(issuesWithEval.contains { $0.location == "NOMINA!B2" }, "Structured table ref must not trigger false error: \(issuesWithEval)")
+        XCTAssertTrue(issuesWithEval.contains { $0.location == "NOMINA!C2" && $0.code == "formula_eval_error" })
+
+        // With evaluateFormulas: false (when LibreOffice is authoritative), formula evaluation is skipped.
+        let issuesNoEval = xl.validate(at: xlsxURL, evaluateFormulas: false)
+        XCTAssertTrue(issuesNoEval.isEmpty)
+    }
 }
