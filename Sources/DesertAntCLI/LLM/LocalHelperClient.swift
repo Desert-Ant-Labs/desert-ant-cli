@@ -15,8 +15,9 @@ enum LocalHelperClient {
     static let applyTimeoutSeconds: TimeInterval = 10.0
     static let criticTimeoutSeconds: TimeInterval = 25.0
 
-    static let distillMinBytes = 12_000
+    static let distillMinBytes = 24_000
     static let distillReadFileMinBytes = 24_000
+    static let distillTabularMinBytes = 32_000
     static let distillMaxInputBytes = 32_000
     static let distillMaxTokens = 700
     static let applyMaxFileBytes = 40_000
@@ -462,6 +463,19 @@ enum LocalHelperClient {
             || trimmed.hasPrefix("cat ")
     }
 
+    /// True when a `workspace_run` command is inspecting tabular/spreadsheet data (CSV, XLSX, ODS,
+    /// pandas/openpyxl dumps) where prose distillation strips exact cell coordinates, column
+    /// letters, or edge-case rows and causes extra retry loops.
+    static func isTabularDataInspectionCommand(_ arguments: ToolJSONValue) -> Bool {
+        guard case .object(let obj) = arguments,
+              case .string(let cmd) = obj["command"] else {
+            return false
+        }
+        let lower = cmd.lowercased()
+        let markers = ["openpyxl", "read_csv", "read_excel", ".xlsx", ".xls", ".ods", ".csv", "csv.reader", "csv.dictreader"]
+        return markers.contains { lower.contains($0) }
+    }
+
     static func shouldDistill(
         toolName: String,
         arguments: ToolJSONValue,
@@ -481,6 +495,9 @@ enum LocalHelperClient {
             }
         } else if toolName == "workspace_run" {
             if isExplicitFileViewerCommand(arguments) && payloadBytes <= distillReadFileMinBytes {
+                return false
+            }
+            if isTabularDataInspectionCommand(arguments) && payloadBytes <= distillTabularMinBytes {
                 return false
             }
             guard payloadBytes > distillMinBytes else { return false }

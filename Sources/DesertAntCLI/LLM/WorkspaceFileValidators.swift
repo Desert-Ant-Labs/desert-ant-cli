@@ -259,113 +259,204 @@ enum WorkspaceFileValidators {
         }
     }
 
-    /// Checks a changed Excel workbook for corrupt structure or formula error values
-    /// (`#REF!`, `#NAME?`, `#VALUE!`, `#DIV/0!`, `#N/A`, `#NUM!`), running native Swift formula
-    /// validation first and enriching with headless LibreOffice when installed.
-    static func workbookProblems(at url: URL) -> [String] {
+    /// Checks a changed Excel workbook for corrupt structure or newly introduced formula error
+    /// values (`#REF!`, `#NAME?`, `#VALUE!`, `#DIV/0!`, `#N/A`, `#NUM!`). When headless
+    /// LibreOffice (`soffice`) is installed and recalculates cleanly, its formula evaluation is
+    /// authoritative (avoiding false positives from the lightweight native evaluator on complex
+    /// Excel syntax). Pre-existing errors already present in `beforeBytes` are filtered out so
+    /// untouched legacy workbook columns never trigger spurious repair loops.
+    static func workbookProblems(at url: URL, beforeBytes: Data? = nil) -> [String] {
         guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        var combined = SpreadsheetExtension().validate(at: url).map { issue in
-            if let loc = issue.location, !loc.isEmpty { return "\(loc): \(issue.message)" }
-            return issue.message
+
+        var tempBeforeURL: URL?
+        if let beforeBytes, !beforeBytes.isEmpty {
+            let ext = url.pathExtension.isEmpty ? "xlsx" : url.pathExtension
+            let tmp = FileManager.default.temporaryDirectory
+                .appendingPathComponent("da-wb-before-\(UUID().uuidString).\(ext)")
+            if (try? beforeBytes.write(to: tmp)) != nil {
+                tempBeforeURL = tmp
+            }
         }
-        guard let python else { return Array(combined.prefix(maxProblems)) }
-        let script = """
-        import os, shutil, subprocess, sys, tempfile
-        try:
-            import openpyxl
-        except ImportError:
-            sys.exit(0)
-        path = sys.argv[1]
-        errs = ("#REF!", "#NAME?", "#VALUE!", "#DIV/0!", "#N/A", "#NUM!", "#NULL!", "Err:")
-        try:
-            wb = openpyxl.load_workbook(path, data_only=False)
-        except Exception as e:
-            print(f"Could not open workbook: {e}")
-            sys.exit(0)
-        has_formula = False
-        problems = []
-        formulas = {}
-        for name in wb.sheetnames:
-            ws = wb[name]
-            for row in ws.iter_rows():
-                for c in row:
-                    v = c.value
-                    if isinstance(v, str):
-                        if v.startswith("="):
-                            has_formula = True
-                            formulas[(name, c.coordinate)] = v
-                        elif any(v.startswith(e) for e in errs):
-                            problems.append(f"{name}!{c.coordinate} has error {v}")
-        if has_formula and shutil.which("soffice"):
-            tmp = tempfile.mkdtemp(prefix="da-xlsx-")
-            profile = os.path.join(tmp, "lo-profile")
+        defer {
+            if let tempBeforeURL { try? FileManager.default.removeItem(at: tempBeforeURL) }
+        }
+
+        var externalProblems: [String] = []
+        var sofficeAuthoritative = false
+
+        if let python {
+            let script = """
+            import os, pathlib, shutil, subprocess, sys, tempfile
             try:
-                r = subprocess.run(
-                    ["soffice", f"-env:UserInstallation=file://{profile}", "--headless", "--convert-to", "xlsx", "--outdir", tmp, path],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=12
-                )
-                out_path = os.path.join(tmp, os.path.basename(path))
-                if r.returncode == 0 and os.path.exists(out_path):
-                    wbv = openpyxl.load_workbook(out_path, data_only=True)
-                    for name in wbv.sheetnames:
-                        ws = wbv[name]
-                        for row in ws.iter_rows():
-                            for c in row:
-                                v = c.value
-                                if isinstance(v, str) and any(v.startswith(e) for e in errs):
-                                    f = formulas.get((name, c.coordinate), "")
-                                    extra = f" (formula {f})" if f else ""
-                                    problems.append(f"{name}!{c.coordinate} evaluates to {v}{extra}")
-            except Exception:
-                pass
-            finally:
-                shutil.rmtree(tmp, ignore_errors=True)
-        for p in problems[:6]:
-            print(p)
-        """
-        let proc = Process()
-        proc.executableURL = URL(fileURLWithPath: python)
-        proc.arguments = ["-I", "-X", "utf8", "-c", script, url.path]
-        proc.currentDirectoryURL = FileManager.default.temporaryDirectory
-        let baseEnv = ProcessInfo.processInfo.environment
-        let safeKeys = ["PATH", "HOME", "TMPDIR", "TEMP", "TMP", "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR"]
-        proc.environment = Dictionary(uniqueKeysWithValues: safeKeys.compactMap { k in
-            baseEnv.first(where: { $0.key.uppercased() == k }).map { ($0.key, $0.value) }
-        })
-        let outPipe = Pipe()
-        proc.standardOutput = outPipe
-        proc.standardError = FileHandle.nullDevice
-        do {
-            try proc.run()
-        } catch {
-            return []
+                import openpyxl
+            except ImportError:
+                sys.exit(0)
+            path = sys.argv[1]
+            before_path = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else ""
+            errs = ("#REF!", "#NAME?", "#VALUE!", "#DIV/0!", "#N/A", "#NUM!", "#NULL!", "Err:")
+            def scan_book(p, use_soffice):
+                wb = openpyxl.load_workbook(p, data_only=False)
+                has_formula = False
+                formulas = {}
+                static_errs = {}
+                static_vals = {}
+                for name in wb.sheetnames:
+                    ws = wb[name]
+                    for row in ws.iter_rows():
+                        for c in row:
+                            v = c.value
+                            if isinstance(v, str):
+                                if v.startswith("="):
+                                    has_formula = True
+                                    formulas[(name, c.coordinate)] = v
+                                else:
+                                    v_up = v.strip().upper()
+                                    if not v_up.startswith("#N/A") and any(v.startswith(e) for e in errs):
+                                        static_errs[(name, c.coordinate)] = f"{name}!{c.coordinate} has error {v}"
+                                        static_vals[(name, c.coordinate)] = v_up
+                calc_errs = {}
+                recalc_ok = False
+                if has_formula and use_soffice and shutil.which("soffice"):
+                    tmp = tempfile.mkdtemp(prefix="da-xlsx-")
+                    profile = os.path.join(tmp, "lo-profile")
+                    try:
+                        r = subprocess.run(
+                            ["soffice", f"-env:UserInstallation={pathlib.Path(profile).as_uri()}", "--headless", "--convert-to", "xlsx", "--outdir", tmp, p],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10
+                        )
+                        out_name = os.path.splitext(os.path.basename(p))[0] + ".xlsx"
+                        out_path = os.path.join(tmp, out_name)
+                        if r.returncode == 0 and os.path.exists(out_path):
+                            recalc_ok = True
+                            wbv = openpyxl.load_workbook(out_path, data_only=True)
+                            for name in wbv.sheetnames:
+                                ws = wbv[name]
+                                for row in ws.iter_rows():
+                                    for c in row:
+                                        v = c.value
+                                        if isinstance(v, str) and any(v.startswith(e) for e in errs):
+                                            f = formulas.get((name, c.coordinate), "")
+                                            if not f and v.strip().upper().startswith("#N/A"):
+                                                continue
+                                            extra = f" (formula {f})" if f else ""
+                                            calc_errs[(name, c.coordinate)] = f"{name}!{c.coordinate} evaluates to {v}{extra}"
+                    except Exception:
+                        pass
+                    finally:
+                        shutil.rmtree(tmp, ignore_errors=True)
+                elif not has_formula:
+                    recalc_ok = True
+                return formulas, static_errs, static_vals, calc_errs, recalc_ok
+
+            try:
+                formulas, static_errs, static_vals, calc_errs, recalc_ok = scan_book(path, True)
+            except Exception as e:
+                print(f"Could not open workbook: {e}")
+                sys.exit(0)
+            if recalc_ok:
+                print("__SOFFICE_AUTHORITATIVE__")
+            all_errs = dict(static_errs)
+            all_errs.update(calc_errs)
+            if all_errs and before_path and os.path.exists(before_path):
+                try:
+                    b_formulas, b_static, b_static_vals, b_calc, b_recalc_ok = scan_book(before_path, bool(calc_errs))
+                    b_err_keys = set(b_static.keys()) | set(b_calc.keys())
+                    # Scope row-shift static error deduplication per sheet using exact raw error tokens
+                    # so deleting/sorting rows on one sheet does not false-alarm, while new errors on
+                    # another sheet are still reported.
+                    b_static_sheet_tokens = {(sheet, val) for (sheet, _), val in b_static_vals.items()}
+                    filtered = {}
+                    for k, msg in all_errs.items():
+                        # Skip cells that already had an error in the original workbook.
+                        if k in b_err_keys:
+                            continue
+                        # Only fall back to identical-formula skipping when before_path could not be recalculated;
+                        # when b_recalc_ok is True, newly broken untouched formulas (e.g. from precedent edits) MUST be caught.
+                        if not b_recalc_ok and k in formulas and b_formulas.get(k) == formulas.get(k):
+                            continue
+                        if k not in formulas and (k[0], static_vals.get(k, "")) in b_static_sheet_tokens:
+                            continue
+                        filtered[k] = msg
+                    all_errs = filtered
+                except Exception:
+                    pass
+            for msg in list(all_errs.values())[:6]:
+                print(msg)
+            """
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: python)
+            proc.arguments = ["-I", "-X", "utf8", "-c", script, url.path, tempBeforeURL?.path ?? ""]
+            proc.currentDirectoryURL = FileManager.default.temporaryDirectory
+            let baseEnv = ProcessInfo.processInfo.environment
+            let safeKeys = [
+                "PATH", "PATHEXT", "COMSPEC", "HOME", "USERPROFILE",
+                "APPDATA", "LOCALAPPDATA", "TMPDIR", "TEMP", "TMP",
+                "LANG", "LC_ALL", "SYSTEMROOT", "WINDIR",
+            ]
+            proc.environment = Dictionary(uniqueKeysWithValues: safeKeys.compactMap { k in
+                baseEnv.first(where: { $0.key.uppercased() == k }).map { ($0.key, $0.value) }
+            })
+            let outPipe = Pipe()
+            proc.standardOutput = outPipe
+            proc.standardError = FileHandle.nullDevice
+            if (try? proc.run()) != nil {
+                let outHandle = outPipe.fileHandleForReading
+                let outBox = LockedDataBox()
+                let outDone = DispatchSemaphore(value: 0)
+                DispatchQueue.global(qos: .utility).async {
+                    outBox.set((try? outHandle.readToEnd()) ?? Data())
+                    try? outHandle.close()
+                    outDone.signal()
+                }
+                let deadline = ProcessInfo.processInfo.systemUptime + (tempBeforeURL != nil ? 26.0 : 16.0)
+                while proc.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                if proc.isRunning {
+                    proc.terminate()
+                    proc.waitUntilExit()
+                } else {
+                    proc.waitUntilExit()
+                    _ = outDone.wait(timeout: .now() + .seconds(1))
+                    if proc.terminationStatus == 0 {
+                        let lines = String(decoding: outBox.get(), as: UTF8.self)
+                            .split(whereSeparator: \.isNewline)
+                            .map { $0.trimmingCharacters(in: .whitespaces) }
+                            .filter { !$0.isEmpty }
+                        for line in lines {
+                            if line == "__SOFFICE_AUTHORITATIVE__" {
+                                sofficeAuthoritative = true
+                            } else {
+                                externalProblems.append(line)
+                            }
+                        }
+                    }
+                }
+            }
         }
-        let outHandle = outPipe.fileHandleForReading
-        let outBox = LockedDataBox()
-        let outDone = DispatchSemaphore(value: 0)
-        DispatchQueue.global(qos: .utility).async {
-            outBox.set((try? outHandle.readToEnd()) ?? Data())
-            try? outHandle.close()
-            outDone.signal()
+
+        // Run native Swift validation for structural integrity & XML errors; only enable lightweight
+        // native formula evaluation when LibreOffice did not authoritatively recalculate the workbook.
+        let evaluateNativeFormulas = !sofficeAuthoritative
+        var preExistingNativeKeys: Set<String> = []
+        if let tempBeforeURL {
+            for issue in SpreadsheetExtension().validate(at: tempBeforeURL, evaluateFormulas: evaluateNativeFormulas) {
+                let key = (issue.location ?? "") + "|" + issue.code
+                preExistingNativeKeys.insert(key)
+            }
         }
-        let deadline = ProcessInfo.processInfo.systemUptime + 15.0
-        while proc.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
-            Thread.sleep(forTimeInterval: 0.05)
+        var combined: [String] = []
+        for issue in SpreadsheetExtension().validate(at: url, evaluateFormulas: evaluateNativeFormulas) {
+            let key = (issue.location ?? "") + "|" + issue.code
+            if !preExistingNativeKeys.isEmpty, preExistingNativeKeys.contains(key) {
+                continue
+            }
+            let text = (issue.location.map { !$0.isEmpty ? "\($0): \(issue.message)" : issue.message }) ?? issue.message
+            if !combined.contains(text) {
+                combined.append(text)
+            }
         }
-        if proc.isRunning {
-            proc.terminate()
-            proc.waitUntilExit()
-            return []
-        }
-        proc.waitUntilExit()
-        _ = outDone.wait(timeout: .now() + .seconds(1))
-        let data = outBox.get()
-        guard proc.terminationStatus == 0 else { return Array(combined.prefix(maxProblems)) }
-        let external = String(decoding: data, as: UTF8.self)
-            .split(whereSeparator: \.isNewline)
-            .map { $0.trimmingCharacters(in: .whitespaces) }
-            .filter { !$0.isEmpty }
-        for item in external where !combined.contains(item) {
+        for item in externalProblems where !combined.contains(item) {
             combined.append(item)
         }
         return Array(combined.prefix(maxProblems))

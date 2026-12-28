@@ -323,7 +323,32 @@ public struct PDFExtension: DocumentExtension, Sendable {
                         }
                     }
                 }
-                summaries.append("Filled \(filled) form field(s)")
+                var unfilledByPage: [String] = []
+                var totalUnfilled = 0
+                for i in 0..<doc.pageCount {
+                    guard let page = doc.page(at: i) else { continue }
+                    var seenOnPage: Set<String> = []
+                    var missingOnPage: [String] = []
+                    for ann in page.annotations where ann.type == "Widget" {
+                        guard ann.widgetFieldType == .text, let name = ann.fieldName, !name.isEmpty else { continue }
+                        let cur = (ann.widgetStringValue ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+                        if cur.isEmpty, seenOnPage.insert(name).inserted {
+                            missingOnPage.append(name)
+                        }
+                    }
+                    if !missingOnPage.isEmpty {
+                        totalUnfilled += missingOnPage.count
+                        let shown = missingOnPage.prefix(6).joined(separator: ", ")
+                        let overflow = missingOnPage.count > 6 ? " (+\(missingOnPage.count - 6) more)" : ""
+                        unfilledByPage.append("Page \(i + 1): \(shown)\(overflow)")
+                    }
+                }
+                let pageSummary = unfilledByPage.prefix(4).joined(separator: "; ")
+                let pageOverflow = unfilledByPage.count > 4 ? "; +\(unfilledByPage.count - 4) more page(s)" : ""
+                let unfilledNote = totalUnfilled == 0
+                    ? ""
+                    : ". Remaining unfilled text fields (\(totalUnfilled)): \(pageSummary)\(pageOverflow)"
+                summaries.append("Filled \(filled) form field(s)\(unfilledNote)")
 
             case "rotate_pages":
                 let pages = op.params["pages"]?.arrayValue?.compactMap(\.intValue) ?? Array(1...max(1, doc.pageCount))
@@ -472,7 +497,24 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 }
                 let (nextData, filled) = try PurePDFEditor.fillForm(data: workingData, fields: fields)
                 workingData = nextData
-                summaries.append("Filled \(filled) form field(s)")
+                let afterStore = PurePDFEditor.unpackObjects(from: workingData)
+                let extractedFields = PurePDFEditor.extractFormFields(from: afterStore)
+                let fieldObjNums = Set(extractedFields.map(\.objNum))
+                var seenNames: Set<String> = []
+                let remaining = extractedFields
+                    .filter { f in
+                        f.fieldType == "Tx"
+                            && f.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                            && !f.kidObjNums.contains(where: { fieldObjNums.contains($0) })
+                    }
+                    .map(\.name)
+                    .filter { seenNames.insert($0).inserted }
+                let shownRem = remaining.prefix(12).joined(separator: ", ")
+                let remOverflow = remaining.count > 12 ? " (+\(remaining.count - 12) more)" : ""
+                let remNote = remaining.isEmpty
+                    ? ""
+                    : ". Remaining unfilled text fields (\(remaining.count)): \(shownRem)\(remOverflow)"
+                summaries.append("Filled \(filled) form field(s)\(remNote)")
 
             case "rotate_pages":
                 let store = PurePDFEditor.unpackObjects(from: workingData)

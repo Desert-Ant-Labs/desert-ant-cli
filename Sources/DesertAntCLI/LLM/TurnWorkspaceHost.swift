@@ -33,7 +33,7 @@ extension HarnessEngine.WorkspaceCheckState {
         var fileProblems: [String: [String]] = [:]
         for file in changed {
             if FileKind.isWorkbook(file), let url = snapshot.root?.appendingPathComponent(file) {
-                let wbProblems = WorkspaceFileValidators.workbookProblems(at: url)
+                let wbProblems = WorkspaceFileValidators.workbookProblems(at: url, beforeBytes: snapshot[file])
                 if !wbProblems.isEmpty {
                     fileProblems[file] = wbProblems
                 }

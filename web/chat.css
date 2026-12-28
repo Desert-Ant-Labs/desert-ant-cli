@@ -125,9 +125,18 @@ body.app.chat-shell {
   color: var(--chat-ink);
 }
 
-:where(body.chat-shell) .app-check input {
+:where(body.chat-shell) .app-check input:not(:checked) {
   background: var(--chat-fill);
   border-color: var(--chat-border-strong);
+}
+
+:where(body.chat-shell) .app-check input:checked {
+  background: var(--chat-send-bg);
+  border-color: var(--chat-send-bg);
+}
+
+:where(body.chat-shell) .app-check input:checked::after {
+  border-color: var(--chat-send-fg);
 }
 
 /* Fade the thread out under the toolbar as it scrolls */
@@ -3697,7 +3706,7 @@ html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
   position: absolute;
   left: 0;
   bottom: calc(100% + 10px);
-  width: min(23rem, 100%);
+  width: min(23rem, calc(100vw - 32px));
   max-height: min(24.5rem, calc(100dvh - 10.5rem));
   display: flex;
   flex-direction: column;

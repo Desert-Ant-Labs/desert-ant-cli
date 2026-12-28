@@ -353,6 +353,10 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
     // MARK: - Validate
 
     public func validate(at url: URL) -> [DocumentValidationIssue] {
+        validate(at: url, evaluateFormulas: true)
+    }
+
+    public func validate(at url: URL, evaluateFormulas: Bool) -> [DocumentValidationIssue] {
         let ext = url.pathExtension.lowercased()
         if ext == "ods" {
             do {
@@ -377,6 +381,11 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
             return [DocumentValidationIssue(code: "corrupt_xlsx", message: error.localizedDescription)]
         }
 
+        // When an authoritative external evaluator (such as LibreOffice) already recalculated and
+        // audited cell values, stop after structural ZIP/XML validation so stale cached XML values
+        // or shifted static error rows cannot contradict the authoritative pass.
+        guard evaluateFormulas else { return [] }
+
         var issues: [DocumentValidationIssue] = []
         let formulaErrors: Set<String> = ["#REF!", "#DIV/0!", "#VALUE!", "#NAME?", "#N/A", "#NUM!", "#NULL!"]
 
@@ -384,7 +393,11 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
             for coord in sheet.cells.keys.sorted() {
                 guard let cell = sheet.cells[coord] else { continue }
                 let val = cell.displayValue
-                if formulaErrors.contains(val.uppercased()) {
+                let upperVal = val.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+                let hasFormula = cell.formula.map { !$0.isEmpty } ?? false
+                // Static non-formula "#N/A" cells are frequently intentional dataset values
+                // (e.g. "keep only #N/A rows"); only flag "#N/A" when produced by a formula.
+                if formulaErrors.contains(upperVal) && (hasFormula || upperVal != "#N/A") {
                     issues.append(DocumentValidationIssue(
                         severity: .error,
                         code: "formula_error",
@@ -393,7 +406,7 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
                     ))
                     continue
                 }
-                if let formula = cell.formula, !formula.isEmpty {
+                if let formula = cell.formula, !formula.isEmpty, !Self.usesUnsupportedFormulaSyntax(formula) {
                     let evaluated = evaluateFormula(formula, inSheet: sheet.name, workbook: wb)
                     if case .error(let errCode) = evaluated, errCode != "#NAME?" {
                         // Skip #NAME? for exotic Excel functions not yet in native evaluator; catch real #DIV/0!, #REF!, #VALUE!.
@@ -408,6 +421,27 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
             }
         }
         return issues
+    }
+
+    /// True when a formula uses Excel syntax (structured table references, dynamic-array /
+    /// future-function prefixes, implicit intersection, or external workbook links) that the
+    /// lightweight native evaluator does not implement, avoiding false `#VALUE!` reports.
+    private static func usesUnsupportedFormulaSyntax(_ formula: String) -> Bool {
+        if formula.contains("[[") || formula.contains("[#") || formula.contains("_xlfn.") || formula.contains("_xlws.") {
+            return true
+        }
+        // Strip string literals before checking for `@` or `[...]` external/table references.
+        var inQuote = false
+        for ch in formula {
+            if ch == "\"" {
+                inQuote.toggle()
+                continue
+            }
+            if !inQuote, ch == "[" || ch == "]" || ch == "@" {
+                return true
+            }
+        }
+        return false
     }
 
     // MARK: - Semantic Diff
