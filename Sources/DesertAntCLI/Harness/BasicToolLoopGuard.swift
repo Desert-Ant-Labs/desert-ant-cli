@@ -68,7 +68,7 @@ final class BasicToolLoopGuard: @unchecked Sendable {
             }
         }
         if let b = largestParamBillions {
-            if b <= 9.5 { return .small }
+            if b <= 6.5 { return .small }
             if b <= 40.0 { return .medium }
             return .large
         }

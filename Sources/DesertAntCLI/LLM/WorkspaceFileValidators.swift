@@ -286,7 +286,7 @@ enum WorkspaceFileValidators {
 
         if let python {
             let script = """
-            import os, pathlib, shutil, subprocess, sys, tempfile
+            import os, pathlib, re, shutil, subprocess, sys, tempfile
             try:
                 import openpyxl
             except ImportError:
@@ -294,6 +294,20 @@ enum WorkspaceFileValidators {
             path = sys.argv[1]
             before_path = sys.argv[2] if len(sys.argv) > 2 and sys.argv[2] else ""
             errs = ("#REF!", "#NAME?", "#VALUE!", "#DIV/0!", "#N/A", "#NUM!", "#NULL!", "Err:")
+            def unquoted_sheet_hint(formula, sheetnames):
+                if not formula:
+                    return ""
+                stripped = re.sub(r'"(?:""|[^"])*"', '""', formula)
+                for sn in sheetnames:
+                    if not sn:
+                        continue
+                    needs_quote = (not (sn[0].isalpha() or sn[0] == "_")) or any(ch.isspace() or ch in "-+" for ch in sn)
+                    if not needs_quote:
+                        continue
+                    pat = r"(?<![A-Za-z0-9_'.])" + re.escape(sn) + r"!"
+                    if re.search(pat, stripped):
+                        return f" [quote sheet name as '{sn}'!]"
+                return ""
             def scan_book(p, use_soffice):
                 wb = openpyxl.load_workbook(p, data_only=False)
                 has_formula = False
@@ -322,7 +336,7 @@ enum WorkspaceFileValidators {
                     try:
                         r = subprocess.run(
                             ["soffice", f"-env:UserInstallation={pathlib.Path(profile).as_uri()}", "--headless", "--convert-to", "xlsx", "--outdir", tmp, p],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=25
                         )
                         out_name = os.path.splitext(os.path.basename(p))[0] + ".xlsx"
                         out_path = os.path.join(tmp, out_name)
@@ -339,13 +353,20 @@ enum WorkspaceFileValidators {
                                             if not f and v.strip().upper().startswith("#N/A"):
                                                 continue
                                             extra = f" (formula {f})" if f else ""
-                                            calc_errs[(name, c.coordinate)] = f"{name}!{c.coordinate} evaluates to {v}{extra}"
+                                            hint = unquoted_sheet_hint(f, wb.sheetnames)
+                                            calc_errs[(name, c.coordinate)] = f"{name}!{c.coordinate} evaluates to {v}{extra}{hint}"
                     except Exception:
                         pass
                     finally:
                         shutil.rmtree(tmp, ignore_errors=True)
                 elif not has_formula:
                     recalc_ok = True
+                # Only fall back to static unquoted-sheet checks when LibreOffice could not recalculate.
+                if not recalc_ok:
+                    for (sname, coord), f in formulas.items():
+                        hint = unquoted_sheet_hint(f, wb.sheetnames)
+                        if hint:
+                            calc_errs[(sname, coord)] = f"{sname}!{coord} has invalid sheet reference in formula {f}{hint}"
                 return formulas, static_errs, static_vals, calc_errs, recalc_ok
 
             try:
@@ -408,7 +429,7 @@ enum WorkspaceFileValidators {
                     try? outHandle.close()
                     outDone.signal()
                 }
-                let deadline = ProcessInfo.processInfo.systemUptime + (tempBeforeURL != nil ? 26.0 : 16.0)
+                let deadline = ProcessInfo.processInfo.systemUptime + (tempBeforeURL != nil ? 40.0 : 30.0)
                 while proc.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
                     Thread.sleep(forTimeInterval: 0.05)
                 }

@@ -469,21 +469,63 @@ public struct SlidesExtension: DocumentExtension, Sendable {
                     (n >= 1 && n <= paths.count) ? [paths[n - 1]] : []
                 } ?? paths
                 var hits = 0
-                for path in targets {
-                    let root = try XMLMini.parse(try archive.readUTF8(path))
-                    var changed = false
-                    for p in root.descendants(localName: "p") {
-                        if replaceInSlideParagraphPreservingRuns(p, old: old, replacement: replacement) {
-                            changed = true
-                            hits += 1
+                func applyReplace(oldNeedle: String, newText: String) throws -> Int {
+                    var count = 0
+                    for path in targets {
+                        let root = try XMLMini.parse(try archive.readUTF8(path))
+                        var changed = false
+                        for p in root.descendants(localName: "p") {
+                            if replaceInSlideParagraphPreservingRuns(p, old: oldNeedle, replacement: newText) {
+                                changed = true
+                                count += 1
+                            }
+                        }
+                        if changed {
+                            archive.setUTF8(path, text: root.serialize(xmlDeclaration: true))
                         }
                     }
-                    if changed {
-                        archive.setUTF8(path, text: root.serialize(xmlDeclaration: true))
+                    return count
+                }
+                var appliedOld = old
+                var appliedNew = replacement
+                hits = try applyReplace(oldNeedle: old, newText: replacement)
+                if hits == 0 {
+                    // Models often copy Markdown heading/bullet prefixes ("# ", "## ", "- ") from
+                    // read/diff output when targeting raw slide XML text.
+                    let mdPrefixes = ["### ", "## ", "# ", "- "]
+                    for prefix in mdPrefixes where old.hasPrefix(prefix) {
+                        let strippedOld = String(old.dropFirst(prefix.count))
+                        let strippedNew: String = {
+                            for repPrefix in mdPrefixes where replacement.hasPrefix(repPrefix) {
+                                return String(replacement.dropFirst(repPrefix.count))
+                            }
+                            return replacement
+                        }()
+                        if !strippedOld.isEmpty {
+                            hits = try applyReplace(oldNeedle: strippedOld, newText: strippedNew)
+                            if hits > 0 {
+                                appliedOld = strippedOld
+                                appliedNew = strippedNew
+                                break
+                            }
+                        }
                     }
                 }
-                guard hits > 0 else { throw DocumentError("Text '\(old)' not found in presentation.") }
-                summaries.append("Replaced '\(old)' -> '\(replacement)' (\(hits)x)")
+                guard hits > 0 else {
+                    var samples: [String] = []
+                    for path in targets.prefix(3) {
+                        if let root = try? XMLMini.parse(try archive.readUTF8(path)) {
+                            let texts = root.descendants(localName: "t").map { $0.allText() }.joined(separator: " ")
+                                .trimmingCharacters(in: .whitespacesAndNewlines)
+                            if !texts.isEmpty {
+                                samples.append(String(texts.prefix(120)))
+                            }
+                        }
+                    }
+                    let hint = samples.isEmpty ? "" : " Slide text starts with: \"\(samples.joined(separator: "\" | \""))\""
+                    throw DocumentError("Text '\(old)' not found in presentation.\(hint)")
+                }
+                summaries.append("Replaced '\(appliedOld)' -> '\(appliedNew)' (\(hits)x)")
 
             case "set_notes":
                 guard let slideNum = op.params["slide"]?.intValue,
@@ -755,7 +797,7 @@ public struct SlidesExtension: DocumentExtension, Sendable {
                 summaries.append("Added table (\(rows.count)x\(colCount)) to Slide \(slideNum)")
 
             default:
-                throw DocumentError("Unsupported presentation operation '\(op.op)'.")
+                throw DocumentError("Unsupported presentation operation '\(op.op)'. Supported operations: replace_text, set_notes, add_slide, delete_slide, reorder_slides, add_table.")
             }
         }
         return summaries

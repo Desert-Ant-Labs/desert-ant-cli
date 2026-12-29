@@ -795,6 +795,8 @@ struct WorkspaceScope: Sendable, Equatable {
                             let startLine: Int?
                             let endLine: Int?
                             let totalLines: Int?
+                            let returnedRange: String?
+                            let totalUnits: Int?
                             let truncated: Bool?
                             let content: String?
                             let error: String?
@@ -808,6 +810,30 @@ struct WorkspaceScope: Sendable, Equatable {
                         var items: [BatchItem] = []
                         for p in cappedPaths {
                             do {
+                                if let resolvedURL = try? resolve(p),
+                                   DocumentWorkspaceBridge.isRichDocument(url: resolvedURL, workspaceRoot: rootURL) {
+                                    var isDir: ObjCBool = false
+                                    if FileManager.default.fileExists(atPath: resolvedURL.path, isDirectory: &isDir), !isDir.boolValue {
+                                        let docRes = try DocumentWorkspaceBridge.readBatchItem(
+                                            url: resolvedURL,
+                                            relativePath: relativePath(for: resolvedURL),
+                                            maxBytes: perFileCap,
+                                            workspaceRoot: rootURL
+                                        )
+                                        items.append(BatchItem(
+                                            path: docRes.path,
+                                            startLine: nil,
+                                            endLine: nil,
+                                            totalLines: nil,
+                                            returnedRange: docRes.returnedRange,
+                                            totalUnits: docRes.totalUnits,
+                                            truncated: docRes.truncated ? true : nil,
+                                            content: docRes.content,
+                                            error: nil
+                                        ))
+                                        continue
+                                    }
+                                }
                                 let res = try readFile(path: p, offset: nil, limit: nil, maxBytes: perFileCap)
                                 let text: String = {
                                     guard wantNumbers, !res.content.isEmpty, res.startLine > 0 else { return res.content }
@@ -818,6 +844,8 @@ struct WorkspaceScope: Sendable, Equatable {
                                     startLine: res.startLine,
                                     endLine: res.endLine,
                                     totalLines: res.totalLines,
+                                    returnedRange: nil,
+                                    totalUnits: nil,
                                     truncated: res.truncated ? true : nil,
                                     content: text,
                                     error: nil
@@ -828,6 +856,8 @@ struct WorkspaceScope: Sendable, Equatable {
                                     startLine: nil,
                                     endLine: nil,
                                     totalLines: nil,
+                                    returnedRange: nil,
+                                    totalUnits: nil,
                                     truncated: nil,
                                     content: nil,
                                     error: "\(error)"
@@ -1348,7 +1378,12 @@ struct WorkspaceScope: Sendable, Equatable {
             case .write(let plan):
                 let result = try applyPlannedWrite(plan, locks: activeLocks)
                 if plan.toolNameOverride == DocumentWorkspaceBridge.editToolName {
-                    let docIssues = WorkspaceFileValidators.documentProblems(at: plan.url, workspaceRoot: rootURL)
+                    let docIssues: [String]
+                    if FileKind.isWorkbook(result.relativePath) {
+                        docIssues = WorkspaceFileValidators.workbookProblems(at: plan.url, beforeBytes: plan.originalBytes)
+                    } else {
+                        docIssues = WorkspaceFileValidators.documentProblems(at: plan.url, workspaceRoot: rootURL)
+                    }
                     struct DocWritePayload: Encodable {
                         let path: String
                         let bytes: Int

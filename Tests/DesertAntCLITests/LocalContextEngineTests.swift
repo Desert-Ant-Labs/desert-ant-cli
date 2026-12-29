@@ -55,9 +55,9 @@ final class LocalContextEngineTests: XCTestCase {
     }
 
     func testSweetSpotScalesByModelTier() {
-        let small = LocalContextEngine.SweetSpot.forModel(modelID: "gemma-4-e2b", contextWindow: 65_536)
-        let medium = LocalContextEngine.SweetSpot.forModel(modelID: "qwen-3.5-35b", contextWindow: 65_536)
-        let large = LocalContextEngine.SweetSpot.forModel(modelID: "llama-70b", contextWindow: 131_072)
+        let small = LocalContextEngine.SweetSpot.forModel(modelID: "gemma-4-e2b", contextWindow: 65_536, useHarness: false)
+        let medium = LocalContextEngine.SweetSpot.forModel(modelID: "qwen-3.5-35b", contextWindow: 65_536, useHarness: false)
+        let large = LocalContextEngine.SweetSpot.forModel(modelID: "llama-70b", contextWindow: 131_072, useHarness: false)
 
         XCTAssertEqual(small.modelTier, "small")
         XCTAssertLessThanOrEqual(small.sweetSpotTokens, 12_288)

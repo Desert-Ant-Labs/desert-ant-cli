@@ -445,6 +445,70 @@ extension SpreadsheetExtension {
         }
     }
 
+    func removeSheetMetadata(from wb: inout WorkbookData, sheet: SheetData, removedIndex: Int, remainingCount: Int) throws {
+        let wbRoot = try XMLMini.parse(try wb.archive.readUTF8("xl/workbook.xml"))
+        if let sheetsNode = wbRoot.firstChild(localName: "sheets") {
+            sheetsNode.children.removeAll { child in
+                guard case .element(let el) = child, el.localName == "sheet" else { return false }
+                return (el.attribute("r:id") ?? el.attribute("id")) == sheet.relID
+            }
+        }
+        // Clamp activeTab / firstSheet so Excel never opens with an out-of-bounds tab index.
+        if let bookViews = wbRoot.firstChild(localName: "bookViews") {
+            let maxIdx = max(0, remainingCount - 1)
+            for view in bookViews.children(localName: "workbookView") {
+                if let activeStr = view.attribute("activeTab"), let active = Int(activeStr) {
+                    let nextActive = active == removedIndex ? min(removedIndex, maxIdx) : (active > removedIndex ? active - 1 : active)
+                    view.setAttribute("activeTab", value: String(max(0, min(nextActive, maxIdx))))
+                }
+                if let firstStr = view.attribute("firstSheet"), let first = Int(firstStr) {
+                    let nextFirst = first > removedIndex ? first - 1 : first
+                    view.setAttribute("firstSheet", value: String(max(0, min(nextFirst, maxIdx))))
+                }
+            }
+        }
+        // Prune or shift localSheetId on <definedNames> so sheet-scoped names stay consistent.
+        if let definedNames = wbRoot.firstChild(localName: "definedNames") {
+            definedNames.children.removeAll { child in
+                guard case .element(let el) = child, el.localName == "definedName",
+                      let localStr = el.attribute("localSheetId"), let localIdx = Int(localStr) else {
+                    return false
+                }
+                if localIdx == removedIndex { return true }
+                if localIdx > removedIndex {
+                    el.setAttribute("localSheetId", value: String(localIdx - 1))
+                }
+                return false
+            }
+        }
+        wb.archive.setUTF8("xl/workbook.xml", text: wbRoot.serialize(xmlDeclaration: true))
+
+        if wb.archive.contains("xl/_rels/workbook.xml.rels"),
+           let relRoot = try? XMLMini.parse(try wb.archive.readUTF8("xl/_rels/workbook.xml.rels")) {
+            relRoot.children.removeAll { child in
+                guard case .element(let el) = child, el.localName == "Relationship" else { return false }
+                return el.attribute("Id") == sheet.relID
+            }
+            wb.archive.setUTF8("xl/_rels/workbook.xml.rels", text: relRoot.serialize(xmlDeclaration: true))
+        }
+        if wb.archive.contains("[Content_Types].xml"),
+           let ctRoot = try? XMLMini.parse(try wb.archive.readUTF8("[Content_Types].xml")) {
+            let targetPart = "/\(sheet.entryPath)".lowercased()
+            ctRoot.children.removeAll { child in
+                guard case .element(let el) = child, el.localName == "Override" else { return false }
+                return (el.attribute("PartName") ?? "").lowercased() == targetPart
+            }
+            wb.archive.setUTF8("[Content_Types].xml", text: ctRoot.serialize(xmlDeclaration: true))
+        }
+        wb.archive.removeEntry(sheet.entryPath)
+        // Remove orphaned worksheet relationships entry (e.g. xl/worksheets/_rels/sheet2.xml.rels) if present.
+        let nsPath = sheet.entryPath as NSString
+        let relsEntry = "\(nsPath.deletingLastPathComponent)/_rels/\(nsPath.lastPathComponent).rels"
+        if wb.archive.contains(relsEntry) {
+            wb.archive.removeEntry(relsEntry)
+        }
+    }
+
     /// Shifts relative A1 cell references in a shared Excel formula by `(dCol, dRow)`,
     /// honoring `$` absolute locks and skipping quoted string literals and function names.
     static func shiftFormulaReferences(_ formula: String, dCol: Int, dRow: Int) -> String {

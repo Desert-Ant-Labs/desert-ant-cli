@@ -773,7 +773,7 @@ public struct WordExtension: DocumentExtension, Sendable {
                 summaries.append("Added comment #\(commentID) on '\(target)'")
 
             default:
-                throw DocumentError("Unsupported Word operation '\(op.op)'.")
+                throw DocumentError("Unsupported Word operation '\(op.op)'. Supported operations: replace_text, insert_after, replace_paragraph, set_table_cell, add_table_row, add_heading, add_table, add_comment.")
             }
         }
 

@@ -535,5 +535,325 @@ final class DocumentFormatHardeningTests: XCTestCase {
         )
         XCTAssertTrue(nativePlan.summary.contains("Remaining unfilled text fields (1)"), "Native summary should report 1 remaining field: \(nativePlan.summary)")
         XCTAssertTrue(nativePlan.summary.contains("LastName"), "Native summary should name LastName: \(nativePlan.summary)")
+
+        // Zero matched keys must fail with available AcroForm field names listed.
+        XCTAssertThrowsError(try ext.planEditCrossPlatform(
+            at: pdfURL,
+            beforeData: origData,
+            operations: [
+                DocumentOperation(op: "fill_form", params: ["fields": .object(["Wrong Key": .string("Ada")])])
+            ],
+            options: DocumentEditOptions()
+        )) { err in
+            let msg = "\(err)"
+            XCTAssertTrue(msg.contains("FirstName") && msg.contains("LastName"), "Error should list available fields: \(msg)")
+        }
+        XCTAssertThrowsError(try ext.planEdit(
+            at: pdfURL,
+            operations: [
+                DocumentOperation(op: "fill_form", params: ["fields": .object(["Wrong Key": .string("Ada")])])
+            ],
+            options: DocumentEditOptions()
+        )) { err in
+            let msg = "\(err)"
+            XCTAssertTrue(msg.contains("FirstName") && msg.contains("LastName"), "Native error should list available fields: \(msg)")
+        }
+    }
+
+    func testPDFLigatureNormalizationAndFullDocumentSearchOverflow() throws {
+        XCTAssertEqual(PDFExtension.normalizeExtractedText("Codice \u{FB01}scale and \u{FB02}ow o\u{FB00}set \u{FB03}ce"), "Codice fiscale and flow offset ffice")
+
+        var pages: [String] = []
+        for p in 1...135 {
+            if p <= 45 {
+                pages.append("Recital \(p): as referred to in ANNEX III of this Regulation.")
+            } else if p == 127 {
+                pages.append("ANNEX III\nHigh-risk AI systems referred to in Article 6(2)")
+            } else if p == 130 {
+                pages.append("ANNEX IV\nTechnical documentation (see ANNEX III)")
+            } else {
+                pages.append("Page \(p) body text.")
+            }
+        }
+        let hits = try PDFExtension.searchNormalizedPages(
+            pages,
+            query: DocumentSearchQuery(query: "ANNEX III", caseSensitive: false, isRegex: false, maxMatches: 20)
+        )
+        XCTAssertLessThanOrEqual(hits.count, 20)
+        XCTAssertEqual(hits.first?.location, "Page 127", "Heading hit on Page 127 must surface FIRST despite 45 earlier mentions: \(hits.map(\.location))")
+        let summaryHit = hits.first { $0.section == "Search summary" }
+        XCTAssertNotNil(summaryHit, "Summary hit should be present near the top: \(hits.map(\.section))")
+        XCTAssertTrue(summaryHit?.snippet.contains("130") == true, "Summary should cite latest matching page 130: \(summaryHit?.snippet ?? "")")
+    }
+
+    func testSlidesReplaceTextStripsMarkdownHeadingPrefixAndGivesHint() throws {
+        let dir = try makeTempDir("pptx-md-prefix")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let pptxURL = dir.appendingPathComponent("deck.pptx")
+
+        let slides = SlidesExtension()
+        let created = try slides.create(
+            at: pptxURL,
+            spec: DocumentCreateSpec(title: "Title of the first slide", operations: [], options: DocumentEditOptions())
+        )
+        try created.proposedBytes.write(to: pptxURL)
+
+        let plan = try slides.planEdit(
+            at: pptxURL,
+            operations: [
+                DocumentOperation(op: "replace_text", params: [
+                    "old": .string("# Title of the first slide"),
+                    "new": .string("# European Economic Outlook 2024"),
+                ])
+            ],
+            options: DocumentEditOptions()
+        )
+        try plan.proposedBytes.write(to: pptxURL)
+        let readAfter = try slides.read(at: pptxURL, request: DocumentReadRequest())
+        XCTAssertTrue(readAfter.text.contains("European Economic Outlook 2024"), "Replaced title should appear: \(readAfter.text)")
+        XCTAssertFalse(readAfter.text.contains("## European"), "Leading '# ' from replacement should not be duplicated: \(readAfter.text)")
+    }
+
+    func testFormulaEvaluatorFindMidSumproductCountifsAndErrorPropagation() throws {
+        let cells: [CellCoordinate: FormulaValue] = [
+            CellCoordinate(col: 1, row: 1): .string("PO 99171 Dell Vostro - Mark"),
+            CellCoordinate(col: 2, row: 1): .number(10),
+            CellCoordinate(col: 2, row: 2): .number(20),
+            CellCoordinate(col: 3, row: 1): .number(3),
+            CellCoordinate(col: 3, row: 2): .number(4),
+            CellCoordinate(col: 4, row: 1): .string("Open"),
+            CellCoordinate(col: 4, row: 2): .string("Closed"),
+            CellCoordinate(col: 5, row: 1): .number(2024),
+            CellCoordinate(col: 5, row: 2): .number(2024),
+        ]
+        let eval = FormulaEvaluator(defaultSheet: "Sheet1") { _, coord in
+            cells[coord] ?? .empty
+        }
+        // MID + FIND 3-arg extraction (exact pattern from real spreadsheet tasks)
+        let extracted = eval.evaluate("=MID(A1, FIND(\" \", A1, FIND(\" \", A1)+1)+1, FIND(\"-\", A1)-FIND(\" \", A1, FIND(\" \", A1)+1)-1)")
+        XCTAssertEqual(extracted, .string("Dell Vostro "))
+
+        // SUMPRODUCT on matching ranges
+        XCTAssertEqual(eval.evaluate("=SUMPRODUCT(B1:B2, C1:C2)"), .number(110))
+        // Complex array expression inside SUMPRODUCT must return #NAME? (not fake #VALUE!) so Excel/Calc handles it
+        XCTAssertEqual(eval.evaluate("=SUMPRODUCT((D1:D2=\"Open\")*(B1:B2))"), .error("#NAME?"))
+        // Unquoted numeric sheet name like =2024!D5 has trailing tokens and must return #VALUE! (not 2024)
+        XCTAssertEqual(eval.evaluate("=2024!D5"), .error("#VALUE!"))
+        // Array/range expressions like =(B1:B2)*(C1:C2) must return #NAME? (not fake #VALUE!)
+        XCTAssertEqual(eval.evaluate("=SUM((B1:B2)*(C1:C2))"), .error("#NAME?"))
+        // Mismatched range shapes in SUMPRODUCT / COUNTIFS must return #VALUE!
+        XCTAssertEqual(eval.evaluate("=SUMPRODUCT(B1:B2, B1:C1)"), .error("#VALUE!"))
+        XCTAssertEqual(eval.evaluate("=COUNTIFS(E1:E2, 2024, D1:E1, \"open\")"), .error("#VALUE!"))
+        // Overflow double in integer argument must return #VALUE! rather than trapping
+        XCTAssertEqual(eval.evaluate("=LEFT(A1, 1e25)"), .error("#VALUE!"))
+        // Excel 1900 date serial parity (1900-01-01 = 1, serial 60 = 1900-02-29)
+        XCTAssertEqual(eval.evaluate("=DATE(1900, 1, 1)"), .number(1))
+        XCTAssertEqual(eval.evaluate("=YEAR(1)"), .number(1900))
+        XCTAssertEqual(eval.evaluate("=MONTH(1)"), .number(1))
+        XCTAssertEqual(eval.evaluate("=DAY(1)"), .number(1))
+        XCTAssertEqual(eval.evaluate("=DATE(-1, 1, 1)"), .error("#NUM!"))
+        // Unsupported inner function inside MID must propagate #NAME? rather than turning into fake #VALUE!
+        XCTAssertEqual(eval.evaluate("=MID(A1, UNKNOWNFUNC(A1), 4)"), .error("#NAME?"))
+        // COUNTIFS
+        XCTAssertEqual(eval.evaluate("=COUNTIFS(E1:E2, 2024, D1:D2, \"open\")"), .number(1))
+        // SUBSTITUTE and DATE/YEAR/MONTH/DAY
+        XCTAssertEqual(eval.evaluate("=SUBSTITUTE(\"a-b-c\", \"-\", \"/\", 2)"), .string("a-b/c"))
+        let serial = eval.evaluate("=DATE(2024, 3, 15)")
+        XCTAssertEqual(eval.evaluate("=YEAR(DATE(2024, 3, 15))"), .number(2024))
+        XCTAssertEqual(eval.evaluate("=MONTH(DATE(2024, 3, 15))"), .number(3))
+        XCTAssertEqual(eval.evaluate("=DAY(DATE(2024, 3, 15))"), .number(15))
+        if case .number(let n) = serial { XCTAssertGreaterThan(n, 45_000) } else { XCTFail("Expected serial date number") }
+    }
+
+    func testSpreadsheetAppendRowsClearCellsAndDeleteSheet() throws {
+        let dir = try makeTempDir("xlsx-extra-ops")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let xlsxURL = dir.appendingPathComponent("ops.xlsx")
+
+        let xl = SpreadsheetExtension()
+        let created = try xl.create(
+            at: xlsxURL,
+            spec: DocumentCreateSpec(
+                title: "Summary",
+                operations: [
+                    DocumentOperation(op: "append_rows", params: [
+                        "sheet": .string("Summary"),
+                        "rows": .array([
+                            .array([.string("Item"), .string("Value")]),
+                            .array([.string("A"), .int(10)]),
+                            .array([.string("B"), .int(25)]),
+                        ]),
+                    ]),
+                    DocumentOperation(op: "add_sheet", params: ["sheet": .string("Temp")]),
+                ]
+            )
+        )
+        try created.proposedBytes.write(to: xlsxURL)
+        let edited = try xl.planEdit(
+            at: xlsxURL,
+            operations: [
+                DocumentOperation(op: "clear_cells", params: [
+                    "sheet": .string("Summary"),
+                    "cells": .array([.string("B2")]),
+                ]),
+                DocumentOperation(op: "delete_sheet", params: ["name": .string("Temp")]),
+            ],
+            options: DocumentEditOptions()
+        )
+        try edited.proposedBytes.write(to: xlsxURL)
+        let outline = try xl.outline(at: xlsxURL)
+        XCTAssertEqual(outline.sections.map(\.title), ["Summary"])
+        let readRes = try xl.read(at: xlsxURL, request: DocumentReadRequest(section: "Summary"))
+        XCTAssertTrue(readRes.text.contains("25"))
+        XCTAssertFalse(readRes.text.contains("| 10 |"))
+        XCTAssertTrue(xl.validate(at: xlsxURL).isEmpty)
+    }
+
+    func testPDFCreateSupportsMergeAndExtractPagesWithSource() throws {
+        let dir = try makeTempDir("pdf-create-merge")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let ext = PDFExtension()
+        let aURL = dir.appendingPathComponent("a.pdf")
+        let bURL = dir.appendingPathComponent("b.pdf")
+        let mergedURL = dir.appendingPathComponent("merged.pdf")
+        let extractedURL = dir.appendingPathComponent("extracted.pdf")
+
+        let planA = try ext.create(at: aURL, spec: DocumentCreateSpec(title: "Alpha", operations: [
+            DocumentOperation(op: "add_paragraph", params: ["text": .string("Alpha receipt 172.40")]),
+        ]))
+        try planA.proposedBytes.write(to: aURL)
+
+        let planB = try ext.create(at: bURL, spec: DocumentCreateSpec(title: "Beta", operations: [
+            DocumentOperation(op: "add_paragraph", params: ["text": .string("Beta receipt 136.20")]),
+        ]))
+        try planB.proposedBytes.write(to: bURL)
+
+        let mergedPlan = try ext.create(at: mergedURL, spec: DocumentCreateSpec(
+            title: nil,
+            operations: [
+                DocumentOperation(op: "merge", params: ["paths": .array([.string(aURL.path), .string(bURL.path)])]),
+                DocumentOperation(op: "rotate_pages", params: ["pages": .array([.int(2)]), "degrees": .int(180)]),
+            ],
+            options: DocumentEditOptions(allowedRoot: dir)
+        ))
+        try mergedPlan.proposedBytes.write(to: mergedURL)
+        let mergedRead = try ext.read(at: mergedURL, request: DocumentReadRequest())
+        XCTAssertEqual(mergedRead.totalUnits, 2, "Merged PDF must have 2 pages, not an empty 1-page stub")
+        XCTAssertTrue(mergedRead.text.contains("172.40") && mergedRead.text.contains("136.20"), "Merged text missing: \(mergedRead.text)")
+
+        // Merge with relative filenames and allowedRoot == nil must resolve relative to target URL's directory (not /tmp).
+        let relMergedURL = dir.appendingPathComponent("rel_merged.pdf")
+        let relMergedPlan = try ext.create(at: relMergedURL, spec: DocumentCreateSpec(
+            title: nil,
+            operations: [
+                DocumentOperation(op: "merge", params: ["paths": .array([.string("a.pdf"), .string("b.pdf")])]),
+            ],
+            options: DocumentEditOptions(allowedRoot: nil)
+        ))
+        try relMergedPlan.proposedBytes.write(to: relMergedURL)
+        let relRead = try ext.read(at: relMergedURL, request: DocumentReadRequest())
+        XCTAssertEqual(relRead.totalUnits, 2, "Relative merge without allowedRoot must preserve both pages")
+
+        let extractedPlan = try ext.create(at: extractedURL, spec: DocumentCreateSpec(
+            title: nil,
+            operations: [
+                DocumentOperation(op: "extract_pages", params: [
+                    "source": .string(mergedURL.path),
+                    "pages": .array([.int(2)]),
+                ]),
+            ],
+            options: DocumentEditOptions(allowedRoot: dir)
+        ))
+        try extractedPlan.proposedBytes.write(to: extractedURL)
+        let extRead = try ext.read(at: extractedURL, request: DocumentReadRequest())
+        XCTAssertEqual(extRead.totalUnits, 1)
+        XCTAssertTrue(extRead.text.contains("136.20"))
+
+        // extract_pages with create: true and NO source must fail loudly rather than writing a blank stub.
+        XCTAssertThrowsError(try ext.create(at: dir.appendingPathComponent("bad.pdf"), spec: DocumentCreateSpec(
+            title: nil,
+            operations: [DocumentOperation(op: "extract_pages", params: ["pages": .array([.int(1)])])],
+            options: DocumentEditOptions(allowedRoot: dir)
+        )))
+
+        // Redacting sensitive tokens from a merged PDF must purge the targets while preserving untouched text.
+        let secretA = dir.appendingPathComponent("rec_a.pdf")
+        let secretB = dir.appendingPathComponent("rec_b.pdf")
+        try ext.create(at: secretA, spec: DocumentCreateSpec(
+            title: "Receipt A",
+            operations: [
+                DocumentOperation(op: "add_paragraph", params: ["text": .string("Receipt DE-RAIL-88219")]),
+                DocumentOperation(op: "add_paragraph", params: ["text": .string("IBAN: DE89370400440532013000")]),
+                DocumentOperation(op: "add_paragraph", params: ["text": .string("Grand Total: 172.40 EUR")]),
+            ]
+        )).proposedBytes.write(to: secretA)
+        try ext.create(at: secretB, spec: DocumentCreateSpec(
+            title: "Receipt B",
+            operations: [
+                DocumentOperation(op: "add_paragraph", params: ["text": .string("Receipt BE-2026-0094")]),
+                DocumentOperation(op: "add_paragraph", params: ["text": .string("IBAN: BE68539007547034")]),
+                DocumentOperation(op: "add_paragraph", params: ["text": .string("Grand Total: 136.20 EUR")]),
+            ]
+        )).proposedBytes.write(to: secretB)
+        let redactedURL = dir.appendingPathComponent("redacted_travel.pdf")
+        let mergeThenRedact = try ext.create(at: redactedURL, spec: DocumentCreateSpec(
+            title: nil,
+            operations: [
+                DocumentOperation(op: "merge", params: ["paths": .array([.string("rec_a.pdf"), .string("rec_b.pdf")])]),
+                DocumentOperation(op: "redact_text", params: ["terms": .array([
+                    .string("DE89370400440532013000"),
+                    .string("BE68539007547034"),
+                ])]),
+            ],
+            options: DocumentEditOptions(allowedRoot: dir)
+        ))
+        try mergeThenRedact.proposedBytes.write(to: redactedURL)
+        let redactedRead = try ext.read(at: redactedURL, request: DocumentReadRequest())
+        XCTAssertEqual(redactedRead.totalUnits, 2)
+        XCTAssertFalse(redactedRead.text.contains("DE89370400440532013000"))
+        XCTAssertFalse(redactedRead.text.contains("BE68539007547034"))
+        XCTAssertTrue(redactedRead.text.contains("DE-RAIL-88219"), "Must preserve untouched receipt ID: \(redactedRead.text)")
+        XCTAssertTrue(redactedRead.text.contains("BE-2026-0094"), "Must preserve untouched receipt ID: \(redactedRead.text)")
+        XCTAssertTrue(redactedRead.text.contains("172.40") && redactedRead.text.contains("136.20"), "Must preserve totals: \(redactedRead.text)")
+
+        // Quartz/PDFKit-style mid-line BT..ET and multi-line TJ arrays must also redact surgically.
+        let quartzStream = """
+        /P << /MCID 0 >> BDC BT 12 0 0 12 72 720 Tm /F1.0 1 Tf [ (Receipt ) 1 (DE-RAIL-88219) ] TJ ET EMC
+        /P << /MCID 1 >> BDC BT 12 0 0 12 72 700 Tm /F1.0 1 Tf [ (IBAN: ) 1 (DE89370400)
+        (440532013000) ] TJ ET EMC /P << /MCID 2 >> BDC BT 12 0 0 12 72 680 Tm /F1.0 1 Tf [ (Total 172.40) ] TJ ET EMC
+        """
+        let quartzPDF = """
+        %PDF-1.4
+        1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+        2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+        3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1.0 5 0 R >> >> >> endobj
+        4 0 obj << /Length \(quartzStream.utf8.count) >>
+        stream
+        \(quartzStream)
+        endstream
+        endobj
+        5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> endobj
+        xref
+        0 6
+        0000000000 65535 f 
+        0000000009 00000 n 
+        0000000058 00000 n 
+        0000000115 00000 n 
+        0000000240 00000 n 
+        0000000600 00000 n 
+        trailer << /Size 6 /Root 1 0 R >>
+        startxref
+        670
+        %%EOF
+        """
+        let (quartzRedacted, qHits) = try PurePDFEditor.redactText(
+            data: Data(quartzPDF.utf8),
+            terms: ["DE89370400440532013000"]
+        )
+        XCTAssertEqual(qHits, 1, "Quartz-style mid-line BT..ET + wrapped TJ must be redacted")
+        let qText = PurePDFParser.extractPages(from: quartzRedacted).joined(separator: "\n")
+        XCTAssertFalse(qText.contains("DE89370400440532013000"))
+        XCTAssertTrue(qText.contains("DE-RAIL-88219"), "Sibling MCID BT..ET must survive: \(qText)")
+        XCTAssertTrue(qText.contains("172.40"), "Trailing inline MCID BT..ET must survive: \(qText)")
     }
 }

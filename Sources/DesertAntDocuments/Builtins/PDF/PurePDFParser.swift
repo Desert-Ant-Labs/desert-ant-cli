@@ -331,8 +331,12 @@ public enum PurePDFParser {
 
     // MARK: - Content Stream Operator Scanner
 
-    static func extractTextForRedaction(from stream: String, cmap: CMapTable) -> String {
-        extractTextOperators(from: stream, fontCMaps: [:], fallbackCMap: cmap)
+    static func extractTextForRedaction(
+        from stream: String,
+        fontCMaps: [String: CMapTable] = [:],
+        fallbackCMap: CMapTable
+    ) -> String {
+        extractTextOperators(from: stream, fontCMaps: fontCMaps, fallbackCMap: fallbackCMap)
     }
 
     private static func extractTextOperators(

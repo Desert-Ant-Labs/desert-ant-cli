@@ -76,7 +76,7 @@ public struct PDFExtension: DocumentExtension, Sendable {
         var scannedPages = 0
         if sections.isEmpty {
             for i in 0..<doc.pageCount {
-                let pageText = doc.page(at: i)?.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                let pageText = Self.normalizeExtractedText(doc.page(at: i)?.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
                 let firstLine = pageText.split(separator: "\n").first.map(String.init) ?? ""
                 let isScanned = pageText.count < 20
                 if isScanned { scannedPages += 1 }
@@ -148,7 +148,7 @@ public struct PDFExtension: DocumentExtension, Sendable {
         var formFields: [String] = []
         for idx in pageIndices {
             guard let page = doc.page(at: idx) else { continue }
-            let text = page.string?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let text = Self.normalizeExtractedText(page.string ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             let pageLabel = "Page \(idx + 1)"
             sections.append(DocumentSection(id: pageLabel, title: pageLabel, kind: "page", level: 1, location: pageLabel, itemCount: text.count))
             lines.append("## \(pageLabel) of \(total)")
@@ -222,69 +222,229 @@ public struct PDFExtension: DocumentExtension, Sendable {
         #endif
     }
 
-    // MARK: - Search
+    // MARK: - Text Normalization & Search
+
+    /// Normalizes common Latin typographic ligatures produced by PDF font encodings so extracted
+    /// text and searches match plain ASCII/UTF-8 spellings (e.g. `ﬁ` -> `fi`, `ﬂ` -> `fl`).
+    public static func normalizeExtractedText(_ text: String) -> String {
+        guard text.unicodeScalars.contains(where: { $0.value >= 0xFB00 && $0.value <= 0xFB06 }) else {
+            return text
+        }
+        return text
+            .replacingOccurrences(of: "\u{FB00}", with: "ff")
+            .replacingOccurrences(of: "\u{FB01}", with: "fi")
+            .replacingOccurrences(of: "\u{FB02}", with: "fl")
+            .replacingOccurrences(of: "\u{FB03}", with: "ffi")
+            .replacingOccurrences(of: "\u{FB04}", with: "ffl")
+            .replacingOccurrences(of: "\u{FB05}", with: "st")
+            .replacingOccurrences(of: "\u{FB06}", with: "st")
+    }
+
+    /// Searches normalized page texts across the entire PDF. When total matches exceed
+    /// `query.maxMatches`, preserves heading-style matches from later pages (e.g. `ANNEX III` or
+    /// `Article 17` starting a line) and appends a page-distribution summary so long PDFs never
+    /// hide late sections behind early cross-references.
+    public static func searchNormalizedPages(
+        _ pages: [String],
+        query: DocumentSearchQuery
+    ) throws -> [DocumentSearchHit] {
+        let compiled = query.isRegex ? DocumentSearchHelper.compileRegex(for: query) : nil
+        if query.isRegex && compiled == nil { return [] }
+        let qTrimLower = query.query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+
+        var allHitsInOrder: [DocumentSearchHit] = []
+        var headingHits: [DocumentSearchHit] = []
+        var bodyHits: [DocumentSearchHit] = []
+        var allMatchedPages: [Int] = []
+        var seenPages: Set<Int> = []
+        var totalMatches = 0
+        let maxHits = max(1, query.maxMatches)
+
+        for (idx, rawText) in pages.enumerated() {
+            let pageNum = idx + 1
+            let text = normalizeExtractedText(rawText)
+            for line in text.split(separator: "\n") {
+                let s = String(line)
+                guard let m = DocumentSearchHelper.matches(s, query: query, compiledRegex: compiled) else { continue }
+                totalMatches += 1
+                if seenPages.insert(pageNum).inserted {
+                    allMatchedPages.append(pageNum)
+                }
+                let trimmedLine = s.trimmingCharacters(in: .whitespacesAndNewlines)
+                let hit = DocumentSearchHit(
+                    location: "Page \(pageNum)",
+                    section: "Page \(pageNum)",
+                    snippet: String(trimmedLine.prefix(240)),
+                    matchText: m
+                )
+                if allHitsInOrder.count < maxHits {
+                    allHitsInOrder.append(hit)
+                }
+                let isHeadingLine = !query.isRegex && !qTrimLower.isEmpty
+                    && trimmedLine.lowercased().hasPrefix(qTrimLower)
+                    && !trimmedLine.contains("....")
+                if isHeadingLine {
+                    if !headingHits.contains(where: { $0.location == hit.location }) {
+                        // Prefer standalone/short section headings; keep latest 8 if early TOC lines match.
+                        headingHits.append(hit)
+                        if headingHits.count > 8 {
+                            headingHits.removeFirst()
+                        }
+                    }
+                } else if bodyHits.count < maxHits {
+                    bodyHits.append(hit)
+                }
+            }
+        }
+
+        // Preserve natural reading order whenever all matches fit within `maxHits`.
+        guard totalMatches > maxHits else {
+            return allHitsInOrder
+        }
+
+        var combined: [DocumentSearchHit] = []
+        // On overflow, surface heading-style matches first (e.g. "ANNEX III" on Page 127)
+        // followed by a page-distribution summary so callers slicing to (limit - 1) never hide late sections.
+        let headingCap = min(headingHits.count, max(1, maxHits - 2))
+        combined.append(contentsOf: headingHits.prefix(headingCap))
+
+        if maxHits >= 3 {
+            let firstPage = allMatchedPages.first ?? 0
+            let lastPage = allMatchedPages.last ?? 0
+            let tailPages = allMatchedPages.suffix(8).map(String.init).joined(separator: ", ")
+            let summarySnippet = "\(totalMatches) total match(es) across \(allMatchedPages.count) page(s) (pages \(firstPage)-\(lastPage); latest matching pages: \(tailPages))"
+            combined.append(DocumentSearchHit(
+                location: "Pages \(firstPage)-\(lastPage)",
+                section: "Search summary",
+                snippet: summarySnippet,
+                matchText: query.query
+            ))
+        }
+
+        let remainingSlots = max(0, maxHits - combined.count)
+        combined.append(contentsOf: bodyHits.prefix(remainingSlots))
+        return combined
+    }
 
     public func search(at url: URL, query: DocumentSearchQuery) throws -> [DocumentSearchHit] {
         #if canImport(PDFKit) && (canImport(AppKit) || canImport(UIKit))
         guard let doc = PDFDocument(url: url) else {
             throw DocumentError("Could not open PDF '\(url.lastPathComponent)'.")
         }
-        var hits: [DocumentSearchHit] = []
-        if !query.isRegex {
-            let opts: NSString.CompareOptions = query.caseSensitive ? [] : [.caseInsensitive]
-            var seenKeys: Set<String> = []
-            for sel in doc.findString(query.query, withOptions: opts) {
-                guard let page = sel.pages.first else { continue }
-                let rawIdx = doc.index(for: page)
-                guard rawIdx != NSNotFound, rawIdx >= 0, rawIdx < doc.pageCount else { continue }
-                let pageNum = rawIdx + 1
-                let bounds = sel.bounds(for: page)
-                let rect = DocumentRect(x: Double(bounds.origin.x), y: Double(bounds.origin.y), width: Double(bounds.width), height: Double(bounds.height))
-                let fullPage = page.string ?? ""
-                let matchText = sel.string ?? query.query
-                let snippet = extractSnippet(in: fullPage, around: matchText)
-                let dedupKey = "\(pageNum)|\(Int(rect.x))|\(Int(rect.y))|\(snippet)"
-                guard seenKeys.insert(dedupKey).inserted else { continue }
-                hits.append(DocumentSearchHit(
-                    location: "Page \(pageNum)",
-                    section: "Page \(pageNum)",
-                    snippet: snippet,
-                    matchText: matchText,
-                    boundingBox: rect
-                ))
-                if hits.count >= query.maxMatches { break }
+        let pages = (0..<doc.pageCount).map { Self.normalizeExtractedText(doc.page(at: $0)?.string ?? "") }
+        let hits = try Self.searchNormalizedPages(pages, query: query)
+        guard !query.isRegex, !hits.isEmpty else { return hits }
+        let opts: NSString.CompareOptions = query.caseSensitive ? [] : [.caseInsensitive]
+        var pageRectCache: [Int: [(text: String, rect: DocumentRect)]] = [:]
+        var usedPerPage: [Int: Set<Int>] = [:]
+        return hits.map { hit in
+            guard hit.location.hasPrefix("Page "),
+                  let pageNum = Int(hit.location.dropFirst(5)),
+                  pageNum >= 1, pageNum <= doc.pageCount,
+                  let page = doc.page(at: pageNum - 1) else {
+                return hit
             }
-            return hits
-        }
-        let compiled = DocumentSearchHelper.compileRegex(for: query)
-        guard let compiled else { return [] }
-        for i in 0..<doc.pageCount {
-            let text = doc.page(at: i)?.string ?? ""
-            for line in text.split(separator: "\n") {
-                let s = String(line)
-                if let m = DocumentSearchHelper.matches(s, query: query, compiledRegex: compiled) {
-                    hits.append(DocumentSearchHit(location: "Page \(i + 1)", section: "Page \(i + 1)", snippet: String(s.prefix(240)), matchText: m))
-                    if hits.count >= query.maxMatches { return hits }
+            if pageRectCache[pageNum] == nil {
+                var entries: [(text: String, rect: DocumentRect)] = []
+                let pageText = page.string ?? ""
+                var searchRange = NSRange(location: 0, length: (pageText as NSString).length)
+                while searchRange.length > 0 {
+                    let found = (pageText as NSString).range(of: query.query, options: opts, range: searchRange)
+                    guard found.location != NSNotFound else { break }
+                    if let sel = page.selection(for: found) {
+                        let lineText = Self.normalizeExtractedText(sel.selectionsByLine().first?.string ?? sel.string ?? "")
+                        let bounds = sel.bounds(for: page)
+                        entries.append((
+                            text: lineText.trimmingCharacters(in: .whitespacesAndNewlines),
+                            rect: DocumentRect(
+                                x: Double(bounds.origin.x), y: Double(bounds.origin.y),
+                                width: Double(bounds.width), height: Double(bounds.height)
+                            )
+                        ))
+                    }
+                    let nextLoc = found.location + max(1, found.length)
+                    if nextLoc >= (pageText as NSString).length { break }
+                    searchRange = NSRange(location: nextLoc, length: (pageText as NSString).length - nextLoc)
                 }
+                pageRectCache[pageNum] = entries
             }
+            guard let entries = pageRectCache[pageNum], !entries.isEmpty else { return hit }
+            let used = usedPerPage[pageNum] ?? []
+            let matchedIdx = entries.indices.first { i in
+                !used.contains(i) && !entries[i].text.isEmpty && hit.snippet.localizedCaseInsensitiveContains(entries[i].text)
+            } ?? entries.indices.first { !used.contains($0) } ?? 0
+            usedPerPage[pageNum, default: []].insert(matchedIdx)
+            return DocumentSearchHit(
+                location: hit.location,
+                section: hit.section,
+                snippet: hit.snippet,
+                matchText: hit.matchText,
+                boundingBox: entries[matchedIdx].rect
+            )
         }
-        return hits
         #else
         let pages = try extractPagesCrossPlatform(at: url)
-        let compiled = query.isRegex ? DocumentSearchHelper.compileRegex(for: query) : nil
-        if query.isRegex && compiled == nil { return [] }
-        var hits: [DocumentSearchHit] = []
-        for (idx, text) in pages.enumerated() {
-            for line in text.split(separator: "\n") {
-                let s = String(line)
-                if let m = DocumentSearchHelper.matches(s, query: query, compiledRegex: compiled) {
-                    hits.append(DocumentSearchHit(location: "Page \(idx + 1)", section: "Page \(idx + 1)", snippet: String(s.prefix(240)), matchText: m))
-                    if hits.count >= query.maxMatches { return hits }
-                }
+        return try Self.searchNormalizedPages(pages, query: query)
+        #endif
+    }
+
+    // MARK: - Shared Path & Form Helpers
+
+    /// Resolves a PDF input path safely across POSIX and Windows (drive letter / UNC),
+    /// enforcing `allowedRoot` containment and regular-file checks.
+    private static func resolveSafeInputPath(
+        _ rawPath: String,
+        baseDir: URL,
+        allowedRoot: URL?
+    ) throws -> URL {
+        let trimmed = rawPath.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw DocumentError("PDF input path cannot be empty.")
+        }
+        let isAbsolute: Bool = {
+            if trimmed.hasPrefix("/") || trimmed.hasPrefix("\\\\") { return true }
+            let chars = Array(trimmed)
+            if chars.count >= 3, chars[0].isLetter, chars[1] == ":", (chars[2] == "\\" || chars[2] == "/") {
+                return true
+            }
+            return false
+        }()
+        let candidate = isAbsolute
+            ? URL(fileURLWithPath: trimmed).resolvingSymlinksInPath()
+            : baseDir.appendingPathComponent(trimmed).resolvingSymlinksInPath()
+        if let rootURL = allowedRoot {
+            let rootPath = rootURL.resolvingSymlinksInPath().path
+            let cleanRoot = rootPath.hasSuffix("/") ? String(rootPath.dropLast()) : rootPath
+            guard candidate.path == cleanRoot || candidate.path.hasPrefix(cleanRoot + "/") else {
+                throw DocumentError("PDF input path '\(rawPath)' is outside the allowed workspace.")
             }
         }
-        return hits
-        #endif
+        let vals = try? candidate.resourceValues(forKeys: [.isRegularFileKey])
+        guard FileManager.default.fileExists(atPath: candidate.path), vals?.isRegularFile != false else {
+            throw DocumentError("Could not open PDF '\(rawPath)'.")
+        }
+        return candidate
+    }
+
+    private static func formatFillFormSummary(
+        filled: Int,
+        matchedKeys: Set<String>,
+        requestedKeys: [String],
+        availableFieldNames: [String],
+        unfilledSummary: String?
+    ) throws -> String {
+        let unmatchedKeys = requestedKeys.filter { !matchedKeys.contains($0) }.sorted()
+        if filled == 0 && !requestedKeys.isEmpty {
+            let avail = availableFieldNames.isEmpty
+                ? "none (PDF has no AcroForm fields)"
+                : availableFieldNames.prefix(25).joined(separator: ", ")
+                    + (availableFieldNames.count > 25 ? " (+\(availableFieldNames.count - 25) more)" : "")
+            let missingLabel = unmatchedKeys.isEmpty ? requestedKeys.sorted().joined(separator: ", ") : unmatchedKeys.joined(separator: ", ")
+            throw DocumentError("No form fields matched requested key(s): \(missingLabel). Available AcroForm fields in this PDF: \(avail)")
+        }
+        let unfilledNote = (unfilledSummary?.isEmpty == false) ? ". \(unfilledSummary!)" : ""
+        let unmatchedNote = unmatchedKeys.isEmpty ? "" : ". Unmatched key(s): \(unmatchedKeys.joined(separator: ", "))"
+        return "Filled \(filled) form field(s)\(unfilledNote)\(unmatchedNote)"
     }
 
     // MARK: - Edit & Create
@@ -294,11 +454,28 @@ public struct PDFExtension: DocumentExtension, Sendable {
         operations: [DocumentOperation],
         options: DocumentEditOptions
     ) throws -> DocumentEditPlan {
-        #if canImport(PDFKit) && (canImport(AppKit) || canImport(UIKit))
         let beforeData = try Data(contentsOf: url)
+        return try planEdit(
+            beforeData: beforeData,
+            displayName: url.lastPathComponent,
+            baseDirectory: url.deletingLastPathComponent(),
+            operations: operations,
+            options: options
+        )
+    }
+
+    private func planEdit(
+        beforeData: Data,
+        displayName: String,
+        baseDirectory: URL,
+        operations: [DocumentOperation],
+        options: DocumentEditOptions
+    ) throws -> DocumentEditPlan {
+        #if canImport(PDFKit) && (canImport(AppKit) || canImport(UIKit))
         guard var doc = PDFDocument(data: beforeData) else {
-            throw DocumentError("Could not open PDF '\(url.lastPathComponent)'.")
+            throw DocumentError("Could not open PDF '\(displayName)'.")
         }
+        let effectiveBaseDir = options.allowedRoot ?? baseDirectory
         var summaries: [String] = []
 
         for op in operations {
@@ -307,19 +484,50 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 guard let fields = op.params["fields"]?.objectValue else {
                     throw DocumentError("Operation 'fill_form' requires 'fields' object.")
                 }
-                var filled = 0
+                // Build exact and unique trimmed case-insensitive lookup maps (parity with PurePDFEditor).
+                var availableFieldNames: [String] = []
+                var seenAvailable: Set<String> = []
+                var byExact: [String: String] = [:]
+                var byLower: [String: [String]] = [:]
                 for i in 0..<doc.pageCount {
                     guard let page = doc.page(at: i) else { continue }
                     for ann in page.annotations where ann.type == "Widget" {
-                        guard let name = ann.fieldName, let rawVal = fields[name] else { continue }
+                        guard let name = ann.fieldName, !name.isEmpty else { continue }
+                        if seenAvailable.insert(name).inserted {
+                            availableFieldNames.append(name)
+                            byExact[name] = name
+                            byLower[name.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), default: []].append(name)
+                        }
+                    }
+                }
+                var resolvedValuesByFieldName: [String: (reqKey: String, value: DocumentJSONValue)] = [:]
+                for (reqKey, rawVal) in fields {
+                    if let exact = byExact[reqKey] {
+                        resolvedValuesByFieldName[exact] = (reqKey, rawVal)
+                    } else {
+                        let low = reqKey.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                        if let cands = byLower[low], cands.count == 1 {
+                            resolvedValuesByFieldName[cands[0]] = (reqKey, rawVal)
+                        }
+                    }
+                }
+                var filled = 0
+                var matchedKeys: Set<String> = []
+                for i in 0..<doc.pageCount {
+                    guard let page = doc.page(at: i) else { continue }
+                    for ann in page.annotations where ann.type == "Widget" {
+                        guard let name = ann.fieldName, !name.isEmpty,
+                              let (reqKey, rawVal) = resolvedValuesByFieldName[name] else { continue }
                         if ann.widgetFieldType == .button {
                             let isOn = rawVal.boolValue
                                 ?? ["true", "1", "yes", "on"].contains((rawVal.stringValue ?? "").lowercased())
                             ann.buttonWidgetState = isOn ? .onState : .offState
                             filled += 1
-                        } else if let val = rawVal.stringValue {
+                            matchedKeys.insert(reqKey)
+                        } else if let val = rawVal.stringValue ?? rawVal.intValue.map({ "\($0)" }) ?? rawVal.doubleValue.map({ "\($0)" }) {
                             ann.widgetStringValue = val
                             filled += 1
+                            matchedKeys.insert(reqKey)
                         }
                     }
                 }
@@ -343,12 +551,19 @@ public struct PDFExtension: DocumentExtension, Sendable {
                         unfilledByPage.append("Page \(i + 1): \(shown)\(overflow)")
                     }
                 }
-                let pageSummary = unfilledByPage.prefix(4).joined(separator: "; ")
-                let pageOverflow = unfilledByPage.count > 4 ? "; +\(unfilledByPage.count - 4) more page(s)" : ""
-                let unfilledNote = totalUnfilled == 0
-                    ? ""
-                    : ". Remaining unfilled text fields (\(totalUnfilled)): \(pageSummary)\(pageOverflow)"
-                summaries.append("Filled \(filled) form field(s)\(unfilledNote)")
+                let unfilledSummary: String? = totalUnfilled == 0 ? nil : {
+                    let pageSummary = unfilledByPage.prefix(4).joined(separator: "; ")
+                    let pageOverflow = unfilledByPage.count > 4 ? "; +\(unfilledByPage.count - 4) more page(s)" : ""
+                    return "Remaining unfilled text fields (\(totalUnfilled)): \(pageSummary)\(pageOverflow)"
+                }()
+                let summary = try Self.formatFillFormSummary(
+                    filled: filled,
+                    matchedKeys: matchedKeys,
+                    requestedKeys: Array(fields.keys),
+                    availableFieldNames: availableFieldNames,
+                    unfilledSummary: unfilledSummary
+                )
+                summaries.append(summary)
 
             case "rotate_pages":
                 let pages = op.params["pages"]?.arrayValue?.compactMap(\.intValue) ?? Array(1...max(1, doc.pageCount))
@@ -376,9 +591,20 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 guard let pages = op.params["pages"]?.arrayValue?.compactMap(\.intValue), !pages.isEmpty else {
                     throw DocumentError("Operation 'extract_pages' requires 1-based 'pages' array.")
                 }
+                let sourceDoc: PDFDocument
+                if let rawSrc = op.params["source"]?.stringValue ?? op.params["path"]?.stringValue,
+                   !rawSrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let srcURL = try Self.resolveSafeInputPath(rawSrc, baseDir: effectiveBaseDir, allowedRoot: options.allowedRoot)
+                    guard let loaded = PDFDocument(url: srcURL) else {
+                        throw DocumentError("Could not open source PDF '\(rawSrc)'.")
+                    }
+                    sourceDoc = loaded
+                } else {
+                    sourceDoc = doc
+                }
                 let outDoc = PDFDocument()
-                for p in pages where p >= 1 && p <= doc.pageCount {
-                    if let page = doc.page(at: p - 1)?.copy() as? PDFPage {
+                for p in pages where p >= 1 && p <= sourceDoc.pageCount {
+                    if let page = sourceDoc.page(at: p - 1)?.copy() as? PDFPage {
                         outDoc.insert(page, at: outDoc.pageCount)
                     }
                 }
@@ -389,22 +615,9 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 guard let paths = op.params["paths"]?.arrayValue?.compactMap(\.stringValue), !paths.isEmpty else {
                     throw DocumentError("Operation 'merge' requires 'paths' array of PDF file paths.")
                 }
-                let baseDir = options.allowedRoot ?? url.deletingLastPathComponent()
-                let canonicalAllowed = options.allowedRoot?.resolvingSymlinksInPath().path
                 var added = 0
                 for rawPath in paths {
-                    let candidateURL: URL
-                    if rawPath.hasPrefix("/") {
-                        candidateURL = URL(fileURLWithPath: rawPath).resolvingSymlinksInPath()
-                    } else {
-                        candidateURL = baseDir.appendingPathComponent(rawPath).resolvingSymlinksInPath()
-                    }
-                    if let rootPath = canonicalAllowed {
-                        let cleanRoot = rootPath.hasSuffix("/") ? String(rootPath.dropLast()) : rootPath
-                        guard candidateURL.path == cleanRoot || candidateURL.path.hasPrefix(cleanRoot + "/") else {
-                            throw DocumentError("PDF merge path '\(rawPath)' is outside the allowed workspace.")
-                        }
-                    }
+                    let candidateURL = try Self.resolveSafeInputPath(rawPath, baseDir: effectiveBaseDir, allowedRoot: options.allowedRoot)
                     guard let other = PDFDocument(url: candidateURL) else {
                         throw DocumentError("Could not open PDF to merge: \(rawPath)")
                     }
@@ -438,44 +651,82 @@ public struct PDFExtension: DocumentExtension, Sendable {
                         }
                     }
                 }
-                // Rasterize affected pages with opaque black boxes (fail-closed: never emit unredacted original).
-                let rebuilt = PDFDocument()
-                if let attrs = doc.documentAttributes {
-                    rebuilt.documentAttributes = attrs
-                }
-                for i in 0..<doc.pageCount {
-                    guard let page = doc.page(at: i) else { continue }
-                    if let boxes = boxesByPage[i], !boxes.isEmpty {
-                        guard let redacted = Self.rasterizePageWithRedactions(page, rects: boxes) else {
-                            throw DocumentError("Failed to rasterize page \(i + 1) during redaction; aborting to prevent unredacted leak.")
+                // Prefer surgical content-stream redaction (preserves selectable non-redacted text and vector fidelity,
+                // matching Linux/Windows), verified fail-closed against PDFKit text search, annotations, and raw bytes.
+                // Fall back to opaque page rasterization whenever any term still survives or cannot be stripped cleanly.
+                var usedSurgicalRedaction = false
+                if let currentData = doc.dataRepresentation(),
+                   let (pureBytes, pureHits) = try? PurePDFEditor.redactText(data: currentData, terms: terms),
+                   pureHits > 0,
+                   let pureDoc = PDFDocument(data: pureBytes),
+                   pureDoc.pageCount == doc.pageCount {
+                    let lowerTerms = terms.map { $0.lowercased() }
+                    let hasPDFKitLeak = terms.contains { !pureDoc.findString($0, withOptions: [.caseInsensitive]).isEmpty }
+                    let rawLatin1 = (String(bytes: pureBytes, encoding: .isoLatin1) ?? "").lowercased()
+                    let hasRawByteLeak = lowerTerms.contains { rawLatin1.contains($0) }
+                    var hasAnnotationLeak = false
+                    outerAnnot: for pIdx in 0..<pureDoc.pageCount {
+                        guard let page = pureDoc.page(at: pIdx) else { continue }
+                        for annot in page.annotations {
+                            let blob = "\(annot.contents ?? "") \(annot.widgetStringValue ?? "")".lowercased()
+                            if lowerTerms.contains(where: { blob.contains($0) }) {
+                                hasAnnotationLeak = true
+                                break outerAnnot
+                            }
                         }
-                        rebuilt.insert(redacted, at: rebuilt.pageCount)
-                    } else if let copied = page.copy() as? PDFPage {
-                        rebuilt.insert(copied, at: rebuilt.pageCount)
+                    }
+                    if !hasPDFKitLeak && !hasRawByteLeak && !hasAnnotationLeak {
+                        doc = pureDoc
+                        let affectedPages = max(boxesByPage.count, 1)
+                        summaries.append("Redacted \(pureHits) occurrence(s) across \(affectedPages) page(s)")
+                        usedSurgicalRedaction = true
                     }
                 }
-                doc = rebuilt
-                let hitCount = boxesByPage.values.reduce(0) { $0 + $1.count }
-                summaries.append("Redacted \(hitCount) occurrence(s) across \(boxesByPage.count) page(s)")
+                if !usedSurgicalRedaction {
+                    // Rasterize affected pages with opaque black boxes (fail-closed: never emit unredacted original).
+                    let rebuilt = PDFDocument()
+                    if let attrs = doc.documentAttributes {
+                        rebuilt.documentAttributes = attrs
+                    }
+                    for i in 0..<doc.pageCount {
+                        guard let page = doc.page(at: i) else { continue }
+                        if let boxes = boxesByPage[i], !boxes.isEmpty {
+                            guard let redacted = Self.rasterizePageWithRedactions(page, rects: boxes) else {
+                                throw DocumentError("Failed to rasterize page \(i + 1) during redaction; aborting to prevent unredacted leak.")
+                            }
+                            rebuilt.insert(redacted, at: rebuilt.pageCount)
+                        } else if let copied = page.copy() as? PDFPage {
+                            rebuilt.insert(copied, at: rebuilt.pageCount)
+                        }
+                    }
+                    doc = rebuilt
+                    let hitCount = boxesByPage.values.reduce(0) { $0 + $1.count }
+                    summaries.append("Redacted \(hitCount) occurrence(s) across \(boxesByPage.count) page(s)")
+                }
 
             default:
-                throw DocumentError("Unsupported PDF operation '\(op.op)'.")
+                throw DocumentError("Unsupported PDF operation '\(op.op)'. Supported operations: fill_form, rotate_pages, delete_pages, extract_pages, merge, redact_text.")
             }
         }
 
         guard let afterData = doc.dataRepresentation() else {
             throw DocumentError("Failed to serialize updated PDF.")
         }
-        let semanticDiff = diff(before: beforeData, after: afterData, relativePath: url.lastPathComponent)
-            ?? DocumentSemanticDiff(relativePath: url.lastPathComponent, format: "pdf", summary: summaries.joined(separator: "; "), unifiedText: summaries.joined(separator: "\n"))
+        let semanticDiff = diff(before: beforeData, after: afterData, relativePath: displayName)
+            ?? DocumentSemanticDiff(relativePath: displayName, format: "pdf", summary: summaries.joined(separator: "; "), unifiedText: summaries.joined(separator: "\n"))
         return DocumentEditPlan(
             proposedBytes: afterData,
             summary: summaries.isEmpty ? "Updated PDF" : summaries.joined(separator: "; "),
             diff: semanticDiff
         )
         #else
-        let beforeData = try Data(contentsOf: url)
-        return try planEditCrossPlatform(at: url, beforeData: beforeData, operations: operations, options: options)
+        return try planEditCrossPlatform(
+            displayName: displayName,
+            baseDirectory: baseDirectory,
+            beforeData: beforeData,
+            operations: operations,
+            options: options
+        )
         #endif
     }
 
@@ -486,8 +737,25 @@ public struct PDFExtension: DocumentExtension, Sendable {
         operations: [DocumentOperation],
         options: DocumentEditOptions
     ) throws -> DocumentEditPlan {
+        try planEditCrossPlatform(
+            displayName: url.lastPathComponent,
+            baseDirectory: url.deletingLastPathComponent(),
+            beforeData: beforeData,
+            operations: operations,
+            options: options
+        )
+    }
+
+    private func planEditCrossPlatform(
+        displayName: String,
+        baseDirectory: URL,
+        beforeData: Data,
+        operations: [DocumentOperation],
+        options: DocumentEditOptions
+    ) throws -> DocumentEditPlan {
         var workingData = beforeData
         var summaries: [String] = []
+        let effectiveBaseDir = options.allowedRoot ?? baseDirectory
 
         for op in operations {
             switch op.op.lowercased() {
@@ -495,26 +763,22 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 guard let fields = op.params["fields"]?.objectValue else {
                     throw DocumentError("Operation 'fill_form' requires 'fields' object.")
                 }
-                let (nextData, filled) = try PurePDFEditor.fillForm(data: workingData, fields: fields)
-                workingData = nextData
-                let afterStore = PurePDFEditor.unpackObjects(from: workingData)
-                let extractedFields = PurePDFEditor.extractFormFields(from: afterStore)
-                let fieldObjNums = Set(extractedFields.map(\.objNum))
-                var seenNames: Set<String> = []
-                let remaining = extractedFields
-                    .filter { f in
-                        f.fieldType == "Tx"
-                            && f.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                            && !f.kidObjNums.contains(where: { fieldObjNums.contains($0) })
-                    }
-                    .map(\.name)
-                    .filter { seenNames.insert($0).inserted }
-                let shownRem = remaining.prefix(12).joined(separator: ", ")
-                let remOverflow = remaining.count > 12 ? " (+\(remaining.count - 12) more)" : ""
-                let remNote = remaining.isEmpty
-                    ? ""
-                    : ". Remaining unfilled text fields (\(remaining.count)): \(shownRem)\(remOverflow)"
-                summaries.append("Filled \(filled) form field(s)\(remNote)")
+                let fillRes = try PurePDFEditor.fillFormDetailed(data: workingData, fields: fields)
+                let unfilledSummary: String? = fillRes.remainingUnfilledTextFields.isEmpty ? nil : {
+                    let rem = fillRes.remainingUnfilledTextFields
+                    let shownRem = rem.prefix(12).joined(separator: ", ")
+                    let remOverflow = rem.count > 12 ? " (+\(rem.count - 12) more)" : ""
+                    return "Remaining unfilled text fields (\(rem.count)): \(shownRem)\(remOverflow)"
+                }()
+                let summary = try Self.formatFillFormSummary(
+                    filled: fillRes.filledCount,
+                    matchedKeys: fillRes.matchedKeys,
+                    requestedKeys: Array(fields.keys),
+                    availableFieldNames: fillRes.availableFieldNames,
+                    unfilledSummary: unfilledSummary
+                )
+                workingData = fillRes.data
+                summaries.append(summary)
 
             case "rotate_pages":
                 let store = PurePDFEditor.unpackObjects(from: workingData)
@@ -535,7 +799,15 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 guard let pages = op.params["pages"]?.arrayValue?.compactMap(\.intValue), !pages.isEmpty else {
                     throw DocumentError("Operation 'extract_pages' requires 1-based 'pages' array.")
                 }
-                workingData = try PurePDFEditor.extractPages(data: workingData, pages: pages)
+                let sourceData: Data
+                if let rawSrc = op.params["source"]?.stringValue ?? op.params["path"]?.stringValue,
+                   !rawSrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    let srcURL = try Self.resolveSafeInputPath(rawSrc, baseDir: effectiveBaseDir, allowedRoot: options.allowedRoot)
+                    sourceData = try Data(contentsOf: srcURL)
+                } else {
+                    sourceData = workingData
+                }
+                workingData = try PurePDFEditor.extractPages(data: sourceData, pages: pages)
                 summaries.append("Extracted page(s) \(pages)")
 
             case "redact_text":
@@ -563,37 +835,41 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 guard let qpdf = Self.findTool("qpdf") else {
                     throw DocumentError("PDF 'merge' on this platform requires 'qpdf' to be installed.")
                 }
-                let baseDir = options.allowedRoot ?? url.deletingLastPathComponent()
-                let canonicalAllowed = options.allowedRoot?.resolvingSymlinksInPath().path
                 var mergeInputs: [String] = []
                 for rawPath in paths {
-                    let candidateURL = rawPath.hasPrefix("/")
-                        ? URL(fileURLWithPath: rawPath).resolvingSymlinksInPath()
-                        : baseDir.appendingPathComponent(rawPath).resolvingSymlinksInPath()
-                    if let rootPath = canonicalAllowed {
-                        let cleanRoot = rootPath.hasSuffix("/") ? String(rootPath.dropLast()) : rootPath
-                        guard candidateURL.path == cleanRoot || candidateURL.path.hasPrefix(cleanRoot + "/") else {
-                            throw DocumentError("PDF merge path '\(rawPath)' is outside the allowed workspace.")
-                        }
-                    }
-                    guard FileManager.default.fileExists(atPath: candidateURL.path) else {
-                        throw DocumentError("Could not open PDF to merge: \(rawPath)")
-                    }
+                    let candidateURL = try Self.resolveSafeInputPath(rawPath, baseDir: effectiveBaseDir, allowedRoot: options.allowedRoot)
                     mergeInputs.append(candidateURL.path)
                 }
-                let tmpIn = FileManager.default.temporaryDirectory.appendingPathComponent("da-merge-in-\(UUID().uuidString).pdf")
-                let tmpOut = FileManager.default.temporaryDirectory.appendingPathComponent("da-merge-out-\(UUID().uuidString).pdf")
-                defer {
-                    try? FileManager.default.removeItem(at: tmpIn)
-                    try? FileManager.default.removeItem(at: tmpOut)
-                }
+                let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("da-merge-\(UUID().uuidString)", isDirectory: true)
+                #if os(Windows)
+                try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+                #else
+                try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+                #endif
+                defer { try? FileManager.default.removeItem(at: tmpDir) }
+                let tmpIn = tmpDir.appendingPathComponent("in.pdf")
+                let tmpOut = tmpDir.appendingPathComponent("out.pdf")
                 try workingData.write(to: tmpIn, options: .atomic)
                 let proc = Process()
                 proc.executableURL = URL(fileURLWithPath: qpdf)
                 proc.arguments = ["--empty", "--pages", tmpIn.path] + mergeInputs + ["--", tmpOut.path]
+                proc.currentDirectoryURL = tmpDir
+                let baseEnv = ProcessInfo.processInfo.environment
+                proc.environment = Dictionary(uniqueKeysWithValues: ["PATH", "PATHEXT", "TMPDIR", "TEMP", "TMP", "SYSTEMROOT"].compactMap { k in
+                    baseEnv.first(where: { $0.key.uppercased() == k }).map { ($0.key, $0.value) }
+                })
                 proc.standardOutput = FileHandle.nullDevice
                 proc.standardError = FileHandle.nullDevice
                 try proc.run()
+                let deadline = ProcessInfo.processInfo.systemUptime + 30.0
+                while proc.isRunning && ProcessInfo.processInfo.systemUptime < deadline {
+                    Thread.sleep(forTimeInterval: 0.02)
+                }
+                if proc.isRunning {
+                    proc.terminate()
+                    proc.waitUntilExit()
+                    throw DocumentError("qpdf merge timed out after 30s.")
+                }
                 proc.waitUntilExit()
                 guard proc.terminationStatus == 0 || proc.terminationStatus == 3,
                       let merged = try? Data(contentsOf: tmpOut), !merged.isEmpty else {
@@ -603,12 +879,12 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 summaries.append("Merged \(mergeInputs.count) PDF file(s)")
 
             default:
-                throw DocumentError("Unsupported PDF operation '\(op.op)'.")
+                throw DocumentError("Unsupported PDF operation '\(op.op)'. Supported operations: fill_form, rotate_pages, delete_pages, extract_pages, merge, redact_text.")
             }
         }
 
-        let semanticDiff = diff(before: beforeData, after: workingData, relativePath: url.lastPathComponent)
-            ?? DocumentSemanticDiff(relativePath: url.lastPathComponent, format: "pdf", summary: summaries.joined(separator: "; "), unifiedText: summaries.joined(separator: "\n"))
+        let semanticDiff = diff(before: beforeData, after: workingData, relativePath: displayName)
+            ?? DocumentSemanticDiff(relativePath: displayName, format: "pdf", summary: summaries.joined(separator: "; "), unifiedText: summaries.joined(separator: "\n"))
         return DocumentEditPlan(
             proposedBytes: workingData,
             summary: summaries.isEmpty ? "Updated PDF" : summaries.joined(separator: "; "),
@@ -617,6 +893,72 @@ public struct PDFExtension: DocumentExtension, Sendable {
     }
 
     public func create(at url: URL, spec: DocumentCreateSpec) throws -> DocumentEditPlan {
+        // Support creating a new PDF directly from existing PDF(s) via `merge` or `extract_pages(source: ...)`
+        // and chaining subsequent edits completely in memory (no temp seed file).
+        let editOps: Set<String> = ["merge", "extract_pages", "rotate_pages", "delete_pages", "redact_text", "fill_form"]
+        if let first = spec.operations.first, editOps.contains(first.op.lowercased()) {
+            let firstOp = first.op.lowercased()
+            let baseDir = spec.options.allowedRoot ?? url.deletingLastPathComponent()
+
+            let seedData: Data
+            let remainingOps: [DocumentOperation]
+            if firstOp == "merge" {
+                guard let paths = first.params["paths"]?.arrayValue?.compactMap(\.stringValue), !paths.isEmpty else {
+                    throw DocumentError("Operation 'merge' requires a non-empty 'paths' array of PDF file paths.")
+                }
+                let firstURL = try Self.resolveSafeInputPath(paths[0], baseDir: baseDir, allowedRoot: spec.options.allowedRoot)
+                seedData = try Data(contentsOf: firstURL)
+                if paths.count > 1 {
+                    var restParams = first.params
+                    restParams["paths"] = .array(paths.dropFirst().map { .string($0) })
+                    remainingOps = [DocumentOperation(op: "merge", params: restParams)] + Array(spec.operations.dropFirst())
+                } else {
+                    remainingOps = Array(spec.operations.dropFirst())
+                }
+            } else if firstOp == "extract_pages" {
+                guard let rawSrc = first.params["source"]?.stringValue ?? first.params["path"]?.stringValue,
+                      !rawSrc.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                    throw DocumentError("Operation 'extract_pages' with create: true requires a 'source' PDF path (e.g. {\"op\":\"extract_pages\",\"source\":\"input.pdf\",\"pages\":[1,2]}), or edit the source PDF directly.")
+                }
+                let srcURL = try Self.resolveSafeInputPath(rawSrc, baseDir: baseDir, allowedRoot: spec.options.allowedRoot)
+                seedData = try Data(contentsOf: srcURL)
+                var cleanFirstParams = first.params
+                cleanFirstParams.removeValue(forKey: "source")
+                cleanFirstParams.removeValue(forKey: "path")
+                remainingOps = [DocumentOperation(op: first.op, params: cleanFirstParams)] + Array(spec.operations.dropFirst())
+            } else {
+                throw DocumentError("Cannot run '\(first.op)' while creating a new PDF. First merge or extract from an existing PDF, or set create: false on an existing PDF.")
+            }
+
+            if remainingOps.isEmpty {
+                let summary = "Created PDF '\(url.lastPathComponent)' from source PDF"
+                return DocumentEditPlan(
+                    proposedBytes: seedData,
+                    summary: summary,
+                    diff: DocumentSemanticDiff(relativePath: url.lastPathComponent, format: "pdf", summary: summary, unifiedText: summary)
+                )
+            }
+            let edited = try planEdit(
+                beforeData: seedData,
+                displayName: url.lastPathComponent,
+                baseDirectory: url.deletingLastPathComponent(),
+                operations: remainingOps,
+                options: spec.options
+            )
+            let summary = "Created PDF '\(url.lastPathComponent)' (\(edited.summary))"
+            return DocumentEditPlan(
+                proposedBytes: edited.proposedBytes,
+                summary: summary,
+                diff: DocumentSemanticDiff(
+                    relativePath: url.lastPathComponent,
+                    format: "pdf",
+                    summary: summary,
+                    pageChanges: edited.diff.pageChanges,
+                    unifiedText: edited.diff.unifiedText.isEmpty ? summary : edited.diff.unifiedText
+                )
+            )
+        }
+
         var lines: [String] = []
         if let title = spec.title, !title.isEmpty {
             lines.append(title)
@@ -886,10 +1228,10 @@ public struct PDFExtension: DocumentExtension, Sendable {
         guard !data.isEmpty else { return [] }
         #if canImport(PDFKit) && (canImport(AppKit) || canImport(UIKit))
         if let doc = PDFDocument(data: data) {
-            return (0..<doc.pageCount).map { doc.page(at: $0)?.string ?? "" }
+            return (0..<doc.pageCount).map { Self.normalizeExtractedText(doc.page(at: $0)?.string ?? "") }
         }
         #endif
-        return PurePDFParser.extractPages(from: data)
+        return PurePDFParser.extractPages(from: data).map(Self.normalizeExtractedText)
     }
 
     private func extractPagesCrossPlatform(at url: URL) throws -> [String] {
@@ -921,7 +1263,7 @@ public struct PDFExtension: DocumentExtension, Sendable {
                 proc.waitUntilExit()
                 if proc.terminationStatus == 0 {
                     let full = String(decoding: collected, as: UTF8.self)
-                    var pages = full.components(separatedBy: "\u{0C}")
+                    var pages = full.components(separatedBy: "\u{0C}").map(Self.normalizeExtractedText)
                     if pages.last?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
                         pages.removeLast()
                     }
@@ -931,7 +1273,7 @@ public struct PDFExtension: DocumentExtension, Sendable {
         }
         #endif
         let data = try Data(contentsOf: url)
-        return PurePDFParser.extractPages(from: data)
+        return PurePDFParser.extractPages(from: data).map(Self.normalizeExtractedText)
     }
 
     private static func findTool(_ name: String) -> String? {

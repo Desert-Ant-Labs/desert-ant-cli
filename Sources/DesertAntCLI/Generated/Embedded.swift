@@ -3430,7 +3430,7 @@ enum Embedded {
     static let strideManifest = ###"""
 {
   "schemaVersion": 1,
-  "strideVersion": "0.2.5",
+  "strideVersion": "0.2.6",
   "abi": 2,
   "org": {
     "name": "Desert Ant Labs",

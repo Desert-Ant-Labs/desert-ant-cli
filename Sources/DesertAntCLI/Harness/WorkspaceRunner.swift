@@ -1182,6 +1182,13 @@ enum WorkspaceRunner {
             if truncated, maxOutputBytes != nil {
                 return "The output was too long, so its middle is missing where it says NOT SHOWN. You haven't seen those lines. If they can matter, read them in smaller parts before you go on, for example one file at a time."
             }
+            if run.exitCode == 0 && !run.cancelled && condensed.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                let cmdLow = plan.command.lowercased()
+                let isScript = cmdLow.contains("python") || cmdLow.contains("node ") || cmdLow.contains("swift ")
+                return isScript
+                    ? "Exited 0 with no output (stdout/stderr empty). Verify print statements or read files directly with workspace_read_file."
+                    : "Exited 0 with no output."
+            }
             return nil
         }()
         let payloadObj = RunPayload(

@@ -112,8 +112,19 @@ public final class FormulaEvaluator {
         let trimmed = rawFormula.trimmingCharacters(in: .whitespacesAndNewlines)
         let expr = trimmed.hasPrefix("=") ? String(trimmed.dropFirst()) : trimmed
         let tokens = tokenize(expr)
+        if tokens.contains(.lbrace) || tokens.contains(.rbrace) {
+            return .error("#NAME?")
+        }
         var pos = 0
         let val = parseComparison(tokens, &pos)
+        if !val.isError && pos < tokens.count {
+            // Range operator inside an arithmetic/array expression (e.g. =(A1:A5)*(B1:B5)) is
+            // unsupported array syntax -> return #NAME? so Excel/Calc evaluates it without false #VALUE!.
+            if tokens[pos] == .colon {
+                return .error("#NAME?")
+            }
+            return .error("#VALUE!")
+        }
         return val
     }
 
@@ -126,8 +137,11 @@ public final class FormulaEvaluator {
         case op(String)
         case lparen
         case rparen
+        case lbrace
+        case rbrace
         case comma
         case colon
+        case bang
     }
 
     private func tokenize(_ s: String) -> [Token] {
@@ -141,8 +155,11 @@ public final class FormulaEvaluator {
             if ch.isWhitespace { i += 1; continue }
             if ch == "(" { out.append(.lparen); i += 1; continue }
             if ch == ")" { out.append(.rparen); i += 1; continue }
+            if ch == "{" { out.append(.lbrace); i += 1; continue }
+            if ch == "}" { out.append(.rbrace); i += 1; continue }
             if ch == "," { out.append(.comma); i += 1; continue }
             if ch == ":" { out.append(.colon); i += 1; continue }
+            if ch == "!" { out.append(.bang); i += 1; continue }
 
             // String literal
             if ch == "\"" {
@@ -356,6 +373,16 @@ public final class FormulaEvaluator {
             defer { depth -= 1 }
             p += 1
             let val = parseComparison(t, &p)
+            if p < t.count && t[p] == .colon {
+                // Range inside parenthesized array expression (e.g. (A1:A5)*(B1:B5)) -> skip to matching ')'
+                var parenDepth = 1
+                while p < t.count && parenDepth > 0 {
+                    if t[p] == .lparen { parenDepth += 1 }
+                    else if t[p] == .rparen { parenDepth -= 1 }
+                    p += 1
+                }
+                return .error("#NAME?")
+            }
             if p < t.count && t[p] == .rparen { p += 1 }
             return val
         case .ident(let raw):
@@ -363,6 +390,12 @@ public final class FormulaEvaluator {
             if raw.hasPrefix("#") { return .error(raw.uppercased()) }
             if p < t.count && t[p] == .lparen {
                 return parseFunctionCall(name: raw.uppercased(), tokens: t, pos: &p)
+            }
+            if p < t.count && t[p] == .colon {
+                // Range expression in scalar position (e.g. A1:A5*2) -> unsupported array syntax
+                p += 1
+                if p < t.count { p += 1 }
+                return .error("#NAME?")
             }
             let up = raw.uppercased()
             if up == "TRUE" { return .bool(true) }
@@ -379,6 +412,19 @@ public final class FormulaEvaluator {
     private enum Arg {
         case value(FormulaValue)
         case range(sheet: String?, start: CellCoordinate, end: CellCoordinate)
+
+        var shape: (rows: Int, cols: Int) {
+            switch self {
+            case .value: return (1, 1)
+            case .range(_, let start, let end):
+                let r1 = min(start.row, end.row), r2 = max(start.row, end.row)
+                let c1 = min(start.col, end.col), c2 = max(start.col, end.col)
+                let colCount = max(1, c2 - c1 + 1)
+                let maxRows = max(1, 100_000 / colCount)
+                let cappedR2 = min(r2, r1 + maxRows - 1)
+                return (cappedR2 - r1 + 1, colCount)
+            }
+        }
 
         func expanded(_ resolve: CellResolver) -> [FormulaValue] {
             switch self {
@@ -579,6 +625,33 @@ public final class FormulaEvaluator {
         return 0
     }
 
+    private static func safeInt(_ d: Double) -> Int? {
+        guard d.isFinite, d >= Double(Int.min), d < Double(Int.max) else { return nil }
+        return Int(d)
+    }
+
+    private func parseCriteriaPairs(
+        args: [Arg],
+        startIndex: Int,
+        expectedShape: (rows: Int, cols: Int)?
+    ) -> (pairs: [([FormulaValue], FormulaValue)], err: FormulaValue?) {
+        var pairs: [([FormulaValue], FormulaValue)] = []
+        var refShape = expectedShape
+        var idx = startIndex
+        while idx + 1 < args.count {
+            let crit = scalar(args[idx + 1])
+            if crit.isError { return ([], crit) }
+            let shape = args[idx].shape
+            if let expected = refShape, shape != expected {
+                return ([], .error("#VALUE!"))
+            }
+            refShape = shape
+            pairs.append((args[idx].expanded(resolveCell), crit))
+            idx += 2
+        }
+        return (pairs, nil)
+    }
+
     private func evalFunction(_ name: String, args: [Arg]) -> FormulaValue {
         switch name {
         case "SUM":
@@ -647,12 +720,27 @@ public final class FormulaEvaluator {
             guard args.count >= 2 else { return .error("#VALUE!") }
             let vals = args[0].expanded(resolveCell)
             let crit = scalar(args[1])
+            if crit.isError { return crit }
             return .number(Double(vals.filter { matchesCriteria($0, criteria: crit) }.count))
+
+        case "COUNTIFS":
+            guard args.count >= 2, args.count % 2 == 0 else { return .error("#VALUE!") }
+            let (pairs, err) = parseCriteriaPairs(args: args, startIndex: 0, expectedShape: nil)
+            if let err { return err }
+            let countRows = pairs.first?.0.count ?? 0
+            var matched = 0
+            for i in 0..<countRows {
+                if pairs.allSatisfy({ matchesCriteria($0.0[i], criteria: $0.1) }) {
+                    matched += 1
+                }
+            }
+            return .number(Double(matched))
 
         case "SUMIF":
             guard args.count >= 2 else { return .error("#VALUE!") }
             let rangeVals = args[0].expanded(resolveCell)
             let crit = scalar(args[1])
+            if crit.isError { return crit }
             let sumVals = args.count >= 3 ? args[2].expanded(resolveCell) : rangeVals
             var total = 0.0
             for i in 0..<min(rangeVals.count, sumVals.count) {
@@ -665,18 +753,12 @@ public final class FormulaEvaluator {
         case "SUMIFS":
             guard args.count >= 3, (args.count - 1) % 2 == 0 else { return .error("#VALUE!") }
             let sumVals = args[0].expanded(resolveCell)
-            var pairs: [([FormulaValue], FormulaValue)] = []
-            var idx = 1
-            while idx + 1 < args.count {
-                pairs.append((args[idx].expanded(resolveCell), scalar(args[idx + 1])))
-                idx += 2
-            }
+            let (pairs, err) = parseCriteriaPairs(args: args, startIndex: 1, expectedShape: args[0].shape)
+            if let err { return err }
             var total = 0.0
             for i in 0..<sumVals.count {
-                let ok = pairs.allSatisfy { (vals, crit) in
-                    i < vals.count && matchesCriteria(vals[i], criteria: crit)
-                }
-                if ok, case .number(let n) = sumVals[i] {
+                if pairs.allSatisfy({ matchesCriteria($0.0[i], criteria: $0.1) }),
+                   case .number(let n) = sumVals[i] {
                     total += n
                 }
             }
@@ -686,6 +768,7 @@ public final class FormulaEvaluator {
             guard args.count >= 2 else { return .error("#VALUE!") }
             let rangeVals = args[0].expanded(resolveCell)
             let crit = scalar(args[1])
+            if crit.isError { return crit }
             let avgVals = args.count >= 3 ? args[2].expanded(resolveCell) : rangeVals
             var total = 0.0
             var count = 0
@@ -697,6 +780,67 @@ public final class FormulaEvaluator {
             }
             guard count > 0 else { return .error("#DIV/0!") }
             return .number(total / Double(count))
+
+        case "AVERAGEIFS":
+            guard args.count >= 3, (args.count - 1) % 2 == 0 else { return .error("#VALUE!") }
+            let avgVals = args[0].expanded(resolveCell)
+            let (pairs, err) = parseCriteriaPairs(args: args, startIndex: 1, expectedShape: args[0].shape)
+            if let err { return err }
+            var total = 0.0
+            var count = 0
+            for i in 0..<avgVals.count {
+                if pairs.allSatisfy({ matchesCriteria($0.0[i], criteria: $0.1) }),
+                   case .number(let n) = avgVals[i] {
+                    total += n
+                    count += 1
+                }
+            }
+            guard count > 0 else { return .error("#DIV/0!") }
+            return .number(total / Double(count))
+
+        case "MAXIFS", "MINIFS":
+            guard args.count >= 3, (args.count - 1) % 2 == 0 else { return .error("#VALUE!") }
+            let targetVals = args[0].expanded(resolveCell)
+            let (pairs, err) = parseCriteriaPairs(args: args, startIndex: 1, expectedShape: args[0].shape)
+            if let err { return err }
+            var matches: [Double] = []
+            for i in 0..<targetVals.count {
+                if pairs.allSatisfy({ matchesCriteria($0.0[i], criteria: $0.1) }),
+                   case .number(let n) = targetVals[i] {
+                    matches.append(n)
+                }
+            }
+            guard !matches.isEmpty else { return .number(0) }
+            return .number(name == "MAXIFS" ? (matches.max() ?? 0) : (matches.min() ?? 0))
+
+        case "SUMPRODUCT":
+            guard !args.isEmpty else { return .error("#VALUE!") }
+            // Only evaluate pure range arguments natively; complex array expressions like
+            // SUMPRODUCT((A1:A5="x")*(B1:B5)) fall through as #NAME? so Excel/LibreOffice handles them.
+            guard args.allSatisfy({ if case .range = $0 { return true }; return false }) else {
+                return .error("#NAME?")
+            }
+            let expectedShape = args[0].shape
+            guard args.allSatisfy({ $0.shape == expectedShape }) else {
+                return .error("#VALUE!")
+            }
+            let arrays = args.map { $0.expanded(resolveCell) }
+            let expectedLen = arrays[0].count
+            var total = 0.0
+            for i in 0..<expectedLen {
+                var prod = 1.0
+                for arr in arrays {
+                    let v = arr[i]
+                    if v.isError { return v }
+                    if case .number(let n) = v {
+                        prod *= n
+                    } else {
+                        prod = 0.0
+                    }
+                }
+                total += prod
+            }
+            return .number(total)
 
         case "IF":
             guard args.count >= 2 else { return .error("#VALUE!") }
@@ -752,92 +896,216 @@ public final class FormulaEvaluator {
             return .bool(!b)
 
         case "ABS":
-            guard let first = args.first, let n = scalar(first).numberValue else { return .error("#VALUE!") }
+            guard let first = args.first else { return .error("#VALUE!") }
+            let v = scalar(first)
+            if v.isError { return v }
+            guard let n = v.numberValue else { return .error("#VALUE!") }
             return .number(abs(n))
 
         case "ROUND":
-            guard args.count >= 2, let n = scalar(args[0]).numberValue, let d = scalar(args[1]).numberValue else {
-                return .error("#VALUE!")
-            }
+            guard args.count >= 2 else { return .error("#VALUE!") }
+            let v0 = scalar(args[0]), v1 = scalar(args[1])
+            if v0.isError { return v0 }
+            if v1.isError { return v1 }
+            guard let n = v0.numberValue, let d = v1.numberValue else { return .error("#VALUE!") }
             let factor = pow(10.0, d)
             return .number((n * factor).rounded() / factor)
 
         case "ROUNDUP":
-            guard args.count >= 2, let n = scalar(args[0]).numberValue, let d = scalar(args[1]).numberValue else {
-                return .error("#VALUE!")
-            }
+            guard args.count >= 2 else { return .error("#VALUE!") }
+            let v0 = scalar(args[0]), v1 = scalar(args[1])
+            if v0.isError { return v0 }
+            if v1.isError { return v1 }
+            guard let n = v0.numberValue, let d = v1.numberValue else { return .error("#VALUE!") }
             let factor = pow(10.0, d)
             return .number((n >= 0 ? ceil(n * factor) : floor(n * factor)) / factor)
 
         case "ROUNDDOWN":
-            guard args.count >= 2, let n = scalar(args[0]).numberValue, let d = scalar(args[1]).numberValue else {
-                return .error("#VALUE!")
-            }
+            guard args.count >= 2 else { return .error("#VALUE!") }
+            let v0 = scalar(args[0]), v1 = scalar(args[1])
+            if v0.isError { return v0 }
+            if v1.isError { return v1 }
+            guard let n = v0.numberValue, let d = v1.numberValue else { return .error("#VALUE!") }
             let factor = pow(10.0, d)
             return .number(trunc(n * factor) / factor)
 
         case "INT":
-            guard let first = args.first, let n = scalar(first).numberValue else { return .error("#VALUE!") }
+            guard let first = args.first else { return .error("#VALUE!") }
+            let v = scalar(first)
+            if v.isError { return v }
+            guard let n = v.numberValue else { return .error("#VALUE!") }
             return .number(floor(n))
 
         case "MOD":
-            guard args.count >= 2, let a = scalar(args[0]).numberValue, let b = scalar(args[1]).numberValue else {
-                return .error("#VALUE!")
-            }
+            guard args.count >= 2 else { return .error("#VALUE!") }
+            let v0 = scalar(args[0]), v1 = scalar(args[1])
+            if v0.isError { return v0 }
+            if v1.isError { return v1 }
+            guard let a = v0.numberValue, let b = v1.numberValue else { return .error("#VALUE!") }
             guard b != 0 else { return .error("#DIV/0!") }
             return .number(a - b * floor(a / b))
 
         case "POWER":
-            guard args.count >= 2, let a = scalar(args[0]).numberValue, let b = scalar(args[1]).numberValue else {
-                return .error("#VALUE!")
-            }
+            guard args.count >= 2 else { return .error("#VALUE!") }
+            let v0 = scalar(args[0]), v1 = scalar(args[1])
+            if v0.isError { return v0 }
+            if v1.isError { return v1 }
+            guard let a = v0.numberValue, let b = v1.numberValue else { return .error("#VALUE!") }
             let res = pow(a, b)
             guard res.isFinite else { return .error("#NUM!") }
             return .number(res)
 
         case "SQRT":
-            guard let first = args.first, let n = scalar(first).numberValue else { return .error("#VALUE!") }
+            guard let first = args.first else { return .error("#VALUE!") }
+            let v = scalar(first)
+            if v.isError { return v }
+            guard let n = v.numberValue else { return .error("#VALUE!") }
             guard n >= 0 else { return .error("#NUM!") }
             return .number(sqrt(n))
 
         case "LEN":
             guard let first = args.first else { return .error("#VALUE!") }
-            return .number(Double(scalar(first).stringValue.count))
+            let v = scalar(first)
+            if v.isError { return v }
+            return .number(Double(v.stringValue.count))
 
         case "LEFT":
             guard let first = args.first else { return .error("#VALUE!") }
-            let s = scalar(first).stringValue
-            let count = args.count >= 2 ? max(0, Int(scalar(args[1]).numberValue ?? 1)) : 1
-            return .string(String(s.prefix(count)))
+            let v0 = scalar(first)
+            if v0.isError { return v0 }
+            var count = 1
+            if args.count >= 2 {
+                let v1 = scalar(args[1])
+                if v1.isError { return v1 }
+                guard let n = v1.numberValue, let c = Self.safeInt(n), c >= 0 else { return .error("#VALUE!") }
+                count = c
+            }
+            return .string(String(v0.stringValue.prefix(count)))
 
         case "RIGHT":
             guard let first = args.first else { return .error("#VALUE!") }
-            let s = scalar(first).stringValue
-            let count = args.count >= 2 ? max(0, Int(scalar(args[1]).numberValue ?? 1)) : 1
-            return .string(String(s.suffix(count)))
+            let v0 = scalar(first)
+            if v0.isError { return v0 }
+            var count = 1
+            if args.count >= 2 {
+                let v1 = scalar(args[1])
+                if v1.isError { return v1 }
+                guard let n = v1.numberValue, let c = Self.safeInt(n), c >= 0 else { return .error("#VALUE!") }
+                count = c
+            }
+            return .string(String(v0.stringValue.suffix(count)))
 
         case "MID":
-            guard args.count >= 3,
-                  let startNum = scalar(args[1]).numberValue,
-                  let countNum = scalar(args[2]).numberValue else { return .error("#VALUE!") }
-            let s = Array(scalar(args[0]).stringValue)
-            let startIdx = max(0, Int(startNum) - 1)
-            let len = max(0, Int(countNum))
+            guard args.count >= 3 else { return .error("#VALUE!") }
+            let v0 = scalar(args[0]), v1 = scalar(args[1]), v2 = scalar(args[2])
+            if v0.isError { return v0 }
+            if v1.isError { return v1 }
+            if v2.isError { return v2 }
+            guard let startNum = v1.numberValue, let countNum = v2.numberValue,
+                  let startInt = Self.safeInt(startNum), let len = Self.safeInt(countNum),
+                  startInt >= 1, len >= 0 else { return .error("#VALUE!") }
+            let s = Array(v0.stringValue)
+            let startIdx = startInt - 1
             guard startIdx < s.count else { return .string("") }
-            return .string(String(s[startIdx..<min(s.count, startIdx + len)]))
+            let endIdx = startIdx + min(s.count - startIdx, len)
+            return .string(String(s[startIdx..<endIdx]))
+
+        case "FIND", "SEARCH":
+            guard args.count >= 2 else { return .error("#VALUE!") }
+            let vNeedle = scalar(args[0]), vHay = scalar(args[1])
+            if vNeedle.isError { return vNeedle }
+            if vHay.isError { return vHay }
+            if name == "SEARCH" && (vNeedle.stringValue.contains("*") || vNeedle.stringValue.contains("?") || vNeedle.stringValue.contains("~")) {
+                return .error("#NAME?")
+            }
+            var startPos = 1
+            if args.count >= 3 {
+                let vStart = scalar(args[2])
+                if vStart.isError { return vStart }
+                guard let sn = vStart.numberValue, let sp = Self.safeInt(sn) else { return .error("#VALUE!") }
+                startPos = sp
+            }
+            let hay = Array(name == "SEARCH" ? vHay.stringValue.lowercased() : vHay.stringValue)
+            let needle = Array(name == "SEARCH" ? vNeedle.stringValue.lowercased() : vNeedle.stringValue)
+            guard startPos >= 1, startPos - 1 <= hay.count else { return .error("#VALUE!") }
+            if needle.isEmpty { return .number(Double(startPos)) }
+            let limit = hay.count - needle.count
+            if startPos - 1 <= limit {
+                for i in (startPos - 1)...limit {
+                    if Array(hay[i..<(i + needle.count)]) == needle {
+                        return .number(Double(i + 1))
+                    }
+                }
+            }
+            return .error("#VALUE!")
+
+        case "SUBSTITUTE":
+            guard args.count >= 3 else { return .error("#VALUE!") }
+            let vText = scalar(args[0]), vOld = scalar(args[1]), vNew = scalar(args[2])
+            if vText.isError { return vText }
+            if vOld.isError { return vOld }
+            if vNew.isError { return vNew }
+            let text = vText.stringValue, oldStr = vOld.stringValue, newStr = vNew.stringValue
+            guard !oldStr.isEmpty else { return .string(text) }
+            if args.count >= 4 {
+                let vInst = scalar(args[3])
+                if vInst.isError { return vInst }
+                guard let instNum = vInst.numberValue, let targetIdx = Self.safeInt(instNum), targetIdx >= 1 else {
+                    return .error("#VALUE!")
+                }
+                var count = 0
+                var result = ""
+                var cursor = text.startIndex
+                while let range = text.range(of: oldStr, range: cursor..<text.endIndex) {
+                    count += 1
+                    result += text[cursor..<range.lowerBound]
+                    if count == targetIdx {
+                        result += newStr
+                        result += text[range.upperBound...]
+                        return .string(result)
+                    } else {
+                        result += text[range]
+                        cursor = range.upperBound
+                    }
+                }
+                result += text[cursor...]
+                return .string(result)
+            }
+            return .string(text.replacingOccurrences(of: oldStr, with: newStr))
+
+        case "REPLACE":
+            guard args.count >= 4 else { return .error("#VALUE!") }
+            let vOld = scalar(args[0]), vStart = scalar(args[1]), vCount = scalar(args[2]), vNew = scalar(args[3])
+            if vOld.isError { return vOld }
+            if vStart.isError { return vStart }
+            if vCount.isError { return vCount }
+            if vNew.isError { return vNew }
+            guard let startNum = vStart.numberValue, let countNum = vCount.numberValue,
+                  let startInt = Self.safeInt(startNum), let countInt = Self.safeInt(countNum),
+                  startInt >= 1, countInt >= 0 else { return .error("#VALUE!") }
+            let chars = Array(vOld.stringValue)
+            let sIdx = min(chars.count, startInt - 1)
+            let eIdx = sIdx + min(chars.count - sIdx, countInt)
+            return .string(String(chars[..<sIdx]) + vNew.stringValue + String(chars[eIdx...]))
 
         case "TRIM":
             guard let first = args.first else { return .error("#VALUE!") }
-            let parts = scalar(first).stringValue.split(whereSeparator: \.isWhitespace)
+            let v = scalar(first)
+            if v.isError { return v }
+            let parts = v.stringValue.split(whereSeparator: \.isWhitespace)
             return .string(parts.joined(separator: " "))
 
         case "UPPER":
             guard let first = args.first else { return .error("#VALUE!") }
-            return .string(scalar(first).stringValue.uppercased())
+            let v = scalar(first)
+            if v.isError { return v }
+            return .string(v.stringValue.uppercased())
 
         case "LOWER":
             guard let first = args.first else { return .error("#VALUE!") }
-            return .string(scalar(first).stringValue.lowercased())
+            let v = scalar(first)
+            if v.isError { return v }
+            return .string(v.stringValue.lowercased())
 
         case "CONCAT", "CONCATENATE":
             var buf = ""
@@ -850,8 +1118,72 @@ public final class FormulaEvaluator {
             return .string(buf)
 
         case "VALUE":
-            guard let first = args.first, let n = scalar(first).numberValue else { return .error("#VALUE!") }
+            guard let first = args.first else { return .error("#VALUE!") }
+            let v = scalar(first)
+            if v.isError { return v }
+            guard let n = v.numberValue else { return .error("#VALUE!") }
             return .number(n)
+
+        case "DATE":
+            guard args.count >= 3 else { return .error("#VALUE!") }
+            let vy = scalar(args[0]), vm = scalar(args[1]), vd = scalar(args[2])
+            if vy.isError { return vy }
+            if vm.isError { return vm }
+            if vd.isError { return vd }
+            guard let yRaw = vy.numberValue, let mRaw = vm.numberValue, let dRaw = vd.numberValue,
+                  let yInt = Self.safeInt(yRaw), let mInt = Self.safeInt(mRaw), let dInt = Self.safeInt(dRaw) else {
+                return .error("#VALUE!")
+            }
+            guard yInt >= 0 && yInt < 10_000 else { return .error("#NUM!") }
+            let year = yInt < 1900 ? (1900 + yInt) : yInt
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = TimeZone(secondsFromGMT: 0)!
+            guard let epoch = cal.date(from: DateComponents(year: 1899, month: 12, day: 30)),
+                  let dt = cal.date(from: DateComponents(year: year, month: mInt, day: dInt)),
+                  let jan1_1900 = cal.date(from: DateComponents(year: 1900, month: 1, day: 1)),
+                  let mar1_1900 = cal.date(from: DateComponents(year: 1900, month: 3, day: 1)) else {
+                return .error("#NUM!")
+            }
+            guard dt >= jan1_1900 else { return .error("#NUM!") }
+            var days = Int(round(dt.timeIntervalSince(epoch) / 86400.0))
+            // Account for Excel's 1900 leap-year bug (serial 1 = 1900-01-01, serial 60 = 1900-02-29, serial 61 = 1900-03-01).
+            if dt < mar1_1900 { days -= 1 }
+            return .number(Double(days))
+
+        case "YEAR", "MONTH", "DAY":
+            guard let first = args.first else { return .error("#VALUE!") }
+            let v = scalar(first)
+            if v.isError { return v }
+            guard let serialRaw = v.numberValue, let serial = Self.safeInt(floor(serialRaw)), serial >= 0 else {
+                return .error("#NUM!")
+            }
+            if serial == 0 {
+                switch name {
+                case "YEAR": return .number(1900)
+                case "MONTH": return .number(1)
+                default: return .number(0)
+                }
+            }
+            if serial == 60 {
+                switch name {
+                case "YEAR": return .number(1900)
+                case "MONTH": return .number(2)
+                default: return .number(29)
+                }
+            }
+            var cal = Calendar(identifier: .gregorian)
+            cal.timeZone = TimeZone(secondsFromGMT: 0)!
+            let adjustedDays = serial < 60 ? serial + 1 : serial
+            guard let epoch = cal.date(from: DateComponents(year: 1899, month: 12, day: 30)),
+                  let dt = cal.date(byAdding: .day, value: adjustedDays, to: epoch) else {
+                return .error("#NUM!")
+            }
+            let comps = cal.dateComponents([.year, .month, .day], from: dt)
+            switch name {
+            case "YEAR": return .number(Double(comps.year ?? 1900))
+            case "MONTH": return .number(Double(comps.month ?? 1))
+            default: return .number(Double(comps.day ?? 1))
+            }
 
         case "ISBLANK":
             guard let first = args.first else { return .bool(true) }
@@ -872,16 +1204,25 @@ public final class FormulaEvaluator {
             return .bool(scalar(first).isError)
 
         case "VLOOKUP":
-            guard args.count >= 3,
-                  case .range(let sheet, let start, let end) = args[1],
-                  let colIdx = scalar(args[2]).numberValue.map(Int.init), colIdx >= 1 else {
+            guard args.count >= 3 else { return .error("#VALUE!") }
+            let needle = scalar(args[0])
+            if needle.isError { return needle }
+            let vCol = scalar(args[2])
+            if vCol.isError { return vCol }
+            guard case .range(let sheet, let start, let end) = args[1],
+                  let colNum = vCol.numberValue, let colIdx = Self.safeInt(colNum), colIdx >= 1 else {
                 return .error("#VALUE!")
             }
-            let needle = scalar(args[0])
-            let approx = args.count >= 4 ? (scalar(args[3]).boolValue ?? true) : true
+            var approx = true
+            if args.count >= 4 {
+                let vApprox = scalar(args[3])
+                if vApprox.isError { return vApprox }
+                guard let b = vApprox.boolValue else { return .error("#VALUE!") }
+                approx = b
+            }
             let r1 = min(start.row, end.row), r2 = max(start.row, end.row)
             let c1 = min(start.col, end.col), c2 = max(start.col, end.col)
-            guard c1 + colIdx - 1 <= c2 else { return .error("#REF!") }
+            guard colIdx - 1 <= c2 - c1 else { return .error("#REF!") }
             var bestRow: Int? = nil
             for r in r1...r2 {
                 let v = resolveCell(sheet, CellCoordinate(col: c1, row: r))
@@ -901,8 +1242,15 @@ public final class FormulaEvaluator {
         case "MATCH":
             guard args.count >= 2 else { return .error("#VALUE!") }
             let needle = scalar(args[0])
+            if needle.isError { return needle }
             let vals = args[1].expanded(resolveCell)
-            let matchType = args.count >= 3 ? Int(scalar(args[2]).numberValue ?? 1) : 1
+            var matchType = 1
+            if args.count >= 3 {
+                let vType = scalar(args[2])
+                if vType.isError { return vType }
+                guard let n = vType.numberValue, let mt = Self.safeInt(n) else { return .error("#VALUE!") }
+                matchType = mt
+            }
             for (idx, v) in vals.enumerated() {
                 if compare(v, needle) == 0 {
                     return .number(Double(idx + 1))
@@ -916,21 +1264,36 @@ public final class FormulaEvaluator {
             return .error("#N/A")
 
         case "INDEX":
-            guard args.count >= 2, case .range(let sheet, let start, let end) = args[0] else {
+            guard args.count >= 2 else { return .error("#VALUE!") }
+            let vRow = scalar(args[1])
+            if vRow.isError { return vRow }
+            guard let rowNum = vRow.numberValue, let rowOff = Self.safeInt(rowNum) else { return .error("#VALUE!") }
+            var colOff = 1
+            if args.count >= 3 {
+                let vCol = scalar(args[2])
+                if vCol.isError { return vCol }
+                guard let colNum = vCol.numberValue, let c = Self.safeInt(colNum) else { return .error("#VALUE!") }
+                colOff = c
+            }
+            guard case .range(let sheet, let start, let end) = args[0] else {
                 return .error("#VALUE!")
             }
             let r1 = min(start.row, end.row), r2 = max(start.row, end.row)
             let c1 = min(start.col, end.col), c2 = max(start.col, end.col)
-            let rowOff = Int(scalar(args[1]).numberValue ?? 1)
-            let colOff = args.count >= 3 ? Int(scalar(args[2]).numberValue ?? 1) : 1
-            let rr = r1 + rowOff - 1
-            let cc = c1 + colOff - 1
-            guard rr >= r1 && rr <= r2 && cc >= c1 && cc <= c2 else { return .error("#REF!") }
+            guard rowOff >= 1, colOff >= 1, rowOff - 1 <= r2 - r1, colOff - 1 <= c2 - c1 else {
+                return .error("#REF!")
+            }
+            let rr = r1 + (rowOff - 1)
+            let cc = c1 + (colOff - 1)
             return resolveCell(sheet, CellCoordinate(col: cc, row: rr))
 
         case "CHOOSE":
-            guard args.count >= 2, let idx = scalar(args[0]).numberValue.map(Int.init),
-                  idx >= 1, idx < args.count else { return .error("#VALUE!") }
+            guard args.count >= 2 else { return .error("#VALUE!") }
+            let vIdx = scalar(args[0])
+            if vIdx.isError { return vIdx }
+            guard let idxNum = vIdx.numberValue, let idx = Self.safeInt(idxNum), idx >= 1, idx < args.count else {
+                return .error("#VALUE!")
+            }
             return scalar(args[idx])
 
         case "TRUE": return .bool(true)

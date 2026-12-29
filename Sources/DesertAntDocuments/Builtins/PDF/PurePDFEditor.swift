@@ -237,17 +237,46 @@ public enum PurePDFEditor {
 
     // MARK: - AcroForm Fill (Incremental Update)
 
+    public struct FillFormResult: Sendable {
+        public let data: Data
+        public let filledCount: Int
+        public let matchedKeys: Set<String>
+        public let availableFieldNames: [String]
+        public let remainingUnfilledTextFields: [String]
+    }
+
     public static func fillForm(
         data: Data,
         fields: [String: DocumentJSONValue]
     ) throws -> (data: Data, filledCount: Int) {
-        let store = unpackObjects(from: data)
-        let existing = extractFormFields(from: store)
-        guard !existing.isEmpty else {
+        let res = try fillFormDetailed(data: data, fields: fields)
+        if res.availableFieldNames.isEmpty {
             throw DocumentError("PDF contains no AcroForm fields.")
         }
+        return (res.data, res.filledCount)
+    }
 
-        // Build exact & case-insensitive lookup maps
+    /// Fills AcroForm fields in a single object-unpack pass and reports exact matched keys,
+    /// available field names, and remaining unfilled text fields.
+    public static func fillFormDetailed(
+        data: Data,
+        fields: [String: DocumentJSONValue]
+    ) throws -> FillFormResult {
+        let store = unpackObjects(from: data)
+        let existing = extractFormFields(from: store)
+        var seenAvail: Set<String> = []
+        let availableFieldNames = existing.map(\.name).filter { seenAvail.insert($0).inserted }
+        guard !existing.isEmpty else {
+            return FillFormResult(
+                data: data,
+                filledCount: 0,
+                matchedKeys: [],
+                availableFieldNames: [],
+                remainingUnfilledTextFields: []
+            )
+        }
+
+        // Build exact & trimmed case-insensitive lookup maps
         var byExact: [String: FormField] = [:]
         var byLower: [String: [FormField]] = [:]
         for f in existing {
@@ -257,6 +286,8 @@ public enum PurePDFEditor {
 
         var updatedObjects: [Int: Data] = [:]
         var filled = 0
+        var matchedKeys: Set<String> = []
+        var filledTextObjNums: Set<Int> = []
 
         for (reqName, rawVal) in fields {
             let matchedField: FormField?
@@ -294,6 +325,7 @@ public enum PurePDFEditor {
                     }
                 }
                 filled += 1
+                matchedKeys.insert(reqName)
             } else if let strVal = rawVal.stringValue ?? rawVal.intValue.map({ "\($0)" }) ?? rawVal.doubleValue.map({ "\($0)" }) {
                 let encoded = encodePDFString(strVal)
                 dictStr = setOrReplaceDictEntry(dictStr, key: "/V", value: encoded)
@@ -310,6 +342,10 @@ public enum PurePDFEditor {
                     }
                 }
                 filled += 1
+                matchedKeys.insert(reqName)
+                if !strVal.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    filledTextObjNums.insert(field.objNum)
+                }
             }
         }
 
@@ -328,11 +364,35 @@ public enum PurePDFEditor {
             }
         }
 
+        let fieldObjNums = Set(existing.map(\.objNum))
+        var seenRem: Set<String> = []
+        let remainingUnfilled = existing
+            .filter { f in
+                f.fieldType == "Tx"
+                    && !filledTextObjNums.contains(f.objNum)
+                    && f.value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    && !f.kidObjNums.contains(where: { fieldObjNums.contains($0) })
+            }
+            .map(\.name)
+            .filter { seenRem.insert($0).inserted }
+
         guard !updatedObjects.isEmpty else {
-            return (data, 0)
+            return FillFormResult(
+                data: data,
+                filledCount: 0,
+                matchedKeys: matchedKeys,
+                availableFieldNames: availableFieldNames,
+                remainingUnfilledTextFields: remainingUnfilled
+            )
         }
         let outData = try appendIncrementalUpdate(to: data, store: store, updatedObjects: updatedObjects)
-        return (outData, filled)
+        return FillFormResult(
+            data: outData,
+            filledCount: filled,
+            matchedKeys: matchedKeys,
+            availableFieldNames: availableFieldNames,
+            remainingUnfilledTextFields: remainingUnfilled
+        )
     }
 
     private static func detectButtonOnState(field: FormField, store: ObjectStore) -> String {
@@ -587,7 +647,7 @@ public enum PurePDFEditor {
             resourceStr += "\n" + fs
         }
         var out: [String: PurePDFParser.CMapTable] = [:]
-        guard let regex = try? NSRegularExpression(pattern: #"/([A-Za-z0-9_+\-]+)\s+(\d+)\s+\d+\s+R"#) else {
+        guard let regex = try? NSRegularExpression(pattern: #"/([A-Za-z0-9_.+\-]+)\s+(\d+)\s+\d+\s+R"#) else {
             return out
         }
         let ns = resourceStr as NSString
@@ -607,6 +667,17 @@ public enum PurePDFEditor {
     }
 
     /// Scans BT..ET blocks and strips every text-showing line or block whose decoded text matches any redacted term.
+    private static func isPDFDelimiter(_ c: Character) -> Bool {
+        switch c {
+        case " ", "\t", "\r", "\n", "\u{0C}", "\0", "(", ")", "<", ">", "[", "]", "{", "}", "/", "%":
+            return true
+        default:
+            return false
+        }
+    }
+
+    /// Scans BT..ET blocks (including mid-line BT/ET and multi-line TJ arrays emitted by Quartz/PDFKit/Acrobat)
+    /// and strips every matching text operator or BT..ET block whose decoded text matches any redacted term.
     private static func redactContentStream(
         _ stream: String,
         terms: [String],
@@ -614,84 +685,246 @@ public enum PurePDFEditor {
         fallbackCMap: PurePDFParser.CMapTable
     ) -> (String, Int) {
         let lowerTerms = terms.map { $0.lowercased() }
-        // Split into lines (PDF content streams emit operators line-by-line or per BT..ET block)
-        let lines = stream.components(separatedBy: "\n")
-        var outLines: [String] = []
-        outLines.reserveCapacity(lines.count)
+        let lowerTermsNoSpace = lowerTerms.map { $0.filter { !$0.isWhitespace } }
+        func textMatches(_ s: String) -> Bool {
+            let low = s.lowercased()
+            let noSpace = low.filter { !$0.isWhitespace }
+            for (t, tNoSp) in zip(lowerTerms, lowerTermsNoSpace) {
+                if low.contains(t) || (!tNoSp.isEmpty && noSpace.contains(tNoSp)) {
+                    return true
+                }
+            }
+            return false
+        }
+
+        let chars = Array(stream)
+        let n = chars.count
+        var out = ""
+        out.reserveCapacity(stream.count)
+        var i = 0
+        var lastCopy = 0
+        var parenDepth = 0
+        var inHex = false
+        var inComment = false
+        var btStart: Int? = nil
         var activeFont: String? = nil
         var hits = 0
 
-        // Also check across adjacent line windows in case a term wraps across two TJ calls inside BT..ET.
-        var btBuffer: [(line: String, decoded: String, isTextOp: Bool)] = []
-        var inBT = false
+        func matchesKeyword(_ kw: [Character], at idx: Int) -> Bool {
+            let end = idx + kw.count
+            guard end <= n else { return false }
+            if idx > 0 && !isPDFDelimiter(chars[idx - 1]) { return false }
+            if end < n && !isPDFDelimiter(chars[end]) { return false }
+            for k in 0..<kw.count where chars[idx + k] != kw[k] { return false }
+            return true
+        }
 
-        func flushBT() {
-            guard !btBuffer.isEmpty else { return }
-            let joined = btBuffer.map(\.decoded).joined(separator: " ").lowercased()
-            let joinedNoSpace = btBuffer.map(\.decoded).joined().lowercased()
-            let blockMatches = lowerTerms.contains { joined.contains($0) || joinedNoSpace.contains($0) }
-            if !blockMatches {
-                for item in btBuffer { outLines.append(item.line) }
-                btBuffer.removeAll(keepingCapacity: true)
-                return
-            }
-            // Strip only the text-showing lines that match (or if split across lines, strip all text ops in that matching BT block).
-            var strippedAny = false
-            var lineMatched = [Bool](repeating: false, count: btBuffer.count)
-            for i in 0..<btBuffer.count {
-                let low = btBuffer[i].decoded.lowercased()
-                if lowerTerms.contains(where: { low.contains($0) }) {
-                    lineMatched[i] = true
-                    strippedAny = true
+        func redactBTBlock(_ block: String, inheritedFont: String?) -> (String, Int) {
+            let blockFallback = inheritedFont.flatMap { fontCMaps[$0] } ?? fallbackCMap
+            let decoded = PurePDFParser.extractTextForRedaction(
+                from: block,
+                fontCMaps: fontCMaps,
+                fallbackCMap: blockFallback
+            )
+            guard textMatches(decoded) else { return (block, 0) }
+
+            // If this BT..ET block contains multiple self-contained text-showing lines (e.g. a whole page inside
+            // one BT..ET), strip only the offending text lines so untouched lines in the same block survive.
+            let lines = block.components(separatedBy: "\n")
+            if lines.count >= 3 {
+                var blockFont = inheritedFont
+                var candidateLines: [(line: String, isTextOp: Bool, matches: Bool, balanced: Bool, hasBlockControl: Bool)] = []
+                var textLineCount = 0
+                var matchedLineCount = 0
+                for line in lines {
+                    let trimmed = line.trimmingCharacters(in: .whitespaces)
+                    if let f = lastCapture(#"/([A-Za-z0-9_.+\-]+)\s+[0-9.\-]+\s+Tf\b"#, in: trimmed) {
+                        blockFont = f
+                    }
+                    let isTextOp = trimmed.contains("Tj") || trimmed.contains("TJ") || trimmed.hasSuffix("'") || trimmed.hasSuffix("\"")
+                    let balanced = hasBalancedBracketsAndParens(line)
+                    let hasBlockControl = lineHasUnquotedControlToken(line)
+                    var lineMatches = false
+                    if isTextOp && balanced {
+                        textLineCount += 1
+                        let lineDecoded = decodeLineText(
+                            trimmed,
+                            fontCMaps: fontCMaps,
+                            cmap: blockFont.flatMap { fontCMaps[$0] } ?? blockFallback
+                        )
+                        if textMatches(lineDecoded) {
+                            lineMatches = true
+                            matchedLineCount += 1
+                        }
+                    }
+                    candidateLines.append((line, isTextOp, lineMatches, balanced, hasBlockControl))
+                }
+                let matchedLinesSafeToDrop = candidateLines.allSatisfy { !($0.isTextOp && $0.matches && $0.hasBlockControl) }
+                if textLineCount >= 2 && matchedLineCount > 0 && matchedLinesSafeToDrop && candidateLines.allSatisfy(\.balanced) {
+                    let kept = candidateLines.compactMap { ($0.isTextOp && $0.matches) ? nil : $0.line }.joined(separator: "\n")
+                    let remainingDecoded = PurePDFParser.extractTextForRedaction(
+                        from: kept,
+                        fontCMaps: fontCMaps,
+                        fallbackCMap: blockFallback
+                    )
+                    if !textMatches(remainingDecoded) {
+                        return (kept, matchedLineCount)
+                    }
                 }
             }
-            if !strippedAny {
-                // Term spanned multiple lines in this BT..ET block; check adjacent pairs or redact all text ops in block
-                for i in 0..<btBuffer.count where btBuffer[i].isTextOp {
-                    lineMatched[i] = true
-                }
+
+            // Otherwise drop the entire matching BT..ET block cleanly (handles wrapped Quartz/Acrobat TJ arrays).
+            return ("", 1)
+        }
+
+        let kwBT: [Character] = ["B", "T"]
+        let kwET: [Character] = ["E", "T"]
+
+        while i < n {
+            let ch = chars[i]
+            if inComment {
+                if ch == "\n" || ch == "\r" { inComment = false }
+                i += 1
+                continue
             }
-            for i in 0..<btBuffer.count {
-                if lineMatched[i] && btBuffer[i].isTextOp {
-                    hits += 1
-                    // Omit the offending text-showing operator cleanly (zero leaked glyphs/text)
+            if parenDepth > 0 {
+                if ch == "\\" {
+                    i += 2
+                    continue
+                }
+                if ch == "(" { parenDepth += 1 }
+                else if ch == ")" { parenDepth -= 1 }
+                i += 1
+                continue
+            }
+            if inHex {
+                if ch == ">" { inHex = false }
+                i += 1
+                continue
+            }
+            if ch == "%" {
+                inComment = true
+                i += 1
+                continue
+            }
+            if ch == "(" {
+                parenDepth = 1
+                i += 1
+                continue
+            }
+            if ch == "<" {
+                if i + 1 < n && chars[i + 1] == "<" {
+                    i += 2
                 } else {
-                    outLines.append(btBuffer[i].line)
-                }
-            }
-            btBuffer.removeAll(keepingCapacity: true)
-        }
-
-        for line in lines {
-            let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if let f = firstCapture(#"/([A-Za-z0-9_+\-]+)\s+[0-9.\-]+\s+Tf\b"#, in: trimmed) {
-                activeFont = f
-            }
-            if trimmed == "BT" || trimmed.hasPrefix("BT ") {
-                flushBT()
-                inBT = true
-                btBuffer.append((line, "", false))
-                continue
-            }
-            if inBT {
-                let isTextOp = trimmed.contains("Tj") || trimmed.contains("TJ") || trimmed.hasSuffix("'") || trimmed.hasSuffix("\"")
-                let decoded = isTextOp ? decodeLineText(trimmed, cmap: activeFont.flatMap { fontCMaps[$0] } ?? fallbackCMap) : ""
-                btBuffer.append((line, decoded, isTextOp))
-                if trimmed == "ET" || trimmed.hasSuffix(" ET") {
-                    inBT = false
-                    flushBT()
+                    inHex = true
+                    i += 1
                 }
                 continue
             }
-            outLines.append(line)
+            if btStart == nil && matchesKeyword(kwBT, at: i) {
+                let prefix = String(chars[lastCopy..<i])
+                if let f = lastCapture(#"/([A-Za-z0-9_.+\-]+)\s+[0-9.\-]+\s+Tf\b"#, in: prefix) {
+                    activeFont = f
+                }
+                out.append(prefix)
+                lastCopy = i
+                btStart = i
+                i += 2
+                continue
+            }
+            if let start = btStart, matchesKeyword(kwET, at: i) {
+                let end = i + 2
+                let block = String(chars[start..<end])
+                let (replacement, blockHits) = redactBTBlock(block, inheritedFont: activeFont)
+                out.append(replacement)
+                hits += blockHits
+                if let f = lastCapture(#"/([A-Za-z0-9_.+\-]+)\s+[0-9.\-]+\s+Tf\b"#, in: block) {
+                    activeFont = f
+                }
+                btStart = nil
+                lastCopy = end
+                i = end
+                continue
+            }
+            i += 1
         }
-        flushBT()
-        return (outLines.joined(separator: "\n"), hits)
+        if lastCopy < n {
+            out.append(String(chars[lastCopy..<n]))
+        }
+        return (out, hits)
     }
 
-    private static func decodeLineText(_ line: String, cmap: PurePDFParser.CMapTable) -> String {
+    private static func lineHasUnquotedControlToken(_ line: String) -> Bool {
+        let chars = Array(line)
+        let n = chars.count
+        var i = 0
+        var parens = 0
+        var inHex = false
+        let controls: [[Character]] = [["B", "T"], ["E", "T"], ["T", "f"]]
+        while i < n {
+            let ch = chars[i]
+            if parens > 0 {
+                if ch == "\\" { i += 2; continue }
+                if ch == "(" { parens += 1 }
+                else if ch == ")" { parens -= 1 }
+                i += 1
+                continue
+            }
+            if inHex {
+                if ch == ">" { inHex = false }
+                i += 1
+                continue
+            }
+            if ch == "%" { break }
+            if ch == "(" { parens = 1; i += 1; continue }
+            if ch == "<" {
+                if i + 1 < n && chars[i + 1] == "<" { i += 2 } else { inHex = true; i += 1 }
+                continue
+            }
+            for kw in controls {
+                let end = i + kw.count
+                if end <= n,
+                   (i == 0 || isPDFDelimiter(chars[i - 1])),
+                   (end == n || isPDFDelimiter(chars[end])),
+                   chars[i] == kw[0] && chars[i + 1] == kw[1] {
+                    return true
+                }
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func hasBalancedBracketsAndParens(_ line: String) -> Bool {
+        var parens = 0
+        var brackets = 0
+        var escaped = false
+        for ch in line {
+            if parens > 0 {
+                if escaped { escaped = false; continue }
+                if ch == "\\" { escaped = true; continue }
+                if ch == "(" { parens += 1 }
+                else if ch == ")" { parens -= 1 }
+                continue
+            }
+            if ch == "(" { parens += 1 }
+            else if ch == ")" { return false }
+            else if ch == "[" { brackets += 1 }
+            else if ch == "]" {
+                brackets -= 1
+                if brackets < 0 { return false }
+            }
+        }
+        return parens == 0 && brackets == 0
+    }
+
+    private static func decodeLineText(
+        _ line: String,
+        fontCMaps: [String: PurePDFParser.CMapTable],
+        cmap: PurePDFParser.CMapTable
+    ) -> String {
         let wrapped = "BT\n\(line)\nET"
-        return PurePDFParser.extractTextForRedaction(from: wrapped, cmap: cmap)
+        return PurePDFParser.extractTextForRedaction(from: wrapped, fontCMaps: fontCMaps, fallbackCMap: cmap)
     }
 
     // MARK: - Incremental Update Writer (Classic xref + PDF 1.5+ /Type /XRef)
@@ -1200,6 +1433,14 @@ public enum PurePDFEditor {
         let ns = text as NSString
         guard let m = regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)),
               m.numberOfRanges >= 2 else { return nil }
+        return ns.substring(with: m.range(at: 1))
+    }
+
+    private static func lastCapture(_ pattern: String, in text: String) -> String? {
+        guard let regex = try? NSRegularExpression(pattern: pattern, options: []) else { return nil }
+        let ns = text as NSString
+        let matches = regex.matches(in: text, range: NSRange(location: 0, length: ns.length))
+        guard let m = matches.last, m.numberOfRanges >= 2 else { return nil }
         return ns.substring(with: m.range(at: 1))
     }
 

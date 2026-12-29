@@ -516,20 +516,81 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
         return v
     }
 
+    // MARK: - XLSX Helpers
+
+    private func scalarSheetName(_ key: String, in params: [String: DocumentJSONValue]) -> String? {
+        guard let raw = params[key] else { return nil }
+        switch raw {
+        case .string(let s): return s
+        case .int(let i): return String(i)
+        case .double(let d):
+            guard d.isFinite else { return nil }
+            if d.rounded() == d, abs(d) < 1e15 { return String(Int64(d)) }
+            return String(d)
+        default: return nil
+        }
+    }
+
+    private func resolveSheetIndex(named sheetName: String, in wb: WorkbookData, suggestAdd: Bool = true) throws -> Int {
+        if let idx = wb.sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(sheetName) == .orderedSame }) {
+            return idx
+        }
+        let avail = wb.sheets.map(\.name).prefix(12).joined(separator: ", ") + (wb.sheets.count > 12 ? ", ..." : "")
+        let addHint = suggestAdd ? " To create a new sheet first, include {\"op\":\"add_sheet\",\"name\":\"\(sheetName)\"}." : ""
+        throw DocumentError("Sheet '\(sheetName)' not found. Available sheets: \(avail).\(addHint)")
+    }
+
+    private func makeSheetCell(coord: CellCoordinate, value: DocumentJSONValue, existingStyle: String?) -> SheetCell? {
+        switch value {
+        case .null:
+            return nil
+        case .int(let i):
+            return SheetCell(coord: coord, rawValue: String(i), formula: nil, type: nil, styleIndex: existingStyle)
+        case .double(let d):
+            guard d.isFinite else {
+                return SheetCell(coord: coord, rawValue: "#NUM!", formula: nil, type: "e", styleIndex: existingStyle)
+            }
+            let s = (d.rounded() == d && abs(d) < 1e15) ? String(Int64(d)) : String(d)
+            return SheetCell(coord: coord, rawValue: s, formula: nil, type: nil, styleIndex: existingStyle)
+        case .bool(let b):
+            return SheetCell(coord: coord, rawValue: b ? "1" : "0", formula: nil, type: "b", styleIndex: existingStyle)
+        case .string(let s):
+            if s.hasPrefix("=") {
+                return SheetCell(coord: coord, rawValue: nil, formula: String(s.dropFirst()), type: nil, styleIndex: existingStyle)
+            }
+            return SheetCell(coord: coord, rawValue: s, formula: nil, type: "inlineStr", styleIndex: existingStyle)
+        default:
+            return SheetCell(coord: coord, rawValue: value.stringValue ?? "", formula: nil, type: "inlineStr", styleIndex: existingStyle)
+        }
+    }
+
+    /// Returns true if an Excel sheet name requires single-quote wrapping in formula references
+    /// (e.g. starts with a digit like `2024`, contains spaces/punctuation, looks like a cell ref, or is `TRUE`/`FALSE`).
+    static func excelSheetNameNeedsQuotes(_ name: String) -> Bool {
+        guard let first = name.first else { return true }
+        if !(first.isLetter || first == "_") { return true }
+        if name.contains(where: { !($0.isLetter || $0.isNumber || $0 == "_" || $0 == ".") }) { return true }
+        let up = name.uppercased()
+        if up == "TRUE" || up == "FALSE" { return true }
+        if CellCoordinate.parse(up) != nil { return true }
+        // R1C1-style identifier (e.g. R1C1, C1, R2)
+        if up.range(of: #"^(?:R\d*C\d*|C\d+|R\d+)$"#, options: .regularExpression) != nil { return true }
+        return false
+    }
+
     // MARK: - XLSX Loader & Surgical Patcher
 
     private func applyXLSXOperations(_ wb: inout WorkbookData, operations: [DocumentOperation]) throws -> [String] {
         var summaries: [String] = []
         var dirtyCellsBySheet: [String: Set<CellCoordinate>] = [:]
         var newlyAddedSheets: Set<String> = []
+        var structureChanged = false
 
         for op in operations {
             switch op.op.lowercased() {
             case "set_cells", "set_cell":
-                let sheetName = op.params["sheet"]?.stringValue ?? wb.sheets.first?.name ?? "Sheet1"
-                guard let sheetIdx = wb.sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(sheetName) == .orderedSame }) else {
-                    throw DocumentError("Sheet '\(sheetName)' not found.")
-                }
+                let sheetName = scalarSheetName("sheet", in: op.params) ?? wb.sheets.first?.name ?? "Sheet1"
+                let sheetIdx = try resolveSheetIndex(named: sheetName, in: wb)
                 var cellUpdates: [(CellCoordinate, DocumentJSONValue)] = []
                 if let map = op.params["cells"]?.objectValue {
                     for (k, v) in map {
@@ -546,52 +607,73 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
                 cellUpdates.sort { $0.0 < $1.0 }
                 for (coord, val) in cellUpdates {
                     let existingStyle = wb.sheets[sheetIdx].cells[coord]?.styleIndex
-                    switch val {
-                    case .null:
+                    if let cell = makeSheetCell(coord: coord, value: val, existingStyle: existingStyle) {
+                        wb.sheets[sheetIdx].cells[coord] = cell
+                    } else {
                         wb.sheets[sheetIdx].cells.removeValue(forKey: coord)
-                    case .int(let i):
-                        wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: String(i), formula: nil, type: nil, styleIndex: existingStyle)
-                    case .double(let d):
-                        let s = (d.rounded() == d && abs(d) < 1e15) ? String(Int64(d)) : String(d)
-                        wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: s, formula: nil, type: nil, styleIndex: existingStyle)
-                    case .bool(let b):
-                        wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: b ? "1" : "0", formula: nil, type: "b", styleIndex: existingStyle)
-                    case .string(let s):
-                        if s.hasPrefix("=") {
-                            let f = String(s.dropFirst())
-                            wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: nil, formula: f, type: nil, styleIndex: existingStyle)
-                        } else {
-                            wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: s, formula: nil, type: "inlineStr", styleIndex: existingStyle)
-                        }
-                    default:
-                        wb.sheets[sheetIdx].cells[coord] = SheetCell(coord: coord, rawValue: val.stringValue ?? "", formula: nil, type: "inlineStr", styleIndex: existingStyle)
                     }
                     dirtyCellsBySheet[wb.sheets[sheetIdx].name, default: []].insert(coord)
                 }
                 summaries.append("Updated \(cellUpdates.count) cell(s) in \(wb.sheets[sheetIdx].name)")
 
-            case "clear_range":
-                let sheetName = op.params["sheet"]?.stringValue ?? wb.sheets.first?.name ?? "Sheet1"
-                guard let sheetIdx = wb.sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(sheetName) == .orderedSame }),
-                      let rangeStr = op.params["range"]?.stringValue,
-                      let (_, bounds) = Optional(parseSectionAndRange(rangeStr)),
-                      let (start, end) = bounds else {
-                    throw DocumentError("Operation 'clear_range' requires valid 'sheet' and 'range' (e.g. 'A2:D10').")
-                }
-                let r1 = min(start.row, end.row), r2 = max(start.row, end.row)
-                let c1 = min(start.col, end.col), c2 = max(start.col, end.col)
-                var cleared = 0
-                for coord in Array(wb.sheets[sheetIdx].cells.keys) {
-                    if coord.row >= r1 && coord.row <= r2 && coord.col >= c1 && coord.col <= c2 {
-                        wb.sheets[sheetIdx].cells.removeValue(forKey: coord)
-                        dirtyCellsBySheet[wb.sheets[sheetIdx].name, default: []].insert(coord)
-                        cleared += 1
+            case "clear_range", "clear_cells":
+                let sheetName = scalarSheetName("sheet", in: op.params) ?? wb.sheets.first?.name ?? "Sheet1"
+                let sheetIdx = try resolveSheetIndex(named: sheetName, in: wb, suggestAdd: false)
+                if let cellList = op.params["cells"]?.arrayValue, !cellList.isEmpty {
+                    var cleared = 0
+                    for item in cellList {
+                        guard let ref = item.stringValue, let coord = CellCoordinate.parse(ref) else {
+                            throw DocumentError("Invalid cell reference in 'clear_cells'.")
+                        }
+                        if wb.sheets[sheetIdx].cells.removeValue(forKey: coord) != nil {
+                            dirtyCellsBySheet[wb.sheets[sheetIdx].name, default: []].insert(coord)
+                            cleared += 1
+                        }
                     }
+                    summaries.append("Cleared \(cleared) cell(s) in \(wb.sheets[sheetIdx].name)")
+                } else if let rangeStr = op.params["range"]?.stringValue,
+                          let (_, bounds) = Optional(parseSectionAndRange(rangeStr)),
+                          let (start, end) = bounds {
+                    let r1 = min(start.row, end.row), r2 = max(start.row, end.row)
+                    let c1 = min(start.col, end.col), c2 = max(start.col, end.col)
+                    var cleared = 0
+                    for coord in Array(wb.sheets[sheetIdx].cells.keys) {
+                        if coord.row >= r1 && coord.row <= r2 && coord.col >= c1 && coord.col <= c2 {
+                            wb.sheets[sheetIdx].cells.removeValue(forKey: coord)
+                            dirtyCellsBySheet[wb.sheets[sheetIdx].name, default: []].insert(coord)
+                            cleared += 1
+                        }
+                    }
+                    summaries.append("Cleared \(cleared) cell(s) in \(wb.sheets[sheetIdx].name)!\(rangeStr)")
+                } else {
+                    throw DocumentError("Operation '\(op.op)' requires valid 'range' (e.g. 'A2:D10') or 'cells' array.")
                 }
-                summaries.append("Cleared \(cleared) cell(s) in \(wb.sheets[sheetIdx].name)!\(rangeStr)")
+
+            case "append_rows":
+                let sheetName = scalarSheetName("sheet", in: op.params) ?? wb.sheets.first?.name ?? "Sheet1"
+                let sheetIdx = try resolveSheetIndex(named: sheetName, in: wb)
+                guard let rows = op.params["rows"]?.arrayValue, !rows.isEmpty else {
+                    throw DocumentError("Operation 'append_rows' requires valid 'sheet' and non-empty 'rows' array.")
+                }
+                var nextRow = wb.sheets[sheetIdx].maxRow + 1
+                var appended = 0
+                for rowVal in rows {
+                    guard let cols = rowVal.arrayValue else { continue }
+                    for (cIdx, val) in cols.enumerated() {
+                        let coord = CellCoordinate(col: cIdx + 1, row: nextRow)
+                        if let cell = makeSheetCell(coord: coord, value: val, existingStyle: nil) {
+                            wb.sheets[sheetIdx].cells[coord] = cell
+                            dirtyCellsBySheet[wb.sheets[sheetIdx].name, default: []].insert(coord)
+                        }
+                    }
+                    nextRow += 1
+                    appended += 1
+                }
+                summaries.append("Appended \(appended) row(s) to \(wb.sheets[sheetIdx].name)")
 
             case "add_sheet":
-                guard let name = op.params["name"]?.stringValue, !name.trimmingCharacters(in: .whitespaces).isEmpty else {
+                guard let name = scalarSheetName("name", in: op.params) ?? scalarSheetName("sheet", in: op.params),
+                      !name.trimmingCharacters(in: .whitespaces).isEmpty else {
                     throw DocumentError("Operation 'add_sheet' requires 'name'.")
                 }
                 guard !wb.sheets.contains(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) else {
@@ -604,19 +686,38 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
                 wb.sheets.append(SheetData(name: name, entryPath: entryPath, relID: newRelID, sheetID: newSheetID, cells: [:]))
                 try addSheetMetadata(to: &wb, sheet: wb.sheets.last!)
                 newlyAddedSheets.insert(name)
+                structureChanged = true
                 summaries.append("Added sheet '\(name)'")
 
+            case "delete_sheet":
+                guard let name = scalarSheetName("name", in: op.params) ?? scalarSheetName("sheet", in: op.params),
+                      !name.trimmingCharacters(in: .whitespaces).isEmpty else {
+                    throw DocumentError("Operation 'delete_sheet' requires an existing sheet 'name'.")
+                }
+                let idx = try resolveSheetIndex(named: name, in: wb, suggestAdd: false)
+                guard wb.sheets.count > 1 else {
+                    throw DocumentError("Cannot delete the only remaining sheet '\(wb.sheets[idx].name)'.")
+                }
+                let removed = wb.sheets.remove(at: idx)
+                try removeSheetMetadata(from: &wb, sheet: removed, removedIndex: idx, remainingCount: wb.sheets.count)
+                dirtyCellsBySheet.removeValue(forKey: removed.name)
+                newlyAddedSheets.remove(removed.name)
+                structureChanged = true
+                summaries.append("Deleted sheet '\(removed.name)'")
+
             case "rename_sheet":
-                guard let oldName = op.params["old"]?.stringValue ?? op.params["from"]?.stringValue,
-                      let newName = op.params["new"]?.stringValue ?? op.params["to"]?.stringValue,
-                      let idx = wb.sheets.firstIndex(where: { $0.name.caseInsensitiveCompare(oldName) == .orderedSame }) else {
+                guard let oldName = scalarSheetName("old", in: op.params) ?? scalarSheetName("from", in: op.params) ?? scalarSheetName("old_name", in: op.params),
+                      let newName = scalarSheetName("new", in: op.params) ?? scalarSheetName("to", in: op.params) ?? scalarSheetName("new_name", in: op.params),
+                      !oldName.trimmingCharacters(in: .whitespaces).isEmpty,
+                      !newName.trimmingCharacters(in: .whitespaces).isEmpty else {
                     throw DocumentError("Operation 'rename_sheet' requires existing 'old' and 'new' sheet names.")
                 }
+                let idx = try resolveSheetIndex(named: oldName, in: wb, suggestAdd: false)
                 let priorName = wb.sheets[idx].name
                 wb.sheets[idx].name = newName
                 try updateWorkbookSheetName(in: &wb, relID: wb.sheets[idx].relID, newName: newName)
                 // Rewrite cross-sheet references in formulas across all sheets so renamed sheets stay valid.
-                let needsQuote = newName.contains(where: { !$0.isLetter && !$0.isNumber && $0 != "_" })
+                let needsQuote = Self.excelSheetNameNeedsQuotes(newName)
                 let quotedNew = needsQuote ? "'\(newName.replacingOccurrences(of: "'", with: "''"))'!" : "\(newName)!"
                 let candidates = ["'\(priorName.replacingOccurrences(of: "'", with: "''"))'!", "\(priorName)!"]
                 for sIdx in wb.sheets.indices {
@@ -637,10 +738,11 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
                 if let movedDirty = dirtyCellsBySheet.removeValue(forKey: priorName) {
                     dirtyCellsBySheet[newName, default: []].formUnion(movedDirty)
                 }
+                structureChanged = true
                 summaries.append("Renamed sheet '\(priorName)' -> '\(newName)'")
 
             default:
-                throw DocumentError("Unsupported spreadsheet operation '\(op.op)'.")
+                throw DocumentError("Unsupported spreadsheet operation '\(op.op)'. Supported operations: set_cells, append_rows, clear_range, clear_cells, add_sheet, delete_sheet, rename_sheet.")
             }
         }
 
@@ -650,8 +752,8 @@ public struct SpreadsheetExtension: DocumentExtension, Sendable {
             dirtyCellsBySheet[sheetName, default: []].formUnion(coords)
         }
 
-        // Invalidate stale xl/calcChain.xml so Excel never shows a repair dialog when formulas change.
-        if !dirtyCellsBySheet.isEmpty || !newlyAddedSheets.isEmpty {
+        // Invalidate stale xl/calcChain.xml whenever cells or sheet structure changed so Excel never shows a repair dialog.
+        if !dirtyCellsBySheet.isEmpty || !newlyAddedSheets.isEmpty || structureChanged {
             removeCalcChain(from: &wb.archive)
         }
 

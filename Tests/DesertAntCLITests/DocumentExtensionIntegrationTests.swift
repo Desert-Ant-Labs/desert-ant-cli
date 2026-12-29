@@ -378,4 +378,189 @@ final class DocumentExtensionIntegrationTests: XCTestCase {
         XCTAssertFalse(LocalHelperClient.shouldDistill(toolName: "workspace_run", arguments: genericArgs, argSummary: "git log", payloadBytes: 18_000))
         XCTAssertTrue(LocalHelperClient.shouldDistill(toolName: "workspace_run", arguments: genericArgs, argSummary: "git log", payloadBytes: 28_000))
     }
+
+    func testWorkspaceReadFileBatchPathsReadsRichDocuments() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-batch-doc-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let xl = SpreadsheetExtension()
+        let xlsxURL = dir.appendingPathComponent("book.xlsx")
+        let created = try xl.create(
+            at: xlsxURL,
+            spec: DocumentCreateSpec(
+                title: "Q4",
+                operations: [
+                    DocumentOperation(op: "set_cells", params: [
+                        "sheet": .string("Q4"),
+                        "cells": .object(["A1": .string("Revenue"), "B1": .int(4200)]),
+                    ])
+                ],
+                options: DocumentEditOptions()
+            )
+        )
+        try created.proposedBytes.write(to: xlsxURL)
+        try "plain notes line\n".write(to: dir.appendingPathComponent("notes.txt"), atomically: true, encoding: .utf8)
+
+        let scope = try WorkspaceScope(directory: dir.path, writable: true)
+        let call = ParsedToolCall(
+            id: "call_batch_1",
+            name: "workspace_read_file",
+            arguments: .object(["paths": .array([.string("book.xlsx"), .string("notes.txt")])])
+        )
+        let res = scope.execute(call: call)
+        XCTAssertFalse(res.isError, "Batch read of xlsx + txt must succeed: \(res.jsonPayload)")
+        XCTAssertTrue(res.jsonPayload.contains("Revenue"), "Batch read must extract spreadsheet content: \(res.jsonPayload)")
+        XCTAssertTrue(res.jsonPayload.contains("4200"), "Batch read must include spreadsheet values: \(res.jsonPayload)")
+        XCTAssertTrue(res.jsonPayload.contains("plain notes line"), "Batch read must include text file content: \(res.jsonPayload)")
+        XCTAssertFalse(res.jsonPayload.contains("is binary and cannot be read"), "Rich document must not fail with binary error")
+    }
+
+    func testDecodeOperationsAcceptsStringifiedJSONSingleObjectAndPrefixedOps() throws {
+        // Stringified JSON array (frequent on 9B models)
+        let strArgs: ToolJSONValue = .object([
+            "path": .string("book.xlsx"),
+            "operations": .string("[{\"op\":\"xlsx_set_cells\",\"sheet\":\"Sheet1\",\"cells\":{\"A1\":42}}]"),
+        ])
+        let ops1 = try DocumentWorkspaceBridge.decodeOperations(from: strArgs, fileExtension: "xlsx")
+        XCTAssertEqual(ops1.count, 1)
+        XCTAssertEqual(ops1[0].op, "set_cells")
+
+        // Single object passed to operations
+        let objArgs: ToolJSONValue = .object([
+            "path": .string("deck.pptx"),
+            "operations": .object(["op": .string("pptx_add_slide"), "title": .string("Summary")]),
+        ])
+        let ops2 = try DocumentWorkspaceBridge.decodeOperations(from: objArgs, fileExtension: "pptx")
+        XCTAssertEqual(ops2.count, 1)
+        XCTAssertEqual(ops2[0].op, "add_slide")
+
+        // Top-level op without operations array wrapper must strip envelope keys (path/create/title/author/options)
+        let topArgs: ToolJSONValue = .object([
+            "path": .string("doc.docx"),
+            "create": .bool(true),
+            "op": .string("docx_replace_text"),
+            "old": .string("foo"),
+            "new": .string("bar"),
+        ])
+        let ops3 = try DocumentWorkspaceBridge.decodeOperations(from: topArgs, fileExtension: "docx")
+        XCTAssertEqual(ops3.count, 1)
+        XCTAssertEqual(ops3[0].op, "replace_text")
+        XCTAssertNil(ops3[0].params["path"], "Envelope key 'path' must not leak into op.params")
+        XCTAssertNil(ops3[0].params["create"], "Envelope key 'create' must not leak into op.params")
+
+        // Unknown plugin operations with format-like prefixes must NOT be stripped.
+        let pluginArgs: ToolJSONValue = .object([
+            "path": .string("doc.pdf"),
+            "operations": .array([.object(["op": .string("pdf_sign"), "cert": .string("acme")])]),
+        ])
+        let pluginOps = try DocumentWorkspaceBridge.decodeOperations(from: pluginArgs, fileExtension: "pdf")
+        XCTAssertEqual(pluginOps[0].op, "pdf_sign")
+
+        // Stringified JSON5-like array with unquoted object keys (e.g. sheet: "Summary")
+        let unquotedArgs: ToolJSONValue = .object([
+            "path": .string("budget.xlsx"),
+            "operations": .string("[{\"op\": \"add_sheet\", sheet: \"Cohesion_Compare\"}]"),
+        ])
+        let ops4 = try DocumentWorkspaceBridge.decodeOperations(from: unquotedArgs, fileExtension: "xlsx")
+        XCTAssertEqual(ops4.count, 1)
+        XCTAssertEqual(ops4[0].op, "add_sheet")
+        XCTAssertEqual(ops4[0].params["sheet"]?.stringValue, "Cohesion_Compare")
+
+        // Missing operations gives format-specific valid ops hint
+        XCTAssertThrowsError(try DocumentWorkspaceBridge.decodeOperations(from: .object(["path": .string("book.xlsx")]), fileExtension: "xlsx")) { err in
+            XCTAssertTrue("\(err)".contains("set_cells"), "Error should show valid spreadsheet ops: \(err)")
+        }
+    }
+
+    func testScoutGroundingGateRejectsFabricatedFieldsAndProtectsRichDocReads() {
+        // Rich document reads within 32KB budget should not be distilled by Scout.
+        let pdfBatchArgs: ToolJSONValue = .object([
+            "paths": .array([.string("eu_ai_act_2024_1689.pdf"), .string("eu_gdpr_2016_679.pdf")]),
+        ])
+        XCTAssertTrue(LocalHelperClient.isRichDocumentRead(arguments: pdfBatchArgs, argSummary: "paths=[eu_ai_act_2024_1689.pdf]"))
+        XCTAssertFalse(LocalHelperClient.shouldDistill(
+            toolName: "workspace_read_file",
+            arguments: pdfBatchArgs,
+            argSummary: "paths=[eu_ai_act_2024_1689.pdf]",
+            payloadBytes: 26_400
+        ))
+
+        // Grounding gate must reject Scout hallucinations that echo prompt JSON keys/fake values absent from rawOutput.
+        let rawPDFExcerpt = "## Page 1 of 144\nREGULATION (EU) 2024/1689 OF THE EUROPEAN PARLIAMENT\nTruncated (pages 1-2 of 144)."
+        let hallucinated = """
+        - "ai_act_art99_prohibited_fine_eur": 100
+        - "ai_act_art113_general_application_date": "2024-06-13"
+        - "gdpr_art83_tier2_fine_eur": 10
+        """
+        XCTAssertFalse(LocalHelperClient.isDistillationFaithful(distilled: hallucinated, rawOutput: rawPDFExcerpt))
+
+        let faithful = """
+        - ## Page 1 of 144: REGULATION (EU) 2024/1689 OF THE EUROPEAN PARLIAMENT
+        - "ai_act_art99_prohibited_fine_eur": Not found in this output
+        - "gdpr_art83_tier2_fine_eur": Not found in this output
+        - Short tokens like "id" and "ok" with prose between them must not desync quote parsing.
+        """
+        XCTAssertTrue(LocalHelperClient.isDistillationFaithful(distilled: faithful, rawOutput: rawPDFExcerpt))
+        // Non-document files containing `.pdf` in a stem (e.g. `fixture.pdf.txt`) must not match rich-doc check.
+        XCTAssertFalse(LocalHelperClient.isRichDocumentRead(
+            arguments: .object(["path": .string("fixture.pdf.txt")]),
+            argSummary: "fixture.pdf.txt"
+        ))
+    }
+
+    func testNumericSectionAndSheetNamesCoerceCleanly() throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("da-num-sheet-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let xl = SpreadsheetExtension()
+        let xlsxURL = dir.appendingPathComponent("years.xlsx")
+        let created = try xl.create(
+            at: xlsxURL,
+            spec: DocumentCreateSpec(
+                title: "2023",
+                operations: [
+                    DocumentOperation(op: "add_sheet", params: ["name": .int(2024)]),
+                    DocumentOperation(op: "set_cells", params: [
+                        "sheet": .int(2023),
+                        "cells": .object(["A1": .string("Year2023Marker")]),
+                    ]),
+                    DocumentOperation(op: "set_cells", params: [
+                        "sheet": .int(2024),
+                        "cells": .object(["A1": .string("Year2024Marker")]),
+                    ]),
+                ],
+                options: DocumentEditOptions()
+            )
+        )
+        try created.proposedBytes.write(to: xlsxURL)
+
+        let scope = try WorkspaceScope(directory: dir.path, writable: true)
+        let read2024 = scope.execute(call: ParsedToolCall(
+            id: "call_num_sec",
+            name: "workspace_read_file",
+            arguments: .object(["path": .string("years.xlsx"), "section": .number(2024)])
+        ))
+        XCTAssertFalse(read2024.isError, "Numeric section 2024 must succeed: \(read2024.jsonPayload)")
+        XCTAssertTrue(read2024.jsonPayload.contains("Year2024Marker"), "Must read sheet 2024, not fallback to first sheet: \(read2024.jsonPayload)")
+        XCTAssertFalse(read2024.jsonPayload.contains("Year2023Marker"))
+
+        // Passing create: true with add_sheet on an existing workbook must edit in place and preserve existing sheets.
+        let addSheetEdit = scope.execute(call: ParsedToolCall(
+            id: "call_add_sheet_create_true",
+            name: "workspace_edit_document",
+            arguments: .object([
+                "path": .string("years.xlsx"),
+                "create": .bool(true),
+                "operations": .array([.object(["op": .string("add_sheet"), "name": .string("Summary")])]),
+            ])
+        ))
+        XCTAssertFalse(addSheetEdit.isError, "add_sheet with create:true on existing workbook must succeed: \(addSheetEdit.jsonPayload)")
+        let outlineAfter = try xl.outline(at: xlsxURL)
+        let namesAfter = outlineAfter.sections.map(\.title)
+        XCTAssertEqual(namesAfter, ["2023", "2024", "Summary"], "Existing sheets must be preserved when create:true is sent with add_sheet")
+    }
 }
