@@ -114,4 +114,4 @@ Desert Ant Scout runs through the Desert Ant CLI (`desertant` / `da`) and does n
 
 ## License
 
-Apache-2.0. Derived from [Qwen/Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B) (Apache-2.0).
+Apache-2.0. Fine-tuned by Desert Ant Labs and converted to 4-bit NL4 `.antk` weights from [Qwen/Qwen3.5-2B](https://huggingface.co/Qwen/Qwen3.5-2B) by the Qwen Team, Alibaba Cloud (Apache-2.0).

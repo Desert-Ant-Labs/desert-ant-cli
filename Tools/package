@@ -95,6 +95,7 @@ if [[ -n "${ANTSTRIDE_LIB:-}" ]]; then
     exit 1
   fi
 fi
+install -m 644 LICENSE.md "$stage/LICENSE.md"
 install -m 644 THIRD_PARTY_NOTICES.md "$stage/THIRD_PARTY_NOTICES.md"
 # Burned-in captions look for fonts/ beside the binary.
 mkdir -p "$stage/fonts"

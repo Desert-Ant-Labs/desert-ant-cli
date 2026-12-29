@@ -44,7 +44,7 @@ Discovery reads the bundled manifest, so a new model becomes visible in the CLI 
 
 ## What a release archive holds
 
-`desertant` and what the binary needs beside it: the SwiftPM resource bundles (Tongue's weights among them), `fonts/` with the caption font and its license, `THIRD_PARTY_NOTICES.md`, nothing more on macOS or Linux, and the Swift runtime DLLs on Windows. The script and the formula keep them together in a private directory (`~/.local/share/desertant`, Homebrew's `libexec`) and symlink `desertant` and `da` into `bin`.
+`desertant` and what the binary needs beside it: the SwiftPM resource bundles (Tongue's weights among them), `fonts/` with the caption font and its license, `LICENSE.md`, `THIRD_PARTY_NOTICES.md`, nothing more on macOS or Linux, and the Swift runtime DLLs on Windows. The script and the formula keep them together in a private directory (`~/.local/share/desertant`, Homebrew's `libexec`) and symlink `desertant` and `da` into `bin`.
 
 ## Ant Stride
 

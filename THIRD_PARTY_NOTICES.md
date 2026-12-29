@@ -1,22 +1,26 @@
 # Third-party notices
 
-The Windows release of desertant ships the Swift runtime and ICU as DLLs beside `desertant.exe`, and the Linux install script adds NVIDIA's CUDA library on machines with an NVIDIA driver. Every release links a few open source Swift packages into the binary and ships a font in `fonts/` for burned-in captions. This file names each one, its license, and where its source lives. desert-ant-core is covered in [LICENSE.md](LICENSE.md).
+Every release of `desertant` links open source Swift packages and C libraries into the binary, embeds web UI fonts and icons, and ships caption fonts in `fonts/`. The Windows release also ships the Swift runtime, Foundation, libdispatch, BlocksRuntime, and ICU as DLLs beside `desertant.exe`, and the Linux install script adds NVIDIA's CUDA library on machines with an NVIDIA driver. This file names each third-party component, its license, its copyright notice, and where its source lives. `desert-ant-core`, Ant Kernels, and Ant Stride are covered in [LICENSE.md](LICENSE.md).
 
 ## CUDA runtime
 
-NVIDIA's CUDA runtime, linked statically into `libantcuda_llm.so`, which the install script adds beside the binary on Linux machines with an NVIDIA driver so language models run on the GPU. Licensed under the NVIDIA CUDA Toolkit End User License Agreement, whose full text the script installs beside the library as `NVIDIA-CUDA-EULA.txt`. Copyright 1993-2024 NVIDIA Corporation. Source: https://developer.nvidia.com/cuda-toolkit
+NVIDIA's CUDA runtime, linked statically into `libantcuda_llm.so`, which the install script adds beside the binary on Linux machines with an NVIDIA driver so language models run on the GPU. Licensed under the NVIDIA CUDA Toolkit End User License Agreement, whose full text the script installs beside the library as `NVIDIA-CUDA-EULA.txt`. Copyright 1993-2024 NVIDIA Corporation. All rights reserved. Source: https://developer.nvidia.com/cuda-toolkit
 
-## Swift packages linked into the binary
+## Swift runtime and packages
 
-These are licensed under the Apache License 2.0 with the Runtime Library Exception, which waives the attribution requirement for compiled code. They are listed here for completeness.
+These are licensed under the Apache License 2.0 with the Runtime Library Exception (printed in full at the end of this file).
 
-- Swift standard library, Foundation, and Dispatch, which the Windows release ships as DLLs: https://github.com/swiftlang
-- Swift Argument Parser: https://github.com/apple/swift-argument-parser
-- Swift Numerics: https://github.com/apple/swift-numerics
+- Swift standard library, Foundation, libdispatch, and BlocksRuntime (statically linked on Linux; shipped as DLLs in the Windows release): https://github.com/swiftlang
+- Swift Argument Parser (`Copyright (c) 2020-2025 Apple Inc. and the Swift project authors`): https://github.com/apple/swift-argument-parser
+- Swift Numerics (`Copyright (c) 2017-2025 Apple Inc. and the Swift Numerics project authors`): https://github.com/apple/swift-numerics
+
+## Vulkan-Headers
+
+The Vulkan API C headers, compiled into Ant Kernels (`libantgpu.a` / `antgpu.lib`) for Linux and Windows GPU support through `desert-ant-core`. Licensed under the Apache License 2.0 (printed in full below). Copyright 2014-2026 The Khronos Group Inc. Source: https://github.com/KhronosGroup/Vulkan-Headers
 
 ## Yams
 
-Reads and writes flow files. Licensed under the MIT License. Source: https://github.com/jpsim/Yams
+Reads and writes YAML flow files. Licensed under the MIT License. Source: https://github.com/jpsim/Yams
 
 ```
 The MIT License (MIT)
@@ -42,9 +46,109 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 ```
 
+## LibYAML
+
+YAML 1.1 parser and emitter bundled inside Yams (`CYaml`) and compiled into the binary. Licensed under the MIT License. Source: https://github.com/yaml/libyaml
+
+```
+Copyright (c) 2017-2020 Ingy döt Net
+Copyright (c) 2006-2016 Kirill Simonov
+
+Permission is hereby granted, free of charge, to any person obtaining a copy of
+this software and associated documentation files (the "Software"), to deal in
+the Software without restriction, including without limitation the rights to
+use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies
+of the Software, and to permit persons to whom the Software is furnished to do
+so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
+## Bitcoin Core SHA-256
+
+SHA-256 implementation from Bitcoin Core v32.1 (commit `f0de87f040621468b956f01f526a43a010310501`), compiled into Linux builds via `desert-ant-core` to verify downloaded and pinned model files. Licensed under the MIT License. Source: https://github.com/bitcoin/bitcoin/tree/v32.1/src/crypto
+
+```
+The MIT License (MIT)
+
+Copyright (c) 2009-2026 The Bitcoin Core developers
+Copyright (c) 2009-2026 Bitcoin Developers
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+```
+
+## Lucide icons
+
+SVG icon paths used in the embedded web chat UI (`web/js/workspace-pane.js`). Licensed under the ISC License, with portions derived from Feather under the MIT License. Source: https://github.com/lucide-icons/lucide
+
+```
+ISC License
+
+Copyright (c) for portions of Lucide are held by Cole Bemis 2013-2026 as part of Feather (MIT). All other copyright (c) for Lucide are held by Lucide Contributors 2026.
+
+Permission to use, copy, modify, and/or distribute this software for any
+purpose with or without fee is hereby granted, provided that the above
+copyright notice and this permission notice appear in all copies.
+
+THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+
+The MIT License (MIT) (for portions derived from Feather)
+
+Copyright (c) 2013-2026 Cole Bemis
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+```
+
 ## ICU
 
-Unicode support for Foundation, through swift-foundation-icu, linked into the binary in the Linux release and shipped as `_FoundationICU.dll` in the Windows release. Licensed under the Unicode License v3, printed in full below. Source: https://github.com/swiftlang/swift-foundation-icu
+Unicode support for Foundation, through `swift-foundation-icu`, linked into the binary in the Linux release and shipped as `_FoundationICU.dll` in the Windows release. Licensed under the Unicode License v3, printed in full below. Source: https://github.com/swiftlang/swift-foundation-icu
 
 ```
 UNICODE LICENSE V3
@@ -52,6 +156,7 @@ UNICODE LICENSE V3
 COPYRIGHT AND PERMISSION NOTICE
 
 Copyright © 1991-2023 Unicode, Inc.
+Copyright © 2016 and later Unicode, Inc. and others.
 
 NOTICE TO USER: Carefully read the following legal agreement. BY
 DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
@@ -79,8 +184,7 @@ IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
 BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
 OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
 WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
-ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
-FILES OR SOFTWARE.
+ARISING OUT OF THE USE OR PERFORMANCE OF THE DATA FILES OR SOFTWARE.
 
 Except as contained in this notice, the name of a copyright holder shall
 not be used in advertising or otherwise to promote the sale, use or other
@@ -90,7 +194,100 @@ authorization of the copyright holder.
 
 ## Inclusive Sans
 
-The default font for burned-in captions, by the Inclusive Sans Project Authors, shipped as `fonts/InclusiveSans-Regular.ttf` and `fonts/InclusiveSans-Bold.ttf`: the Regular (400) and Bold (700) instances of the variable font, version 2.004. Licensed under the SIL Open Font License 1.1, which ships beside the fonts as `fonts/OFL.txt`. Source: https://github.com/LivKing/Inclusive-Sans
+Used for burned-in captions (`fonts/InclusiveSans-Regular.ttf` and `fonts/InclusiveSans-Bold.ttf`) and embedded in the local web UI (`web/brand/fonts/inclusive-sans-var.woff2` and `web/brand/fonts/inclusive-sans-var-italic.woff2`), version 2.004. Copyright 2024 The Inclusive Sans Project Authors (https://github.com/LivKing/Inclusive-Sans). Licensed under the SIL Open Font License 1.1, printed in full below and shipped beside the caption fonts as `fonts/OFL.txt`.
+
+## JetBrains Mono
+
+Embedded in the local web UI (`web/brand/fonts/jetbrains-mono-400.woff2`, `jetbrains-mono-500.woff2`, `jetbrains-mono-600.woff2`, and `jetbrains-mono-700.woff2`), version 2.211. Copyright 2020 The JetBrains Mono Project Authors (https://github.com/JetBrains/JetBrainsMono), with Reserved Font Name "JetBrains Mono". Licensed under the SIL Open Font License 1.1, printed in full below.
+
+## SIL Open Font License 1.1
+
+```
+SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007
+
+PREAMBLE
+The goals of the Open Font License (OFL) are to stimulate worldwide
+development of collaborative font projects, to support the font creation
+efforts of academic and linguistic communities, and to provide a free and
+open framework in which fonts may be shared and improved in partnership
+with others.
+
+The OFL allows the licensed fonts to be used, studied, modified and
+redistributed freely as long as they are not sold by themselves. The
+fonts, including any derivative works, can be bundled, embedded,
+redistributed and/or sold with any software provided that any reserved
+names are not used by derivative works. The fonts and derivatives,
+however, cannot be released under any other type of license. The
+requirement for fonts to remain under this license does not apply
+to any document created using the fonts or their derivatives.
+
+DEFINITIONS
+"Font Software" refers to the set of files released by the Copyright
+Holder(s) under this license and clearly marked as such. This may
+include source files, build scripts and documentation.
+
+"Reserved Font Name" refers to any names specified as such after the
+copyright statement(s).
+
+"Original Version" refers to the collection of Font Software components as
+distributed by the Copyright Holder(s).
+
+"Modified Version" refers to any derivative made by adding to, deleting,
+or substituting -- in part or in whole -- any of the components of the
+Original Version, by changing formats or by porting the Font Software to a
+new environment.
+
+"Author" refers to any designer, engineer, programmer, technical
+writer or other person who contributed to the Font Software.
+
+PERMISSION & CONDITIONS
+Permission is hereby granted, free of charge, to any person obtaining
+a copy of the Font Software, to use, study, copy, merge, embed, modify,
+redistribute, and sell modified and unmodified copies of the Font
+Software, subject to the following conditions:
+
+1) Neither the Font Software nor any of its individual components,
+in Original or Modified Versions, may be sold by itself.
+
+2) Original or Modified Versions of the Font Software may be bundled,
+redistributed and/or sold with any software, provided that each copy
+contains the above copyright notice and this license. These can be
+included either as stand-alone text files, human-readable headers or
+in the appropriate machine-readable metadata fields within text or
+binary files as long as those fields can be easily viewed by the user.
+
+3) No Modified Version of the Font Software may use the Reserved Font
+Name(s) unless explicit written permission is granted by the corresponding
+Copyright Holder. This restriction only applies to the primary font name as
+presented to the users.
+
+4) The name(s) of the Copyright Holder(s) or the Author(s) of the Font
+Software shall not be used to promote, endorse or advertise any
+Modified Version, except to acknowledge the contribution(s) of the
+Copyright Holder(s) and the Author(s) or with their explicit written
+permission.
+
+5) The Font Software, modified or unmodified, in part or in whole,
+must be distributed entirely under this license, and must not be
+distributed under any other license. The requirement for fonts to
+remain under this license does not apply to any document created
+using the Font Software.
+
+TERMINATION
+This license becomes null and void if any of the above conditions are
+not met.
+
+DISCLAIMER
+THE FONT SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND,
+EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT
+OF COPYRIGHT, PATENT, TRADEMARK, OR OTHER RIGHT. IN NO EVENT SHALL THE
+COPYRIGHT HOLDER BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER LIABILITY,
+INCLUDING ANY GENERAL, SPECIAL, INDIRECT, INCIDENTAL, OR CONSEQUENTIAL
+DAMAGES, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING
+FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
+OTHER DEALINGS IN THE FONT SOFTWARE.
+```
 
 ## Apache License 2.0
 
@@ -252,8 +449,8 @@ The default font for burned-in captions, by the Inclusive Sans Project Authors, 
       unless required by applicable law (such as deliberate and grossly
       negligent acts) or agreed to in writing, shall any Contributor be
       liable to You for damages, including any direct, indirect, special,
-      incidental, or consequential damages of any character arising as a
-      result of this License or out of the use or inability to use the
+      incidental, or consequential damages of any character arising as
+      a result of this License or out of the use or inability to use the
       Work (including but not limited to damages for loss of goodwill,
       work stoppage, computer failure or malfunction, or any and all
       other commercial damages or losses), even if such Contributor
@@ -296,3 +493,10 @@ The default font for burned-in captions, by the Inclusive Sans Project Authors, 
    WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
    See the License for the specific language governing permissions and
    limitations under the License.
+
+### Runtime Library Exception to the Apache 2.0 License
+
+    As an exception, if you use this Software to compile your source code and
+    portions of this Software are embedded into the binary product as a result,
+    you may redistribute such product without providing attribution as would
+    otherwise be required by Sections 4(a), 4(b) and 4(d) of the License.

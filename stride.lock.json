@@ -2,30 +2,30 @@
   "abi": 2,
   "artifacts": {
     "antstride-darwin-arm64.tar.gz": {
-      "bytes": 1004377,
-      "sha256": "5ca3572291bdedfb23a055e808a6d4372d88d46995b234953b8fb33f16f92c24",
+      "bytes": 1009966,
+      "sha256": "08b67ed80b2e7373bd484fefc7a6536b56a17da9b5b817cf68d1629777843ab4",
       "swift": "6.3.3",
-      "url": "https://github.com/Desert-Ant-Labs/stride/releases/download/v0.2.5/antstride-darwin-arm64.tar.gz"
+      "url": "https://github.com/Desert-Ant-Labs/stride/releases/download/v0.2.6/antstride-darwin-arm64.tar.gz"
     },
     "antstride-linux-arm64.tar.gz": {
-      "bytes": 1001446,
-      "sha256": "3392905cb182b55a50dbe538f35443f6c9d6c2f61329b7aa1a5f129b0ef333fd",
+      "bytes": 1006368,
+      "sha256": "cfc7a67fc5b608855fa161f1c4652d8b6873b96476a89806309e03575269ee6b",
       "swift": "6.2.4",
-      "url": "https://github.com/Desert-Ant-Labs/stride/releases/download/v0.2.5/antstride-linux-arm64.tar.gz"
+      "url": "https://github.com/Desert-Ant-Labs/stride/releases/download/v0.2.6/antstride-linux-arm64.tar.gz"
     },
     "antstride-linux-x86_64.tar.gz": {
-      "bytes": 973339,
-      "sha256": "c18fb6b7f1b0476b26e66647968f1de20bf8b04b442e25c2d0f89dd4a130d202",
+      "bytes": 981118,
+      "sha256": "2a3a581a31bf3d6dfe70971ff1e2bc19c5261b4e13f0be7a8ee5f8ef80ba7624",
       "swift": "6.2.4",
-      "url": "https://github.com/Desert-Ant-Labs/stride/releases/download/v0.2.5/antstride-linux-x86_64.tar.gz"
+      "url": "https://github.com/Desert-Ant-Labs/stride/releases/download/v0.2.6/antstride-linux-x86_64.tar.gz"
     },
     "antstride-windows-x86_64.zip": {
-      "bytes": 1025507,
-      "sha256": "0d417028a8158e4f77998ff1c7fd75c9c030e69c666042ed9424b44e638f7b51",
+      "bytes": 1030878,
+      "sha256": "b7dc1534747d86502e61ad10c71b330a9d8fa812edbdd295e7fa84c2eabf99ab",
       "swift": "6.4.1",
-      "url": "https://github.com/Desert-Ant-Labs/stride/releases/download/v0.2.5/antstride-windows-x86_64.zip"
+      "url": "https://github.com/Desert-Ant-Labs/stride/releases/download/v0.2.6/antstride-windows-x86_64.zip"
     }
   },
-  "base_url": "https://github.com/Desert-Ant-Labs/stride/releases/download/v0.2.5",
-  "version": "0.2.5"
+  "base_url": "https://github.com/Desert-Ant-Labs/stride/releases/download/v0.2.6",
+  "version": "0.2.6"
 }

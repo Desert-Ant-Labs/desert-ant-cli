@@ -15,4 +15,5 @@ expect version "$(tr -d '[:space:]' < ../../VERSION)"
 # npm rejects a trusted publish whose repository names another repo.
 expect repository.url "git+https://github.com/Desert-Ant-Labs/desert-ant-cli.git"
 expect repository.directory integrations/pi
+cmp -s ../../LICENSE.md LICENSE.md || { echo "integrations/pi/LICENSE.md differs from root LICENSE.md." >&2; exit 1; }
 npm test
