@@ -769,6 +769,79 @@ final class ChatTranscriptAndSwarmTests: XCTestCase {
         XCTAssertEqual(monitor.takePendingDraft(), "kept")
     }
 
+    func testTurnInputMonitorDraftCallbacksAndWorkingLineEcho() {
+        var draftUpdates: [String] = []
+        let monitor = TurnInputMonitor(
+            onDraftChanged: { draft in draftUpdates.append(draft) }
+        )
+
+        for b in Array("hi!".utf8) { monitor.processByte(b) }
+        XCTAssertEqual(monitor.currentDraft, "hi!")
+        XCTAssertEqual(draftUpdates, ["h", "hi", "hi!"])
+
+        monitor.processByte(0x7F) // Backspace
+        XCTAssertEqual(monitor.currentDraft, "hi")
+        XCTAssertEqual(draftUpdates.last, "hi")
+
+        monitor.processByte(0x0D) // Enter queues and clears draft
+        XCTAssertEqual(monitor.currentDraft, "")
+        XCTAssertEqual(draftUpdates.last, "")
+        XCTAssertEqual(monitor.snapshotAllQueued(), ["hi"])
+
+        // Up arrow recalls queued item and emits its text to the draft callback.
+        monitor.processEscapeSequence([0x5B, 0x41])
+        XCTAssertEqual(monitor.currentDraft, "hi")
+        XCTAssertEqual(draftUpdates.last, "hi")
+
+        let plain = Palette(enabled: false)
+        let shortLine = ChatChrome.formatWorkingLine(
+            frame: "⠋",
+            detail: "Gathering...",
+            elapsedSeconds: 12,
+            queuedCount: 1,
+            draftPreview: "follow up",
+            maxWidth: 80,
+            palette: plain
+        )
+        XCTAssertTrue(shortLine.contains("1q"))
+        XCTAssertTrue(shortLine.contains("› follow up▏"))
+        XCTAssertLessThanOrEqual(shortLine.count, 80)
+
+        // Initial draft carries over across auto-dequeued turns and supports immediate Backspace.
+        let carried = TurnInputMonitor(initialDraft: "abc")
+        XCTAssertEqual(carried.currentDraft, "abc")
+        carried.processByte(0x7F)
+        XCTAssertEqual(carried.currentDraft, "ab")
+
+        // Wide Unicode (CJK, VS16 emoji, flags) and C1 control scalars never wrap or leak escape codes.
+        let wideLine = ChatChrome.formatWorkingLine(
+            frame: "⠋",
+            detail: "Working",
+            elapsedSeconds: 5,
+            queuedCount: 0,
+            draftPreview: "\u{009B}31m❤️🇺🇸你好世界テスト",
+            maxWidth: 36,
+            palette: plain
+        )
+        XCTAssertFalse(wideLine.unicodeScalars.contains(where: { $0.value == 0x9B }))
+        XCTAssertTrue(wideLine.contains("› "))
+        XCTAssertLessThanOrEqual(wideLine.count, 36)
+
+        let longDraft = "We want to focus on the whole harness and show real benchmark wins across every local model"
+        let narrowLine = ChatChrome.formatWorkingLine(
+            frame: "⠋",
+            detail: "Gathering...",
+            elapsedSeconds: 95,
+            queuedCount: 0,
+            draftPreview: longDraft,
+            maxWidth: 48,
+            palette: plain
+        )
+        XCTAssertTrue(narrowLine.contains("..."))
+        XCTAssertTrue(narrowLine.contains("model▏"))
+        XCTAssertLessThanOrEqual(narrowLine.count, 48)
+    }
+
     // MARK: - 7. Shared Server Registry, Auto-Discovery & SSE Streaming Client
 
     func testServeDiscoveryRegistryAndDeadPIDPruning() {

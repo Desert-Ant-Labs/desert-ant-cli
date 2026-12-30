@@ -81,6 +81,7 @@ final class ChatSpinner: @unchecked Sendable {
     private var onLabelRotate: (@Sendable (String) -> Void)?
     private var tokenCount: Int = 0
     private var queuedCount: Int = 0
+    private var draftPreview: String = ""
     private var timer: DispatchSourceTimer?
     private var frameIndex = 0
     private var clockStartedAt: TimeInterval
@@ -160,7 +161,22 @@ final class ChatSpinner: @unchecked Sendable {
     func setQueuedCount(_ count: Int) {
         lock.lock()
         queuedCount = max(0, count)
+        let shouldRepaint = !stopped && timer != nil
         lock.unlock()
+        if shouldRepaint {
+            queue.async { [weak self] in self?.repaintCurrentFrame() }
+        }
+    }
+
+    func setDraft(_ text: String) {
+        lock.lock()
+        let changed = draftPreview != text
+        draftPreview = text
+        let shouldRepaint = changed && !stopped && timer != nil
+        lock.unlock()
+        if shouldRepaint {
+            queue.async { [weak self] in self?.repaintCurrentFrame() }
+        }
     }
 
     /// Temporarily clears the working line so a notice (such as a queued message) can be printed
@@ -225,6 +241,7 @@ final class ChatSpinner: @unchecked Sendable {
         let currentLabel = label
         let tokens = tokenCount
         let queued = queuedCount
+        let draft = draftPreview
         painted = true
 
         let rendered = ChatChrome.formatWorkingLine(
@@ -233,6 +250,7 @@ final class ChatSpinner: @unchecked Sendable {
             elapsedSeconds: elapsed,
             tokenCount: tokens,
             queuedCount: queued,
+            draftPreview: draft,
             maxWidth: max(24, Terminal.columns - 1),
             palette: palette
         )
@@ -242,6 +260,35 @@ final class ChatSpinner: @unchecked Sendable {
         if let (cb, newLabel) = rotatedCallback {
             cb(newLabel)
         }
+    }
+
+    private func repaintCurrentFrame() {
+        lock.lock()
+        guard !stopped else {
+            lock.unlock()
+            return
+        }
+        let now = Date().timeIntervalSinceReferenceDate
+        let frame = Self.frames[max(0, frameIndex - 1) % Self.frames.count]
+        let elapsed = now - clockStartedAt
+        let currentLabel = label
+        let tokens = tokenCount
+        let queued = queuedCount
+        let draft = draftPreview
+        painted = true
+
+        let rendered = ChatChrome.formatWorkingLine(
+            frame: frame,
+            detail: currentLabel,
+            elapsedSeconds: elapsed,
+            tokenCount: tokens,
+            queuedCount: queued,
+            draftPreview: draft,
+            maxWidth: max(24, Terminal.columns - 1),
+            palette: palette
+        )
+        Terminal.writeError("\r\u{1B}[2K\(rendered)")
+        lock.unlock()
     }
 }
 
@@ -257,6 +304,54 @@ enum ChatChrome {
         return "\(n) tokens"
     }
 
+    /// Conservative terminal column width for a Unicode scalar (wide CJK/emoji = 2,
+    /// combining marks = 0, normal printable = 1) so the working-line draft echo never wraps.
+    private static func terminalDisplayWidth(_ text: String) -> Int {
+        var width = 0
+        for ch in text {
+            width += terminalCharWidth(ch)
+        }
+        return width
+    }
+
+    private static func terminalCharWidth(_ ch: Character) -> Int {
+        guard let first = ch.unicodeScalars.first else { return 0 }
+        let v = first.value
+        if v < 0x20 || (v >= 0x7F && v <= 0x9F) { return 0 }
+        if ch.unicodeScalars.contains(where: { $0.value == 0xFE0F }) ||
+           (v >= 0x1F1E6 && v <= 0x1F1FF) ||
+           first.properties.isEmojiPresentation ||
+           (v >= 0x1100 && v <= 0x115F) ||
+           (v >= 0x2E80 && v <= 0xA4CF) ||
+           (v >= 0xAC00 && v <= 0xD7A3) ||
+           (v >= 0xF900 && v <= 0xFAFF) ||
+           (v >= 0xFE10 && v <= 0xFE6F) ||
+           (v >= 0xFF00 && v <= 0xFF60) ||
+           (v >= 0xFFE0 && v <= 0xFFE6) ||
+           (v >= 0x1F300 && v <= 0x1FAFF) ||
+           (v >= 0x20000 && v <= 0x3FFFD) {
+            return 2
+        }
+        return 1
+    }
+
+    /// Strips C0/DEL/C1 control scalars and replaces whitespace control chars with spaces.
+    private static func sanitizeDraftForWorkingLine(_ raw: String) -> String {
+        var out = ""
+        out.reserveCapacity(raw.count)
+        for scalar in raw.unicodeScalars {
+            let v = scalar.value
+            if v == 0x0A || v == 0x0D || v == 0x09 {
+                out.append(" ")
+            } else if v < 0x20 || v == 0x7F || (v >= 0x80 && v <= 0x9F) {
+                continue
+            } else {
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
+    }
+
     /// Formats a single-line fixed working indicator (`── ⠋ Working · 12s · 412 tokens ──`)
     /// that never wraps even on narrow 50-column screens.
     static func formatWorkingLine(
@@ -265,10 +360,42 @@ enum ChatChrome {
         elapsedSeconds: Double,
         tokenCount: Int = 0,
         queuedCount: Int = 0,
+        draftPreview: String = "",
         maxWidth: Int = 80,
         palette p: Palette
     ) -> String {
         let secs = formatElapsed(elapsedSeconds, final: false)
+        let cleanDraft = sanitizeDraftForWorkingLine(draftPreview)
+        if !cleanDraft.isEmpty {
+            let queuedTag = queuedCount > 0 ? " · \(queuedCount)q" : ""
+            let meta = "\(secs)\(queuedTag)"
+            // Fixed overhead: "── " (3) + frame + " " (1) + meta + " · › " (5) + "▏" (1) + " ──" (3)
+            let prefixWidth = 13 + terminalDisplayWidth(frame) + terminalDisplayWidth(meta)
+            let draftBudget = maxWidth - prefixWidth
+            if draftBudget >= 6 {
+                let totalCols = terminalDisplayWidth(cleanDraft)
+                let shownDraft: String
+                if totalCols > draftBudget {
+                    let targetCols = max(1, draftBudget - 3)
+                    var kept: [Character] = []
+                    var cols = 0
+                    for ch in cleanDraft.reversed() {
+                        let cw = terminalCharWidth(ch)
+                        if cols + cw > targetCols { break }
+                        kept.append(ch)
+                        cols += cw
+                    }
+                    shownDraft = "..." + String(kept.reversed())
+                } else {
+                    shownDraft = cleanDraft
+                }
+                let plain = "── \(frame) \(meta) · › \(shownDraft)▏ ──"
+                guard p.enabled else { return plain }
+                let rail = p.paint(.hairline, "──")
+                return "\(rail) \(p.accent(frame)) \(p.dim(meta)) \(p.faint("·")) \(p.accent("›")) \(shownDraft)\(p.faint("▏")) \(rail)"
+            }
+        }
+
         let cleanDetail = detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         let isGenericThinking = cleanDetail.isEmpty || cleanDetail == "Working" || cleanDetail == "Thinking..."
         let tokensPart = tokenCount > 0 ? formatTokenCount(tokenCount) : nil

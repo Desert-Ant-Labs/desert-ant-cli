@@ -209,7 +209,7 @@ enum LLMCatalog {
             id: "qwen4-35b-a3b",
             displayName: "Qwen4 35B-A3B",
             aliases: ["qwen4", "qwen4-35b", "qwen4-silver", "qwen4-35b-a3b-silver", "qwen4-35b-a3b-nl4"],
-            summary: "35B flagship model (3B active per word).",
+            summary: "Flagship model for complex reasoning, writing, and code.",
             chatFormat: .qwen4,
             defaultEstimatedMemoryBytes: 21 * gib,
             descriptor: .qwen4_35B_A3BStandard,
@@ -244,7 +244,7 @@ enum LLMCatalog {
                 "muse-glimmer-15-silver",
                 "muse-glimmer-1.5-nv4",
             ],
-            summary: "30B dense model with native NVFP4 and DFlash-2 drafting.",
+            summary: "Strong 30B model for writing, analysis, and tool use.",
             chatFormat: .museGlimmer,
             defaultEstimatedMemoryBytes: 18_500_000_000,
             descriptor: .museGlimmer15Standard,
@@ -278,7 +278,7 @@ enum LLMCatalog {
                 "diffusiongemma-26b",
                 "dg26b",
             ],
-            summary: "26B diffusion model (4B active, parallel decode).",
+            summary: "Generates whole passages in parallel for fast drafting.",
             chatFormat: .gemma4,
             defaultEstimatedMemoryBytes: 15_100_000_000,
             descriptor: .diffusionGemma26BStandard,
@@ -309,7 +309,7 @@ enum LLMCatalog {
             id: "inkling-2-mini",
             displayName: "Inkling-2-Mini",
             aliases: ["inkling", "inkling2", "inkling-2", "inkling-2-mini-silver"],
-            summary: "22B model built for code and math.",
+            summary: "Built for coding, debugging, and math.",
             chatFormat: .inkling,
             defaultEstimatedMemoryBytes: 12 * gib,
             descriptor: .inkling2MiniStandard,
@@ -332,7 +332,7 @@ enum LLMCatalog {
             id: "qwen3.5-9b",
             displayName: "Qwen3.5 9B",
             aliases: ["qwen35-9b", "qwen3.5-9b-silver", "qwen35-9b-silver", "qwen3.5-9b-nl4", "qwen35-9b-nl4"],
-            summary: "9B all-purpose model for writing and code.",
+            summary: "Balanced everyday model for writing, research, and code.",
             chatFormat: .chatML,
             defaultEstimatedMemoryBytes: 6_200_000_000,
             descriptor: .qwen35_9BStandard,
@@ -358,7 +358,7 @@ enum LLMCatalog {
             id: "gemma-4-e4b",
             displayName: "Gemma 4 E4B",
             aliases: ["gemma4-e4b", "gemma4-4b", "gemma-4-e4b-silver", "gemma4-e4b-nl4"],
-            summary: "Compact 4B model for daily local chat.",
+            summary: "Compact 4B model for everyday chat and vision.",
             chatFormat: .gemma4,
             defaultEstimatedMemoryBytes: 5_500_000_000,
             descriptor: .gemma4E4BStandard,
@@ -383,7 +383,7 @@ enum LLMCatalog {
             id: "qwen3.5-4b",
             displayName: "Qwen3.5 4B",
             aliases: ["qwen35-4b", "qwen35", "qwen3.5-4b-silver", "qwen35-4b-silver", "qwen35-4b-nl4", "qwen3.5-4b-nl4"],
-            summary: "Fast 4B model for quick answers and code.",
+            summary: "Quick 4B model for fast answers and code.",
             chatFormat: .chatML,
             defaultEstimatedMemoryBytes: 2_900_000_000,
             descriptor: .qwen35_4BStandard,
@@ -408,7 +408,7 @@ enum LLMCatalog {
             id: "ministral-3-3b",
             displayName: "Ministral 3 3B",
             aliases: ["ministral", "ministral3", "ministral3-3b", "ministral-3-3b-silver", "ministral3-3b-nl4"],
-            summary: "Fast 3B model for low-latency text tasks.",
+            summary: "Lightweight 3B model for instant text and vision replies.",
             chatFormat: .mistral,
             defaultEstimatedMemoryBytes: 2_400_000_000,
             descriptor: .ministral3_3BStandard,
@@ -433,7 +433,7 @@ enum LLMCatalog {
             id: "gemma-4-e2b",
             displayName: "Gemma 4 E2B",
             aliases: ["gemma4-e2b", "gemma4-2b", "gemma4", "gemma-4-e2b-silver", "gemma4-e2b-nl4"],
-            summary: "Smallest edge model for instant replies.",
+            summary: "Smallest model for instant replies on tight memory.",
             chatFormat: .gemma4,
             defaultEstimatedMemoryBytes: 4_000_000_000,
             descriptor: .gemma4E2BStandard,
@@ -559,15 +559,15 @@ enum LLMCatalog {
     /// Short role tag shown in interactive pickers so quality tier and size are clear at a glance.
     static func roleLabel(for id: String) -> String {
         switch id {
-        case "qwen4-35b-a3b": "flagship MoE"
-        case "muse-glimmer-1.5": "30B dense + DFlash-2"
-        case "inkling-2-mini": "code & math MoE"
-        case "diffusion-gemma-26b": "parallel diffusion"
-        case "qwen3.5-9b": "all-purpose 9B"
-        case "gemma-4-e4b": "daily 4B"
+        case "qwen4-35b-a3b": "flagship all-rounder"
+        case "muse-glimmer-1.5": "writing & agents"
+        case "inkling-2-mini": "code & math"
+        case "diffusion-gemma-26b": "fast parallel writer"
+        case "qwen3.5-9b": "everyday 9B"
+        case "gemma-4-e4b": "everyday 4B"
         case "qwen3.5-4b": "fast 4B"
-        case "ministral-3-3b": "low-latency 3B"
-        case "gemma-4-e2b": "compact 2B"
+        case "ministral-3-3b": "instant 3B"
+        case "gemma-4-e2b": "smallest 2B"
         case "ant-scout": "2B CLI companion"
         default: "local LLM"
         }

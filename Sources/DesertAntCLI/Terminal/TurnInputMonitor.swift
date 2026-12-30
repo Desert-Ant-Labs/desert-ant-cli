@@ -186,6 +186,7 @@ final class TurnInputMonitor: @unchecked Sendable {
     private var paused = false
     private var onQueuedCallback: ((String, Int) -> Void)?
     private var onQueueRecalledCallback: (([String]) -> Void)?
+    private var onDraftChangedCallback: ((String) -> Void)?
     private var onCancelCallback: (() -> Void)?
 
     #if !os(Windows)
@@ -198,14 +199,24 @@ final class TurnInputMonitor: @unchecked Sendable {
 
     init(
         initialQueued: [String] = [],
+        initialDraft: String = "",
         onQueued: ((String, Int) -> Void)? = nil,
         onQueueRecalled: (([String]) -> Void)? = nil,
+        onDraftChanged: ((String) -> Void)? = nil,
         onCancel: (() -> Void)? = nil
     ) {
         self.initialQueue = initialQueued
+        if !initialDraft.isEmpty {
+            self.state.setDraft(initialDraft)
+        }
         self.onQueuedCallback = onQueued
         self.onQueueRecalledCallback = onQueueRecalled
+        self.onDraftChangedCallback = onDraftChanged
         self.onCancelCallback = onCancel
+    }
+
+    var currentDraft: String {
+        lock.withLock { state.draft }
     }
 
     var isCancelled: Bool {
@@ -540,9 +551,10 @@ final class TurnInputMonitor: @unchecked Sendable {
                 queue.append(text)
                 return initialQueue.count + queue.count
             }
+            onDraftChangedCallback?("")
             onQueuedCallback?(text, count)
         case .recallQueue:
-            let recalled: [String]? = lock.withLock {
+            let recalled: ([String], String)? = lock.withLock {
                 guard state.draft.isEmpty, (!initialQueue.isEmpty || !queue.isEmpty) else {
                     return nil
                 }
@@ -552,14 +564,16 @@ final class TurnInputMonitor: @unchecked Sendable {
                     recalledInitialQueue = true
                 }
                 queue.removeAll()
-                state.setDraft(all.joined(separator: "\n"))
-                return all
+                let joined = all.joined(separator: "\n")
+                state.setDraft(joined)
+                return (all, joined)
             }
-            if let recalled {
-                onQueueRecalledCallback?(recalled)
+            if let (all, joined) = recalled {
+                onQueueRecalledCallback?(all)
+                onDraftChangedCallback?(joined)
             }
-        case .draftChanged:
-            break
+        case .draftChanged(let text):
+            onDraftChangedCallback?(text)
         }
     }
 }

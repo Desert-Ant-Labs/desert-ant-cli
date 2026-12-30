@@ -100,17 +100,40 @@ enum ChatREPL {
         private let lock = NSLock()
         private var _monitor: TurnInputMonitor?
         private var _spinner: ChatSpinner?
+        private var _latestDraft: String = ""
         private var _streamingStdout = false
         private var _pendingQueuedNotices: [String] = []
 
         var monitor: TurnInputMonitor? {
             get { lock.withLock { _monitor } }
-            set { lock.withLock { _monitor = newValue } }
+            set {
+                let initial = newValue?.currentDraft ?? ""
+                lock.withLock {
+                    _monitor = newValue
+                    _latestDraft = initial
+                }
+            }
         }
 
         var spinner: ChatSpinner? {
             get { lock.withLock { _spinner } }
-            set { lock.withLock { _spinner = newValue } }
+            set {
+                let draft = lock.withLock { () -> String in
+                    _spinner = newValue
+                    return newValue != nil ? _latestDraft : ""
+                }
+                if let newValue, !draft.isEmpty {
+                    newValue.setDraft(draft)
+                }
+            }
+        }
+
+        func updateDraft(_ text: String) {
+            let spin = lock.withLock { () -> ChatSpinner? in
+                _latestDraft = text
+                return _spinner
+            }
+            spin?.setDraft(text)
         }
 
         var isStreamingStdout: Bool {
@@ -138,7 +161,7 @@ enum ChatREPL {
             }
             spin?.setQueuedCount(count)
             if !streaming {
-                let line = "  \(p.faint("↳ Queued:")) \(p.dim(preview))\n"
+                let line = "  \(p.faint("↳ Queued:")) \(p.dim(preview))  \(p.faint("(↑ to edit)"))\n"
                 if let spin {
                     spin.writeAbove(line)
                 } else {
@@ -154,7 +177,7 @@ enum ChatREPL {
                 return out
             }
             for preview in items {
-                Terminal.writeError("  \(p.faint("↳ Queued:")) \(p.dim(preview))\n")
+                Terminal.writeError("  \(p.faint("↳ Queued:")) \(p.dim(preview))  \(p.faint("(↑ to edit)"))\n")
             }
         }
     }
@@ -2763,8 +2786,11 @@ enum ChatREPL {
             status.setQueued(pendingQueuedInputs.map(TavilyAuth.redactSlashInput))
 
             let activeCancelBox = TurnCancellationBox()
+            let carriedDraft = pendingDraftText
+            pendingDraftText = ""
             let inputMonitor = TurnInputMonitor(
                 initialQueued: pendingQueuedInputs,
+                initialDraft: carriedDraft,
                 onQueued: { queuedText, count in
                     let safeQueued = TavilyAuth.redactSlashInput(queuedText)
                     let preview = safeQueued.replacingOccurrences(of: "\n", with: " ")
@@ -2776,6 +2802,9 @@ enum ChatREPL {
                 onQueueRecalled: { _ in
                     turnHooks.spinner?.setQueuedCount(0)
                     status.setQueued([])
+                },
+                onDraftChanged: { draft in
+                    turnHooks.updateDraft(draft)
                 },
                 onCancel: {
                     activeCancelBox.cancel()
@@ -2798,7 +2827,10 @@ enum ChatREPL {
                 if inputMonitor.isCancelled {
                     _ = inputMonitor.clearAllQueued()
                     pendingQueuedInputs.removeAll()
-                    _ = inputMonitor.takePendingDraft()
+                    let leftoverDraft = inputMonitor.takePendingDraft()
+                    if !leftoverDraft.isEmpty {
+                        pendingDraftText += leftoverDraft
+                    }
                     let dropped = inputMonitor.totalClearedCount
                     if dropped > 0 && !out.options.quiet {
                         let note = dropped == 1
@@ -2812,6 +2844,11 @@ enum ChatREPL {
                     while let nextQ = inputMonitor.dequeueNext() {
                         pendingQueuedInputs.append(nextQ)
                     }
+                    let leftoverDraft = inputMonitor.takePendingDraft()
+                    if !leftoverDraft.isEmpty {
+                        pendingDraftText += leftoverDraft
+                    }
+                } else {
                     let leftoverDraft = inputMonitor.takePendingDraft()
                     if !leftoverDraft.isEmpty {
                         pendingDraftText += leftoverDraft
