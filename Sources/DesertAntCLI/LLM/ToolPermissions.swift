@@ -48,9 +48,12 @@ struct ToolAction: Sendable, Equatable {
     let previewLines: [ToolPreviewLine]
     /// Full untruncated diff lines when `previewLines` was truncated, enabling interactive `d` expansion.
     let fullPreviewLines: [ToolPreviewLine]
-    /// When true (for example, an edit touches locked lines), session grants are bypassed and
-    /// an explicit one-time confirmation is always required.
+    /// When true (for example, an edit touches locked lines), persistent allowlists and auto-edit
+    /// are bypassed.
     let forcePrompt: Bool
+    /// When true, the user may grant a session-only (in-memory) approval for `scope` even when
+    /// `forcePrompt` blocks persistent project rules. Defaults to `!forcePrompt`.
+    let allowSessionGrant: Bool
     /// Optional high-visibility warning lines rendered above the diff (e.g. locked ranges touched).
     let warningLines: [String]
     /// Optional tailored message returned to the model when the user declines this action.
@@ -66,6 +69,7 @@ struct ToolAction: Sendable, Equatable {
         previewLines: [ToolPreviewLine] = [],
         fullPreviewLines: [ToolPreviewLine] = [],
         forcePrompt: Bool = false,
+        allowSessionGrant: Bool? = nil,
         warningLines: [String] = [],
         customDeclineMessage: String? = nil
     ) {
@@ -78,6 +82,7 @@ struct ToolAction: Sendable, Equatable {
         self.previewLines = previewLines
         self.fullPreviewLines = fullPreviewLines
         self.forcePrompt = forcePrompt
+        self.allowSessionGrant = allowSessionGrant ?? !forcePrompt
         self.warningLines = warningLines
         self.customDeclineMessage = customDeclineMessage
     }
@@ -378,7 +383,7 @@ final class ToolPermissions: @unchecked Sendable {
             return .allowed
         }
         let grant = ToolGrant(kind: action.kind, scope: action.scope)
-        if !action.forcePrompt && isPreAuthorized(action, grant: grant) {
+        if isPreAuthorized(action, grant: grant) {
             return .allowed
         }
 
@@ -411,11 +416,14 @@ final class ToolPermissions: @unchecked Sendable {
         }
 
         let effectiveApproval: ToolApproval = {
-            if action.forcePrompt && (outcome.approval == .session || outcome.approval == .project || outcome.approval == .alwaysWeb || outcome.approval == .autoEditSession) {
+            if outcome.approval == .session && !action.allowSessionGrant {
+                return .once
+            }
+            if action.forcePrompt && (outcome.approval == .project || outcome.approval == .alwaysWeb || outcome.approval == .autoEditSession) {
                 return .once
             }
             if outcome.approval == .project && !allowProject {
-                return .session
+                return action.allowSessionGrant ? .session : .once
             }
             if outcome.approval == .alwaysWeb && action.kind != .network {
                 return .once
@@ -435,7 +443,7 @@ final class ToolPermissions: @unchecked Sendable {
             effectiveDecision = "once"
         case .session:
             effectiveDecision = "always"
-            if !action.forcePrompt {
+            if action.allowSessionGrant {
                 lock.withLock { _ = grants.insert(grant) }
             }
         case .project:
@@ -496,7 +504,10 @@ final class ToolPermissions: @unchecked Sendable {
     }
 
     private func isPreAuthorized(_ action: ToolAction, grant: ToolGrant) -> Bool {
-        guard !action.forcePrompt else { return false }
+        if action.forcePrompt {
+            guard action.allowSessionGrant else { return false }
+            return lock.withLock { grants.contains(grant) }
+        }
         return lock.withLock {
             if grants.contains(grant) { return true }
             if autoEditEnabled && PermissionStore.isAutoEditEligible(action) { return true }
@@ -560,14 +571,20 @@ enum TerminalApprovalPrompt {
             }()
             let noLabel = isLockOverride ? "no (keep locked)" : "no"
             list.append(.init(key: "y", label: yesLabel, action: "once"))
+            if action.allowSessionGrant {
+                let compactScope = safeScope.count > 24 ? String(safeScope.prefix(21)) + "..." : safeScope
+                list.append(.init(key: "a", label: "allow \(compactScope) this chat", action: "always"))
+            }
             if canExpand {
                 list.append(.init(key: "d", label: "full diff", action: "expand"))
             }
             list.append(.init(key: "n", label: noLabel, action: "no"))
         } else {
             list.append(.init(key: "y", label: "yes", action: "once"))
-            let compactScope = safeScope.count > 26 ? String(safeScope.prefix(23)) + "..." : safeScope
-            list.append(.init(key: "a", label: "allow \(compactScope)", action: "always"))
+            if action.allowSessionGrant {
+                let compactScope = safeScope.count > 26 ? String(safeScope.prefix(23)) + "..." : safeScope
+                list.append(.init(key: "a", label: "allow \(compactScope)", action: "always"))
+            }
             if allowAutoEdit && PermissionStore.isAutoEditEligible(action) {
                 list.append(.init(key: "e", label: "auto-edit", action: "auto_edit"))
             }
@@ -691,7 +708,7 @@ enum TerminalApprovalPrompt {
             #if !os(Windows)
             if Terminal.isTTY(STDIN_FILENO),
                let keyOutcome = readSingleKey(
-                   allowAlways: !action.forcePrompt,
+                   allowAlways: action.allowSessionGrant,
                    allowProject: effectiveAllowProject,
                    allowAlwaysWeb: effectiveAllowAlwaysWeb,
                    allowAutoEdit: effectiveAllowAutoEdit,
@@ -728,11 +745,16 @@ enum TerminalApprovalPrompt {
                 continue
             }
             let parsed = parse(answer)
-            if action.forcePrompt && (parsed == .session || parsed == .project || parsed == .alwaysWeb || parsed == .autoEditSession) {
+            if parsed == .session && !action.allowSessionGrant {
+                return ToolApprovalOutcome(approval: .once, key: "y")
+            }
+            if action.forcePrompt && (parsed == .project || parsed == .alwaysWeb || parsed == .autoEditSession) {
                 return ToolApprovalOutcome(approval: .once, key: "y")
             }
             if parsed == .project && !effectiveAllowProject {
-                return ToolApprovalOutcome(approval: .session, key: "a")
+                return action.allowSessionGrant
+                    ? ToolApprovalOutcome(approval: .session, key: "a")
+                    : ToolApprovalOutcome(approval: .once, key: "y")
             }
             if parsed == .alwaysWeb && !effectiveAllowAlwaysWeb {
                 return ToolApprovalOutcome(approval: .once, key: "y")

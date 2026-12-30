@@ -45,6 +45,10 @@ enum WorkspaceRunner {
         /// Full tokenized command used for strict allowlist matching (`run:swift test --filter Foo`).
         let matchTokens: [String]
         let forcePrompt: Bool
+        /// True when the user can grant session-only approval (`Allow "<cmd>" this chat`)
+        /// even if `forcePrompt` blocks persistent disk allowlists. Always `false` for
+        /// hard-destructive or privileged commands (`rm`, `sudo`, `git push`, `| sh`, etc.).
+        let allowSessionGrant: Bool
         let isReadOnlySafe: Bool
         let warningLines: [String]
         let workspaceName: String
@@ -84,6 +88,7 @@ enum WorkspaceRunner {
                 matchTarget: matchTokens.isEmpty ? nil : "run:\(matchTokens.joined(separator: " "))",
                 preview: previewText,
                 forcePrompt: forcePrompt,
+                allowSessionGrant: allowSessionGrant,
                 warningLines: warningLines
             )
         }
@@ -330,6 +335,496 @@ enum WorkspaceRunner {
         let tokens = tokenizeWhitespace(command)
         let first = tokens.first.map(normalizeBinaryName) ?? "command"
         return "run:\(first)"
+    }
+
+    /// Fail-closed gate for session-scoped approval (`Allow in this chat`) of shell-executed
+    /// commands (`forcePrompt == true`). Returns a distinct `"shell:<bin>"` scope ONLY for
+    /// single-command or safe read-only-filtered pipelines using an explicit allowlist of
+    /// non-destructive binaries with zero command substitution, zero multi-command chaining,
+    /// zero unsafe redirections, and zero destructive/network script calls.
+    ///
+    /// Returns `nil` (forcing strict `Run once`) for everything else so shell approvals can
+    /// never collide with direct-exec `"run:<bin>"` grants or escalate via chaining/bypasses.
+    static func sessionGrantShellScope(for command: String) -> String? {
+        let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        for scalar in trimmed.unicodeScalars {
+            if scalar.value == 0 || (scalar.value < 0x20 && scalar != "\n" && scalar != "\r" && scalar != "\t") {
+                return nil
+            }
+        }
+
+        // Parse lines into shell command line(s) vs single heredoc body (if any).
+        // Reject here-strings (`<<<`), multiple heredocs, unclosed heredocs, or multiple
+        // shell command lines outside the heredoc body.
+        let lines = trimmed
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+        var heredocMarker: String? = nil
+        var heredocStripTabs = false
+        var sawHeredoc = false
+        var heredocBodyLines: [String] = []
+        var shellLines: [String] = []
+        for line in lines {
+            if let marker = heredocMarker {
+                let candidate = heredocStripTabs ? String(line.drop(while: { $0 == "\t" })) : line
+                if candidate == marker {
+                    heredocMarker = nil
+                    heredocStripTabs = false
+                } else {
+                    heredocBodyLines.append(line)
+                }
+                continue
+            }
+            let strippedLine = line.trimmingCharacters(in: .whitespaces)
+            if strippedLine.isEmpty { continue }
+            shellLines.append(line)
+
+            // Scan line outside single/double quotes for `<<` / `<<<` heredoc operators.
+            let lineChars = Array(line)
+            var inS = false
+            var inD = false
+            var esc = false
+            var idx = 0
+            while idx < lineChars.count {
+                let ch = lineChars[idx]
+                if esc { esc = false; idx += 1; continue }
+                if ch == "\\" && !inS { esc = true; idx += 1; continue }
+                if ch == "'" && !inD { inS.toggle(); idx += 1; continue }
+                if ch == "\"" && !inS { inD.toggle(); idx += 1; continue }
+                if !inS && !inD && ch == "<" && idx + 1 < lineChars.count && lineChars[idx + 1] == "<" {
+                    // Reject `<<<` (here-string) and multiple heredocs on the same line.
+                    if idx + 2 < lineChars.count && lineChars[idx + 2] == "<" { return nil }
+                    if sawHeredoc { return nil }
+                    var j = idx + 2
+                    var stripTabs = false
+                    if j < lineChars.count && lineChars[j] == "-" {
+                        stripTabs = true
+                        j += 1
+                    }
+                    while j < lineChars.count && (lineChars[j] == " " || lineChars[j] == "\t") { j += 1 }
+                    let delimStart = j
+                    while j < lineChars.count && !lineChars[j].isWhitespace && lineChars[j] != ";" && lineChars[j] != "|" && lineChars[j] != "&" {
+                        j += 1
+                    }
+                    let rawDelim = String(lineChars[delimStart..<j])
+                    // Require a quoted or backslash-escaped delimiter (`<<'EOF'`, `<<"EOF"`, `<<\EOF`)
+                    // so POSIX sh NEVER evaluates `$(...)`, backticks, or variables inside the body.
+                    let isQuotedDelim =
+                        (rawDelim.hasPrefix("'") && rawDelim.hasSuffix("'") && rawDelim.count >= 3) ||
+                        (rawDelim.hasPrefix("\"") && rawDelim.hasSuffix("\"") && rawDelim.count >= 3) ||
+                        (rawDelim.hasPrefix("\\") && rawDelim.count >= 2)
+                    guard isQuotedDelim else { return nil }
+                    let cleaned = rawDelim.trimmingCharacters(in: CharacterSet(charactersIn: "'\"\\"))
+                    guard !cleaned.isEmpty,
+                          cleaned.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" }) else {
+                        return nil
+                    }
+                    heredocMarker = cleaned
+                    heredocStripTabs = stripTabs
+                    sawHeredoc = true
+                    idx = j
+                    continue
+                }
+                idx += 1
+            }
+        }
+        // Fail closed if a heredoc was never closed or if there are multiple shell command lines.
+        guard heredocMarker == nil, shellLines.count == 1 else { return nil }
+        let shellLine = shellLines[0]
+
+        // Scan top-level shell syntax on the single command line.
+        // Reject command substitution `$(`, backticks, process substitution `<(` / `>(`,
+        // chaining (`;`, `&&`, `||`, `&`), subshells `(`, brace groups `{`, and unsafe redirections.
+        var pipeStages: [String] = []
+        var cur = ""
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        let chars = Array(shellLine)
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if escaped {
+                cur.append(ch)
+                escaped = false
+                i += 1
+                continue
+            }
+            if ch == "\\" && !inSingle {
+                escaped = true
+                cur.append(ch)
+                i += 1
+                continue
+            }
+            if ch == "'" && !inDouble {
+                inSingle.toggle()
+                cur.append(ch)
+                i += 1
+                continue
+            }
+            if ch == "\"" && !inSingle {
+                inDouble.toggle()
+                cur.append(ch)
+                i += 1
+                continue
+            }
+            if !inSingle {
+                // Command substitution is active both unquoted and inside double quotes.
+                if ch == "`" { return nil }
+                if ch == "$", i + 1 < chars.count, chars[i + 1] == "(" { return nil }
+            }
+            if !inSingle && !inDouble {
+                if ch == ";" { return nil }
+                if ch == "&" {
+                    // Allow `&` ONLY in safe fd redirections `>&1` / `>&2` (not `&&`, `&>`, or background `&`).
+                    let prevIsGt = i > 0 && chars[i - 1] == ">"
+                    let nextIsFd = (i + 1 < chars.count) && (chars[i + 1] == "1" || chars[i + 1] == "2")
+                    let afterFdOk = (i + 2 >= chars.count) || chars[i + 2].isWhitespace || chars[i + 2] == "|"
+                    guard prevIsGt && nextIsFd && afterFdOk else { return nil }
+                }
+                if ch == "(" || ch == ")" || ch == "{" || ch == "}" { return nil }
+                if (ch == "<" || ch == ">"), i + 1 < chars.count, chars[i + 1] == "(" { return nil }
+                if ch == "|" {
+                    // Reject `||` and `|&`.
+                    if i + 1 < chars.count, (chars[i + 1] == "|" || chars[i + 1] == "&") {
+                        return nil
+                    }
+                    pipeStages.append(cur)
+                    cur = ""
+                    i += 1
+                    continue
+                }
+            }
+            cur.append(ch)
+            i += 1
+        }
+        if inSingle || inDouble || escaped { return nil }
+        pipeStages.append(cur)
+        guard !pipeStages.isEmpty else { return nil }
+
+        // Reject unsafe output redirections anywhere on the shell line (outside quotes).
+        if hasUnsafeOutputRedirection(shellLine) {
+            return nil
+        }
+
+        // Strict allowlist of primary binaries eligible for `"shell:<bin>"` session grants.
+        let safePrimaryBins: Set<String> = [
+            "python", "python3", "node", "deno", "bun", "ruby", "perl", "php",
+            "swift", "swiftc", "xcodebuild", "cargo", "rustc", "go", "make", "cmake", "ninja",
+            "npm", "npx", "pnpm", "yarn", "uv", "pytest", "ruff", "mypy", "flake8", "black",
+            "prettier", "eslint", "tsc", "tsx", "ts-node", "vitest", "jest",
+            "clang", "gcc", "g++", "javac", "java", "gradle", "mvn",
+            "git", "rg", "grep", "egrep", "fgrep", "ls", "find", "wc", "sort", "uniq",
+            "head", "tail", "cat", "sed", "awk", "jq", "stat", "file", "du", "df",
+            "tree", "diff", "md5", "shasum", "sha256sum", "echo", "printf", "cut", "tr",
+        ]
+        // Downstream pipeline stages may ONLY be pure read-only filters (no sed/awk).
+        let safePipeFilterBins: Set<String> = [
+            "head", "tail", "wc", "sort", "uniq", "grep", "egrep", "fgrep", "rg",
+            "cut", "tr", "jq", "cat", "nl", "fmt", "fold", "column", "paste", "comm",
+            "diff",
+        ]
+        let scriptInterpreterBins: Set<String> = [
+            "python", "python3", "node", "deno", "bun", "ruby", "perl", "php", "tsx", "ts-node", "swift",
+        ]
+
+        var primaryBin: String? = nil
+        for (stageIdx, stage) in pipeStages.enumerated() {
+            let toks = tokenizeWhitespace(stage)
+            guard let rawBin = toks.first, !rawBin.isEmpty else { return nil }
+            // Reject quoted, escaped, path-qualified, env-assignment, or glob binary tokens.
+            guard rawBin.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "_" || $0 == "-" || $0 == "." || $0 == "+" }),
+                  !rawBin.hasPrefix("."), !rawBin.hasPrefix("-") else {
+                return nil
+            }
+            let baseBin = rawBin.lowercased()
+            if stageIdx == 0 {
+                guard safePrimaryBins.contains(baseBin) else { return nil }
+                primaryBin = baseBin
+            } else {
+                guard safePipeFilterBins.contains(baseBin) else { return nil }
+            }
+
+            if !validateSafeShellStageArgs(bin: baseBin, toks: toks, rawStage: stage) {
+                return nil
+            }
+        }
+
+        guard let resolvedPrimary = primaryBin else { return nil }
+
+        // If running an interpreter or heredoc script, inspect full script content
+        // (normalized for whitespace before parentheses) for destructive, process-exec,
+        // network/exfil, or outside-workspace sensitive path access.
+        let isSwiftInline = resolvedPrimary == "swift" && (sawHeredoc || tokenizeWhitespace(pipeStages[0]).contains("-e"))
+        if (scriptInterpreterBins.contains(resolvedPrimary) && (resolvedPrimary != "swift" || isSwiftInline)) || sawHeredoc {
+            let fullBody = sawHeredoc ? (shellLine + "\n" + heredocBodyLines.joined(separator: "\n")) : shellLine
+            if containsDestructiveScriptAPI(fullBody) {
+                return nil
+            }
+        }
+
+        return "shell:\(resolvedPrimary)"
+    }
+
+    private static func hasUnsafeOutputRedirection(_ shellLine: String) -> Bool {
+        let chars = Array(shellLine)
+        var inSingle = false
+        var inDouble = false
+        var escaped = false
+        var i = 0
+        while i < chars.count {
+            let ch = chars[i]
+            if escaped {
+                escaped = false
+                i += 1
+                continue
+            }
+            if ch == "\\" && !inSingle {
+                escaped = true
+                i += 1
+                continue
+            }
+            if ch == "'" && !inDouble {
+                inSingle.toggle()
+                i += 1
+                continue
+            }
+            if ch == "\"" && !inSingle {
+                inDouble.toggle()
+                i += 1
+                continue
+            }
+            if !inSingle && !inDouble && ch == ">" {
+                var j = i + 1
+                if j < chars.count && chars[j] == ">" { j += 1 }
+                while j < chars.count && (chars[j] == " " || chars[j] == "\t") { j += 1 }
+                var target = ""
+                if j < chars.count && chars[j] == "&" {
+                    target.append("&")
+                    j += 1
+                }
+                while j < chars.count && !chars[j].isWhitespace && chars[j] != ";" && chars[j] != "|" && chars[j] != "&" {
+                    target.append(chars[j])
+                    j += 1
+                }
+                // Allow harmless fd redirection (`>&1`, `>&2`) or `/dev/null` only.
+                if target == "/dev/null" || target == "&1" || target == "&2" {
+                    i = j
+                    continue
+                }
+                // Fail closed on empty, quoted/escaped/globbed, absolute, home, traversal, or dotfile paths
+                // (including nested dotfiles like `sub/.git/hooks/...`).
+                guard !target.isEmpty,
+                      target.allSatisfy({ $0.isLetter || $0.isNumber || $0 == "." || $0 == "_" || $0 == "-" || $0 == "/" }),
+                      !target.hasPrefix("/"),
+                      !target.hasSuffix("/") else {
+                    return true
+                }
+                for seg in target.split(separator: "/") {
+                    if seg == ".." || seg.hasPrefix(".") {
+                        return true
+                    }
+                }
+                i = j
+                continue
+            }
+            i += 1
+        }
+        return false
+    }
+
+    private static func unescapeShellToken(_ raw: String) -> String {
+        var out = ""
+        var inSingle = false
+        var inDouble = false
+        var esc = false
+        for ch in raw {
+            if esc {
+                out.append(ch)
+                esc = false
+                continue
+            }
+            if ch == "\\" && !inSingle {
+                esc = true
+                continue
+            }
+            if ch == "'" && !inDouble {
+                inSingle.toggle()
+                continue
+            }
+            if ch == "\"" && !inSingle {
+                inDouble.toggle()
+                continue
+            }
+            out.append(ch)
+        }
+        return out
+    }
+
+    private static func validateSafeShellStageArgs(bin: String, toks: [String], rawStage: String) -> Bool {
+        let unescaped = toks.map(unescapeShellToken)
+        let lowerToks = unescaped.map { $0.lowercased() }
+
+        // Reuse the runner's existing flag-hardening checks across every stage.
+        if hasDangerousRunnerFlags(binary: bin, tokens: unescaped) {
+            return false
+        }
+
+        switch bin {
+        case "find":
+            let forbidden: Set<String> = ["-delete", "-exec", "-execdir", "-ok", "-okdir", "-fls", "-fprint", "-fprint0", "-fprintf"]
+            if lowerToks.contains(where: { forbidden.contains($0) }) { return false }
+            return true
+        case "sort":
+            for t in lowerToks.dropFirst() {
+                if t == "-o" || t.hasPrefix("-o") || t == "--output" || t.hasPrefix("--output=") || t.hasPrefix("--compress-program") {
+                    return false
+                }
+            }
+            return true
+        case "rg":
+            for t in lowerToks.dropFirst() {
+                if t == "--pre" || t.hasPrefix("--pre=") || t == "--pre-glob" || t.hasPrefix("--pre-glob=") {
+                    return false
+                }
+            }
+            return true
+        case "sed":
+            for t in lowerToks.dropFirst() {
+                if t == "-i" || t.hasPrefix("-i") || t == "--in-place" || t.hasPrefix("--in-place=") || t == "-f" || t.hasPrefix("-f") || t == "--file" || t.hasPrefix("--file=") {
+                    return false
+                }
+                // Reject bundled short flags containing `i` or `f` (e.g. `-Ei`, `-ni`).
+                if t.hasPrefix("-") && !t.hasPrefix("--") && t.dropFirst().contains(where: { $0 == "i" || $0 == "f" }) {
+                    return false
+                }
+            }
+            // Reject GNU sed execute (`e`) or file-write (`w`) commands.
+            let loweredStage = rawStage.lowercased()
+            if loweredStage.range(of: #"(?:^|['";\s0-9$,/])[ew](?:\s|$|['";])"#, options: .regularExpression) != nil {
+                return false
+            }
+            return true
+        case "awk":
+            for t in lowerToks.dropFirst() {
+                if t == "-f" || t.hasPrefix("-f") || t == "--file" || t.hasPrefix("--file=") {
+                    return false
+                }
+            }
+            let lowered = rawStage.lowercased()
+            if lowered.contains("system") || lowered.contains("getline") || lowered.contains(">") || lowered.contains("|") {
+                return false
+            }
+            return true
+        case "git":
+            if hasDangerousGitFlags(unescaped) { return false }
+            // Only allow read-only git subcommands and forbid `-c` / `--git-dir` / `--work-tree` / `--exec-path`.
+            let safeGitSubs: Set<String> = [
+                "status", "log", "diff", "show", "branch", "tag", "rev-parse", "rev-list",
+                "ls-files", "ls-tree", "blame", "shortlog", "describe", "grep", "cat-file",
+                "merge-base", "name-rev", "check-ignore",
+            ]
+            var idx = 1
+            var foundSub: String? = nil
+            while idx < unescaped.count {
+                let raw = unescaped[idx]
+                let t = raw.lowercased()
+                if raw == "-C" {
+                    idx += 2
+                    continue
+                }
+                if t == "-c" || t.hasPrefix("-c") || t.hasPrefix("--config") ||
+                   t.hasPrefix("--git-dir") || t.hasPrefix("--work-tree") || t.hasPrefix("--exec-path") {
+                    return false
+                }
+                if t.hasPrefix("-") {
+                    idx += 1
+                    continue
+                }
+                foundSub = t
+                break
+            }
+            guard let sub = foundSub, safeGitSubs.contains(sub) else { return false }
+            let rest = unescaped.dropFirst(idx + 1)
+            for r in rest {
+                let rl = r.lowercased()
+                if rl == "--output" || rl.hasPrefix("--output=") || rl == "--ext-diff" {
+                    return false
+                }
+                if sub == "grep" && (r == "-O" || rl.hasPrefix("-o") && r.hasPrefix("-O") || rl == "--open-files-in-pager" || rl.hasPrefix("--open-files-in-pager=")) {
+                    return false
+                }
+                if (sub == "branch" || sub == "tag") &&
+                   (r == "-d" || r == "-D" || r == "-f" || r == "-m" || r == "-M" || r == "-c" || r == "-C" ||
+                    rl == "--delete" || rl == "--force" || rl == "--move" || rl == "--copy") {
+                    return false
+                }
+            }
+            return true
+        default:
+            return true
+        }
+    }
+
+    private static func containsDestructiveScriptAPI(_ text: String) -> Bool {
+        // Strip benign shebang lines (`#!/usr/bin/env ...`) before scanning so `/usr/` isn't a false positive.
+        let withoutShebang = text
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("#!/usr/bin/env") }
+            .joined(separator: "\n")
+        // Collapse spaces/tabs before `(` so `os.remove ('x')` matches `os.remove(`.
+        let collapsed = withoutShebang
+            .lowercased()
+            .replacingOccurrences(of: #"[ \t]+\("#, with: "(", options: .regularExpression)
+        let forbiddenLiterals: [String] = [
+            // Deletion / filesystem mutation
+            "shutil.rmtree", "os.remove(", "os.unlink(", "os.rmdir(", "os.removedirs(",
+            ".unlink(", ".rmdir(", "fs.rm(", "rmsync(", "unlinksync(", "rmdirsync(",
+            "fs.unlink(", "fs.rmdir(", ".rmsync(", ".unlinksync(", ".rmdirsync(",
+            "fileutils.rm", "file.delete(", "file.unlink(",
+            "from os import", "from subprocess import", "from shutil import",
+            "import shutil as", "import subprocess as", "import os as",
+            // Process / shell execution
+            "os.system(", "os.popen(", "os.exec", "os.spawn", "subprocess.", "pty.spawn(",
+            "child_process", "execsync(", "spawnsync(", "execfile(", "execfilesync(",
+            "open3.", "kernel.system", "shell_exec(", "passthru(", "proc_open(",
+            // Network / exfiltration
+            "urllib.request", "http.client", "httpx.", "aiohttp", "net/http",
+            // Sensitive paths outside workspace
+            "/etc/", "/system/", "/usr/", "~/.ssh", "~/.zshrc", "~/.bashrc", "~/.aws",
+            "/.ssh/", "/.zshrc", "/.bashrc", "path.home(", "expanduser(", "os.homedir(",
+        ]
+        if forbiddenLiterals.contains(where: { collapsed.contains($0) }) {
+            return true
+        }
+        // Word-boundary regex checks to catch bare `system(`, `fetch(`, `requests.`, `socket.`
+        // without false-positiving on `prefetch(`, `pull_requests.`, or `websocket.`.
+        let boundaryPatterns = [
+            #"(?<![a-z0-9_])system\("#,
+            #"(?<![a-z0-9_])popen\("#,
+            #"(?<![a-z0-9_])fetch\("#,
+            #"(?<![a-z0-9_])requests\."#,
+            #"(?<![a-z0-9_])socket\."#,
+        ]
+        for pat in boundaryPatterns {
+            if collapsed.range(of: pat, options: .regularExpression) != nil {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// Returns true for commands that MUST always require one-time confirmation (never eligible
+    /// for session-scoped `Allow in this chat`).
+    static func isHardDestructiveCommand(_ command: String) -> Bool {
+        if let tokens = parseStrictDirectArgv(command), !isDangerousCommand(command).dangerous {
+            _ = tokens
+            return false
+        }
+        return sessionGrantShellScope(for: command) == nil
     }
 
     static func isDangerousCommand(_ command: String) -> (dangerous: Bool, reason: String?) {
@@ -1101,14 +1596,16 @@ enum WorkspaceRunner {
         let readOnlySafe = directReadOnlySafe || (compoundReadOnly?.allPathsInsideWorkspace == true)
         let outsideReadOnly = !readOnlySafe && (compoundReadOnly != nil)
         let useShell = (strictArgv == nil) || (safety.dangerous && !directReadOnlySafe)
-        let scope = outsideReadOnly ? "run:read-only" : canonicalScopePrefix(for: command)
+        let forcePrompt = readOnlySafe ? false : (outsideReadOnly ? false : safety.dangerous)
+        let shellScope: String? = forcePrompt ? sessionGrantShellScope(for: command) : nil
+        let scope = outsideReadOnly ? "run:read-only" : (shellScope ?? canonicalScopePrefix(for: command))
         let matchTokens: [String] = {
             if outsideReadOnly {
                 return compoundReadOnly?.singleCommandTokens ?? ["read-only"]
             }
             return !safety.dangerous ? (strictArgv ?? []) : []
         }()
-        let forcePrompt = readOnlySafe ? false : (outsideReadOnly ? false : safety.dangerous)
+        let allowSessionGrant = !forcePrompt || (shellScope != nil)
         let warnings: [String] = {
             if readOnlySafe { return [] }
             if outsideReadOnly {
@@ -1127,6 +1624,7 @@ enum WorkspaceRunner {
             scopePrefix: scope,
             matchTokens: matchTokens,
             forcePrompt: forcePrompt,
+            allowSessionGrant: allowSessionGrant,
             isReadOnlySafe: readOnlySafe,
             warningLines: warnings,
             workspaceName: workspace.displayName
