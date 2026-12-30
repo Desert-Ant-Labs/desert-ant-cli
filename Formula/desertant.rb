@@ -10,6 +10,8 @@ class Desertant < Formula
   base = "https://github.com/Desert-Ant-Labs/desert-ant-cli/releases/download/v#{version}"
 
   on_macos do
+    depends_on macos: :sonoma
+
     on_arm do
       url "#{base}/desertant-darwin-arm64.tar.gz"
       sha256 "SHA256_DARWIN_ARM64"
@@ -31,8 +33,6 @@ class Desertant < Formula
     url :stable
     strategy :github_latest
   end
-
-  depends_on macos: :sonoma
 
   def install
     # The binary looks for its resource bundles and fonts beside itself.
