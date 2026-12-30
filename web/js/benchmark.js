@@ -372,12 +372,17 @@ async function streamSinglePrompt({ target, prompt, maxTokens, signal, onUpdate 
         const totalChars = reasoningText.length + rawContent.length;
         chunkCount += 1;
         const estTok = Math.max(chunkCount, Math.round(totalChars / 4));
-        const decodeSec = Math.max(0.001, (now - firstTokenAt) / 1000);
+        const decodeMs = now - firstTokenAt;
+        // Wait until at least 200ms and 6 tokens have elapsed past the first token so an
+        // initial SSE burst never divides by 1ms and spikes to 1,000+ tok/s.
+        const liveTokPerSec = decodeMs >= 200 && estTok >= 6
+          ? (estTok - 1) / (decodeMs / 1000)
+          : 0;
         onUpdate?.({
           text,
           elapsedMs: now - started,
           ttftMs: firstTokenAt - started,
-          liveTokPerSec: estTok / decodeSec,
+          liveTokPerSec,
           tokens: estTok,
         });
       }
@@ -1088,7 +1093,8 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
           onUpdate: (u) => {
             if (status) {
               const step = u.stepLabel ? ` · ${u.stepLabel}` : "";
-              status.textContent = `${target.displayName}${step} · ${fmtRate(u.liveTokPerSec)} tok/s · ${fmtMs(u.ttftMs)} ttft · ${u.tokens} tok`;
+              const rate = u.liveTokPerSec > 0 ? `${fmtRate(u.liveTokPerSec)} tok/s · ` : "";
+              status.textContent = `${target.displayName}${step} · ${rate}${fmtMs(u.ttftMs)} ttft · ${u.tokens} tok`;
             }
           },
         });
