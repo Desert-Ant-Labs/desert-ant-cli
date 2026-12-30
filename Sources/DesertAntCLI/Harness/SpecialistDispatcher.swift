@@ -34,7 +34,7 @@ enum SpecialistDispatcher {
                 ]),
                 "options": .object([
                     "type": .string("object"),
-                    "description": .string("Optional specialist-specific key/value flags."),
+                    "description": .string("Optional specialist-specific key/value flags (for example output and force for clear; find or people for face; timestamps for voz; has/not/best/sort for eye)."),
                 ]),
             ]),
             "required": .array([.string("specialist"), .string("input")]),
@@ -45,6 +45,17 @@ enum SpecialistDispatcher {
             description: "Run one of Desert Ant's local on-device specialist models. Available: \(catalog).",
             parameters: schema
         )
+    }
+
+    /// Concise steering guidance injected when local specialist tools are enabled.
+    static func promptBlock() -> String {
+        """
+        Local on-device Desert Ant specialist models are available through run_specialist(specialist, input, options):
+        - Text specialists (pass raw text in input): redact (multilingual PII redaction), tongue (language ID across 84 languages), gist (topic tags), toxic (hate-speech triage), title (short factual title + description), emo (emoji suggestion).
+        - Audio/video specialists (pass a local file path in input): voz (speech transcription with timestamps), who (speaker diarization), clear (speech denoising; pass options: {"output": "<path>", "force": true}), uhm (filler-word timestamps), clips (highlight selection), ear (spoken language ID), groove (tempo/beats).
+        - Image specialists (pass a local file or folder path in input): eye (scene/faces/sharpness/keeper analysis), face (face detection/matching; pass a folder in input with options: {"find": "<reference_image>"} or {"people": true}), moderator (NSFW safety check).
+        Always call run_specialist for these tasks instead of downloading external models (such as whisper), installing audio/vision packages, writing brittle regexes, or guessing.
+        """
     }
 
     enum UnwrapResult: Sendable {

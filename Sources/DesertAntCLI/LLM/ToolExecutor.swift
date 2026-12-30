@@ -75,13 +75,10 @@ struct ToolExecutor {
             defs.append(WebFetchTool.definition())
         }
         if specialists {
-            let deferToTerminalOrMCP = (workspace?.writable == true) && compactSpecialists && allowedAttachmentPaths.isEmpty
-            if !deferToTerminalOrMCP {
-                if compactSpecialists {
-                    defs.append(SpecialistDispatcher.definition())
-                } else {
-                    defs += SpecialistToolRegistry.definitions()
-                }
+            if compactSpecialists {
+                defs.append(SpecialistDispatcher.definition())
+            } else {
+                defs += SpecialistToolRegistry.definitions()
             }
         }
         if let artifactStore, !artifactStore.list().isEmpty {

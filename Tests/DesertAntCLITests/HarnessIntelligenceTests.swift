@@ -119,6 +119,15 @@ final class HarnessIntelligenceTests: XCTestCase {
 
         XCTAssertEqual(compact.definitions().map(\.name), [SpecialistDispatcher.toolName])
         XCTAssertGreaterThan(full.definitions().count, 10)
+
+        // Writable workspace sessions with specialists enabled must still expose `run_specialist`.
+        let wsTmp = FileManager.default.temporaryDirectory.appendingPathComponent("da-spec-ws-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: wsTmp, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: wsTmp) }
+        let ws = try WorkspaceScope(directory: wsTmp.path, writable: true)
+        let wsCompact = ToolExecutor(specialists: true, compactSpecialists: true, workspace: ws, web: false, permissions: perms)
+        XCTAssertTrue(wsCompact.definitions().map(\.name).contains(SpecialistDispatcher.toolName))
+        XCTAssertTrue(SpecialistDispatcher.promptBlock().contains("run_specialist"))
         // Backward compatibility: direct desertant_<id> names remain accepted.
         XCTAssertTrue(compact.allowedToolNames().contains("desertant_redact"))
         XCTAssertTrue(compact.allowedToolNames().contains("redact"))

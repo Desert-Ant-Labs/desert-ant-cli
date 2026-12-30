@@ -168,7 +168,22 @@ enum SpecialistToolRegistry {
             opts.noColor = true
             let capture = Batch()
             let capturedOut = Output(options: opts, batch: capture)
-            try await runner.run(resolvedInput, arguments: runArgs, out: capturedOut)
+            if runner.inputKind != .text {
+                let expanded = try Inputs.expand([resolvedInput], kind: runner.inputKind, recursive: false)
+                if let set = runner as? any SetRunner, set.wantsSet(runArgs) || expanded.isBatch {
+                    try await set.runSet(expanded.files, batch: expanded.isBatch, arguments: runArgs, out: capturedOut)
+                } else if expanded.isBatch {
+                    for file in expanded.files {
+                        try await runner.run(file, arguments: runArgs, out: capturedOut)
+                    }
+                } else if let single = expanded.files.first {
+                    try await runner.run(single, arguments: runArgs, out: capturedOut)
+                } else {
+                    try await runner.run(resolvedInput, arguments: runArgs, out: capturedOut)
+                }
+            } else {
+                try await runner.run(resolvedInput, arguments: runArgs, out: capturedOut)
+            }
 
             let elapsedMs = (Date().timeIntervalSinceReferenceDate - start) * 1000.0
             let payload = encodeCaptured(capture.all, maxChars: maxPayloadChars)
