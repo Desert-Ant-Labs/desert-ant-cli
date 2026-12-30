@@ -1477,9 +1477,9 @@ enum LLMRuntime {
             }
             return max(box.chunkCount, box.text.count / 4)
         }()
-        let promptTokens = max(0, session.position - generatedTokens)
         let memSnap = LLMMemory.currentMemorySnapshot()
         let genStats = session.lastGenerationStats
+        let promptTokens = genStats?.promptTokens ?? max(0, session.position - generatedTokens)
         let metrics = LLMGenerationMetrics(
             promptTokens: promptTokens,
             generatedTokens: generatedTokens,

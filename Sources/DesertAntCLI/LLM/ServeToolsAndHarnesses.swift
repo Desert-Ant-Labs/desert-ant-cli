@@ -944,6 +944,19 @@ enum ServeToolCodec {
                         }
                         out.append(.object(pairs))
                     }
+                } else if m.hasMultimodalParts {
+                    let arr: [LLMJinjaValue] = m.parts.map { part in
+                        switch part {
+                        case .text(let s):
+                            return .object([("type", .string("text")), ("text", .string(s))])
+                        case .image:
+                            return .object([("type", .string("image"))])
+                        }
+                    }
+                    out.append(.object([
+                        ("role", .string("user")),
+                        ("content", .array(arr)),
+                    ]))
                 } else {
                     out.append(.object([
                         ("role", .string("user")),
