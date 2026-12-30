@@ -369,7 +369,7 @@ function init() {
   el("bench-btn").innerHTML = `${ICONS.gauge}<span class="bench-btn-label">Benchmark</span>`;
   el("sessions-btn").innerHTML = `${ICONS.history}<span class="bench-btn-label">History</span>`;
   el("sessions-close").innerHTML = ICONS.x;
-  el("cron-btn").innerHTML = `${ICONS.clock}<span class="bench-btn-label">Cron</span><span class="cron-btn-count" id="cron-btn-count" hidden>0</span>`;
+  el("cron-btn").innerHTML = `${ICONS.clock}<span class="bench-btn-label">Schedule</span><span class="cron-btn-count" id="cron-btn-count" hidden>0</span>`;
   el("cron-close").innerHTML = ICONS.x;
   el("files-pane-btn").innerHTML = `${ICONS.folder}<span class="bench-btn-label">Files</span>`;
   el("ws-pane-close").innerHTML = ICONS.x;
@@ -7132,7 +7132,7 @@ const SLASH_COMMANDS = [
   { name: "/mode", args: "[plan|ask|auto-edit]", desc: "Switch between Plan first, Ask, and Auto-edit (Shift+Tab)" },
   { name: "/skills", args: "", desc: "Show reusable writing and coding slash skills" },
   { name: "/files", args: "", desc: "Toggle the file pane" },
-  { name: "/cron", args: "", desc: "Manage scheduled local tasks" },
+  { name: "/schedule", args: "", desc: "Manage scheduled local tasks" },
   { name: "/git", args: "[status|diff|log|branch]", desc: "Inspect Git status, diff, or log" },
   { name: "/agents", args: "", desc: "View or edit AGENTS.md" },
   { name: "/folder", args: "", desc: "Choose working folder" },
@@ -7158,7 +7158,7 @@ const SLASH_ALIASES = {
   "/attach": "/file",
   "/plan": "/mode",
   "/history": "/sessions",
-  "/schedule": "/cron",
+  "/cron": "/schedule",
 };
 
 function closeSlashPopover() {
@@ -7687,6 +7687,7 @@ function runSlashCommand(cmd, arg) {
       return;
     }
 
+    case "/schedule":
     case "/cron":
       openCronModal();
       return;
