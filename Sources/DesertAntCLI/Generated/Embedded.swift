@@ -19259,6 +19259,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
   let roundChunkCount = 0;
   let roundCharCount = 0;
   let firstTokenAt = null;
+  let roundFirstTokenAt = null;
   const stepEntries = [];
 
   const statusLabelEl = statusRow.querySelector(".turn-status-label");
@@ -19342,10 +19343,15 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
     }
 
     if (statusSpeedEl) {
-      if (firstTokenAt && !runningTools && !awaitingUserApproval && estTok > 0) {
-        const genSecs = (now - firstTokenAt) / 1000;
-        if (genSecs >= 0.45) {
-          statusSpeedEl.textContent = `${(estTok / genSecs).toFixed(1)} tok/s`;
+      const roundEst = roundCharCount > 0
+        ? Math.max(roundChunkCount, Math.round(roundCharCount / 3.8))
+        : roundChunkCount;
+      // Measure live decode speed for the current streaming round only, never across
+      // tool execution, approval waits, or multi-round prompt prefill.
+      if (roundFirstTokenAt && !runningTools && !awaitingUserApproval && roundEst >= 6) {
+        const genSecs = (now - roundFirstTokenAt) / 1000;
+        if (genSecs >= 0.35) {
+          statusSpeedEl.textContent = `${((roundEst - 1) / genSecs).toFixed(1)} tok/s`;
           statusSpeedEl.hidden = false;
         } else {
           statusSpeedEl.hidden = true;
@@ -19552,6 +19558,9 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
     const toolRepeatCounts = new Map();
     const HARD_TOOL_REPEAT_LIMIT = 8;
     for (let round = 0; MAX_TOOL_ROUNDS === 0 || round <= MAX_TOOL_ROUNDS; round++) {
+      roundFirstTokenAt = null;
+      roundChunkCount = 0;
+      roundCharCount = 0;
       const isFinalSynthesisRound = forceSynthesisNext || (MAX_TOOL_ROUNDS > 0 && round === MAX_TOOL_ROUNDS);
       const savedFinalThinking = finalThinking;
       const savedAccumulatedThinkMs = accumulatedThinkMs;
@@ -19903,6 +19912,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
               firstTokenAt = now;
               state.warmedModels.add(activeSpec);
             }
+            if (!roundFirstTokenAt) roundFirstTokenAt = now;
             roundChunkCount += 1;
             roundCharCount += delta.reasoning_content.length;
             roundReasoning += delta.reasoning_content;
@@ -19915,6 +19925,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
               firstTokenAt = now;
               state.warmedModels.add(activeSpec);
             }
+            if (!roundFirstTokenAt) roundFirstTokenAt = now;
             roundChunkCount += 1;
             roundCharCount += delta.content.length;
             roundRaw += delta.content;
@@ -19927,6 +19938,8 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
               firstTokenAt = now;
               state.warmedModels.add(activeSpec);
             }
+            if (!roundFirstTokenAt) roundFirstTokenAt = now;
+            let tcChars = 0;
             for (const tc of delta.tool_calls) {
               const idx = tc.index ?? 0;
               const cur = toolCallsByIndex.get(idx) || {
@@ -19935,9 +19948,19 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
                 function: { name: "", arguments: "" },
               };
               if (tc.id) cur.id = tc.id;
-              if (tc.function?.name) cur.function.name += tc.function.name;
-              if (tc.function?.arguments) cur.function.arguments += tc.function.arguments;
+              if (tc.function?.name) {
+                cur.function.name += tc.function.name;
+                tcChars += tc.function.name.length;
+              }
+              if (tc.function?.arguments) {
+                cur.function.arguments += tc.function.arguments;
+                tcChars += tc.function.arguments.length;
+              }
               toolCallsByIndex.set(idx, cur);
+            }
+            if (tcChars > 0) {
+              roundChunkCount += 1;
+              roundCharCount += tcChars;
             }
             if (roundReasoning) scheduleRender();
           }
@@ -19966,6 +19989,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         : roundChunkCount;
       const roundExactTok = Number(roundUsage?.completion_tokens || 0);
       completedRoundsTokens += Math.max(roundEstTok, roundExactTok);
+      roundFirstTokenAt = null;
       roundChunkCount = 0;
       roundCharCount = 0;
 
