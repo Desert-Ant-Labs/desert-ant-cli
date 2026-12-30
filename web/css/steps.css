@@ -836,30 +836,6 @@
   gap: 10px;
 }
 
-.ws-browse-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  margin-left: -6px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: transparent;
-  color: var(--chat-ink-secondary);
-  cursor: pointer;
-  flex: none;
-  transition: background 140ms ease, color 140ms ease;
-}
-
-.ws-browse-btn:hover,
-.ws-browse-btn[aria-pressed="true"] {
-  background: var(--chat-fill);
-  color: var(--chat-ink);
-}
-
 /* Inline Tool Card enhancements */
 
 .tool-card.is-awaiting-approval {

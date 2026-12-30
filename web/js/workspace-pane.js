@@ -26,13 +26,14 @@ import {
   matchProtectedPattern,
 } from "./workspace-doc.js";
 import { renderFilesBrowserView as renderFilesBrowser } from "./workspace-browser.js";
+import { createFilePicker, buildOutlinePopoverHTML, bindOutlinePopovers } from "./workspace-pickers.js";
 
 export { parseFrontMatter, computeFullLineOps, segmentMarkdownBlocks };
 
 const LOCK_ICON_CLOSED = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
 const LOCK_ICON_OPEN = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.4-2"/></svg>`;
 const EDIT_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
-const FOLDER_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`;
+const BACK_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>`;
 const AGENTS_ADD_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 12v6"/></svg>`;
 const OUTLINE_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>`;
 const EYE_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
@@ -51,7 +52,18 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   const resizeEl = document.getElementById("ws-pane-resize");
   const closeBtn = document.getElementById("ws-pane-close");
   const browseFilesBtn = document.getElementById("ws-browse-files-btn");
-  const fileSelect = document.getElementById("ws-file-select");
+  const folderManageBtn = document.getElementById("ws-folder-manage-btn");
+  const staticTitleEl = document.getElementById("ws-pane-static-title");
+  const filePickerEl = document.getElementById("ws-file-picker");
+  const filePickerBtn = document.getElementById("ws-file-picker-btn");
+  const filePickerIconEl = document.getElementById("ws-file-picker-icon");
+  const filePickerLabelEl = document.getElementById("ws-file-picker-label");
+  const filePopoverEl = document.getElementById("ws-file-popover");
+  const filePopoverSearchEl = document.getElementById("ws-file-popover-search");
+  const filePopoverSearchIconEl = document.getElementById("ws-file-popover-search-icon");
+  const filePopoverCountEl = document.getElementById("ws-file-popover-count");
+  const filePopoverChangedBtn = document.getElementById("ws-file-popover-changed");
+  const filePopoverListEl = document.getElementById("ws-file-popover-list");
   const fileChevronEl = document.getElementById("ws-file-chevron");
   const attachFileBtn = document.getElementById("ws-attach-file-btn");
   const protectBtn = document.getElementById("ws-protect-btn");
@@ -61,9 +73,6 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   const modesEl = document.getElementById("ws-pane-modes");
   const subbarEl = document.getElementById("ws-pane-subbar");
   const outlineWrapEl = document.getElementById("ws-outline-wrap");
-  const outlineIconEl = document.getElementById("ws-outline-icon");
-  const outlineChevronEl = document.getElementById("ws-outline-chevron");
-  const outlineSelect = document.getElementById("ws-outline-select");
   const statsEl = document.getElementById("ws-pane-stats");
   const hunkNavEl = document.getElementById("ws-hunk-nav");
   const hunkLabelEl = document.getElementById("ws-hunk-label");
@@ -78,11 +87,9 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   const undoBtn = document.getElementById("ws-undo-btn");
   const dismissBannerBtn = document.getElementById("ws-banner-dismiss");
   const bodyEl = document.getElementById("ws-pane-body");
-  if (browseFilesBtn) browseFilesBtn.innerHTML = FOLDER_ICON;
+  if (browseFilesBtn) browseFilesBtn.innerHTML = `${BACK_ICON}<span>Files</span>`;
   if (attachFileBtn) attachFileBtn.innerHTML = ATTACH_ICON;
   if (fileChevronEl) fileChevronEl.innerHTML = CHEVRON_DOWN_ICON;
-  if (outlineIconEl) outlineIconEl.innerHTML = OUTLINE_ICON;
-  if (outlineChevronEl) outlineChevronEl.innerHTML = CHEVRON_DOWN_ICON;
   if (hunkPrevBtn) hunkPrevBtn.innerHTML = CHEVRON_UP_ICON;
   if (hunkNextBtn) hunkNextBtn.innerHTML = CHEVRON_DOWN_ICON;
   if (undoBtn) undoBtn.innerHTML = `${UNDO_ICON}<span>Undo</span>`;
@@ -159,6 +166,10 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
 
   function setOpen(flag) {
     internal.open = Boolean(flag);
+    if (!internal.open) {
+      filePicker.close();
+      outlinePopovers.closeAll();
+    }
     if (!paneEl) return;
     paneEl.hidden = !internal.open;
     document.body.classList.toggle("has-workspace-pane", internal.open);
@@ -643,7 +654,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   function renderAgentsButton() {
     if (!agentsBtn) return;
     const { hasAgentsFile, writable, agentsWords } = internal.workspaceMeta;
-    if (!hasAgentsFile && !writable) {
+    if (internal.mode !== "files" || (!hasAgentsFile && !writable)) {
       agentsBtn.hidden = true;
       return;
     }
@@ -658,15 +669,31 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     }
   }
 
+  const filePicker = createFilePicker({
+    pickerEl: filePickerEl,
+    triggerEl: filePickerBtn,
+    iconEl: filePickerIconEl,
+    labelEl: filePickerLabelEl,
+    popoverEl: filePopoverEl,
+    searchEl: filePopoverSearchEl,
+    searchIconEl: filePopoverSearchIconEl,
+    countEl: filePopoverCountEl,
+    changedBtnEl: filePopoverChangedBtn,
+    listEl: filePopoverListEl,
+    getFiles: () => internal.files,
+    getActivePath: () => internal.activePath,
+    getRecentPaths: () => [...internal.recent.keys()].reverse(),
+    onSelect: (path) => openFile(path),
+    icons: { CHECK_ICON },
+  });
+
+  const outlinePopovers = bindOutlinePopovers({
+    paneEl,
+    onJump: (line) => jumpToLine(line),
+  });
+
   function renderFileSelector() {
-    if (!fileSelect) return;
-    const textFiles = internal.files.filter((f) => f.kind === "text" || f.kind === "file");
-    const opts = [`<option value="">Open file...</option>`];
-    for (const f of textFiles) {
-      const sel = f.path === internal.activePath ? " selected" : "";
-      opts.push(`<option value="${escapeHTML(f.path)}"${sel}>${escapeHTML(f.path)}</option>`);
-    }
-    fileSelect.innerHTML = opts.join("");
+    filePicker.sync();
   }
 
   function renderTabs() {
@@ -737,15 +764,6 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     }).join("");
   }
 
-  function buildOutlineOptions(items) {
-    const opts = [`<option value="">Sections (${items.length})</option>`];
-    for (const item of items) {
-      const wc = item.wordCount ? ` · ${item.wordCount}w` : "";
-      opts.push(`<option value="${item.line}">L${item.line} · ${escapeHTML(item.title)}${wc}</option>`);
-    }
-    return opts.join("");
-  }
-
   function syncSubbarVisibility() {
     if (!subbarEl) return;
     const showOutline = outlineWrapEl ? !outlineWrapEl.hidden : false;
@@ -754,7 +772,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   }
 
   function renderOutline(doc) {
-    if (!outlineSelect || !outlineWrapEl) return;
+    if (!outlineWrapEl) return;
     const items = doc?.outline || [];
     // Preview mode embeds the compact Sections picker inside the document bar to avoid extra chrome rows.
     const hideInSubbar = !items.length
@@ -765,11 +783,14 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       || internal.mode === "files";
     if (hideInSubbar) {
       outlineWrapEl.hidden = true;
+      outlineWrapEl.innerHTML = "";
       syncSubbarVisibility();
       return;
     }
     outlineWrapEl.hidden = false;
-    outlineSelect.innerHTML = buildOutlineOptions(items);
+    outlineWrapEl.innerHTML = buildOutlinePopoverHTML(items, {
+      icons: { OUTLINE_ICON, CHEVRON_DOWN_ICON },
+    });
     syncSubbarVisibility();
   }
 
@@ -1053,9 +1074,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     const outlineItems = doc.outline || [];
     const inlineOutlineHTML = outlineItems.length
       ? `<div class="ws-outline-wrap is-inline">` +
-          `<span class="ws-outline-icon">${OUTLINE_ICON}</span>` +
-          `<select class="ws-outline-select" data-ws-outline-jump aria-label="Jump to section">${buildOutlineOptions(outlineItems)}</select>` +
-          `<span class="ws-outline-chevron">${CHEVRON_DOWN_ICON}</span>` +
+          buildOutlinePopoverHTML(outlineItems, { icons: { OUTLINE_ICON, CHEVRON_DOWN_ICON } }) +
         `</div>`
       : "";
 
@@ -1388,7 +1407,18 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     }
 
     if (browseFilesBtn) {
-      browseFilesBtn.setAttribute("aria-pressed", String(internal.mode === "files"));
+      browseFilesBtn.hidden = internal.mode === "files";
+    }
+    if (folderManageBtn) {
+      folderManageBtn.hidden = internal.mode !== "files";
+    }
+    if (filePickerEl) {
+      const showPicker = internal.mode !== "files" && internal.mode !== "agents-setup" && Boolean(doc);
+      filePickerEl.hidden = !showPicker;
+      if (!showPicker) filePicker.close();
+    }
+    if (staticTitleEl) {
+      staticTitleEl.hidden = internal.mode !== "agents-setup";
     }
 
     if (internal.mode === "files") {
@@ -1521,15 +1551,12 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   // Event wiring
   closeBtn?.addEventListener("click", () => setOpen(false));
   browseFilesBtn?.addEventListener("click", () => {
+    filePicker.close();
+    outlinePopovers.closeAll();
     if (internal.editorDirty && !window.confirm("Discard unsaved edits?")) return;
     internal.editorDirty = false;
     setOpen(true);
-    if (internal.mode === "files" && internal.activePath) {
-      const doc = internal.recent.get(internal.activePath);
-      internal.mode = doc?.isMarkdown ? "preview" : "file";
-    } else {
-      internal.mode = "files";
-    }
+    internal.mode = "files";
     render();
   });
   agentsBtn?.addEventListener("click", () => {
@@ -1560,10 +1587,6 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     }
     render();
   });
-  fileSelect?.addEventListener("change", (e) => {
-    const path = e.target.value;
-    if (path) openFile(path);
-  });
   tabsEl?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-ws-tab]");
     if (!btn) return;
@@ -1591,18 +1614,6 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       internal.mode = next;
       render();
     }
-  });
-  outlineSelect?.addEventListener("change", (e) => {
-    const line = parseInt(e.target.value, 10);
-    if (line > 0) jumpToLine(line);
-    e.target.value = "";
-  });
-  bodyEl?.addEventListener("change", (e) => {
-    const sel = e.target.closest("[data-ws-outline-jump]");
-    if (!sel) return;
-    const line = parseInt(sel.value, 10);
-    if (line > 0) jumpToLine(line);
-    sel.value = "";
   });
   hunkPrevBtn?.addEventListener("click", () => jumpToHunk(-1));
   hunkNextBtn?.addEventListener("click", () => jumpToHunk(1));
@@ -1680,7 +1691,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
 
     const exportHtmlBtn = e.target.closest("[data-ws-export-html]");
     if (exportHtmlBtn && internal.activePath) {
-      const doc = internal.docs.get(internal.activePath);
+      const doc = internal.recent.get(internal.activePath);
       if (doc) {
         const md = doc.afterContent ?? doc.content ?? "";
         const stem = String(doc.path || "report").split("/").pop().replace(/\.[^.]+$/, "") || "report";
@@ -1707,14 +1718,14 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
 
     const reloadHtmlBtn = e.target.closest("[data-ws-html-reload]");
     if (reloadHtmlBtn && internal.activePath) {
-      const doc = internal.docs.get(internal.activePath);
+      const doc = internal.recent.get(internal.activePath);
       if (doc) renderHtmlArtifactPreview(doc);
       return;
     }
 
     const dlHtmlBtn = e.target.closest("[data-ws-html-download]");
     if (dlHtmlBtn && internal.activePath) {
-      const doc = internal.docs.get(internal.activePath);
+      const doc = internal.recent.get(internal.activePath);
       if (doc) {
         const rawHtml = doc.afterContent ?? doc.content ?? "";
         const fileName = String(doc.path || "artifact.html").split("/").pop() || "artifact.html";
@@ -1831,16 +1842,10 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       if (internal.open) setOpen(false);
       else {
         setOpen(true);
-        if (!internal.activePath && internal.files.length) {
-          const firstMd = internal.files.find((f) => /\.(md|markdown)$/i.test(f.path));
-          const firstText = firstMd || internal.files.find((f) => f.kind === "text");
-          if (firstText) openFile(firstText.path);
-        } else if (!internal.activePath) {
+        if (!internal.activePath) {
           internal.mode = "files";
-          render();
-        } else {
-          render();
         }
+        render();
       }
     },
     setWorkspaceFiles,

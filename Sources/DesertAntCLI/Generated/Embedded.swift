@@ -9848,6 +9848,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-pane-head {
+  position: relative;
+  z-index: 25;
   display: flex;
   flex-direction: column;
   border-bottom: 1px solid var(--chat-pane-divider);
@@ -9947,56 +9949,390 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   background: var(--chat-ink);
 }
 
-.ws-file-select-wrap {
-  position: relative;
+.ws-back-btn {
   display: inline-flex;
   align-items: center;
-  min-width: 0;
-  max-width: 280px;
+  gap: 3px;
+  height: 28px;
+  margin-left: -6px;
+  padding: 0 8px 0 5px;
+  border: 0;
   border-radius: 8px;
-  transition: background 140ms ease;
+  background: transparent;
+  color: var(--chat-ink-secondary);
+  font-family: var(--chat-font-ui);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+  flex: none;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
-.ws-file-select-wrap:hover {
+.ws-back-btn:hover {
   background: var(--chat-fill);
+  color: var(--chat-ink);
 }
 
-.ws-file-select-wrap:focus-within {
+.ws-back-btn:focus-visible {
+  outline: none;
   box-shadow: var(--chat-composer-focus-shadow);
 }
 
-.ws-file-select {
-  appearance: none;
-  -webkit-appearance: none;
-  min-width: 0;
-  max-width: 100%;
+.ws-back-btn[hidden] {
+  display: none;
+}
+
+.ws-folder-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   height: 28px;
-  padding: 0 24px 0 7px;
+  max-width: 240px;
+  margin-left: -6px;
+  padding: 0 8px;
   border: 0;
   border-radius: 8px;
   background: transparent;
   color: var(--chat-ink);
-  font-family: var(--chat-font-mono);
-  font-size: 0.8125rem;
+  font-family: var(--chat-font-ui);
+  font-size: 0.84rem;
   font-weight: 600;
-  text-overflow: ellipsis;
+  letter-spacing: -0.01em;
   cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: none;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ws-folder-btn[hidden] {
+  display: none;
+}
+
+.ws-folder-btn svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  color: var(--chat-ink-secondary);
+}
+
+.ws-folder-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-folder-chevron {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: var(--chat-ink-muted);
+}
+
+.ws-folder-chevron svg {
+  width: 12px;
+  height: 12px;
+  opacity: 0.72;
+}
+
+.ws-folder-btn:hover {
+  background: var(--chat-fill);
+}
+
+.ws-pane-static-title {
+  font-family: var(--chat-font-ui);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-pane-static-title[hidden] {
+  display: none;
+}
+
+.ws-file-picker {
+  position: static;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: min(300px, 100%);
+}
+
+.ws-file-picker[hidden] {
+  display: none;
+}
+
+.ws-back-btn:not([hidden]) + .ws-folder-btn[hidden] + .ws-file-picker:not([hidden])::before {
+  content: "/";
+  margin-right: 4px;
+  color: var(--chat-ink-faint);
+  font-size: 0.78rem;
+  font-weight: 400;
+  user-select: none;
+}
+
+.ws-file-picker-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--chat-ink);
+  font-family: var(--chat-font-ui);
+  font-size: 0.82rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.ws-file-picker-btn:hover,
+.ws-file-picker-btn.is-open {
+  background: var(--chat-fill);
+}
+
+.ws-file-picker-btn:focus-visible {
   outline: none;
+  box-shadow: var(--chat-composer-focus-shadow);
+}
+
+.ws-file-picker-icon {
+  width: 15px;
+  height: 15px;
+}
+
+.ws-file-picker-icon svg {
+  width: 14px;
+  height: 14px;
+}
+
+.ws-file-picker-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-file-picker-label.is-placeholder {
+  color: var(--chat-ink-secondary);
+  font-weight: 500;
 }
 
 .ws-file-chevron {
-  position: absolute;
-  right: 7px;
   display: inline-flex;
   align-items: center;
+  flex: none;
   color: var(--chat-ink-muted);
-  pointer-events: none;
+  transition: transform 140ms ease;
+}
+
+.ws-file-picker-btn.is-open .ws-file-chevron {
+  transform: rotate(180deg);
 }
 
 .ws-file-chevron svg {
   width: 12px;
   height: 12px;
   opacity: 0.72;
+}
+
+/* Floating custom picker popover (File Switcher + Sections Outline) */
+
+@keyframes ws-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.99);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.ws-picker-popover {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 6px;
+  background: var(--chat-popover-bg);
+  border-radius: 14px;
+  box-shadow: 0 12px 32px rgba(24, 21, 16, 0.14), 0 2px 6px rgba(24, 21, 16, 0.06), 0 0 0 1px var(--chat-border-strong);
+  overflow: hidden;
+  z-index: 40;
+  animation: ws-popover-in 120ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+html[data-theme="dark"] .ws-picker-popover {
+  box-shadow: 0 16px 40px rgba(0, 0, 0, 0.48), 0 2px 8px rgba(0, 0, 0, 0.24), 0 0 0 1px var(--chat-border-strong);
+}
+
+.ws-picker-popover[hidden] {
+  display: none;
+}
+
+.ws-file-popover {
+  top: 44px;
+  left: 12px;
+  width: min(400px, calc(100% - 24px));
+  max-height: min(440px, calc(100vh - 170px));
+}
+
+.ws-picker-head {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 10px 10px 8px;
+  border-bottom: 1px solid var(--chat-border);
+  background: var(--chat-popover-bg);
+  flex: none;
+}
+
+.ws-picker-search-wrap {
+  height: 32px;
+}
+
+.ws-picker-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.ws-picker-count {
+  font-family: var(--chat-font-ui);
+  font-size: 0.71rem;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+}
+
+.ws-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 6px 6px 2px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  min-height: 0;
+  flex: 1 1 auto;
+}
+
+.ws-picker-section {
+  padding: 7px 9px 4px;
+  font-family: var(--chat-font-ui);
+  font-size: 0.67rem;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--chat-ink-faint);
+}
+
+.ws-picker-section:first-child {
+  padding-top: 3px;
+}
+
+.ws-picker-item {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: var(--chat-ink);
+  font-family: var(--chat-font-ui);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color 90ms ease;
+}
+
+.ws-picker-item.is-highlighted,
+.ws-picker-item:hover {
+  background: var(--chat-fill);
+}
+
+.ws-picker-item.is-active {
+  background: var(--chat-fill);
+}
+
+.ws-picker-item.is-active.is-highlighted,
+.ws-picker-item.is-active:hover {
+  background: var(--chat-fill-hover);
+}
+
+.ws-picker-item-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.ws-picker-item-name {
+  font-size: 0.8rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--chat-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-picker-item.is-active .ws-picker-item-name {
+  font-weight: 600;
+}
+
+.ws-picker-item-name.is-git-mod { color: var(--chat-attention); }
+.ws-picker-item-name.is-git-add { color: var(--diff-added); }
+
+.ws-picker-item-dir {
+  font-family: var(--chat-font-mono);
+  font-size: 0.68rem;
+  line-height: 1.3;
+  color: var(--chat-ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-picker-item-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.ws-picker-check {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--chat-ink);
+}
+
+.ws-picker-empty,
+.ws-picker-more {
+  padding: 16px 12px;
+  text-align: center;
+  font-family: var(--chat-font-ui);
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
+}
+
+.ws-picker-more {
+  padding: 8px 10px 6px;
+  font-size: 0.7rem;
+  color: var(--chat-ink-faint);
+  border-top: 1px solid var(--chat-border);
+  margin-top: 4px;
 }
 
 .ws-pane-stats {
@@ -10103,6 +10439,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-pane-subbar {
+  position: relative;
+  z-index: 15;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -10123,31 +10461,48 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   position: relative;
   display: inline-flex;
   align-items: center;
-  gap: 5px;
+  flex: 0 1 auto;
+  min-width: 0;
+}
+
+.ws-outline-wrap[hidden] {
+  display: none;
+}
+
+.ws-outline-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   height: 26px;
-  padding: 0 8px 0 9px;
+  max-width: 15.5rem;
+  padding: 0 9px;
   border: 1px solid var(--chat-border-strong);
   border-radius: 999px;
   corner-shape: round;
   background: var(--chat-surface);
   color: var(--chat-ink-secondary);
-  flex: 0 1 14.5rem;
-  min-width: 0;
-  max-width: 15.5rem;
-  transition: background 140ms ease, color 140ms ease;
+  font-family: var(--chat-font-ui);
+  font-size: 0.73rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
 }
 
-.ws-outline-wrap:hover {
+.ws-outline-btn:hover,
+.ws-outline-btn.is-open {
   background: var(--chat-fill-hover);
   color: var(--chat-ink);
 }
 
-.ws-outline-wrap:focus-within {
+.ws-outline-btn:focus-visible {
+  outline: none;
   box-shadow: var(--chat-composer-focus-shadow);
 }
 
-.ws-outline-wrap[hidden] {
-  display: none;
+.ws-outline-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ws-outline-icon,
@@ -10167,25 +10522,61 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   width: 11px;
   height: 11px;
   opacity: 0.7;
+  transition: transform 140ms ease;
 }
 
-.ws-outline-select {
-  appearance: none;
-  -webkit-appearance: none;
-  flex: 1 1 auto;
-  min-width: 0;
-  height: 100%;
-  padding: 0;
-  margin: 0;
+.ws-outline-btn.is-open .ws-outline-chevron svg {
+  transform: rotate(180deg);
+}
+
+.ws-outline-popover {
+  top: calc(100% + 6px);
+  left: 0;
+  width: min(310px, calc(100vw - 48px));
+  max-height: min(320px, 50vh);
+}
+
+.ws-outline-list {
+  padding: 5px;
+}
+
+.ws-outline-item {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 9px 6px calc(9px + var(--outline-depth, 0) * 12px);
   border: 0;
+  border-radius: 8px;
   background: transparent;
-  color: inherit;
+  color: var(--chat-ink);
   font-family: var(--chat-font-ui);
-  font-size: 0.73rem;
-  font-weight: 500;
-  text-overflow: ellipsis;
+  font-size: 0.78rem;
+  text-align: left;
   cursor: pointer;
+  transition: background-color 90ms ease;
+}
+
+.ws-outline-item:hover,
+.ws-outline-item:focus-visible {
+  background: var(--chat-fill);
   outline: none;
+}
+
+.ws-outline-item-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+
+.ws-outline-item-meta {
+  flex: none;
+  font-family: var(--chat-font-mono);
+  font-size: 0.67rem;
+  color: var(--chat-ink-muted);
 }
 
 .ws-hunk-nav {
@@ -10517,6 +10908,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 }
 
 .ws-doc-header {
+  position: relative;
+  z-index: 10;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
@@ -12203,46 +12596,6 @@ html[data-theme="dark"] .settings-card {
 
 .settings-mini-btn[hidden] {
   display: none;
-}
-
-.ws-folder-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 26px;
-  max-width: 140px;
-  padding: 0 9px;
-  border: 1px solid var(--chat-border);
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-fill);
-  color: var(--chat-ink-secondary);
-  font-family: var(--chat-font-ui);
-  font-size: 0.72rem;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  flex: none;
-  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
-}
-
-.ws-folder-btn svg {
-  width: 13px;
-  height: 13px;
-  flex: none;
-}
-
-.ws-folder-btn span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.ws-folder-btn:hover {
-  background: var(--chat-fill-hover);
-  color: var(--chat-ink);
-  border-color: var(--chat-border-strong);
 }
 
 .opt-segmented {
@@ -15104,30 +15457,6 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   gap: 10px;
 }
 
-.ws-browse-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  margin-left: -6px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: transparent;
-  color: var(--chat-ink-secondary);
-  cursor: pointer;
-  flex: none;
-  transition: background 140ms ease, color 140ms ease;
-}
-
-.ws-browse-btn:hover,
-.ws-browse-btn[aria-pressed="true"] {
-  background: var(--chat-fill);
-  color: var(--chat-ink);
-}
-
 /* Inline Tool Card enhancements */
 
 .tool-card.is-awaiting-approval {
@@ -15840,12 +16169,13 @@ body.chat-shell:has(.queue-tray:not([hidden])) .chat-thread {
   margin-bottom: 4px;
   border-radius: 18px;
   corner-shape: squircle;
-  background: var(--chat-surface);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--chat-border);
+  background: var(--chat-elevated);
+  box-shadow: 0 4px 12px rgba(48, 43, 30, 0.06), 0 1px 2px rgba(48, 43, 30, 0.04), 0 0 0 0.5px var(--chat-border);
 }
 
 html[data-theme="dark"] .chat-empty-mark {
-  box-shadow: 0 0 0 0.5px var(--chat-border);
+  background: var(--chat-elevated);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28), 0 0 0 0.5px var(--chat-border);
 }
 
 /* Swarm Scroll-to-bottom circle (36x36 elevated circle above dynamic composer/queue stack) */
@@ -15963,6 +16293,7 @@ html[data-theme="dark"] .chat-empty-mark {
   <link rel="modulepreload" href="/assets/js/steps.js">
   <link rel="modulepreload" href="/assets/js/compaction.js">
   <link rel="modulepreload" href="/assets/js/workspace-pane.js">
+  <link rel="modulepreload" href="/assets/js/workspace-pickers.js">
   <link rel="modulepreload" href="/assets/js/workspace-doc.js">
   <link rel="modulepreload" href="/assets/js/workspace-browser.js">
   <link rel="modulepreload" href="/assets/js/file-icons.js">
@@ -16056,17 +16387,34 @@ html[data-theme="dark"] .chat-empty-mark {
     <div class="ws-pane-head">
       <div class="ws-pane-head-top">
         <div class="ws-pane-head-left">
-          <button class="ws-browse-btn" id="ws-browse-files-btn" type="button" title="Browse all files in working folder" aria-label="Browse files"></button>
-          <div class="ws-file-select-wrap">
-            <select class="ws-file-select" id="ws-file-select" aria-label="Select file in working folder"></select>
-            <span class="ws-file-chevron" id="ws-file-chevron" aria-hidden="true"></span>
+          <button class="ws-back-btn" id="ws-browse-files-btn" type="button" title="Back to all files" aria-label="Back to files" hidden></button>
+          <button class="ws-folder-btn" id="ws-folder-manage-btn" type="button" title="Change or disconnect working folder" aria-label="Change working folder"></button>
+          <div class="ws-file-picker" id="ws-file-picker" hidden>
+            <button class="ws-file-picker-btn" id="ws-file-picker-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="ws-file-popover" title="Switch file in working folder">
+              <span class="ws-file-icon ws-file-picker-icon" id="ws-file-picker-icon" aria-hidden="true" hidden></span>
+              <span class="ws-file-picker-label is-placeholder" id="ws-file-picker-label">Open file...</span>
+              <span class="ws-file-chevron" id="ws-file-chevron" aria-hidden="true"></span>
+            </button>
+            <div class="ws-picker-popover ws-file-popover" id="ws-file-popover" role="dialog" aria-label="Switch file in working folder" hidden>
+              <div class="ws-picker-head">
+                <div class="ws-search-capsule ws-picker-search-wrap">
+                  <span class="ws-search-icon" id="ws-file-popover-search-icon" aria-hidden="true"></span>
+                  <input class="ws-browser-search" id="ws-file-popover-search" type="search" placeholder="Search files..." autocomplete="off" spellcheck="false" aria-label="Search files">
+                </div>
+                <div class="ws-picker-bar">
+                  <span class="ws-picker-count" id="ws-file-popover-count"></span>
+                  <button class="ws-git-filter-btn" id="ws-file-popover-changed" type="button" aria-pressed="false" hidden></button>
+                </div>
+              </div>
+              <div class="ws-picker-list" id="ws-file-popover-list" role="listbox" aria-label="Working folder files"></div>
+            </div>
           </div>
+          <span class="ws-pane-static-title" id="ws-pane-static-title" hidden>AGENTS.md</span>
         </div>
         <div class="ws-pane-head-right">
           <button class="ws-attach-btn" id="ws-attach-file-btn" type="button" title="Attach this file to chat" aria-label="Attach this file to chat" hidden></button>
           <button class="ws-protect-btn" id="ws-protect-btn" type="button" aria-pressed="false" title="Always ask before editing this file" hidden></button>
           <button class="ws-agents-btn" id="ws-agents-btn" type="button" title="Workspace instructions (AGENTS.md)" hidden></button>
-          <button class="ws-folder-btn" id="ws-folder-manage-btn" type="button" title="Change or disconnect working folder" aria-label="Change working folder"></button>
           <button class="app-modal-close ws-pane-close" id="ws-pane-close" type="button" aria-label="Close file pane"></button>
         </div>
       </div>
@@ -16093,11 +16441,7 @@ html[data-theme="dark"] .chat-empty-mark {
     </div>
 
     <div class="ws-pane-subbar" id="ws-pane-subbar" hidden>
-      <div class="ws-outline-wrap" id="ws-outline-wrap" hidden>
-        <span class="ws-outline-icon" id="ws-outline-icon"></span>
-        <select class="ws-outline-select" id="ws-outline-select" aria-label="Jump to heading or symbol"></select>
-        <span class="ws-outline-chevron" id="ws-outline-chevron"></span>
-      </div>
+      <div class="ws-outline-wrap" id="ws-outline-wrap" hidden></div>
       <div class="ws-hunk-nav" id="ws-hunk-nav" hidden>
         <button class="ws-hunk-btn" id="ws-hunk-prev" type="button" title="Previous change" aria-label="Previous change"></button>
         <span class="ws-hunk-label" id="ws-hunk-label">Change 1 / 1</span>
@@ -16999,7 +17343,7 @@ function init() {
   el("attach-btn").innerHTML = ICONS.paperclip;
   el("tools-toggle-icon").innerHTML = ICONS.tune;
   el("tools-off-chip-icon").innerHTML = ICONS.wrench;
-  if (el("ws-folder-manage-btn")) el("ws-folder-manage-btn").innerHTML = `${ICONS.folder}<span>Folder</span>`;
+  if (el("ws-folder-manage-btn")) el("ws-folder-manage-btn").innerHTML = `${ICONS.folder}<span>Folder</span><span class="ws-folder-chevron" aria-hidden="true">${ICONS.chevronDown}</span>`;
   el("workspace-close").innerHTML = ICONS.x;
   if (el("stop-btn")) el("stop-btn").innerHTML = ICONS.stop;
   el("send-btn").innerHTML = ICONS.send;
@@ -18706,11 +19050,11 @@ function updateWorkspacePill(ws) {
   const wsFolderBtn = el("ws-folder-manage-btn");
   if (wsFolderBtn) {
     if (state.workspace.active && state.workspace.displayName) {
-      wsFolderBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(state.workspace.displayName)}</span>`;
+      wsFolderBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(state.workspace.displayName)}</span><span class="ws-folder-chevron" aria-hidden="true">${ICONS.chevronDown}</span>`;
       const rw = state.workspace.writable ? "read & write" : "read-only";
       wsFolderBtn.title = `${state.workspace.path || state.workspace.displayName} (${rw}) · Click to change or disconnect`;
     } else {
-      wsFolderBtn.innerHTML = `${ICONS.folder}<span>Folder</span>`;
+      wsFolderBtn.innerHTML = `${ICONS.folder}<span>Folder</span><span class="ws-folder-chevron" aria-hidden="true">${ICONS.chevronDown}</span>`;
       wsFolderBtn.title = "Connect a working folder";
     }
   }
@@ -30057,13 +30401,14 @@ import {
   matchProtectedPattern,
 } from "./workspace-doc.js";
 import { renderFilesBrowserView as renderFilesBrowser } from "./workspace-browser.js";
+import { createFilePicker, buildOutlinePopoverHTML, bindOutlinePopovers } from "./workspace-pickers.js";
 
 export { parseFrontMatter, computeFullLineOps, segmentMarkdownBlocks };
 
 const LOCK_ICON_CLOSED = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
 const LOCK_ICON_OPEN = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.4-2"/></svg>`;
 const EDIT_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
-const FOLDER_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`;
+const BACK_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"/></svg>`;
 const AGENTS_ADD_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 12v6"/></svg>`;
 const OUTLINE_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>`;
 const EYE_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
@@ -30082,7 +30427,18 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   const resizeEl = document.getElementById("ws-pane-resize");
   const closeBtn = document.getElementById("ws-pane-close");
   const browseFilesBtn = document.getElementById("ws-browse-files-btn");
-  const fileSelect = document.getElementById("ws-file-select");
+  const folderManageBtn = document.getElementById("ws-folder-manage-btn");
+  const staticTitleEl = document.getElementById("ws-pane-static-title");
+  const filePickerEl = document.getElementById("ws-file-picker");
+  const filePickerBtn = document.getElementById("ws-file-picker-btn");
+  const filePickerIconEl = document.getElementById("ws-file-picker-icon");
+  const filePickerLabelEl = document.getElementById("ws-file-picker-label");
+  const filePopoverEl = document.getElementById("ws-file-popover");
+  const filePopoverSearchEl = document.getElementById("ws-file-popover-search");
+  const filePopoverSearchIconEl = document.getElementById("ws-file-popover-search-icon");
+  const filePopoverCountEl = document.getElementById("ws-file-popover-count");
+  const filePopoverChangedBtn = document.getElementById("ws-file-popover-changed");
+  const filePopoverListEl = document.getElementById("ws-file-popover-list");
   const fileChevronEl = document.getElementById("ws-file-chevron");
   const attachFileBtn = document.getElementById("ws-attach-file-btn");
   const protectBtn = document.getElementById("ws-protect-btn");
@@ -30092,9 +30448,6 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   const modesEl = document.getElementById("ws-pane-modes");
   const subbarEl = document.getElementById("ws-pane-subbar");
   const outlineWrapEl = document.getElementById("ws-outline-wrap");
-  const outlineIconEl = document.getElementById("ws-outline-icon");
-  const outlineChevronEl = document.getElementById("ws-outline-chevron");
-  const outlineSelect = document.getElementById("ws-outline-select");
   const statsEl = document.getElementById("ws-pane-stats");
   const hunkNavEl = document.getElementById("ws-hunk-nav");
   const hunkLabelEl = document.getElementById("ws-hunk-label");
@@ -30109,11 +30462,9 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   const undoBtn = document.getElementById("ws-undo-btn");
   const dismissBannerBtn = document.getElementById("ws-banner-dismiss");
   const bodyEl = document.getElementById("ws-pane-body");
-  if (browseFilesBtn) browseFilesBtn.innerHTML = FOLDER_ICON;
+  if (browseFilesBtn) browseFilesBtn.innerHTML = `${BACK_ICON}<span>Files</span>`;
   if (attachFileBtn) attachFileBtn.innerHTML = ATTACH_ICON;
   if (fileChevronEl) fileChevronEl.innerHTML = CHEVRON_DOWN_ICON;
-  if (outlineIconEl) outlineIconEl.innerHTML = OUTLINE_ICON;
-  if (outlineChevronEl) outlineChevronEl.innerHTML = CHEVRON_DOWN_ICON;
   if (hunkPrevBtn) hunkPrevBtn.innerHTML = CHEVRON_UP_ICON;
   if (hunkNextBtn) hunkNextBtn.innerHTML = CHEVRON_DOWN_ICON;
   if (undoBtn) undoBtn.innerHTML = `${UNDO_ICON}<span>Undo</span>`;
@@ -30190,6 +30541,10 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
 
   function setOpen(flag) {
     internal.open = Boolean(flag);
+    if (!internal.open) {
+      filePicker.close();
+      outlinePopovers.closeAll();
+    }
     if (!paneEl) return;
     paneEl.hidden = !internal.open;
     document.body.classList.toggle("has-workspace-pane", internal.open);
@@ -30674,7 +31029,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   function renderAgentsButton() {
     if (!agentsBtn) return;
     const { hasAgentsFile, writable, agentsWords } = internal.workspaceMeta;
-    if (!hasAgentsFile && !writable) {
+    if (internal.mode !== "files" || (!hasAgentsFile && !writable)) {
       agentsBtn.hidden = true;
       return;
     }
@@ -30689,15 +31044,31 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     }
   }
 
+  const filePicker = createFilePicker({
+    pickerEl: filePickerEl,
+    triggerEl: filePickerBtn,
+    iconEl: filePickerIconEl,
+    labelEl: filePickerLabelEl,
+    popoverEl: filePopoverEl,
+    searchEl: filePopoverSearchEl,
+    searchIconEl: filePopoverSearchIconEl,
+    countEl: filePopoverCountEl,
+    changedBtnEl: filePopoverChangedBtn,
+    listEl: filePopoverListEl,
+    getFiles: () => internal.files,
+    getActivePath: () => internal.activePath,
+    getRecentPaths: () => [...internal.recent.keys()].reverse(),
+    onSelect: (path) => openFile(path),
+    icons: { CHECK_ICON },
+  });
+
+  const outlinePopovers = bindOutlinePopovers({
+    paneEl,
+    onJump: (line) => jumpToLine(line),
+  });
+
   function renderFileSelector() {
-    if (!fileSelect) return;
-    const textFiles = internal.files.filter((f) => f.kind === "text" || f.kind === "file");
-    const opts = [`<option value="">Open file...</option>`];
-    for (const f of textFiles) {
-      const sel = f.path === internal.activePath ? " selected" : "";
-      opts.push(`<option value="${escapeHTML(f.path)}"${sel}>${escapeHTML(f.path)}</option>`);
-    }
-    fileSelect.innerHTML = opts.join("");
+    filePicker.sync();
   }
 
   function renderTabs() {
@@ -30768,15 +31139,6 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     }).join("");
   }
 
-  function buildOutlineOptions(items) {
-    const opts = [`<option value="">Sections (${items.length})</option>`];
-    for (const item of items) {
-      const wc = item.wordCount ? ` · ${item.wordCount}w` : "";
-      opts.push(`<option value="${item.line}">L${item.line} · ${escapeHTML(item.title)}${wc}</option>`);
-    }
-    return opts.join("");
-  }
-
   function syncSubbarVisibility() {
     if (!subbarEl) return;
     const showOutline = outlineWrapEl ? !outlineWrapEl.hidden : false;
@@ -30785,7 +31147,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   }
 
   function renderOutline(doc) {
-    if (!outlineSelect || !outlineWrapEl) return;
+    if (!outlineWrapEl) return;
     const items = doc?.outline || [];
     // Preview mode embeds the compact Sections picker inside the document bar to avoid extra chrome rows.
     const hideInSubbar = !items.length
@@ -30796,11 +31158,14 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       || internal.mode === "files";
     if (hideInSubbar) {
       outlineWrapEl.hidden = true;
+      outlineWrapEl.innerHTML = "";
       syncSubbarVisibility();
       return;
     }
     outlineWrapEl.hidden = false;
-    outlineSelect.innerHTML = buildOutlineOptions(items);
+    outlineWrapEl.innerHTML = buildOutlinePopoverHTML(items, {
+      icons: { OUTLINE_ICON, CHEVRON_DOWN_ICON },
+    });
     syncSubbarVisibility();
   }
 
@@ -31084,9 +31449,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     const outlineItems = doc.outline || [];
     const inlineOutlineHTML = outlineItems.length
       ? `<div class="ws-outline-wrap is-inline">` +
-          `<span class="ws-outline-icon">${OUTLINE_ICON}</span>` +
-          `<select class="ws-outline-select" data-ws-outline-jump aria-label="Jump to section">${buildOutlineOptions(outlineItems)}</select>` +
-          `<span class="ws-outline-chevron">${CHEVRON_DOWN_ICON}</span>` +
+          buildOutlinePopoverHTML(outlineItems, { icons: { OUTLINE_ICON, CHEVRON_DOWN_ICON } }) +
         `</div>`
       : "";
 
@@ -31419,7 +31782,18 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     }
 
     if (browseFilesBtn) {
-      browseFilesBtn.setAttribute("aria-pressed", String(internal.mode === "files"));
+      browseFilesBtn.hidden = internal.mode === "files";
+    }
+    if (folderManageBtn) {
+      folderManageBtn.hidden = internal.mode !== "files";
+    }
+    if (filePickerEl) {
+      const showPicker = internal.mode !== "files" && internal.mode !== "agents-setup" && Boolean(doc);
+      filePickerEl.hidden = !showPicker;
+      if (!showPicker) filePicker.close();
+    }
+    if (staticTitleEl) {
+      staticTitleEl.hidden = internal.mode !== "agents-setup";
     }
 
     if (internal.mode === "files") {
@@ -31552,15 +31926,12 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   // Event wiring
   closeBtn?.addEventListener("click", () => setOpen(false));
   browseFilesBtn?.addEventListener("click", () => {
+    filePicker.close();
+    outlinePopovers.closeAll();
     if (internal.editorDirty && !window.confirm("Discard unsaved edits?")) return;
     internal.editorDirty = false;
     setOpen(true);
-    if (internal.mode === "files" && internal.activePath) {
-      const doc = internal.recent.get(internal.activePath);
-      internal.mode = doc?.isMarkdown ? "preview" : "file";
-    } else {
-      internal.mode = "files";
-    }
+    internal.mode = "files";
     render();
   });
   agentsBtn?.addEventListener("click", () => {
@@ -31591,10 +31962,6 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     }
     render();
   });
-  fileSelect?.addEventListener("change", (e) => {
-    const path = e.target.value;
-    if (path) openFile(path);
-  });
   tabsEl?.addEventListener("click", (e) => {
     const btn = e.target.closest("[data-ws-tab]");
     if (!btn) return;
@@ -31622,18 +31989,6 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       internal.mode = next;
       render();
     }
-  });
-  outlineSelect?.addEventListener("change", (e) => {
-    const line = parseInt(e.target.value, 10);
-    if (line > 0) jumpToLine(line);
-    e.target.value = "";
-  });
-  bodyEl?.addEventListener("change", (e) => {
-    const sel = e.target.closest("[data-ws-outline-jump]");
-    if (!sel) return;
-    const line = parseInt(sel.value, 10);
-    if (line > 0) jumpToLine(line);
-    sel.value = "";
   });
   hunkPrevBtn?.addEventListener("click", () => jumpToHunk(-1));
   hunkNextBtn?.addEventListener("click", () => jumpToHunk(1));
@@ -31711,7 +32066,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
 
     const exportHtmlBtn = e.target.closest("[data-ws-export-html]");
     if (exportHtmlBtn && internal.activePath) {
-      const doc = internal.docs.get(internal.activePath);
+      const doc = internal.recent.get(internal.activePath);
       if (doc) {
         const md = doc.afterContent ?? doc.content ?? "";
         const stem = String(doc.path || "report").split("/").pop().replace(/\.[^.]+$/, "") || "report";
@@ -31738,14 +32093,14 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
 
     const reloadHtmlBtn = e.target.closest("[data-ws-html-reload]");
     if (reloadHtmlBtn && internal.activePath) {
-      const doc = internal.docs.get(internal.activePath);
+      const doc = internal.recent.get(internal.activePath);
       if (doc) renderHtmlArtifactPreview(doc);
       return;
     }
 
     const dlHtmlBtn = e.target.closest("[data-ws-html-download]");
     if (dlHtmlBtn && internal.activePath) {
-      const doc = internal.docs.get(internal.activePath);
+      const doc = internal.recent.get(internal.activePath);
       if (doc) {
         const rawHtml = doc.afterContent ?? doc.content ?? "";
         const fileName = String(doc.path || "artifact.html").split("/").pop() || "artifact.html";
@@ -31862,16 +32217,10 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       if (internal.open) setOpen(false);
       else {
         setOpen(true);
-        if (!internal.activePath && internal.files.length) {
-          const firstMd = internal.files.find((f) => /\.(md|markdown)$/i.test(f.path));
-          const firstText = firstMd || internal.files.find((f) => f.kind === "text");
-          if (firstText) openFile(firstText.path);
-        } else if (!internal.activePath) {
+        if (!internal.activePath) {
           internal.mode = "files";
-          render();
-        } else {
-          render();
         }
+        render();
       }
     },
     setWorkspaceFiles,
@@ -31892,6 +32241,468 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     showAppliedPlan,
     markDocStatus,
   };
+}
+"""###,
+        "js/workspace-pickers.js": ###"""
+/* ============================================================================
+ * Custom searchable File Switcher and Sections (Outline) popovers for the
+ * Web Chat Files inspector, replacing native OS <select> menus.
+ * ============================================================================ */
+
+import { escapeHTML } from "./markdown.js";
+import { FILE_ICONS, fileIconMeta, splitFilePath } from "./file-icons.js";
+
+const MAX_RENDERED_FILES = 120;
+
+function scoreFileMatch(filePath, query) {
+  if (!query) return 0;
+  const full = filePath.toLowerCase();
+  const slash = full.lastIndexOf("/");
+  const name = slash === -1 ? full : full.slice(slash + 1);
+
+  if (name === query) return 1000;
+  if (name.startsWith(query)) return 850 - Math.min(200, name.length);
+  const nameIdx = name.indexOf(query);
+  if (nameIdx !== -1) return 650 - Math.min(200, nameIdx * 4 + name.length);
+  const fullIdx = full.indexOf(query);
+  if (fullIdx !== -1) return 450 - Math.min(200, fullIdx * 2 + full.length);
+
+  // Subsequence match on filename first, then full path.
+  const subseqScore = (text, base) => {
+    let qi = 0;
+    let first = -1;
+    let last = -1;
+    for (let i = 0; i < text.length && qi < query.length; i++) {
+      if (text[i] === query[qi]) {
+        if (first === -1) first = i;
+        last = i;
+        qi++;
+      }
+    }
+    if (qi !== query.length) return null;
+    const span = last - first + 1;
+    return base - Math.min(180, span + first);
+  };
+
+  return subseqScore(name, 280) ?? subseqScore(full, 120);
+}
+
+export function createFilePicker({
+  pickerEl,
+  triggerEl,
+  iconEl,
+  labelEl,
+  popoverEl,
+  searchEl,
+  searchIconEl,
+  countEl,
+  changedBtnEl,
+  listEl,
+  getFiles,
+  getActivePath,
+  getRecentPaths,
+  onSelect,
+  icons,
+}) {
+  if (!pickerEl || !triggerEl || !popoverEl || !listEl) {
+    return { sync() {}, close() {}, isOpen: () => false };
+  }
+
+  const { CHECK_ICON } = icons;
+  if (searchIconEl) searchIconEl.innerHTML = FILE_ICONS.search;
+
+  let open = false;
+  let query = "";
+  let onlyChanged = false;
+  let renderedPaths = [];
+  let highlightIdx = -1;
+
+  function textFiles() {
+    return (getFiles() || []).filter((f) => f.kind === "text" || f.kind === "file");
+  }
+
+  function updateTrigger() {
+    const activePath = getActivePath();
+    if (activePath) {
+      const parts = splitFilePath(activePath);
+      const icon = fileIconMeta(activePath, "text");
+      if (iconEl) {
+        iconEl.className = `ws-file-icon ws-file-picker-icon ${icon.cls}`;
+        iconEl.innerHTML = icon.svg;
+        iconEl.hidden = false;
+      }
+      if (labelEl) {
+        labelEl.textContent = parts.name || activePath;
+        labelEl.classList.remove("is-placeholder");
+      }
+      triggerEl.title = activePath;
+    } else {
+      if (iconEl) {
+        iconEl.innerHTML = "";
+        iconEl.hidden = true;
+      }
+      if (labelEl) {
+        labelEl.textContent = "Open file...";
+        labelEl.classList.add("is-placeholder");
+      }
+      triggerEl.title = "Open file in working folder";
+    }
+  }
+
+  function renderRow(f, idx, activePath) {
+    const isActive = f.path === activePath;
+    const isHigh = idx === highlightIdx;
+    const parts = splitFilePath(f.path);
+    const icon = fileIconMeta(f.path, f.kind);
+    const gitCls = f.gitStatus === "A" || f.gitStatus === "?"
+      ? " is-git-add"
+      : (f.gitStatus ? " is-git-mod" : "");
+    const gitTag = f.gitStatus
+      ? `<span class="ws-git-badge ws-git-badge--${f.gitStatus === "A" ? "add" : (f.gitStatus === "?" ? "untracked" : "mod")}" title="Git status: ${escapeHTML(f.gitStatus)}">${escapeHTML(f.gitStatus)}</span>`
+      : "";
+    return (
+      `<button class="ws-picker-item${isActive ? " is-active" : ""}${isHigh ? " is-highlighted" : ""}" type="button" role="option" aria-selected="${isActive}" data-ws-pick-file="${escapeHTML(f.path)}" data-ws-pick-idx="${idx}" title="${escapeHTML(f.path)}">` +
+        `<span class="ws-file-icon ${icon.cls}">${icon.svg}</span>` +
+        `<span class="ws-picker-item-copy">` +
+          `<span class="ws-picker-item-name${gitCls}">${escapeHTML(parts.name)}</span>` +
+          (parts.dir ? `<span class="ws-picker-item-dir">${escapeHTML(parts.dir)}</span>` : "") +
+        `</span>` +
+        `<span class="ws-picker-item-right">` +
+          gitTag +
+          (isActive ? `<span class="ws-picker-check" aria-hidden="true">${CHECK_ICON}</span>` : "") +
+        `</span>` +
+      `</button>`
+    );
+  }
+
+  function renderList() {
+    const all = textFiles();
+    const activePath = getActivePath();
+    const q = query.trim().toLowerCase();
+    const changedCount = all.filter((f) => f.gitStatus).length;
+
+    if (changedBtnEl) {
+      if (changedCount > 0) {
+        changedBtnEl.hidden = false;
+        changedBtnEl.textContent = `Changed (${changedCount})`;
+        changedBtnEl.classList.toggle("is-active", onlyChanged);
+        changedBtnEl.setAttribute("aria-pressed", String(onlyChanged));
+      } else {
+        changedBtnEl.hidden = true;
+        onlyChanged = false;
+      }
+    }
+
+    let matched = all.filter((f) => !onlyChanged || Boolean(f.gitStatus));
+    if (q) {
+      const scored = [];
+      for (const f of matched) {
+        const s = scoreFileMatch(f.path, q);
+        if (s !== null) scored.push({ f, s });
+      }
+      scored.sort((a, b) => b.s - a.s || a.f.path.localeCompare(b.f.path));
+      matched = scored.map((entry) => entry.f);
+    }
+
+    const totalMatched = matched.length;
+    if (countEl) {
+      if (q || onlyChanged) {
+        countEl.textContent = `${totalMatched} of ${all.length} ${all.length === 1 ? "file" : "files"}`;
+      } else {
+        countEl.textContent = `${all.length} ${all.length === 1 ? "file" : "files"}`;
+      }
+    }
+
+    renderedPaths = [];
+    if (!totalMatched) {
+      highlightIdx = -1;
+      listEl.innerHTML = `<div class="ws-picker-empty">${onlyChanged ? "No uncommitted changes." : (q ? "No matching files." : "No files in this folder yet.")}</div>`;
+      return;
+    }
+
+    // Group recent files at top when browsing without an active query.
+    let recentGroup = [];
+    let restGroup = matched;
+    if (!q && !onlyChanged && getRecentPaths) {
+      const byPath = new Map(matched.map((f) => [f.path, f]));
+      const seen = new Set();
+      for (const p of getRecentPaths()) {
+        if (byPath.has(p) && !seen.has(p)) {
+          recentGroup.push(byPath.get(p));
+          seen.add(p);
+          if (recentGroup.length >= 4) break;
+        }
+      }
+      if (recentGroup.length > 0 && recentGroup.length < matched.length) {
+        restGroup = matched.filter((f) => !seen.has(f.path));
+      } else {
+        recentGroup = [];
+      }
+    }
+
+    const ordered = [...recentGroup, ...restGroup];
+    const capped = ordered.slice(0, MAX_RENDERED_FILES);
+    renderedPaths = capped.map((f) => f.path);
+
+    if (highlightIdx < 0 || highlightIdx >= renderedPaths.length) {
+      const activeIdx = activePath ? renderedPaths.indexOf(activePath) : -1;
+      highlightIdx = activeIdx >= 0 ? activeIdx : 0;
+    }
+
+    const parts = [];
+    let idx = 0;
+    if (recentGroup.length > 0) {
+      parts.push(`<div class="ws-picker-section">Recent</div>`);
+      for (const f of recentGroup) {
+        if (idx >= MAX_RENDERED_FILES) break;
+        parts.push(renderRow(f, idx++, activePath));
+      }
+      if (idx < capped.length) {
+        parts.push(`<div class="ws-picker-section">All files</div>`);
+      }
+    }
+    while (idx < capped.length) {
+      parts.push(renderRow(capped[idx], idx, activePath));
+      idx++;
+    }
+    if (ordered.length > MAX_RENDERED_FILES) {
+      parts.push(`<div class="ws-picker-more">Showing ${MAX_RENDERED_FILES} of ${ordered.length} files · type to search</div>`);
+    }
+    listEl.innerHTML = parts.join("");
+  }
+
+  function updateHighlight(nextIdx) {
+    if (!renderedPaths.length) return;
+    highlightIdx = (nextIdx + renderedPaths.length) % renderedPaths.length;
+    const prev = listEl.querySelector(".ws-picker-item.is-highlighted");
+    if (prev) prev.classList.remove("is-highlighted");
+    const target = listEl.querySelector(`[data-ws-pick-idx="${highlightIdx}"]`);
+    if (target) {
+      target.classList.add("is-highlighted");
+      target.scrollIntoView({ block: "nearest" });
+    }
+  }
+
+  function openPopover() {
+    if (open) return;
+    open = true;
+    query = "";
+    highlightIdx = -1;
+    if (searchEl) searchEl.value = "";
+    popoverEl.hidden = false;
+    triggerEl.setAttribute("aria-expanded", "true");
+    triggerEl.classList.add("is-open");
+    renderList();
+    requestAnimationFrame(() => {
+      searchEl?.focus({ preventScroll: true });
+      const activeEl = listEl.querySelector(".ws-picker-item.is-active");
+      if (activeEl) activeEl.scrollIntoView({ block: "nearest" });
+    });
+  }
+
+  function closePopover({ returnFocus = false } = {}) {
+    if (!open) return;
+    open = false;
+    popoverEl.hidden = true;
+    triggerEl.setAttribute("aria-expanded", "false");
+    triggerEl.classList.remove("is-open");
+    if (returnFocus) triggerEl.focus({ preventScroll: true });
+  }
+
+  triggerEl.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (open) closePopover();
+    else openPopover();
+  });
+
+  triggerEl.addEventListener("keydown", (e) => {
+    if (e.key === "ArrowDown" || e.key === "Enter" || e.key === " ") {
+      if (!open) {
+        e.preventDefault();
+        openPopover();
+      }
+    }
+  });
+
+  searchEl?.addEventListener("input", () => {
+    query = searchEl.value;
+    highlightIdx = 0;
+    renderList();
+  });
+
+  popoverEl.addEventListener("keydown", (e) => {
+    if (!open) return;
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closePopover({ returnFocus: true });
+      return;
+    }
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      updateHighlight(highlightIdx + 1);
+      return;
+    }
+    if (e.key === "ArrowUp") {
+      e.preventDefault();
+      updateHighlight(highlightIdx - 1);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      const targetPath = renderedPaths[highlightIdx] || renderedPaths[0];
+      if (targetPath) {
+        closePopover();
+        onSelect(targetPath);
+      }
+    }
+  });
+
+  changedBtnEl?.addEventListener("click", () => {
+    onlyChanged = !onlyChanged;
+    highlightIdx = 0;
+    renderList();
+    searchEl?.focus({ preventScroll: true });
+  });
+
+  listEl.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-ws-pick-file]");
+    if (!btn) return;
+    const path = btn.getAttribute("data-ws-pick-file");
+    closePopover();
+    if (path) onSelect(path);
+  });
+
+  listEl.addEventListener("mousemove", (e) => {
+    const btn = e.target.closest("[data-ws-pick-idx]");
+    if (!btn) return;
+    const idx = parseInt(btn.getAttribute("data-ws-pick-idx"), 10);
+    if (!Number.isNaN(idx) && idx !== highlightIdx) {
+      const prev = listEl.querySelector(".ws-picker-item.is-highlighted");
+      if (prev) prev.classList.remove("is-highlighted");
+      highlightIdx = idx;
+      btn.classList.add("is-highlighted");
+    }
+  });
+
+  document.addEventListener("pointerdown", (e) => {
+    if (open && !pickerEl.contains(e.target)) {
+      closePopover();
+    }
+  });
+
+  updateTrigger();
+
+  return {
+    sync() {
+      updateTrigger();
+      if (open) renderList();
+    },
+    close: () => closePopover(),
+    isOpen: () => open,
+  };
+}
+
+export function buildOutlinePopoverHTML(items, { icons }) {
+  const { OUTLINE_ICON, CHEVRON_DOWN_ICON } = icons;
+  const rows = items.map((item, idx) => {
+    const depth = Math.max(0, Math.min(3, (item.level || 1) - 1));
+    const wc = item.wordCount ? `${item.wordCount}w` : "";
+    return (
+      `<button class="ws-outline-item" type="button" role="option" data-ws-outline-line="${item.line}" data-ws-outline-idx="${idx}" style="--outline-depth:${depth}" title="${escapeHTML(item.title)}">` +
+        `<span class="ws-outline-item-title">${escapeHTML(item.title)}</span>` +
+        `<span class="ws-outline-item-meta">L${item.line}${wc ? ` · ${wc}` : ""}</span>` +
+      `</button>`
+    );
+  }).join("");
+
+  return (
+    `<button class="ws-outline-btn" type="button" data-ws-outline-toggle aria-haspopup="listbox" aria-expanded="false">` +
+      `<span class="ws-outline-icon" aria-hidden="true">${OUTLINE_ICON}</span>` +
+      `<span class="ws-outline-label">Sections (${items.length})</span>` +
+      `<span class="ws-outline-chevron" aria-hidden="true">${CHEVRON_DOWN_ICON}</span>` +
+    `</button>` +
+    `<div class="ws-picker-popover ws-outline-popover" role="listbox" aria-label="Jump to section" hidden>` +
+      `<div class="ws-picker-list ws-outline-list">${rows}</div>` +
+    `</div>`
+  );
+}
+
+export function bindOutlinePopovers({ paneEl, onJump }) {
+  if (!paneEl) return { closeAll() {} };
+
+  function closeAll({ except = null, returnFocus = false } = {}) {
+    for (const pop of paneEl.querySelectorAll(".ws-outline-popover:not([hidden])")) {
+      if (except && pop === except) continue;
+      pop.hidden = true;
+      const btn = pop.closest(".ws-outline-wrap")?.querySelector("[data-ws-outline-toggle]");
+      if (btn) {
+        btn.setAttribute("aria-expanded", "false");
+        btn.classList.remove("is-open");
+        if (returnFocus) btn.focus({ preventScroll: true });
+      }
+    }
+  }
+
+  paneEl.addEventListener("click", (e) => {
+    const toggle = e.target.closest("[data-ws-outline-toggle]");
+    if (toggle) {
+      e.stopPropagation();
+      const wrap = toggle.closest(".ws-outline-wrap");
+      const pop = wrap?.querySelector(".ws-outline-popover");
+      if (!pop) return;
+      const willOpen = pop.hidden;
+      closeAll({ except: willOpen ? pop : null });
+      pop.hidden = !willOpen;
+      toggle.setAttribute("aria-expanded", String(willOpen));
+      toggle.classList.toggle("is-open", willOpen);
+      if (willOpen) {
+        const first = pop.querySelector(".ws-outline-item");
+        first?.focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    const item = e.target.closest("[data-ws-outline-line]");
+    if (item) {
+      const line = parseInt(item.getAttribute("data-ws-outline-line"), 10);
+      closeAll();
+      if (line > 0 && onJump) onJump(line);
+    }
+  });
+
+  paneEl.addEventListener("keydown", (e) => {
+    const pop = e.target.closest(".ws-outline-popover");
+    if (!pop || pop.hidden) return;
+    const items = [...pop.querySelectorAll(".ws-outline-item")];
+    if (!items.length) return;
+    const curIdx = items.indexOf(document.activeElement);
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      closeAll({ returnFocus: true });
+    } else if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(curIdx + 1 + items.length) % items.length]?.focus({ preventScroll: true });
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(curIdx - 1 + items.length) % items.length]?.focus({ preventScroll: true });
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0]?.focus({ preventScroll: true });
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1]?.focus({ preventScroll: true });
+    }
+  });
+
+  document.addEventListener("pointerdown", (e) => {
+    if (!e.target.closest(".ws-outline-wrap")) {
+      closeAll();
+    }
+  });
+
+  return { closeAll };
 }
 """###,
         "theme.css": ###"""

@@ -245,7 +245,7 @@ function init() {
   el("attach-btn").innerHTML = ICONS.paperclip;
   el("tools-toggle-icon").innerHTML = ICONS.tune;
   el("tools-off-chip-icon").innerHTML = ICONS.wrench;
-  if (el("ws-folder-manage-btn")) el("ws-folder-manage-btn").innerHTML = `${ICONS.folder}<span>Folder</span>`;
+  if (el("ws-folder-manage-btn")) el("ws-folder-manage-btn").innerHTML = `${ICONS.folder}<span>Folder</span><span class="ws-folder-chevron" aria-hidden="true">${ICONS.chevronDown}</span>`;
   el("workspace-close").innerHTML = ICONS.x;
   if (el("stop-btn")) el("stop-btn").innerHTML = ICONS.stop;
   el("send-btn").innerHTML = ICONS.send;
@@ -1952,11 +1952,11 @@ function updateWorkspacePill(ws) {
   const wsFolderBtn = el("ws-folder-manage-btn");
   if (wsFolderBtn) {
     if (state.workspace.active && state.workspace.displayName) {
-      wsFolderBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(state.workspace.displayName)}</span>`;
+      wsFolderBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(state.workspace.displayName)}</span><span class="ws-folder-chevron" aria-hidden="true">${ICONS.chevronDown}</span>`;
       const rw = state.workspace.writable ? "read & write" : "read-only";
       wsFolderBtn.title = `${state.workspace.path || state.workspace.displayName} (${rw}) · Click to change or disconnect`;
     } else {
-      wsFolderBtn.innerHTML = `${ICONS.folder}<span>Folder</span>`;
+      wsFolderBtn.innerHTML = `${ICONS.folder}<span>Folder</span><span class="ws-folder-chevron" aria-hidden="true">${ICONS.chevronDown}</span>`;
       wsFolderBtn.title = "Connect a working folder";
     }
   }

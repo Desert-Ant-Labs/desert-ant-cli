@@ -44,6 +44,7 @@
   <link rel="modulepreload" href="/assets/js/steps.js">
   <link rel="modulepreload" href="/assets/js/compaction.js">
   <link rel="modulepreload" href="/assets/js/workspace-pane.js">
+  <link rel="modulepreload" href="/assets/js/workspace-pickers.js">
   <link rel="modulepreload" href="/assets/js/workspace-doc.js">
   <link rel="modulepreload" href="/assets/js/workspace-browser.js">
   <link rel="modulepreload" href="/assets/js/file-icons.js">
@@ -137,17 +138,34 @@
     <div class="ws-pane-head">
       <div class="ws-pane-head-top">
         <div class="ws-pane-head-left">
-          <button class="ws-browse-btn" id="ws-browse-files-btn" type="button" title="Browse all files in working folder" aria-label="Browse files"></button>
-          <div class="ws-file-select-wrap">
-            <select class="ws-file-select" id="ws-file-select" aria-label="Select file in working folder"></select>
-            <span class="ws-file-chevron" id="ws-file-chevron" aria-hidden="true"></span>
+          <button class="ws-back-btn" id="ws-browse-files-btn" type="button" title="Back to all files" aria-label="Back to files" hidden></button>
+          <button class="ws-folder-btn" id="ws-folder-manage-btn" type="button" title="Change or disconnect working folder" aria-label="Change working folder"></button>
+          <div class="ws-file-picker" id="ws-file-picker" hidden>
+            <button class="ws-file-picker-btn" id="ws-file-picker-btn" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="ws-file-popover" title="Switch file in working folder">
+              <span class="ws-file-icon ws-file-picker-icon" id="ws-file-picker-icon" aria-hidden="true" hidden></span>
+              <span class="ws-file-picker-label is-placeholder" id="ws-file-picker-label">Open file...</span>
+              <span class="ws-file-chevron" id="ws-file-chevron" aria-hidden="true"></span>
+            </button>
+            <div class="ws-picker-popover ws-file-popover" id="ws-file-popover" role="dialog" aria-label="Switch file in working folder" hidden>
+              <div class="ws-picker-head">
+                <div class="ws-search-capsule ws-picker-search-wrap">
+                  <span class="ws-search-icon" id="ws-file-popover-search-icon" aria-hidden="true"></span>
+                  <input class="ws-browser-search" id="ws-file-popover-search" type="search" placeholder="Search files..." autocomplete="off" spellcheck="false" aria-label="Search files">
+                </div>
+                <div class="ws-picker-bar">
+                  <span class="ws-picker-count" id="ws-file-popover-count"></span>
+                  <button class="ws-git-filter-btn" id="ws-file-popover-changed" type="button" aria-pressed="false" hidden></button>
+                </div>
+              </div>
+              <div class="ws-picker-list" id="ws-file-popover-list" role="listbox" aria-label="Working folder files"></div>
+            </div>
           </div>
+          <span class="ws-pane-static-title" id="ws-pane-static-title" hidden>AGENTS.md</span>
         </div>
         <div class="ws-pane-head-right">
           <button class="ws-attach-btn" id="ws-attach-file-btn" type="button" title="Attach this file to chat" aria-label="Attach this file to chat" hidden></button>
           <button class="ws-protect-btn" id="ws-protect-btn" type="button" aria-pressed="false" title="Always ask before editing this file" hidden></button>
           <button class="ws-agents-btn" id="ws-agents-btn" type="button" title="Workspace instructions (AGENTS.md)" hidden></button>
-          <button class="ws-folder-btn" id="ws-folder-manage-btn" type="button" title="Change or disconnect working folder" aria-label="Change working folder"></button>
           <button class="app-modal-close ws-pane-close" id="ws-pane-close" type="button" aria-label="Close file pane"></button>
         </div>
       </div>
@@ -174,11 +192,7 @@
     </div>
 
     <div class="ws-pane-subbar" id="ws-pane-subbar" hidden>
-      <div class="ws-outline-wrap" id="ws-outline-wrap" hidden>
-        <span class="ws-outline-icon" id="ws-outline-icon"></span>
-        <select class="ws-outline-select" id="ws-outline-select" aria-label="Jump to heading or symbol"></select>
-        <span class="ws-outline-chevron" id="ws-outline-chevron"></span>
-      </div>
+      <div class="ws-outline-wrap" id="ws-outline-wrap" hidden></div>
       <div class="ws-hunk-nav" id="ws-hunk-nav" hidden>
         <button class="ws-hunk-btn" id="ws-hunk-prev" type="button" title="Previous change" aria-label="Previous change"></button>
         <span class="ws-hunk-label" id="ws-hunk-label">Change 1 / 1</span>

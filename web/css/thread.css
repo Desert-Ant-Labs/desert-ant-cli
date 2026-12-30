@@ -345,12 +345,13 @@ body.chat-shell:has(.queue-tray:not([hidden])) .chat-thread {
   margin-bottom: 4px;
   border-radius: 18px;
   corner-shape: squircle;
-  background: var(--chat-surface);
-  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--chat-border);
+  background: var(--chat-elevated);
+  box-shadow: 0 4px 12px rgba(48, 43, 30, 0.06), 0 1px 2px rgba(48, 43, 30, 0.04), 0 0 0 0.5px var(--chat-border);
 }
 
 html[data-theme="dark"] .chat-empty-mark {
-  box-shadow: 0 0 0 0.5px var(--chat-border);
+  background: var(--chat-elevated);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28), 0 0 0 0.5px var(--chat-border);
 }
 
 /* Swarm Scroll-to-bottom circle (36x36 elevated circle above dynamic composer/queue stack) */
