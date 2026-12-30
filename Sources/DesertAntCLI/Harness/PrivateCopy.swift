@@ -96,7 +96,9 @@ struct PrivateCopy: @unchecked Sendable {
                 return "Mutating Git commands aren't possible during a verification attempt."
             }
             return nil
-        case ContextArtifactStore.toolName:
+        case ContextArtifactStore.toolName, AntCanvasBridge.renderReportToolName:
+            return nil
+        case _ where SpecialistDispatcher.isTypedSpecialistTool(call.name):
             return nil
         case _ where call.name.hasPrefix("workspace_"):
             return nil
@@ -292,7 +294,9 @@ struct PrivateCopy: @unchecked Sendable {
             if WorkspaceGit.isMutatingAction(in: arguments) {
                 hasOutsideEffects = true
             }
-        case ContextArtifactStore.toolName:
+        case ContextArtifactStore.toolName, AntCanvasBridge.renderReportToolName:
+            break
+        case _ where SpecialistDispatcher.isTypedSpecialistTool(name):
             break
         case _ where name.hasPrefix("workspace_"):
             break

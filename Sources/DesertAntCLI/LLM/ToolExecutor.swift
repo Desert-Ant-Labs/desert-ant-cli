@@ -18,6 +18,7 @@ struct ToolExecutor {
     let workboard: WorkspaceWorkboardStore?
     let allowedAttachmentPaths: Set<String>
     let commandTimeoutSeconds: Int
+    let userText: String?
 
     init(
         specialists: Bool,
@@ -31,7 +32,8 @@ struct ToolExecutor {
         artifactStore: ContextArtifactStore? = nil,
         workboard: WorkspaceWorkboardStore? = nil,
         allowedAttachmentPaths: Set<String> = [],
-        commandTimeoutSeconds: Int = WorkspaceRunner.defaultTimeoutSeconds
+        commandTimeoutSeconds: Int = WorkspaceRunner.defaultTimeoutSeconds,
+        userText: String? = nil
     ) {
         self.specialists = specialists
         self.compactSpecialists = compactSpecialists
@@ -45,6 +47,7 @@ struct ToolExecutor {
         self.workboard = workboard
         self.allowedAttachmentPaths = allowedAttachmentPaths
         self.commandTimeoutSeconds = max(1, min(WorkspaceRunner.maxTimeoutSeconds, commandTimeoutSeconds))
+        self.userText = userText
     }
 
     var isEmpty: Bool { !specialists && workspace == nil && !web }
@@ -76,7 +79,12 @@ struct ToolExecutor {
         }
         if specialists {
             if compactSpecialists {
-                defs.append(SpecialistDispatcher.definition())
+                let modalities = SpecialistDispatcher.detectModalities(workspace: workspace, userText: userText)
+                if !modalities.isEmpty {
+                    defs += SpecialistDispatcher.typedDefinitions(for: modalities)
+                } else {
+                    defs.append(SpecialistDispatcher.definition())
+                }
             } else {
                 defs += SpecialistToolRegistry.definitions()
             }
@@ -94,6 +102,7 @@ struct ToolExecutor {
     func allowedToolNames() -> Set<String> {
         var names = Set(allDefinitions().map(\.name))
         if let workspace, workspace.writable, mode != .plan {
+            names.insert(AntCanvasBridge.renderReportToolName)
             names.insert(DocumentWorkspaceBridge.editToolName)
         }
         if artifactStore != nil {
@@ -104,6 +113,7 @@ struct ToolExecutor {
         }
         if specialists {
             names.insert(SpecialistDispatcher.toolName)
+            names.formUnion(SpecialistDispatcher.typedToolNames)
             for id in Runners.all.keys {
                 names.insert(SpecialistToolRegistry.toolName(for: id))
                 names.insert(id)
@@ -134,6 +144,9 @@ struct ToolExecutor {
             let targetCall: ParsedToolCall
             if call.name == SpecialistDispatcher.toolName,
                case .call(let unwrapped) = SpecialistDispatcher.unwrap(call) {
+                targetCall = unwrapped
+            } else if let typed = SpecialistDispatcher.unwrapTyped(call),
+                      case .call(let unwrapped) = typed {
                 targetCall = unwrapped
             } else {
                 targetCall = call
@@ -190,6 +203,13 @@ struct ToolExecutor {
             case .failure(let errorResult):
                 return errorResult
             }
+        } else if let typedResult = SpecialistDispatcher.unwrapTyped(call) {
+            switch typedResult {
+            case .call(let unwrapped):
+                unwrappedSpecialist = unwrapped
+            case .failure(let errorResult):
+                return errorResult
+            }
         }
         do {
             let pendingAction: ToolAction?
@@ -223,16 +243,20 @@ struct ToolExecutor {
                 pendingAction = cmdPlan.action
             } else {
                 // Validate workspace scoping on specialist writes before prompting the user.
-                if let workspace, let spec = unwrappedSpecialist ?? (WorkspaceScope.isWorkspaceTool(call.name) ? nil : call),
-                   HarnessMode.specialistWritePath(in: spec.arguments) != nil {
-                    _ = try SpecialistToolRegistry.scoped(
-                        call: spec,
-                        workspace: workspace,
-                        uploadsDir: ServeUI.uploadsDirectory(),
-                        allowedFiles: allowedAttachmentPaths
-                    )
+                if SpecialistDispatcher.isCompoundTool(call.name) {
+                    pendingAction = try SpecialistDispatcher.compoundApprovalAction(for: call, workspace: workspace)
+                } else {
+                    if let workspace, let spec = unwrappedSpecialist ?? (WorkspaceScope.isWorkspaceTool(call.name) ? nil : call),
+                       HarnessMode.specialistWritePath(in: spec.arguments) != nil {
+                        _ = try SpecialistToolRegistry.scoped(
+                            call: spec,
+                            workspace: workspace,
+                            uploadsDir: ServeUI.uploadsDirectory(),
+                            allowedFiles: allowedAttachmentPaths
+                        )
+                    }
+                    pendingAction = try action(for: call)
                 }
-                pendingAction = try action(for: call)
             }
             if let pendingAction {
                 let decision = permissions.authorize(pendingAction, callId: call.id)
@@ -301,6 +325,9 @@ struct ToolExecutor {
         }
         if let workspace, WorkspaceScope.isWorkspaceTool(call.name) {
             return workspace.execute(call: call, locks: activeLocks, maxReadBytes: maxReadBytes)
+        }
+        if SpecialistDispatcher.isCompoundTool(call.name) {
+            return await SpecialistDispatcher.executeCompound(call, workspace: workspace)
         }
         let specialistCall = unwrappedSpecialist ?? call
         if let workspace {

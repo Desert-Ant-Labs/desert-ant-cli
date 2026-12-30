@@ -1545,6 +1545,14 @@ enum WorkspaceSearch {
         for pat in patterns {
             var p = pat.replacingOccurrences(of: "\\", with: "/")
             if p.hasPrefix("./") { p = String(p.dropFirst(2)) }
+            let hasWildcard = p.contains("*") || p.contains("?") || p.contains("[")
+            if !hasWildcard {
+                let clean = p.hasSuffix("/") ? String(p.dropLast()) : p
+                if normPath == clean || normPath.hasPrefix(clean + "/") || (normPath as NSString).lastPathComponent == clean {
+                    return true
+                }
+                continue
+            }
             let target: String
             if p.contains("/") {
                 target = normPath

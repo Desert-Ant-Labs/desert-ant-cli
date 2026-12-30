@@ -261,6 +261,26 @@ enum SpecialistToolRegistry {
             }
             obj.removeValue(forKey: key)
             obj["path"] = .string(url.path)
+        } else if runner.inputKind == .text,
+                  let ws = workspace,
+                  let key = primaryInputKey(in: obj, kind: .text),
+                  case .string(let rawInput) = obj[key] {
+            // If a small model passes an existing workspace text file path into a text specialist
+            // (for example `redact` with `"tickets/ticket_de.txt"`), read its UTF-8 contents directly
+            // instead of running PII/language detection on the filename string.
+            let candidate = rawInput.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !candidate.isEmpty && !candidate.contains("\n") && candidate.count <= 260,
+               let url = try? ws.resolve(candidate) {
+                var isDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir),
+                   !isDir.boolValue,
+                   let data = try? Data(contentsOf: url),
+                   data.count <= 256 * 1024,
+                   let content = String(data: data, encoding: .utf8) {
+                    obj.removeValue(forKey: key)
+                    obj["text"] = .string(content)
+                }
+            }
         }
         for (key, value) in obj {
             guard case .string(let raw) = value else { continue }

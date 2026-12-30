@@ -150,6 +150,39 @@ final class HarnessIntelligenceTests: XCTestCase {
         } else {
             XCTFail("Expected object arguments")
         }
+
+        // Modality-gated typed tools: pure coding prompts have zero specialist prompt overhead.
+        XCTAssertNil(SpecialistDispatcher.promptBlock(for: "Fix the failing unit test in auth.py", workspace: ws))
+
+        // PII / audio / vision intents surface focused typed schemas with explicit parameters.
+        let piiExec = ToolExecutor(
+            specialists: true,
+            compactSpecialists: true,
+            workspace: ws,
+            web: false,
+            permissions: perms,
+            userText: "Anonymize all customer tickets in tickets/ and save to redacted/"
+        )
+        XCTAssertTrue(piiExec.definitions().map(\.name).contains("redact_pii"))
+        XCTAssertNotNil(SpecialistDispatcher.promptBlock(for: "Anonymize customer tickets", workspace: ws))
+
+        // Unwrapping clean_audio maps output_path -> output + force: true cleanly.
+        let cleanCall = ParsedToolCall(
+            id: "c2",
+            name: "clean_audio",
+            arguments: .object(["path": .string("voice_memo.wav"), "output_path": .string("voice_memo_clean.wav")])
+        )
+        guard case .call(let cleanUnwrapped) = SpecialistDispatcher.unwrapTyped(cleanCall),
+              case .object(let cleanArgs) = cleanUnwrapped.arguments else {
+            return XCTFail("Expected clean_audio to unwrap to desertant_clear")
+        }
+        XCTAssertEqual(cleanUnwrapped.name, "desertant_clear")
+        XCTAssertEqual(cleanArgs["output"], .string("voice_memo_clean.wav"))
+        XCTAssertEqual(cleanArgs["force"], .bool(true))
+
+        // Bare folder glob matches nested files (prevents 0-file returns on small models).
+        XCTAssertTrue(WorkspaceSearch.matchesGlob("uploads/beach.png", pattern: "uploads"))
+        XCTAssertTrue(WorkspaceSearch.matchesGlob("uploads/beach.png", pattern: "uploads/"))
     }
 
     func testToolLoopGuardDetectsRepeatsAndScalesBudgetsForSmallModels() {
