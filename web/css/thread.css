@@ -1,0 +1,422 @@
+/* Chat thread stage, scroll fade, bubbles, empty state, and turn actions. */
+
+/* --- Thread -------------------------------------------------------------- */
+
+.chat-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-behavior: auto;
+  padding: var(--chat-top-clearance) var(--chat-gutter) 10.5rem;
+  scroll-padding-top: var(--chat-top-clearance);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
+}
+
+/* Keep short conversations anchored above the composer instead of leaving a
+   tall empty void underneath, while letting taller threads fill from the top
+   clearance down without clipping under the toolbar or Diffusion Canvas bar. */
+.chat-thread > .turn:not(.turn ~ .turn) {
+  margin-top: auto;
+}
+
+/* --- Empty state --------------------------------------------------------- */
+
+.chat-empty {
+  margin: auto 0;
+  padding: 1.5rem 0 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 7px;
+}
+
+.chat-empty-mark svg {
+  width: 30px;
+  height: 29px;
+  display: block;
+}
+
+.chat-empty-mark .brandmark-mark-bg {
+  fill: transparent;
+}
+
+.chat-empty-mark .brandmark-mark-fg {
+  fill: var(--chat-ink);
+}
+
+.chat-empty-title {
+  margin: 0;
+  font-family: var(--chat-font-ui);
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--chat-ink);
+}
+
+.chat-empty-sub {
+  margin: 0;
+  max-width: 28rem;
+  font-size: 0.8125rem;
+  color: var(--chat-ink-muted);
+  line-height: 1.55;
+  text-wrap: balance;
+}
+
+.chat-empty-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.chat-empty-meta .empty-bench-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 11px;
+  margin: 0;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  font-family: var(--chat-font-ui);
+  font-size: 0.74rem;
+  font-weight: 500;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+/* --- Messages ------------------------------------------------------------ */
+
+@keyframes turn-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.turn--user {
+  align-items: flex-end;
+}
+
+.turn--assistant {
+  align-items: stretch;
+}
+
+.user-bubble a {
+  color: var(--chat-link);
+}
+
+.user-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: min(38.75rem, 86%);
+}
+
+.user-thumb {
+  display: block;
+  width: 132px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: var(--chat-radius-media);
+  border: 0;
+  box-shadow: 0 4px 14px -3px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--chat-border);
+  background: var(--chat-sunken);
+  cursor: zoom-in;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.user-thumb:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px -4px rgba(0, 0, 0, 0.2), 0 0 0 1px var(--chat-border-strong);
+}
+
+.assistant-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* --- Diffusion canvas ---------------------------------------------------- */
+
+.diff-canvas {
+  background: var(--chat-glass-bg);
+  backdrop-filter: var(--chat-glass-blur);
+  -webkit-backdrop-filter: var(--chat-glass-blur);
+  border: 0;
+  border-radius: var(--chat-radius-card);
+  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.diff-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+}
+
+.diff-track {
+  height: 3px;
+  background: var(--chat-fill);
+  border-radius: 999px;
+  corner-shape: round;
+  overflow: hidden;
+}
+
+.diff-fill {
+  height: 100%;
+  background: var(--chat-ink);
+  border-radius: 999px;
+  corner-shape: round;
+  transition: width 70ms linear;
+}
+
+.diff-text {
+  font-family: var(--chat-font-prose);
+  font-size: var(--chat-prose-size);
+  line-height: var(--chat-prose-leading);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tok-locked { color: var(--chat-ink); }
+.tok-fresh {
+  color: var(--chat-diff-fresh-ink);
+  background: var(--chat-diff-fresh-bg);
+  border-radius: 4px;
+  padding: 0 2px;
+}
+.tok-draft { color: var(--chat-diff-draft-ink); }
+
+/* --- Reply footer -------------------------------------------------------- */
+
+.turn-metrics {
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  color: var(--chat-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.turn:hover .turn-actions,
+.turn:focus-within .turn-actions {
+  opacity: 1;
+}
+
+.turn-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.turn-action:hover {
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+}
+
+.turn-action svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* --- 2. Top Scroll Fade & Bottom Composer Scrim -------------------------- */
+
+.chat-stage::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 82px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--chat-canvas) 94%, transparent) 0%,
+    color-mix(in srgb, var(--chat-canvas) 76%, transparent) 55%,
+    transparent 100%
+  );
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--chat-motion-quick);
+  z-index: 6;
+}
+
+.chat-stage.is-scrolled::before {
+  opacity: 1;
+}
+
+/* --- 3. Thread Rhythm, User Bubble, Empty State & Scroll-to-Bottom ------- */
+
+.chat-thread {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-height: 100%;
+}
+
+body.chat-shell:has(.queue-tray:not([hidden])) .chat-thread {
+  padding-bottom: 250px;
+}
+
+.turn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: none;
+  transition: opacity var(--chat-motion-gentle), transform var(--chat-motion-gentle);
+}
+
+@starting-style {
+  .turn {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.turn:not(:last-child) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
+.user-bubble {
+  max-width: min(620px, 82%);
+  padding: 10px 14px;
+  background: var(--chat-user-bg);
+  border: 0;
+  border-radius: 22px;
+  box-shadow: none;
+  font-family: var(--chat-font-prose);
+  font-size: 0.875rem;
+  line-height: 1.54;
+  color: var(--chat-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-wrap: pretty;
+}
+
+/* Swarm EmptyState MarkTile (48x48, Radius.card 18px) */
+.chat-empty-mark {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 4px;
+  border-radius: 18px;
+  corner-shape: squircle;
+  background: var(--chat-surface);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--chat-border);
+}
+
+html[data-theme="dark"] .chat-empty-mark {
+  box-shadow: 0 0 0 0.5px var(--chat-border);
+}
+
+/* Swarm Scroll-to-bottom circle (36x36 elevated circle above dynamic composer/queue stack) */
+.chat-jump {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  z-index: 12;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--chat-elevated);
+  color: var(--chat-ink);
+  border: 0;
+  box-shadow: var(--chat-float-shadow), 0 0 0 0.5px var(--chat-border);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) scale(0.84);
+  transition: opacity var(--chat-motion-quick), transform var(--chat-motion-quick), background-color var(--chat-motion-quick);
+}
+
+.chat-jump.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) scale(1);
+}
+
+.chat-jump:hover {
+  background: var(--chat-surface);
+}
+
+.chat-jump .app-icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* Quiet turn footer hover reveal */
+.turn-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 1.75rem;
+  margin-top: -4px;
+}
+
+.turn-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--chat-motion-quick);
+}
+
+.turn:hover .turn-actions,
+.turn:focus-within .turn-actions,
+.turn:last-child .turn-actions {
+  opacity: 0.72;
+}
+
+.turn .turn-actions:hover {
+  opacity: 1;
+}

@@ -568,7 +568,7 @@ final class WorkspaceEditTests: XCTestCase {
         XCTAssertEqual(history2.allRecords().count, 2)
         XCTAssertEqual(history2.summaries(for: "chapter.md").count, 2)
 
-        // Restore back to Version one (before rec1) — must save a safety backup of Version three first!
+        // Restore back to Version one (before rec1): must save a safety backup of Version three first!
         let restored = try history2.restore(id: rec1.id, state: "before", in: ws)
         XCTAssertEqual(restored.restoredText, "Version one.\n")
         XCTAssertNotNil(restored.safetyRecordId)
@@ -634,14 +634,18 @@ final class WorkspaceEditTests: XCTestCase {
     }
 
     func testWebWorkspacePaneAssetIsEmbedded() {
-        let js = Embedded.webTextAssets["js/workspace-pane.js"]
-        XCTAssertNotNil(js)
-        XCTAssertTrue(js?.contains("segmentMarkdownBlocks") == true)
-        XCTAssertTrue(js?.contains("parseFrontMatter") == true)
-        XCTAssertTrue(js?.contains("/v1/workspace/locks") == true)
-        XCTAssertTrue(js?.contains("/v1/workspace/restore") == true)
-        XCTAssertTrue(js?.contains("/v1/workspace/save") == true)
-        XCTAssertTrue(js?.contains("/v1/workspace/agents/init") == true)
+        let paneJS = Embedded.webTextAssets["js/workspace-pane.js"]
+        let docJS = Embedded.webTextAssets["js/workspace-doc.js"]
+        let browserJS = Embedded.webTextAssets["js/workspace-browser.js"]
+        XCTAssertNotNil(paneJS)
+        XCTAssertNotNil(docJS)
+        XCTAssertNotNil(browserJS)
+        XCTAssertTrue(docJS?.contains("segmentMarkdownBlocks") == true)
+        XCTAssertTrue(docJS?.contains("parseFrontMatter") == true)
+        XCTAssertTrue(paneJS?.contains("/v1/workspace/locks") == true)
+        XCTAssertTrue(paneJS?.contains("/v1/workspace/restore") == true)
+        XCTAssertTrue(paneJS?.contains("/v1/workspace/save") == true)
+        XCTAssertTrue(paneJS?.contains("/v1/workspace/agents/init") == true)
 
         let md = Embedded.webTextAssets["js/markdown.js"]
         XCTAssertTrue(md?.contains("highlightCode") == true)

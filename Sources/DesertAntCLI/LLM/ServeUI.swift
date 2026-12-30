@@ -5,6 +5,7 @@ enum ServeUI {
         let data: Data
         let contentType: String
         let cacheControl: String
+        let etag: String
     }
 
     struct UploadInfo: Encodable {
@@ -79,24 +80,68 @@ enum ServeUI {
             .replacingOccurrences(of: "__BOOT_JSON__", with: bootJSON)
     }
 
+    /// Resolves `@import url("/assets/...");` inside `chat.css` into a single cached stylesheet
+    /// payload so browsers fetch all modular CSS files in 1 HTTP request with zero waterfall.
+    private static let bundledChatCSSData: Data? = {
+        guard let manifest = Embedded.webTextAssets["chat.css"] else { return nil }
+        var parts: [String] = []
+        for rawLine in manifest.split(separator: "\n", omittingEmptySubsequences: false) {
+            let line = String(rawLine)
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            if trimmed.hasPrefix("@import url(\"/assets/"), trimmed.hasSuffix("\");") {
+                let start = trimmed.index(trimmed.startIndex, offsetBy: "@import url(\"/assets/".count)
+                let end = trimmed.index(trimmed.endIndex, offsetBy: -"\");".count)
+                let rel = String(trimmed[start..<end])
+                if let sub = Embedded.webTextAssets[rel] {
+                    parts.append("/* @inlined /assets/\(rel) */\n\(sub)")
+                    continue
+                }
+            }
+            parts.append(line)
+        }
+        return Data(parts.joined(separator: "\n").utf8)
+    }()
+
+    /// Fast deterministic FNV-1a 64-bit weak ETag for instant `304 Not Modified` revalidation.
+    private static func computeETag(_ data: Data) -> String {
+        var h: UInt64 = 14695981039346656037
+        for byte in data {
+            h ^= UInt64(byte)
+            h = h &* 1099511628211
+        }
+        return "\"\(String(h, radix: 16))-\(data.count)\""
+    }
+
     static func asset(at relativePath: String) -> Asset? {
         let clean = relativePath.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
         guard !clean.isEmpty, !clean.contains(".."), !clean.contains("\\") else {
             return nil
         }
 
-        if let text = Embedded.webTextAssets[clean] {
+        if clean == "chat.css", let bundled = bundledChatCSSData {
             return Asset(
-                data: Data(text.utf8),
+                data: bundled,
                 contentType: mimeType(for: clean),
-                cacheControl: "no-cache"
+                cacheControl: "no-cache",
+                etag: computeETag(bundled)
+            )
+        }
+
+        if let text = Embedded.webTextAssets[clean] {
+            let data = Data(text.utf8)
+            return Asset(
+                data: data,
+                contentType: mimeType(for: clean),
+                cacheControl: "no-cache",
+                etag: computeETag(data)
             )
         }
         if let b64 = Embedded.webBinaryAssets[clean], let data = Data(base64Encoded: b64) {
             return Asset(
                 data: data,
                 contentType: mimeType(for: clean),
-                cacheControl: "public, max-age=86400, immutable"
+                cacheControl: "public, max-age=86400, immutable",
+                etag: computeETag(data)
             )
         }
         return nil
@@ -182,7 +227,8 @@ enum ServeUI {
         return Asset(
             data: data,
             contentType: contentType,
-            cacheControl: "private, max-age=3600"
+            cacheControl: "private, max-age=3600",
+            etag: computeETag(data)
         )
     }
 

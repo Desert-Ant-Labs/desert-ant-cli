@@ -566,7 +566,8 @@ final class ServeUITests: XCTestCase {
             isDiffusion: false
         )
         let appJS = String(decoding: ServeUI.asset(at: "js/app.js")?.data ?? Data(), as: UTF8.self)
-        let css = String(decoding: ServeUI.asset(at: "chat.css")?.data ?? Data(), as: UTF8.self)
+        let manifestCSS = String(decoding: ServeUI.asset(at: "chat.css")?.data ?? Data(), as: UTF8.self)
+        let filesCSS = String(decoding: ServeUI.asset(at: "css/files.css")?.data ?? Data(), as: UTF8.self)
 
         // Slash command autocomplete popover + command dispatcher
         XCTAssertTrue(html.contains("id=\"slash-popover\""))
@@ -576,18 +577,24 @@ final class ServeUITests: XCTestCase {
         XCTAssertTrue(appJS.contains("\"/agents\""))
         XCTAssertTrue(appJS.contains("\"/help\""))
 
-        // Two-row workspace pane header and neutral (non-amber) approval banner
+        // Modular CSS manifest is inlined into a single cached /assets/chat.css response with an ETag
+        let chatAsset = try? XCTUnwrap(ServeUI.asset(at: "chat.css"))
+        XCTAssertNotNil(chatAsset)
+        XCTAssertFalse(chatAsset?.etag.isEmpty ?? true)
+        XCTAssertFalse(manifestCSS.contains("@import url("), "Served chat.css should inline all CSS @import modules")
+        XCTAssertTrue(manifestCSS.contains("/* @inlined /assets/css/files.css */"))
+        XCTAssertTrue(html.contains("rel=\"modulepreload\""))
         XCTAssertTrue(html.contains("class=\"ws-pane-head-top\""))
         XCTAssertTrue(html.contains("id=\"ws-pane-head-bar\""))
-        XCTAssertTrue(css.contains(".ws-pane-head-top"))
-        XCTAssertTrue(css.contains(".ws-pane-head-bar"))
-        if let start = css.range(of: ".ws-approval-banner {"),
-           let end = css[start.upperBound...].range(of: "}") {
-            let block = String(css[start.lowerBound..<end.upperBound])
+        XCTAssertTrue(filesCSS.contains(".ws-pane-head-top"))
+        XCTAssertTrue(filesCSS.contains(".ws-pane-head-bar"))
+        if let start = filesCSS.range(of: ".ws-approval-banner {"),
+           let end = filesCSS[start.upperBound...].range(of: "}") {
+            let block = String(filesCSS[start.lowerBound..<end.upperBound])
             XCTAssertTrue(block.contains("background: var(--chat-pane-head-bg);"))
             XCTAssertFalse(block.contains("--chat-warn"))
         } else {
-            XCTFail("Missing .ws-approval-banner rule in chat.css")
+            XCTFail("Missing .ws-approval-banner rule in css/files.css")
         }
     }
 
@@ -595,7 +602,9 @@ final class ServeUITests: XCTestCase {
         let appJS = String(decoding: ServeUI.asset(at: "js/app.js")?.data ?? Data(), as: UTF8.self)
         let mdJS = String(decoding: ServeUI.asset(at: "js/markdown.js")?.data ?? Data(), as: UTF8.self)
         let toolsJS = String(decoding: ServeUI.asset(at: "js/tools.js")?.data ?? Data(), as: UTF8.self)
-        let css = String(decoding: ServeUI.asset(at: "chat.css")?.data ?? Data(), as: UTF8.self)
+        let compactionJS = String(decoding: ServeUI.asset(at: "js/compaction.js")?.data ?? Data(), as: UTF8.self)
+        let stepsCSS = String(decoding: ServeUI.asset(at: "css/steps.css")?.data ?? Data(), as: UTF8.self)
+        let mdCSS = String(decoding: ServeUI.asset(at: "css/markdown.css")?.data ?? Data(), as: UTF8.self)
 
         // 1. Folded plain-language steps summary + inline diff
         XCTAssertTrue(toolsJS.contains("export function summarizeToolSteps"))
@@ -603,15 +612,15 @@ final class ServeUITests: XCTestCase {
         XCTAssertTrue(toolsJS.contains("export function buildCompactDiff"))
         XCTAssertTrue(appJS.contains("steps-group"))
         XCTAssertTrue(appJS.contains("steps-summary"))
-        XCTAssertTrue(css.contains(".steps-group"))
-        XCTAssertTrue(css.contains(".steps-summary"))
+        XCTAssertTrue(stepsCSS.contains(".steps-group"))
+        XCTAssertTrue(stepsCSS.contains(".steps-summary"))
 
         // 2 & 3. Thought duration + live working line with animated dots, clock, tokens, steps, and thought line
         XCTAssertTrue(appJS.contains("Thought for "))
         XCTAssertTrue(appJS.contains("turn-status-dots"))
         XCTAssertTrue(appJS.contains("turn-status-note"))
         XCTAssertTrue(appJS.contains("warming_model"))
-        XCTAssertTrue(css.contains("@keyframes turn-dots-pulse"))
+        XCTAssertTrue(stepsCSS.contains("@keyframes turn-dots-pulse"))
         XCTAssertTrue(appJS.contains("turn-status-clock"))
         XCTAssertTrue(appJS.contains("turn-status-tokens"))
         XCTAssertTrue(appJS.contains("turn-status-steps"))
@@ -623,15 +632,15 @@ final class ServeUITests: XCTestCase {
         XCTAssertTrue(mdJS.contains("export function extractSoleWebURL"))
         XCTAssertTrue(mdJS.contains("md-code-link"))
         XCTAssertTrue(mdJS.contains("md-url-list"))
-        XCTAssertTrue(css.contains(".md a.md-code-link"))
-        XCTAssertTrue(css.contains(".md ul.md-url-list"))
+        XCTAssertTrue(mdCSS.contains(".md a.md-code-link"))
+        XCTAssertTrue(mdCSS.contains(".md ul.md-url-list"))
 
         // 5. Tap code block or block quote to copy
         XCTAssertTrue(mdJS.contains("data-tap-copy=\"code\""))
         XCTAssertTrue(mdJS.contains("data-tap-copy=\"quote\""))
         XCTAssertTrue(appJS.contains("closest(\"[data-tap-copy]\")"))
         XCTAssertTrue(appJS.contains("flashCopiedBlock"))
-        XCTAssertTrue(css.contains("blockquote[data-tap-copy=\"quote\"][data-copied=\"true\"]"))
+        XCTAssertTrue(mdCSS.contains("blockquote[data-tap-copy=\"quote\"][data-copied=\"true\"]"))
 
         // 6. Top approval banner in file pane + synced inline approval card in chat
         let html = ServeUI.html(
@@ -650,12 +659,12 @@ final class ServeUITests: XCTestCase {
         }
         XCTAssertTrue(appJS.contains("mountInlinePlanApproval"))
         XCTAssertTrue(appJS.contains("resolvePendingPlan"))
-        XCTAssertTrue(css.contains(".inline-approval-card"))
+        XCTAssertTrue(stepsCSS.contains(".inline-approval-card"))
 
         // 7. Auto-compaction + manual /compact + collapsible compaction card
         XCTAssertTrue(appJS.contains("compactWebConversation"))
         XCTAssertTrue(appJS.contains("\"/compact\""))
-        XCTAssertTrue(appJS.contains("compaction-card"))
-        XCTAssertTrue(css.contains(".compaction-card"))
+        XCTAssertTrue(compactionJS.contains("compaction-card"))
+        XCTAssertTrue(stepsCSS.contains(".compaction-card"))
     }
 }

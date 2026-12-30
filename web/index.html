@@ -36,6 +36,24 @@
   <link rel="stylesheet" href="/assets/theme.css">
   <link rel="stylesheet" href="/assets/chat.css">
   <link rel="stylesheet" href="/assets/vendor/ant-canvas.css">
+  <link rel="modulepreload" href="/assets/js/app.js">
+  <link rel="modulepreload" href="/assets/js/state.js">
+  <link rel="modulepreload" href="/assets/js/icons.js">
+  <link rel="modulepreload" href="/assets/js/markdown.js">
+  <link rel="modulepreload" href="/assets/js/tools.js">
+  <link rel="modulepreload" href="/assets/js/steps.js">
+  <link rel="modulepreload" href="/assets/js/compaction.js">
+  <link rel="modulepreload" href="/assets/js/workspace-pane.js">
+  <link rel="modulepreload" href="/assets/js/workspace-doc.js">
+  <link rel="modulepreload" href="/assets/js/workspace-browser.js">
+  <link rel="modulepreload" href="/assets/js/file-icons.js">
+  <link rel="modulepreload" href="/assets/js/settings-modal.js">
+  <link rel="modulepreload" href="/assets/js/workspace-modal.js">
+  <link rel="modulepreload" href="/assets/js/share-studio.js">
+  <link rel="modulepreload" href="/assets/js/schedule.js">
+  <link rel="modulepreload" href="/assets/js/sessions.js">
+  <link rel="modulepreload" href="/assets/js/benchmark.js">
+  <link rel="modulepreload" href="/assets/js/studio.js">
 </head>
 <body class="app chat-shell">
 
@@ -50,8 +68,7 @@
     <div class="chat-header-right-group">
       <div class="chat-header-right chat-toolbar-tray" id="header-toolbar">
         <div class="chat-toolbar-extra" id="header-toolbar-extra">
-          <span class="app-badge app-badge--outline chat-hw-badge" id="hw-badge">__HARDWARE__</span>
-          <button class="app-btn app-btn--outline chat-files-btn" id="files-pane-btn" type="button" aria-pressed="false" title="Toggle split-pane file and diff viewer" aria-label="Toggle Files pane" hidden></button>
+          <button class="app-btn app-btn--outline chat-files-btn" id="files-pane-btn" type="button" aria-pressed="false" title="Browse files or connect a working folder" aria-label="Files"></button>
           <button class="app-btn app-btn--outline chat-sessions-btn" id="sessions-btn" type="button" title="Browse and resume CLI and Web Chat sessions (/sessions)" aria-label="Chat history" hidden></button>
           <button class="app-btn app-btn--outline chat-cron-btn" id="cron-btn" type="button" title="Scheduled local tasks (/schedule)" aria-label="Scheduled local tasks"></button>
           <button class="app-btn app-btn--outline chat-bench-btn" id="bench-btn" type="button" aria-pressed="false" title="Open Benchmark" aria-label="Open Benchmark"></button>
@@ -112,7 +129,6 @@
       </div>
     </main>
 
-    <button class="chat-jump" id="jump-btn" type="button"></button>
   </div>
 
   <!-- Split-pane Document & Diff Canvas -->
@@ -131,6 +147,7 @@
           <button class="ws-attach-btn" id="ws-attach-file-btn" type="button" title="Attach this file to chat" aria-label="Attach this file to chat" hidden></button>
           <button class="ws-protect-btn" id="ws-protect-btn" type="button" aria-pressed="false" title="Always ask before editing this file" hidden></button>
           <button class="ws-agents-btn" id="ws-agents-btn" type="button" title="Workspace instructions (AGENTS.md)" hidden></button>
+          <button class="ws-folder-btn" id="ws-folder-manage-btn" type="button" title="Change or disconnect working folder" aria-label="Change working folder"></button>
           <button class="app-modal-close ws-pane-close" id="ws-pane-close" type="button" aria-label="Close file pane"></button>
         </div>
       </div>
@@ -265,6 +282,8 @@
   </section>
 
   <footer class="chat-composer-wrap">
+    <button class="chat-jump" id="jump-btn" type="button"></button>
+    <div class="queue-tray" id="queue-tray" aria-label="Queued follow-up messages" hidden></div>
     <form class="chat-composer" id="composer-form">
       <div id="composer">
         <div class="slash-popover" id="slash-popover" role="listbox" aria-label="Slash commands" hidden></div>
@@ -295,71 +314,10 @@
               </div>
             </div>
             <div class="composer-tools-wrap" id="tools-wrap">
-              <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn composer-options-btn" id="tools-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="tools-popover" title="Folder, edit mode, web search, and local tools" aria-label="Chat options">
+              <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn composer-options-btn" id="tools-toggle" type="button" title="Chat settings" aria-label="Chat settings">
                 <span id="tools-toggle-icon"></span>
               </button>
-              <div class="tools-popover" id="tools-popover" role="dialog" aria-label="Chat options" hidden>
-                <div class="opt-section">
-                  <button class="opt-row opt-row--action" id="opt-folder-row" type="button">
-                    <span class="opt-row-left">
-                      <span class="opt-row-icon" id="opt-folder-icon"></span>
-                      <span class="opt-row-copy">
-                        <span class="opt-row-title">Working folder</span>
-                        <span class="opt-row-sub" id="opt-folder-sub">Not connected</span>
-                      </span>
-                    </span>
-                    <span class="opt-row-right">
-                      <span class="opt-row-value" id="opt-folder-action">Add</span>
-                      <span class="opt-row-chev" id="opt-folder-chev"></span>
-                    </span>
-                  </button>
-                  <div class="opt-row opt-row--mode">
-                    <span class="opt-row-left">
-                      <span class="opt-row-icon" id="opt-mode-icon"></span>
-                      <span class="opt-row-copy">
-                        <span class="opt-row-title">Edit mode</span>
-                        <span class="opt-row-sub" id="opt-mode-sub">Ask before editing</span>
-                      </span>
-                    </span>
-                    <div class="opt-segmented" id="opt-mode-segmented" role="radiogroup" aria-label="Edit mode">
-                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="ask" aria-checked="true">Ask</button>
-                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="plan" aria-checked="false">Plan</button>
-                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="auto-edit" aria-checked="false" hidden>Auto</button>
-                    </div>
-                  </div>
-                  <button class="opt-row opt-row--toggle" id="opt-web-row" type="button" role="switch" aria-checked="false">
-                    <span class="opt-row-left">
-                      <span class="opt-row-icon" id="opt-web-icon"></span>
-                      <span class="opt-row-copy">
-                        <span class="opt-row-title">Web search</span>
-                        <span class="opt-row-sub" id="opt-web-sub">Ask before each request</span>
-                      </span>
-                    </span>
-                    <span class="tools-popover-switch" aria-hidden="true"><span class="tools-popover-switch-thumb"></span></span>
-                  </button>
-                </div>
-                <div class="tools-popover-head">
-                  <div class="tools-popover-title-row">
-                    <span class="tools-popover-title">Tools</span>
-                    <span class="tools-popover-summary" id="tools-popover-summary"></span>
-                  </div>
-                  <div class="tools-popover-actions">
-                    <button class="tools-master-btn is-accent" id="tools-enable-all" type="button" hidden>Enable all</button>
-                    <button class="tools-master-btn" id="tools-master-toggle" type="button">Turn off all</button>
-                  </div>
-                </div>
-                <div class="tools-popover-list" id="tools-popover-list"></div>
-              </div>
             </div>
-            <button class="composer-pill composer-folder-btn" id="workspace-btn" type="button" aria-pressed="false" title="Configure local working folder" hidden>
-              <span class="composer-pill-dot" aria-hidden="true"></span>
-              <span id="workspace-btn-icon"></span>
-              <span id="workspace-btn-label">Add folder</span>
-            </button>
-            <button class="composer-pill composer-mode-btn" id="mode-toggle-btn" type="button" title="Switch mode: Ask before editing, Plan first, or Auto-edit (Shift+Tab)" hidden>
-              <span class="composer-pill-dot" aria-hidden="true"></span>
-              <span id="mode-toggle-label">Ask</span>
-            </button>
             <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Web search is on. Click to turn off." hidden>
               <span class="composer-pill-dot" aria-hidden="true"></span>
               <span id="web-toggle-icon"></span>
@@ -371,14 +329,16 @@
             </button>
           </div>
           <div class="composer-bar-right">
+            <button class="app-btn app-btn--outline app-btn--icon composer-stop" id="stop-btn" type="button" title="Stop generating (Esc)" aria-label="Stop generating" hidden></button>
             <button class="app-btn app-btn--icon composer-send" id="send-btn" type="submit" title="Send message" aria-label="Send message"></button>
           </div>
         </div>
       </div>
     </form>
     <div class="composer-hint">
-      <span class="composer-hint-text">Enter to send, Shift+Enter for newline, paste or drop files</span>
+      <span class="composer-hint-text" id="composer-hint-text">Enter to send, Shift+Enter for newline, paste or drop files</span>
       <div class="composer-hint-right">
+        <button class="composer-mode-badge" id="composer-mode-badge" type="button" title="Edit mode. Click to change in Chat settings." hidden></button>
         <span class="chat-model-status" id="model-status" hidden aria-live="polite">
           <span class="chat-model-status-dot" aria-hidden="true"></span>
           <span id="model-status-text">Loading...</span>
@@ -455,42 +415,171 @@
   </dialog>
 
   <!-- Settings -->
-  <dialog class="app-modal app-modal--wide" id="settings-modal">
-    <div class="app-modal-head">
+  <dialog class="app-modal settings-modal" id="settings-modal">
+    <div class="app-modal-head settings-modal-head">
       <h2 class="app-modal-title">Chat settings</h2>
       <button class="app-modal-close" id="settings-close" type="button" aria-label="Close"></button>
     </div>
-    <div class="app-modal-body">
-      <div class="app-field">
-        <label class="app-label" for="set-system">System prompt</label>
-        <textarea class="app-textarea" id="set-system" rows="3" placeholder="Optional instructions for the model..."></textarea>
+    <div class="settings-nav">
+      <div class="settings-tabs" id="settings-tabs" role="tablist" aria-label="Settings sections">
+        <button class="settings-tab is-active" id="settings-tab-general" type="button" role="tab" aria-selected="true" aria-controls="settings-panel-general" data-settings-tab="general">General</button>
+        <button class="settings-tab" id="settings-tab-permissions" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-permissions" data-settings-tab="permissions">Permissions</button>
+        <button class="settings-tab" id="settings-tab-web" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-web" data-settings-tab="web">Web</button>
+        <button class="settings-tab" id="settings-tab-tools" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-tools" data-settings-tab="tools">Tools</button>
       </div>
-      <div class="settings-grid">
-        <div class="app-field">
-          <label class="app-label" for="set-temp">Temperature</label>
-          <input class="app-input" id="set-temp" type="number" min="0" max="2" step="0.05" value="0.6">
+    </div>
+    <div class="app-modal-body settings-modal-body" id="settings-modal-body">
+
+      <!-- General tab -->
+      <section class="settings-panel" id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" data-settings-panel="general">
+        <div class="settings-card">
+          <div class="settings-row">
+            <div class="settings-row-copy">
+              <span class="settings-row-title">Edit mode</span>
+              <span class="settings-row-desc" id="set-mode-sub">Ask before editing</span>
+            </div>
+            <div class="opt-segmented settings-theme-seg" id="set-mode-segmented" role="radiogroup" aria-label="Edit mode">
+              <button class="opt-seg-btn" type="button" role="radio" data-set-mode="ask" aria-checked="true">Ask</button>
+              <button class="opt-seg-btn" type="button" role="radio" data-set-mode="plan" aria-checked="false">Plan</button>
+              <button class="opt-seg-btn" type="button" role="radio" data-set-mode="auto-edit" aria-checked="false" hidden>Auto</button>
+            </div>
+          </div>
+          <div class="settings-divider"></div>
+          <label class="settings-switch-row" id="set-web-enabled-row">
+            <span class="settings-row-copy">
+              <span class="settings-row-title">Web search</span>
+              <span class="settings-row-desc" id="set-web-enabled-sub">Ask before each request</span>
+            </span>
+            <span class="settings-switch">
+              <input type="checkbox" id="set-web-enabled">
+              <span class="settings-switch-track" aria-hidden="true"></span>
+            </span>
+          </label>
         </div>
-        <div class="app-field">
-          <label class="app-label" for="set-max-tokens">Max tokens</label>
-          <input class="app-input" id="set-max-tokens" type="number" min="64" step="256" placeholder="Auto (context)">
+
+        <div class="settings-card">
+          <div class="settings-row">
+            <div class="settings-row-copy">
+              <span class="settings-row-title">Appearance</span>
+              <span class="settings-row-desc">Match your system or pick a theme.</span>
+            </div>
+            <div class="opt-segmented settings-theme-seg" id="set-theme-segmented" role="radiogroup" aria-label="Appearance">
+              <button class="opt-seg-btn" type="button" role="radio" data-set-theme="system" aria-checked="true">System</button>
+              <button class="opt-seg-btn" type="button" role="radio" data-set-theme="light" aria-checked="false">Light</button>
+              <button class="opt-seg-btn" type="button" role="radio" data-set-theme="dark" aria-checked="false">Dark</button>
+            </div>
+          </div>
+          <div class="settings-divider"></div>
+          <div class="settings-stack">
+            <div class="settings-row-copy">
+              <span class="settings-row-title">Chart colors</span>
+              <span class="settings-row-desc">Palette for reports, charts, and tables.</span>
+            </div>
+            <div class="canvas-palette-row" id="set-canvas-palette" role="radiogroup" aria-label="Chart colors"></div>
+          </div>
         </div>
-      </div>
-      <div class="app-field">
-        <label class="app-label" for="set-context">Context window</label>
-        <span class="app-select">
-          <select class="app-input" id="set-context"></select>
-          <svg class="app-icon" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </span>
-        <div class="app-help" id="set-context-summary"></div>
-        <p class="app-help" id="set-context-note" hidden></p>
-      </div>
-      <div class="app-field">
-        <span class="app-label">Chart colors</span>
-        <div class="canvas-palette-row" id="set-canvas-palette" role="radiogroup" aria-label="Chart colors"></div>
-      </div>
-      <div class="app-field">
-        <span class="app-label">Web search</span>
-        <div class="web-search-box">
+
+        <div class="settings-card">
+          <div class="settings-stack">
+            <div class="settings-row-head">
+              <label class="settings-row-title" for="set-context">Context window</label>
+              <span class="settings-meta-badge" id="set-context-summary"></span>
+            </div>
+            <span class="app-select">
+              <select class="app-input" id="set-context"></select>
+              <svg class="app-icon" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <p class="app-help" id="set-context-note" hidden></p>
+          </div>
+          <div class="settings-divider"></div>
+          <div class="settings-stack">
+            <label class="settings-row-title" for="set-system">System prompt</label>
+            <textarea class="app-textarea" id="set-system" rows="2" placeholder="Optional instructions for the model..."></textarea>
+          </div>
+          <div class="settings-divider"></div>
+          <details class="settings-disclosure" id="set-advanced-details">
+            <summary class="settings-disclosure-summary">
+              <span>Sampling and token limits</span>
+              <span class="settings-disclosure-hint">Temperature, max tokens</span>
+            </summary>
+            <div class="settings-grid settings-disclosure-body">
+              <div class="app-field">
+                <label class="app-label" for="set-temp">Temperature</label>
+                <input class="app-input" id="set-temp" type="number" min="0" max="2" step="0.05" value="0.6">
+              </div>
+              <div class="app-field">
+                <label class="app-label" for="set-max-tokens">Max tokens</label>
+                <input class="app-input" id="set-max-tokens" type="number" min="64" step="256" placeholder="Auto (context)">
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <a class="settings-docs-banner" href="https://desertant.com/docs" target="_blank" rel="noopener noreferrer">
+          <span class="settings-docs-mark" id="settings-docs-mark" aria-hidden="true"></span>
+          <span class="settings-docs-copy">
+            <span class="settings-docs-title">Build with Desert Ant models</span>
+            <span class="settings-docs-sub">Run local LLMs and specialist models in Swift, Kotlin, TypeScript, or Python.</span>
+          </span>
+          <span class="settings-docs-cta">Docs <span id="settings-docs-ext" aria-hidden="true"></span></span>
+        </a>
+      </section>
+
+      <!-- Permissions tab -->
+      <section class="settings-panel" id="settings-panel-permissions" role="tabpanel" aria-labelledby="settings-tab-permissions" data-settings-panel="permissions" hidden>
+        <div class="settings-card" id="set-permissions-field">
+          <label class="settings-switch-row" id="set-auto-edit-row">
+            <span class="settings-row-copy">
+              <span class="settings-row-title">Auto-edit files and safe tests</span>
+              <span class="settings-row-desc" id="set-auto-edit-desc">Apply edits to unlocked files and run safe build or test commands without asking.</span>
+            </span>
+            <span class="settings-switch">
+              <input type="checkbox" id="set-auto-edit">
+              <span class="settings-switch-track" aria-hidden="true"></span>
+            </span>
+          </label>
+          <p class="perms-warning" id="set-auto-edit-warning" hidden>Auto-edit applies unlocked file edits and runs safe build or test commands without asking. Protected paths, locked lines, destructive Git actions, and shell commands still ask, and every edit saves a backup in History.</p>
+        </div>
+
+        <div class="settings-card" id="set-allowlist-wrap">
+          <div class="settings-stack">
+            <div class="settings-row-copy">
+              <span class="settings-row-title">Project allowlist</span>
+              <span class="settings-row-desc">Allow specific file globs or web hosts without asking each time.</span>
+            </div>
+            <div class="web-search-key-row">
+              <input class="app-input" id="set-allow-rule-input" type="text" autocomplete="off" spellcheck="false" placeholder="docs/*.md, src/**, or web:docs.swift.org" aria-label="Add project allowlist rule">
+              <button class="app-btn app-btn--outline" id="set-allow-rule-add" type="button">Add</button>
+            </div>
+            <div class="perms-rules-list" id="set-allow-rules-list"></div>
+          </div>
+        </div>
+
+        <div class="settings-card" id="set-protected-wrap">
+          <div class="settings-stack">
+            <div class="settings-row-copy">
+              <span class="settings-row-title">Protected files and folders</span>
+              <span class="settings-row-desc">Always ask before editing, even when auto-edit is on.</span>
+            </div>
+            <div class="web-search-key-row">
+              <input class="app-input" id="set-protected-input" type="text" autocomplete="off" spellcheck="false" placeholder="chapters/final/**, pricing.md, or .github/**" aria-label="Add protected file or folder pattern">
+              <button class="app-btn app-btn--outline" id="set-protected-add" type="button">Protect</button>
+            </div>
+            <div class="perms-rules-list" id="set-protected-list"></div>
+            <details class="settings-inline-details">
+              <summary class="web-search-key-summary">Built-in protected paths</summary>
+              <p class="app-help settings-builtin-help">Always ask: <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.desertant/**</code>, <code>.github/workflows/**</code>, <code>Package.swift</code>, <code>package.json</code>, <code>Dockerfile*</code>, <code>Makefile</code>. Secrets like <code>.env</code> and private keys stay blocked.</p>
+            </details>
+          </div>
+        </div>
+
+        <p class="web-search-feedback" id="set-perms-feedback" hidden></p>
+        <p class="app-help" id="set-perms-help">Allowlist and protected rules save outside your folder so Git stays clean.</p>
+      </section>
+
+      <!-- Web tab -->
+      <section class="settings-panel" id="settings-panel-web" role="tabpanel" aria-labelledby="settings-tab-web" data-settings-panel="web" hidden>
+        <div class="settings-card">
           <div class="web-search-status-row">
             <div class="web-search-copy">
               <span class="web-search-status" id="set-web-status">Free Tavily search</span>
@@ -509,54 +598,43 @@
             </div>
             <p class="web-search-key-hint">Create a free key at <a href="https://app.tavily.com/home" target="_blank" rel="noopener noreferrer">app.tavily.com</a>.</p>
           </details>
-          <label class="app-check perms-toggle-row" id="set-web-always-row">
-            <input type="checkbox" id="set-web-always">
-            <span class="tools-item-text">
-              <span class="tools-item-name">Always allow web browsing</span>
-              <span class="tools-item-desc">Run web searches and public page reads without asking each time. Local and private addresses stay blocked.</span>
-            </span>
-          </label>
           <p class="web-search-feedback" id="set-web-feedback" hidden></p>
         </div>
-        <p class="app-help" id="set-web-help">Web stays off until you turn it on in the chat bar. You approve each search and page before it runs.</p>
-      </div>
-      <div class="app-field" id="set-permissions-field">
-        <span class="app-label">Editing and project allowlist</span>
-        <div class="web-search-box">
-          <label class="app-check perms-toggle-row" id="set-auto-edit-row">
-            <input type="checkbox" id="set-auto-edit">
-            <span class="tools-item-text">
-              <span class="tools-item-name">Auto-edit files and safe tests</span>
-              <span class="tools-item-desc" id="set-auto-edit-desc">Apply edits to unlocked files and run safe build or test commands without asking.</span>
+
+        <div class="settings-card">
+          <label class="settings-switch-row" id="set-web-always-row">
+            <span class="settings-row-copy">
+              <span class="settings-row-title">Always allow web browsing</span>
+              <span class="settings-row-desc">Run web searches and public page reads without asking each time. Local and private addresses stay blocked.</span>
+            </span>
+            <span class="settings-switch">
+              <input type="checkbox" id="set-web-always">
+              <span class="settings-switch-track" aria-hidden="true"></span>
             </span>
           </label>
-          <p class="perms-warning" id="set-auto-edit-warning" hidden>Auto-edit applies unlocked file edits and runs safe build or test commands without asking. Protected paths, locked lines, destructive Git actions, and shell commands still ask, and every edit saves a backup in History.</p>
-          <div class="perms-allowlist" id="set-allowlist-wrap">
-            <div class="web-search-key-row">
-              <input class="app-input" id="set-allow-rule-input" type="text" autocomplete="off" spellcheck="false" placeholder="docs/*.md, src/**, or web:docs.swift.org" aria-label="Add project allowlist rule">
-              <button class="app-btn app-btn--outline" id="set-allow-rule-add" type="button">Add</button>
-            </div>
-            <div class="perms-rules-list" id="set-allow-rules-list"></div>
-          </div>
-          <div class="perms-allowlist" id="set-protected-wrap">
-            <div class="perms-subhead">
-              <span class="tools-item-name">Protected files and folders</span>
-              <span class="tools-item-desc">Always ask before editing, even when auto-edit is on.</span>
-            </div>
-            <div class="web-search-key-row">
-              <input class="app-input" id="set-protected-input" type="text" autocomplete="off" spellcheck="false" placeholder="chapters/final/**, pricing.md, or .github/**" aria-label="Add protected file or folder pattern">
-              <button class="app-btn app-btn--outline" id="set-protected-add" type="button">Protect</button>
-            </div>
-            <div class="perms-rules-list" id="set-protected-list"></div>
-            <p class="app-help">Built-in workspace paths always ask: <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.desertant/**</code>, <code>.github/workflows/**</code>, <code>Package.swift</code>, <code>package.json</code>, <code>Dockerfile*</code>, <code>Makefile</code>. Secrets like <code>.env</code> and private keys stay blocked.</p>
-          </div>
-          <p class="web-search-feedback" id="set-perms-feedback" hidden></p>
         </div>
-        <p class="app-help" id="set-perms-help">Project allowlist and protected rules are saved outside your folder so Git stays clean.</p>
-      </div>
-      <div class="app-field" id="set-skills-field">
-        <span class="app-label">Slash skills and quick actions</span>
-        <div class="web-search-box">
+
+        <p class="app-help" id="set-web-help">Web search stays off until you turn it on in chat options.</p>
+      </section>
+
+      <!-- Tools & Skills tab -->
+      <section class="settings-panel" id="settings-panel-tools" role="tabpanel" aria-labelledby="settings-tab-tools" data-settings-panel="tools" hidden>
+        <div class="settings-section-head">
+          <span class="settings-section-title">Enabled tools</span>
+          <div class="settings-tools-head-right">
+            <span class="settings-meta-badge" id="settings-tools-count"></span>
+            <button class="settings-mini-btn" id="settings-tools-toggle-all" type="button">Turn off all</button>
+          </div>
+        </div>
+        <div class="settings-card settings-card--flush">
+          <div class="tools-checklist" id="settings-tools"></div>
+        </div>
+        <p class="app-help">Specialist tools run locally via Desert Ant CLI on this machine.</p>
+
+        <div class="settings-section-head settings-section-head--spaced" id="set-skills-field">
+          <span class="settings-section-title">Slash skills</span>
+        </div>
+        <div class="settings-card">
           <div class="skills-settings-list" id="set-skills-list"></div>
           <details class="web-search-key-details" id="set-skill-details">
             <summary class="web-search-key-summary">Create a custom skill</summary>
@@ -578,22 +656,11 @@
           <p class="web-search-feedback" id="set-skills-feedback" hidden></p>
         </div>
         <p class="app-help">Type <code>/</code> in chat to run any skill. Custom skills save to your working folder or <code>~/.config/desertant/commands/</code>.</p>
-      </div>
-      <div class="app-field">
-        <span class="app-label">Enabled tools</span>
-        <div class="tools-checklist" id="settings-tools"></div>
-        <p class="app-help">Specialist tools run locally via Desert Ant CLI on this machine.</p>
-      </div>
-      <a class="settings-docs-banner" href="https://desertant.com/docs" target="_blank" rel="noopener noreferrer">
-        <span class="settings-docs-mark" id="settings-docs-mark" aria-hidden="true"></span>
-        <span class="settings-docs-copy">
-          <span class="settings-docs-title">Build with Desert Ant models</span>
-          <span class="settings-docs-sub">Run local LLMs and specialist models in Swift, Kotlin, TypeScript, or Python.</span>
-        </span>
-        <span class="settings-docs-cta">Docs <span id="settings-docs-ext" aria-hidden="true"></span></span>
-      </a>
+      </section>
+
     </div>
-    <div class="app-modal-foot">
+    <div class="app-modal-foot settings-modal-foot">
+      <span class="settings-foot-hint">Appearance, colors, and switches apply right away.</span>
       <button class="app-btn" id="settings-save" type="button">Save</button>
     </div>
   </dialog>

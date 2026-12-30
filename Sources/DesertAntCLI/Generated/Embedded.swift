@@ -7049,8 +7049,25 @@ dialog.app-modal { margin: 12vh auto auto; }
 """###,
         "chat.css": ###"""
 /* ============================================================================
- * Web Chat layout and components. Tokens live in theme.css.
+ * Desert Ant Web Chat Stylesheet Manifest
+ *
+ * Design tokens live in theme.css. Each UI surface lives in its own modular
+ * stylesheet under web/css/, loaded in deterministic base-to-responsive order.
  * ============================================================================ */
+
+@import url("/assets/css/base.css");
+@import url("/assets/css/shell.css");
+@import url("/assets/css/thread.css");
+@import url("/assets/css/markdown.css");
+@import url("/assets/css/steps.css");
+@import url("/assets/css/composer.css");
+@import url("/assets/css/files.css");
+@import url("/assets/css/modals.css");
+@import url("/assets/css/benchmark.css");
+@import url("/assets/css/responsive.css");
+"""###,
+        "css/base.css": ###"""
+/* Base shell, shared buttons, toggles, scrollbars, and toast. */
 
 html, body {
   height: 100%;
@@ -7190,2064 +7207,556 @@ body.app.chat-shell {
 }
 
 /* Fade the thread out under the toolbar as it scrolls */
-body.chat-shell {
-  --chat-top-clearance: 5.25rem;
-}
 
 body.chat-shell.has-diff-bar {
   --chat-top-clearance: 7.75rem;
 }
 
-body.app.chat-shell::before {
-  content: "";
-  position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
-  height: calc(var(--chat-top-clearance) + 0.5rem);
-  background: linear-gradient(
-    to bottom,
-    var(--chat-canvas) 0%,
-    color-mix(in srgb, var(--chat-canvas) 92%, transparent) 38%,
-    color-mix(in srgb, var(--chat-canvas) 45%, transparent) 72%,
-    transparent 100%
-  );
-  pointer-events: none;
-  z-index: 8;
+/* --- 1. Native Rendering, Selection & Subtle Scrollbars ------------------ */
+
+body.chat-shell {
+  --chat-top-clearance: 5.25rem;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
 }
 
-/* --- Toolbar ------------------------------------------------------------- */
+body.chat-shell ::selection {
+  background: rgba(47, 111, 214, 0.22);
+}
 
-.chat-header {
+html[data-theme="dark"] body.chat-shell ::selection {
+  background: rgba(91, 156, 242, 0.30);
+}
+
+body.chat-shell code,
+body.chat-shell pre {
+  font-variant-ligatures: none;
+  font-feature-settings: "calt" 0, "liga" 0;
+}
+
+/* Thin macOS-style scrollbars */
+.chat-scroll,
+.ws-pane-body,
+.settings-modal-body,
+.md-code pre,
+.md-table-wrap {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.chat-scroll:hover,
+.ws-pane-body:hover,
+.settings-modal-body:hover,
+.md-code pre:hover,
+.md-table-wrap:hover {
+  scrollbar-color: var(--chat-border-strong) transparent;
+}
+
+.chat-scroll::-webkit-scrollbar,
+.ws-pane-body::-webkit-scrollbar,
+.settings-modal-body::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.chat-scroll::-webkit-scrollbar-track,
+.ws-pane-body::-webkit-scrollbar-track,
+.settings-modal-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chat-scroll::-webkit-scrollbar-thumb,
+.ws-pane-body::-webkit-scrollbar-thumb,
+.settings-modal-body::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+
+.chat-scroll:hover::-webkit-scrollbar-thumb,
+.ws-pane-body:hover::-webkit-scrollbar-thumb,
+.settings-modal-body:hover::-webkit-scrollbar-thumb {
+  background: var(--chat-border-strong);
+}
+
+/* --- Toast --------------------------------------------------------------- */
+
+.chat-toast-wrap {
   position: absolute;
-  top: 0;
-  left: 0;
-  right: 0;
+  top: calc(var(--chat-top-clearance, 5.25rem) + 4px);
+  bottom: auto;
+  left: 50%;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  z-index: 30;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -8px);
+  transition: opacity 180ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.chat-toast-wrap .app-toast {
+  background: var(--chat-popover-bg);
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  box-shadow: var(--chat-glass-shadow), 0 0 0 1px var(--chat-border-strong);
+  padding: 8px 15px;
+  max-width: min(32rem, calc(100vw - 24px));
+  width: max-content;
+}
+
+.chat-toast-wrap .app-toast-text {
+  overflow-wrap: break-word;
+}
+
+.chat-toast-wrap.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}
+"""###,
+        "css/benchmark.css": ###"""
+/* Benchmark dashboard, live telemetry, and scorecard studio. */
+
+/* --- Benchmark ----------------------------------------------------------- */
+
+.bench-view {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 5.5rem var(--chat-gutter) 4rem;
+}
+
+.bench-inner {
+  width: 100%;
+  max-width: 52rem;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.bench-top {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 12px 18px;
-  background: transparent;
-  border-bottom: 0;
-  pointer-events: none;
-  z-index: 22;
+  flex-wrap: wrap;
 }
 
-.chat-header-right-group {
+.bench-top-left,
+.bench-top-right {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
-  pointer-events: none;
+  gap: 10px;
+  flex-wrap: wrap;
 }
 
-@media (min-width: 1080px) {
-  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) {
-    display: grid;
-    grid-template-columns: 1fr auto 1fr;
-    align-items: center;
-  }
-  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-header-left {
-    justify-self: start;
-  }
-  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-header-right-group {
-    display: contents;
-  }
-  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-toolbar-tray {
-    justify-self: center;
-  }
-  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-header-new {
-    justify-self: end;
-  }
-}
-
-.chat-header-left,
-.chat-header-right,
-.chat-header-pill {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-  padding: 4px 6px;
-  background: var(--chat-glass-bg);
-  backdrop-filter: var(--chat-glass-blur);
-  -webkit-backdrop-filter: var(--chat-glass-blur);
-  border-radius: 999px;
-  corner-shape: round;
-  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
-  pointer-events: auto;
-  transition: box-shadow 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.chat-header-left:hover,
-.chat-header-right:hover,
-.chat-header-pill:hover {
-  box-shadow: var(--chat-glass-shadow-hover), var(--chat-glass-rim);
-}
-
-.chat-header-new {
-  padding: 4px;
-}
-
-.chat-toolbar-extra {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  min-width: 0;
-}
-
-html[data-toolbar-minimized="1"] .chat-toolbar-tray,
-.chat-toolbar-tray.is-minimized {
-  padding: 4px;
-}
-
-html[data-toolbar-minimized="1"] .chat-toolbar-extra,
-.chat-header-right.is-minimized .chat-toolbar-extra {
-  display: none;
-}
-
-.chat-toolbar-toggle svg {
-  width: 15px;
-  height: 15px;
-}
-
-.chat-brand {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 8px 0 4px;
-  border-radius: 999px;
-  corner-shape: round;
-  color: var(--chat-ink);
-  text-decoration: none;
-  flex: none;
-}
-
-.chat-brand-name {
-  font-size: 0.8125rem;
+.bench-title {
+  margin: 0;
+  font-family: var(--chat-font-ui);
+  font-size: 1.5rem;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.03em;
   color: var(--chat-ink);
-  white-space: nowrap;
 }
 
-.chat-brand svg {
-  width: 21px;
-  height: 20px;
-  flex: none;
-  display: block;
-}
-
-.chat-brand .brandmark-mark-bg {
-  fill: transparent;
-}
-
-.chat-brand .brandmark-mark-fg {
-  fill: var(--chat-ink);
-}
-
-.chat-header-left {
-  gap: 2px;
-}
-
-#brand-mark,
-#model-chevron,
-#tools-toggle-icon,
-#workspace-btn-icon {
+.bench-hw-pill {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
-  line-height: 1;
+  height: 26px;
+  padding: 0 11px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill);
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
 }
 
-.chat-header .app-filter,
-.chat-header .app-btn,
-.chat-header .app-btn--outline {
-  height: 30px;
-  background: transparent;
+.bench-ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 32px;
+  padding: 0 13px;
   border: 0;
   border-radius: 999px;
   corner-shape: round;
-  box-shadow: none;
+  background: var(--chat-fill);
   color: var(--chat-ink);
   font-family: var(--chat-font-ui);
-  font-size: 0.8125rem;
+  font-size: 0.78rem;
   font-weight: 500;
-  transition: background-color 150ms ease, color 150ms ease, transform 120ms ease;
-}
-
-.chat-header .app-filter {
-  padding: 0 10px 0 8px;
-  gap: 6px;
-  max-width: min(17rem, 42vw);
-}
-
-.chat-header .app-filter:hover,
-.chat-header .app-btn:hover {
-  background: var(--chat-fill);
-}
-
-.chat-header .app-btn:active,
-.chat-header .app-filter:active {
-  transform: scale(0.96);
-}
-
-.chat-header .app-btn--outline {
-  padding: 0 11px;
-}
-
-.chat-header .chat-icon-btn {
-  width: 30px;
-  height: 30px;
-  padding: 0;
-  color: var(--chat-ink-secondary);
-}
-
-.chat-header .chat-icon-btn:hover {
-  color: var(--chat-ink);
-}
-
-.chat-header .chat-bench-btn {
-  gap: 5px;
-  padding: 0 10px;
-  color: var(--chat-ink-secondary);
-}
-
-.chat-header .chat-bench-btn:hover,
-.chat-header .chat-bench-btn[aria-pressed="true"] {
-  background: var(--chat-fill-hover);
-  color: var(--chat-ink);
-}
-
-.chat-header .chat-record-btn[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--chat-err) 14%, transparent);
-  color: var(--chat-err);
-}
-
-.empty-bench-pill {
-  background: color-mix(in srgb, var(--chat-info) 12%, transparent);
-  color: var(--chat-info);
   cursor: pointer;
   transition: background-color 140ms ease, transform 120ms ease;
 }
 
-.empty-bench-pill:hover {
-  background: color-mix(in srgb, var(--chat-info) 20%, transparent);
+.bench-ghost-btn:hover {
+  background: var(--chat-fill-hover);
 }
 
-.empty-bench-pill:active {
-  transform: scale(0.96);
+.bench-card {
+  background: var(--chat-glass-bg);
+  backdrop-filter: var(--chat-glass-blur);
+  -webkit-backdrop-filter: var(--chat-glass-blur);
+  border: 0;
+  border-radius: 20px;
+  corner-shape: round;
+  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
+  padding: 16px 18px;
 }
 
-.empty-bench-pill svg {
-  width: 12px;
-  height: 12px;
+.bench-controls {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
 }
 
-.chat-header .app-badge {
-  height: 24px;
-  padding: 0 9px;
+.bench-control-row,
+.bench-subrow {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bench-label {
+  font-family: var(--chat-font-mono);
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--chat-ink-muted);
+  flex: none;
+}
+
+.bench-run-btn {
+  margin-left: auto;
+  height: 34px;
+  padding: 0 16px;
+  border: 0 !important;
+  border-radius: 999px !important;
+  corner-shape: round;
+  background: var(--chat-send-bg) !important;
+  color: var(--chat-send-fg) !important;
+  font-size: 0.8rem;
+  font-weight: 500;
+  gap: 6px;
+}
+
+.bench-models {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+  flex: 1;
+}
+
+.bench-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 11px;
   border: 0;
   border-radius: 999px;
   corner-shape: round;
   background: var(--chat-fill);
-  color: var(--chat-ink-secondary);
-  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.78rem;
   font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
 }
 
-.chat-header .app-badge--info {
+.bench-chip[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--chat-surface) 85%, transparent);
+  color: var(--chat-ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 0 0 1px var(--chat-border-strong);
+}
+
+.bench-chip-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--chat-border-strong);
+}
+
+.bench-chip[aria-pressed="true"] .bench-chip-dot {
+  background: var(--chat-ok);
+}
+
+.bench-chip-ed {
+  font-family: var(--chat-font-mono);
+  font-size: 0.68rem;
+  padding: 1px 7px;
+  border-radius: 999px;
+  corner-shape: round;
   background: color-mix(in srgb, var(--chat-info) 12%, transparent);
   color: var(--chat-info);
 }
 
-#edition-badge::before {
-  display: none;
-}
-
-.composer-model-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 24px;
-  padding: 0 4px;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: transparent;
-  color: var(--chat-ink-muted);
-  font-family: var(--chat-font-ui);
+.bench-status-bar {
+  padding-top: 10px;
+  border-top: 1px solid var(--chat-border);
+  font-family: var(--chat-font-mono);
   font-size: 0.74rem;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  max-width: min(21rem, 68vw);
-  transition: background-color 130ms ease, color 130ms ease;
-}
-
-.composer-model-btn:hover,
-.composer-model-btn:focus-visible,
-.composer-model-btn[aria-expanded="true"] {
-  background: var(--chat-fill);
-  color: var(--chat-ink);
-  outline: none;
-}
-
-.composer-model-btn .chat-model-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-weight: 500;
-  letter-spacing: -0.005em;
   color: var(--chat-ink-muted);
+  font-variant-numeric: tabular-nums;
 }
 
-.composer-model-btn:hover .chat-model-label,
-.composer-model-btn[aria-expanded="true"] .chat-model-label {
-  color: var(--chat-ink);
-}
-
-.composer-model-sep {
-  color: var(--chat-ink-faint);
-  user-select: none;
-}
-
-.composer-model-edition {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  color: var(--chat-ink-faint);
-  font-weight: 500;
-  white-space: nowrap;
-}
-
-.composer-model-btn #model-chevron svg {
-  width: 11px;
-  height: 11px;
-  display: block;
-  color: var(--chat-ink-faint);
-  transform: translateY(-0.5px);
-}
-
-.chat-model-dropdown .chat-think-bar {
-  list-style: none;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 2px 6px 8px;
-  margin-bottom: 4px;
-  border-bottom: 1px solid var(--chat-border);
-}
-
-.chat-think-bar-label {
-  font-size: 0.72rem;
-  font-weight: 500;
-  color: var(--chat-ink-muted);
-  padding-left: 2px;
-  flex: none;
-}
-
-.chat-think-switch {
-  display: inline-grid;
-  grid-template-columns: repeat(5, minmax(0, 1fr));
-  gap: 2px;
-  padding: 2px;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-fill);
-  flex: 1;
-}
-
-.chat-think-tab {
-  appearance: none;
-  -webkit-appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--chat-ink-muted);
-  border-radius: 999px;
-  corner-shape: round;
-  height: 24px;
-  padding: 0 6px;
-  font-family: var(--chat-font-ui);
-  font-size: 0.7rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 130ms ease, color 130ms ease, box-shadow 130ms ease;
-}
-
-.chat-think-tab:hover {
-  color: var(--chat-ink);
-}
-
-.chat-think-tab[aria-checked="true"] {
-  background: var(--chat-glass-bg-strong);
-  color: var(--chat-ink);
-  font-weight: 600;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--chat-border);
-}
-
-.chat-model-dropdown .app-options {
-  left: auto;
-  right: 0;
-  top: auto;
-  bottom: calc(100% + 10px);
-  min-width: min(19rem, calc(100vw - 24px));
-  max-width: calc(100vw - 24px);
-  max-height: min(32rem, calc(100vh - 7rem));
-  padding: 6px;
-  overflow-y: auto;
-  background: var(--chat-popover-bg);
-  border: 0;
-  border-radius: 18px;
-  box-shadow: var(--chat-glass-shadow-hover), 0 0 0 1px var(--chat-border-strong);
-  z-index: 65;
-}
-
-.chat-model-dropdown .app-option {
-  border-radius: 12px;
-  padding: 8px 10px;
-  color: var(--chat-ink);
-}
-
-.chat-model-dropdown .app-option:hover,
-.chat-model-dropdown .app-option[aria-selected="true"] {
-  background: var(--chat-fill);
-}
-
-/* Segmented Silver / Standard edition toggle at the top of the model picker. */
-.chat-model-dropdown .chat-edition-bar {
-  list-style: none;
-  padding: 4px 6px 6px;
-}
-
-.chat-edition-switch {
+.bench-hero {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 3px;
-  padding: 3px;
-  border-radius: 999px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.bench-kpi {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 13px 15px;
+  border-radius: 18px;
   corner-shape: round;
-  background: var(--chat-fill);
+  background: var(--chat-glass-bg);
+  backdrop-filter: var(--chat-glass-blur);
+  -webkit-backdrop-filter: var(--chat-glass-blur);
+  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
 }
 
-.chat-edition-tab {
-  appearance: none;
-  -webkit-appearance: none;
-  border: 0;
-  background: transparent;
-  color: var(--chat-ink-secondary);
-  border-radius: 999px;
-  corner-shape: round;
-  height: 28px;
-  padding: 0 10px;
-  display: inline-flex;
-  align-items: baseline;
-  justify-content: center;
-  gap: 5px;
-  cursor: pointer;
-  font-family: var(--chat-font-ui);
-  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
-}
-
-.chat-edition-tab:hover {
-  color: var(--chat-ink);
-}
-
-.chat-edition-tab[aria-selected="true"] {
-  background: var(--chat-glass-bg-strong);
-  color: var(--chat-ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--chat-border);
-}
-
-.chat-edition-tab-name {
-  font-size: 0.76rem;
-  font-weight: 600;
-}
-
-.chat-edition-tab-sub {
+.bench-kpi-label {
+  font-family: var(--chat-font-mono);
   font-size: 0.68rem;
-  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
   color: var(--chat-ink-muted);
 }
 
-.chat-edition-tab[aria-selected="true"] .chat-edition-tab-sub {
+.bench-kpi-value {
+  font-family: var(--chat-font-mono);
+  font-size: 1.25rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  font-variant-numeric: tabular-nums;
+}
+
+.bench-kpi-value.is-accent {
   color: var(--chat-info);
 }
 
-.chat-edition-empty {
-  list-style: none;
-  padding: 8px 10px 6px 12px;
+.bench-results {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  font-size: 0.72rem;
-  line-height: 1.4;
+  gap: 14px;
+}
+
+.bench-empty {
+  padding: 18px 8px;
+  text-align: center;
+  font-size: 0.85rem;
   color: var(--chat-ink-muted);
 }
 
-.chat-edition-empty-title {
-  font-weight: 600;
-  color: var(--chat-ink-secondary);
-}
-
-.chat-edition-empty-sub {
-  color: var(--chat-ink-muted);
-}
-
-.chat-edition-cmd {
-  display: inline-block;
-  align-self: flex-start;
-  margin-top: 2px;
-  padding: 2px 7px;
-  border-radius: 6px;
-  background: var(--chat-fill);
-  color: var(--chat-ink);
-  font-family: var(--chat-font-mono);
-  font-size: 0.69rem;
-  white-space: nowrap;
-}
-
-/* Models to download, under the downloaded ones in the model picker. */
-.chat-model-dropdown .chat-pull-heading {
-  padding: 10px 10px 4px 31px;
-  color: var(--chat-ink-muted);
-  font-size: 0.72rem;
-  font-weight: 500;
-  list-style: none;
-}
-
-.chat-model-dropdown .chat-pull-row {
+.bench-row {
+  display: flex;
   flex-direction: column;
-  align-items: stretch;
-  gap: 6px;
-  height: auto;
-  padding: 4px 10px 4px 31px;
-  cursor: default;
+  gap: 7px;
+  padding: 9px 11px;
+  margin: -4px -11px;
+  border-radius: 12px;
+  corner-shape: round;
+  cursor: pointer;
+  transition: background-color 140ms ease;
 }
 
-.chat-model-dropdown .chat-pull-row:hover {
-  background: transparent;
+.bench-row:hover {
+  background: var(--chat-fill);
 }
 
-.chat-model-dropdown .chat-pull-row[aria-disabled="true"] .app-option-label {
-  color: var(--chat-ink-faint);
+.bench-row.is-selected {
+  background: color-mix(in srgb, var(--chat-info) 10%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-info) 24%, transparent);
 }
 
-.chat-pull-head {
+.bench-export-title-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bench-carousel-count {
+  font-family: var(--chat-font-mono);
+  font-size: 0.73rem;
+  color: var(--chat-ink-muted);
+  padding: 2px 8px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill);
+}
+
+.bench-carousel-bar {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-height: 26px;
 }
 
-.chat-model-dropdown .chat-pull-btn {
-  height: 26px;
-  padding: 0 10px;
+.bench-carousel-bar[hidden] {
+  display: none;
+}
+
+.bench-carousel-arrow {
+  width: 30px;
+  height: 30px;
+  min-width: 30px;
+  padding: 0;
   border-radius: 999px;
   corner-shape: round;
-  border: 1px solid var(--chat-border-strong);
-  background: var(--chat-fill);
-  color: var(--chat-ink);
-  font-size: 0.72rem;
+  flex-shrink: 0;
+}
+
+.bench-carousel-tabs {
+  display: flex;
+  align-items: center;
   gap: 6px;
+  overflow-x: auto;
+  flex: 1;
+  padding: 2px 1px;
+  scrollbar-width: none;
 }
 
-.chat-model-dropdown .chat-pull-btn:hover {
-  background: var(--chat-fill-hover);
+.bench-carousel-tabs::-webkit-scrollbar {
+  display: none;
 }
 
-.chat-pull-size {
-  font-family: var(--chat-font-mono);
-  color: var(--chat-ink-muted);
-}
-
-.chat-pull-progress {
-  height: 4px;
-  overflow: hidden;
+.bench-carousel-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: 0;
   border-radius: 999px;
   corner-shape: round;
-  background: var(--chat-fill-hover);
+  background: var(--chat-fill);
+  color: var(--chat-ink-secondary);
+  font-family: var(--chat-font-ui);
+  font-size: 0.76rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
 }
 
-.chat-pull-bar {
-  display: block;
+.bench-carousel-tab:hover {
+  background: color-mix(in srgb, var(--chat-ink) 10%, transparent);
+  color: var(--chat-ink);
+}
+
+.bench-carousel-tab[aria-selected="true"] {
+  background: var(--chat-ink);
+  color: var(--chat-canvas);
+}
+
+.bench-carousel-tab-rate {
+  font-family: var(--chat-font-mono);
+  font-size: 0.7rem;
+  opacity: 0.78;
+}
+
+.bench-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.bench-row-name {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.875rem;
+}
+
+.bench-row-stats {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.bench-stat-speed {
+  color: var(--chat-ink);
+  font-weight: 600;
+}
+
+.bench-bar-track {
+  height: 8px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill);
+  overflow: hidden;
+}
+
+.bench-bar-fill {
   height: 100%;
   border-radius: 999px;
   corner-shape: round;
   background: var(--chat-info);
-  transition: width 240ms ease;
+  transition: width 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.chat-pull-meta {
+.bench-export {
   display: flex;
-  justify-content: space-between;
-  font-family: var(--chat-font-mono);
-  font-size: 0.68rem;
-  color: var(--chat-ink-muted);
-}
-
-.chat-pull-note {
-  font-size: 0.72rem;
-  line-height: 1.4;
-  color: var(--chat-ink-muted);
-  white-space: normal;
-}
-
-.chat-pull-note--error {
-  color: var(--chat-err);
-}
-
-.chat-hw-badge {
-  font-family: var(--chat-font-mono);
-  font-size: 0.7rem !important;
-  color: var(--chat-ink-muted) !important;
-  background: transparent !important;
-  padding: 0 6px !important;
-}
-
-.chat-icon-btn {
-  width: 32px;
-  height: 32px;
-  border-radius: 999px;
-  corner-shape: round;
-}
-
-/* --- Record and diffusion pills ------------------------------------------ */
-
-.chat-record-banner {
-  position: absolute;
-  top: 60px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: inline-flex;
-  align-items: center;
+  flex-direction: column;
   gap: 12px;
-  max-width: calc(100vw - 32px);
-  padding: 7px 10px 7px 14px;
-  background: var(--chat-glass-bg-strong);
-  backdrop-filter: var(--chat-glass-blur);
-  -webkit-backdrop-filter: var(--chat-glass-blur);
-  border-radius: 999px;
-  corner-shape: round;
-  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
-  font-size: 0.78rem;
-  color: var(--chat-ink);
-  z-index: 11;
 }
 
-.record-banner-left {
-  display: inline-flex;
+.bench-export-head {
+  display: flex;
   align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.record-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  corner-shape: round;
-  background: var(--chat-err);
-  flex: none;
-  animation: live-pulse 1s ease-in-out infinite;
-}
-
-.record-cancel-btn {
-  height: 24px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-fill);
-  color: var(--chat-ink);
-  font-size: 0.74rem;
-}
-
-.chat-diff-bar {
-  position: absolute;
-  top: 60px;
-  left: 50%;
-  transform: translateX(-50%);
-  display: none;
-  align-items: center;
-  justify-content: center;
-  gap: 14px;
+  justify-content: space-between;
+  gap: 10px;
   flex-wrap: wrap;
-  max-width: calc(100vw - 24px);
-  padding: 6px 14px;
-  background: var(--chat-glass-bg);
-  backdrop-filter: var(--chat-glass-blur);
-  -webkit-backdrop-filter: var(--chat-glass-blur);
-  border-radius: 999px;
-  corner-shape: round;
-  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
-  font-family: var(--chat-font-mono);
-  font-size: 0.74rem;
-  color: var(--chat-ink-muted);
-  z-index: 11;
 }
 
-.chat-diff-bar.is-visible {
-  display: inline-flex;
-}
-
-.chat-diff-bar .app-badge {
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: color-mix(in srgb, var(--chat-info) 14%, transparent);
-  color: var(--chat-info);
-}
-
-.chat-diff-bar label {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.chat-diff-bar select {
-  height: 24px;
-  padding: 0 8px;
-  font-family: var(--chat-font-mono);
-  font-size: 0.74rem;
-  background: var(--chat-fill);
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  color: var(--chat-ink);
-  outline: none;
-}
-
-.chat-diff-bar input[type="range"] {
-  width: 78px;
-  accent-color: var(--chat-ink);
-}
-
-/* --- Thread -------------------------------------------------------------- */
-
-.chat-stage {
-  position: relative;
-  flex: 1;
-  min-height: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.chat-scroll {
-  position: absolute;
-  inset: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  scroll-behavior: auto;
-  padding: var(--chat-top-clearance) var(--chat-gutter) 10.5rem;
-  scroll-padding-top: var(--chat-top-clearance);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
-  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
-}
-
-.chat-thread {
-  width: 100%;
-  max-width: var(--chat-max-width);
-  margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: var(--chat-turn-gap);
-  min-height: 100%;
-}
-
-/* Keep short conversations anchored above the composer instead of leaving a
-   tall empty void underneath, while letting taller threads fill from the top
-   clearance down without clipping under the toolbar or Diffusion Canvas bar. */
-.chat-thread > .turn:not(.turn ~ .turn) {
-  margin-top: auto;
-}
-
-/* --- Empty state --------------------------------------------------------- */
-
-.chat-empty {
-  margin: auto 0;
-  padding: 1.5rem 0 1rem;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  text-align: center;
-  gap: 7px;
-}
-
-.chat-empty-mark {
-  display: grid;
-  place-items: center;
-  width: 44px;
-  height: 44px;
-  margin-bottom: 4px;
-  border-radius: 12px;
-  corner-shape: squircle;
-  background: var(--chat-popover-bg);
-  box-shadow: var(--chat-glass-shadow), 0 0 0 1px var(--chat-border);
-}
-
-.chat-empty-mark svg {
-  width: 30px;
-  height: 29px;
-  display: block;
-}
-
-.chat-empty-mark .brandmark-mark-bg {
-  fill: transparent;
-}
-
-.chat-empty-mark .brandmark-mark-fg {
-  fill: var(--chat-ink);
-}
-
-.chat-empty-title {
-  margin: 0;
-  font-family: var(--chat-font-ui);
-  font-size: 1.125rem;
+.bench-export-title {
+  font-size: 0.875rem;
   font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.25;
   color: var(--chat-ink);
 }
 
-.chat-empty-sub {
-  margin: 0;
-  max-width: 28rem;
-  font-size: 0.8125rem;
-  color: var(--chat-ink-muted);
-  line-height: 1.55;
-  text-wrap: balance;
-}
-
-.chat-empty-meta {
+.bench-export-controls {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
-  justify-content: center;
-  gap: 6px;
-  margin-top: 4px;
-}
-
-.chat-empty-meta .empty-bench-pill {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 5px;
-  height: 26px;
-  min-height: 26px;
-  padding: 0 11px;
-  margin: 0;
-  box-sizing: border-box;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  font-family: var(--chat-font-ui);
-  font-size: 0.74rem;
-  font-weight: 500;
-  line-height: 1;
-  vertical-align: middle;
-}
-
-/* --- Messages ------------------------------------------------------------ */
-
-.turn {
-  display: flex;
-  flex-direction: column;
   gap: 8px;
-  animation: turn-in 240ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-
-@keyframes turn-in {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-
-.turn--user {
-  align-items: flex-end;
-}
-
-.turn--assistant {
-  align-items: stretch;
-}
-
-.user-bubble {
-  max-width: min(38.75rem, 86%);
-  padding: 11px 16px;
-  background: var(--chat-user-bg);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 0;
-  border-radius: var(--chat-radius-bubble);
-  box-shadow: 0 2px 10px -2px rgba(0, 0, 0, 0.05), 0 0 0 1px var(--chat-user-border), var(--chat-card-rim);
-  font-family: var(--chat-font-prose);
-  font-size: var(--chat-prose-size);
-  line-height: 1.54;
-  color: var(--chat-ink);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.user-bubble a {
-  color: var(--chat-link);
-}
-
-.user-attachments {
-  display: flex;
   flex-wrap: wrap;
+}
+
+.bench-export-foot {
+  display: flex;
+  align-items: center;
   justify-content: flex-end;
   gap: 8px;
-  max-width: min(38.75rem, 86%);
-}
-
-.user-thumb {
-  display: block;
-  width: 132px;
-  height: 96px;
-  object-fit: cover;
-  border-radius: var(--chat-radius-media);
-  border: 0;
-  box-shadow: 0 4px 14px -3px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--chat-border);
-  background: var(--chat-sunken);
-  cursor: zoom-in;
-  transition: transform 160ms ease, box-shadow 160ms ease;
-}
-
-.user-thumb:hover {
-  transform: translateY(-2px);
-  box-shadow: 0 8px 20px -4px rgba(0, 0, 0, 0.2), 0 0 0 1px var(--chat-border-strong);
-}
-
-.assistant-stack {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-  min-width: 0;
-}
-
-/* --- Live working status ------------------------------------------------- */
-
-.turn-status {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  margin: 2px 0;
-  padding: 4px 0;
-  color: var(--chat-ink-muted);
-  font-size: 0.8125rem;
-  line-height: 1.4;
-  min-width: 0;
-}
-
-.turn-status[hidden] {
-  display: none;
-}
-
-.turn-status-head {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  font-weight: 500;
-  line-height: 1.4;
-  min-height: 1.4em;
-  min-width: 0;
-}
-
-.turn-status-spinner {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 10px;
-  height: 11px;
-  flex: none;
-}
-
-.turn-status .loader {
-  width: 7.5px;
-  height: 8px;
-  color: var(--chat-ink-muted);
-  flex: none;
-}
-
-.turn-status .loader--chase .loader-cell,
-.think-icon .loader--chase .loader-cell,
-.steps-state .loader--chase .loader-cell,
-.tool-state .loader--chase .loader-cell {
-  opacity: 0.3;
-}
-
-.turn-status-label-wrap {
-  display: inline-flex;
-  align-items: center;
-  min-width: 0;
-  max-width: 100%;
-  line-height: 1.4;
-}
-
-.turn-status-label {
-  color: var(--chat-ink-secondary);
-  min-width: 0;
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.turn-status-dots {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-  line-height: 1.4;
-  color: var(--chat-ink-secondary);
-  margin-left: 1px;
-}
-
-.turn-status-dots > span {
-  opacity: 0.18;
-  animation: turn-dots-pulse 1.35s infinite ease-in-out;
-}
-
-.turn-status-dots > span:nth-child(2) {
-  animation-delay: 0.22s;
-}
-
-.turn-status-dots > span:nth-child(3) {
-  animation-delay: 0.44s;
-}
-
-@keyframes turn-dots-pulse {
-  0%, 100% { opacity: 0.18; }
-  35%, 60% { opacity: 0.92; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .turn-status-dots > span {
-    animation: none;
-    opacity: 0.7;
-  }
-}
-
-.turn-status-meta {
-  display: flex;
   flex-wrap: wrap;
-  align-items: baseline;
-  gap: 0 6px;
-  padding-left: 17px;
-  font-family: var(--chat-font-mono);
-  font-size: 0.72rem;
-  color: var(--chat-ink-faint);
-  font-variant-numeric: tabular-nums;
 }
 
-.turn-status-meta > span:not([hidden]) ~ span:not([hidden])::before {
-  content: "· ";
-  color: var(--chat-ink-faint);
-}
-
-.turn-status-thought {
-  padding-left: 17px;
-  font-size: 0.78rem;
-  color: var(--chat-ink-faint);
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.turn-status-thought[hidden] {
-  display: none;
-}
-
-/* --- Reasoning block ----------------------------------------------------- */
-
-.think-block {
-  margin: 2px 0;
-  width: 100%;
-}
-
-.think-toggle {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 6px;
-  max-width: 100%;
-  padding: 4px 0;
-  background: none;
-  border: 0;
-  color: var(--chat-ink-muted);
-  font-family: var(--chat-font-ui);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  line-height: 1.4;
-  cursor: pointer;
-  text-align: left;
-}
-
-.think-block[data-streaming="true"] .think-toggle {
-  display: flex;
-  width: 100%;
-}
-
-.think-toggle:hover {
-  color: var(--chat-ink);
-}
-
-.think-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  align-self: center;
-  width: 10px;
-  height: 11px;
-  flex-shrink: 0;
-}
-
-.think-icon .loader {
-  width: 7.5px;
-  height: 8px;
-  color: var(--chat-ink-muted);
-}
-
-.think-icon .app-icon {
-  width: 10px;
-  height: 10px;
-  color: var(--chat-ink-muted);
-  transition: transform 160ms ease;
-}
-
-.think-block[data-open="true"] .think-icon .app-icon {
-  transform: rotate(90deg);
-}
-
-.think-label {
-  font-weight: 500;
-  color: var(--chat-ink-secondary);
-  flex-shrink: 0;
-}
-
-.think-time {
-  font-family: var(--chat-font-mono);
-  font-size: 0.73rem;
-  color: var(--chat-ink-faint);
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
-.think-tok {
-  font-family: var(--chat-font-mono);
-  font-size: 0.73rem;
-  color: var(--chat-ink-faint);
-  font-variant-numeric: tabular-nums;
-  flex-shrink: 0;
-}
-
-.think-tok::before {
-  content: "· ";
-  color: var(--chat-ink-faint);
-}
-
-.think-status {
-  color: var(--chat-ink-faint);
-  font-weight: 400;
-  flex: 1 1 auto;
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.think-status::before {
-  content: "· ";
-  color: var(--chat-ink-faint);
-}
-
-.think-body {
-  display: none;
-  margin-top: 6px;
-  margin-left: 5px;
-  padding: 8px 14px;
-  border-left: 2px solid var(--chat-border-strong);
-  border-radius: 0 10px 10px 0;
-  background: color-mix(in srgb, var(--chat-fill) 45%, transparent);
-  font-size: 0.8125rem;
-  line-height: 1.56;
-  color: var(--chat-ink-muted);
-  word-break: break-word;
-  max-height: 18rem;
-  overflow-y: auto;
-}
-
-.think-body p,
-.think-body ul,
-.think-body ol {
-  color: var(--chat-ink-muted);
-}
-
-.think-block[data-open="true"] .think-body {
-  display: block;
-}
-
-/* --- Folded steps summary & tool call cards ------------------------------ */
-
-.steps-group {
-  margin: 2px 0;
-  width: 100%;
-  min-width: 0;
-}
-
-.steps-group[hidden] {
-  display: none;
-}
-
-.steps-summary {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  max-width: 100%;
-  padding: 4px 0;
-  background: none;
-  border: 0;
-  color: var(--chat-ink-secondary);
-  font-family: var(--chat-font-ui);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  line-height: 1.4;
-  cursor: pointer;
-  text-align: left;
-  transition: color 140ms ease;
-}
-
-.steps-summary:hover {
-  color: var(--chat-ink);
-}
-
-.steps-state {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 10px;
-  height: 11px;
-  flex: none;
-}
-
-.steps-state .loader {
-  width: 7.5px;
-  height: 8px;
-  color: var(--chat-ink-muted);
-}
-
-.steps-summary-text {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.steps-chevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 11px;
-  height: 11px;
-  flex: none;
-  color: var(--chat-ink-muted);
-}
-
-.steps-chevron .app-icon {
-  width: 10px;
-  height: 10px;
-  transition: transform 160ms ease;
-}
-
-.steps-group[data-open="true"] .steps-chevron .app-icon {
-  transform: rotate(90deg);
-}
-
-.steps-body {
-  display: none;
-  margin-top: 8px;
-}
-
-.steps-group[data-open="true"] .steps-body {
-  display: flex;
-}
-
-/* --- Compaction checkpoint card ------------------------------------------ */
-
-.compaction-card {
-  margin: 4px 0;
-  border-radius: 14px;
-  background: var(--chat-sunken);
-  box-shadow: 0 0 0 1px var(--chat-border);
-  overflow: hidden;
-}
-
-.compaction-toggle {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  width: 100%;
-  padding: 8px 13px;
-  background: transparent;
-  border: 0;
-  color: var(--chat-ink-muted);
-  font-family: var(--chat-font-ui);
-  font-size: 0.78rem;
-  font-weight: 500;
-  cursor: pointer;
-  text-align: left;
-  transition: color 140ms ease, background-color 140ms ease;
-}
-
-.compaction-toggle:hover {
-  color: var(--chat-ink);
-  background: var(--chat-fill);
-}
-
-.compaction-chevron {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 11px;
-  height: 11px;
-  flex: none;
-}
-
-.compaction-chevron .app-icon {
-  width: 10px;
-  height: 10px;
-  transition: transform 160ms ease;
-}
-
-.compaction-card[data-open="true"] .compaction-chevron .app-icon {
-  transform: rotate(90deg);
-}
-
-.compaction-body {
-  display: none;
-  padding: 10px 14px 12px;
-  border-top: 1px solid var(--chat-border);
-  font-size: 0.8rem;
-  line-height: 1.5;
-  color: var(--chat-ink-secondary);
-}
-
-.compaction-card[data-open="true"] .compaction-body {
-  display: block;
-}
-
-.tool-list {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.tool-card {
-  background: var(--chat-tool-bg);
-  backdrop-filter: blur(16px);
-  -webkit-backdrop-filter: blur(16px);
-  border: 0;
-  border-radius: 16px;
-  box-shadow: 0 2px 10px -3px rgba(0, 0, 0, 0.05), 0 0 0 1px var(--chat-border), var(--chat-card-rim);
-  overflow: hidden;
-  transition: box-shadow 160ms ease;
-}
-
-.tool-card:hover {
-  box-shadow: 0 4px 16px -4px rgba(0, 0, 0, 0.08), 0 0 0 1px var(--chat-border-strong), var(--chat-card-rim);
-}
-
-.tool-head {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  padding: 10px 13px;
-  background: transparent;
-  border: 0;
-  text-align: left;
-  cursor: pointer;
-  color: var(--chat-ink);
-  line-height: 1.25;
-  transition: background-color 140ms ease;
-}
-
-.tool-head:hover {
-  background: var(--chat-tool-hover);
-}
-
-.tool-state {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 16px;
-  height: 16px;
-  flex: none;
-}
-
-.tool-state .loader {
-  width: 7.5px;
-  height: 8px;
-  color: var(--chat-ink-muted);
-}
-
-.tool-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  corner-shape: round;
-  background: var(--chat-ink-muted);
-  display: block;
-}
-
-.tool-dot--ok { background: var(--chat-ok); }
-.tool-dot--err { background: var(--chat-err); }
-
-.tool-name {
-  font-family: var(--chat-font-ui);
-  font-size: 0.8125rem;
-  font-weight: 500;
-  line-height: 1.25;
-  color: var(--chat-ink);
-  flex: none;
-}
-
-.tool-arg-preview {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-family: var(--chat-font-mono);
-  font-size: 0.78rem;
-  line-height: 1.25;
-  color: var(--chat-ink-muted);
-}
-
-.tool-meta {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-  font-family: var(--chat-font-mono);
-  font-size: 0.72rem;
-  line-height: 1;
-  color: var(--chat-ink-faint);
-}
-
-.tool-detail {
-  display: none;
-  border-top: 1px solid var(--chat-border);
-  background: var(--chat-sunken);
-  padding: 11px 13px;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.tool-card[data-open="true"] .tool-detail {
-  display: flex;
-}
-
-.tool-section-label {
-  font-family: var(--chat-font-mono);
-  font-size: 0.66rem;
-  text-transform: uppercase;
-  letter-spacing: 0.08em;
-  color: var(--chat-ink-muted);
-  margin-bottom: 4px;
-}
-
-.tool-pre {
-  margin: 0;
-  padding: 9px 11px;
-  background: color-mix(in srgb, var(--chat-canvas) 82%, transparent);
-  border: 0;
-  box-shadow: 0 0 0 1px var(--chat-border);
-  border-radius: 10px;
-  font-family: var(--chat-font-mono);
-  font-size: 0.76rem;
-  line-height: 1.52;
-  color: var(--chat-ink-secondary);
-  overflow-x: auto;
-  max-height: 14rem;
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.tool-diff-add {
-  display: block;
-  color: var(--chat-ok);
-  background: color-mix(in srgb, var(--chat-ok) 10%, transparent);
-  border-radius: 4px;
-  padding: 0 4px;
-}
-
-.tool-diff-del {
-  display: block;
-  color: var(--chat-err);
-  background: color-mix(in srgb, var(--chat-err) 10%, transparent);
-  border-radius: 4px;
-  padding: 0 4px;
-}
-
-.tool-diff-ctx {
-  display: block;
-  color: var(--chat-ink-faint);
-  padding: 0 4px;
-}
-
-/* --- Diffusion canvas ---------------------------------------------------- */
-
-.diff-canvas {
-  background: var(--chat-glass-bg);
-  backdrop-filter: var(--chat-glass-blur);
-  -webkit-backdrop-filter: var(--chat-glass-blur);
-  border: 0;
-  border-radius: var(--chat-radius-card);
-  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 9px;
-}
-
-.diff-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
-  font-family: var(--chat-font-mono);
-  font-size: 0.72rem;
-  color: var(--chat-ink-muted);
-}
-
-.diff-track {
-  height: 3px;
-  background: var(--chat-fill);
+.bench-export-foot .app-btn,
+.bench-export-foot .app-btn--outline {
   border-radius: 999px;
   corner-shape: round;
-  overflow: hidden;
-}
-
-.diff-fill {
-  height: 100%;
-  background: var(--chat-ink);
-  border-radius: 999px;
-  corner-shape: round;
-  transition: width 70ms linear;
-}
-
-.diff-text {
-  font-family: var(--chat-font-prose);
-  font-size: var(--chat-prose-size);
-  line-height: var(--chat-prose-leading);
-  white-space: pre-wrap;
-  word-break: break-word;
-}
-
-.tok-locked { color: var(--chat-ink); }
-.tok-fresh {
-  color: var(--chat-diff-fresh-ink);
-  background: var(--chat-diff-fresh-bg);
-  border-radius: 4px;
-  padding: 0 2px;
-}
-.tok-draft { color: var(--chat-diff-draft-ink); }
-
-/* --- Markdown ------------------------------------------------------------ */
-
-.md {
-  font-family: var(--chat-font-prose);
-  font-size: var(--chat-prose-size);
-  line-height: var(--chat-prose-leading);
-  color: var(--chat-ink);
-  word-break: break-word;
-}
-
-.md > :first-child { margin-top: 0; }
-.md > :last-child { margin-bottom: 0; }
-
-.md p { margin: 0 0 0.82em; }
-
-.md strong {
-  font-weight: 600;
-  color: var(--chat-ink);
-}
-
-.md h1, .md h2, .md h3, .md h4 {
-  font-family: var(--chat-font-ui);
-  font-weight: 600;
-  letter-spacing: -0.022em;
-  line-height: 1.3;
-  margin: 1.35em 0 0.5em;
-  color: var(--chat-ink);
-}
-.md h1 { font-size: 1.22rem; }
-.md h2 {
-  font-size: 1.0625rem;
-  padding-bottom: 0.32em;
-  border-bottom: 1px solid var(--chat-border);
-}
-.md h3 { font-size: 0.95rem; }
-.md h4 { font-size: 0.875rem; }
-
-.md ul, .md ol {
-  margin: 0 0 0.9em;
-  padding-left: 1.5em;
-}
-
-.md li {
-  margin: 0.42em 0;
-  padding-left: 0.15em;
-}
-
-.md ul > li::marker {
-  color: var(--chat-ink-faint);
-}
-
-.md ol > li::marker {
-  font-family: var(--chat-font-mono);
-  font-size: 0.82em;
-  font-weight: 500;
-  color: var(--chat-ink-muted);
-}
-
-.md li.md-task-item {
-  list-style: none;
-  margin-left: -1.35em;
-}
-
-.md li > ul, .md li > ol { margin: 0.32em 0; }
-
-.md blockquote {
-  position: relative;
-  margin: 0.88em 0;
-  padding: 6px 14px;
-  border-left: 2.5px solid var(--chat-border-strong);
-  border-radius: 0 10px 10px 0;
-  background: color-mix(in srgb, var(--chat-fill) 45%, transparent);
-  color: var(--chat-ink-secondary);
-}
-
-.md blockquote[data-tap-copy="quote"] {
-  cursor: pointer;
-  padding-right: 54px;
-  transition: background-color 140ms ease, border-color 140ms ease;
-}
-
-.md blockquote[data-tap-copy="quote"]:hover {
-  background: color-mix(in srgb, var(--chat-fill) 72%, transparent);
-}
-
-.md blockquote[data-tap-copy="quote"]::after {
-  content: "Copy";
-  position: absolute;
-  top: 7px;
-  right: 8px;
-  padding: 2px 7px;
-  border-radius: 999px;
-  background: var(--chat-surface);
-  box-shadow: 0 0 0 1px var(--chat-border);
-  font-family: var(--chat-font-ui);
-  font-size: 0.68rem;
-  font-weight: 500;
-  line-height: 1.3;
-  color: var(--chat-ink-muted);
-  opacity: 0;
-  pointer-events: none;
-  transition: opacity 140ms ease, color 140ms ease, box-shadow 140ms ease;
-}
-
-.md blockquote[data-tap-copy="quote"]:hover::after {
-  opacity: 1;
-}
-
-.md blockquote[data-tap-copy="quote"][data-copied="true"] {
-  border-left-color: var(--chat-ok);
-}
-
-.md blockquote[data-tap-copy="quote"][data-copied="true"]::after {
-  content: "Copied";
-  opacity: 1;
-  color: var(--chat-ok);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--chat-ok) 45%, transparent);
-}
-
-.md-callout {
-  margin: 0.9em 0;
-  padding: 11px 15px;
-  border-radius: 13px;
-  border-left: 3px solid var(--chat-info);
-  background: color-mix(in srgb, var(--chat-info) 8%, var(--chat-surface));
-  box-shadow: 0 0 0 1px var(--chat-border);
-}
-
-.md-callout--warning,
-.md-callout--caution {
-  border-left-color: #c67a28;
-  background: color-mix(in srgb, #c67a28 9%, var(--chat-surface));
-}
-
-.md-callout--tip {
-  border-left-color: var(--chat-ok);
-  background: color-mix(in srgb, var(--chat-ok) 8%, var(--chat-surface));
-}
-
-.md-callout-title {
-  font-family: var(--chat-font-mono);
-  font-size: 0.72rem;
-  font-weight: 600;
-  text-transform: uppercase;
-  letter-spacing: 0.05em;
-  color: var(--chat-ink);
-  margin-bottom: 4px;
-}
-
-.md-callout-body > :last-child {
-  margin-bottom: 0;
-}
-
-.md hr {
-  margin: 1.15em 0;
-  border: 0;
-  border-top: 1px solid var(--chat-border);
-}
-
-.md a {
-  color: var(--chat-link);
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 0.2em;
-  text-decoration-color: color-mix(in srgb, var(--chat-link) 38%, transparent);
-  transition: text-decoration-color 140ms ease;
-}
-
-.md a:hover {
-  text-decoration-color: var(--chat-link);
-}
-
-.md a .link-ext {
-  display: inline-block;
-  width: 11px;
-  height: 11px;
-  margin-left: 2px;
-  vertical-align: -1px;
-  opacity: 0.6;
-}
-
-.md :not(pre) > code {
-  font-family: var(--chat-font-mono);
-  font-size: 0.85em;
-  padding: 0.12em 0.42em;
-  background: var(--chat-fill);
-  border-radius: 6px;
-  color: var(--chat-ink);
-}
-
-.md a.md-code-link {
-  text-decoration: none;
-  display: inline-flex;
-  align-items: baseline;
-  gap: 2px;
-  max-width: 100%;
-}
-
-.md a.md-code-link code {
-  color: var(--chat-link);
-  text-decoration: underline;
-  text-decoration-thickness: 1px;
-  text-underline-offset: 0.2em;
-  text-decoration-color: color-mix(in srgb, var(--chat-link) 38%, transparent);
-  transition: text-decoration-color 140ms ease, background-color 140ms ease;
-  overflow-wrap: anywhere;
-}
-
-.md a.md-code-link:hover code {
-  text-decoration-color: var(--chat-link);
-  background: color-mix(in srgb, var(--chat-link) 10%, var(--chat-fill));
-}
-
-.md ul.md-url-list {
-  list-style: none;
-  margin: 0.85em 0;
-  padding: 9px 12px;
-  background: var(--chat-code-bg);
-  border-radius: 14px;
-  box-shadow: 0 0 0 1px var(--chat-border);
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.md ul.md-url-list li {
-  margin: 0;
-  padding: 0;
-}
-
-/* Code blocks */
-.md-code {
-  margin: 0.9em 0;
-  background: var(--chat-code-bg);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 0;
-  border-radius: 16px;
-  box-shadow: 0 2px 12px -3px rgba(0, 0, 0, 0.05), 0 0 0 1px var(--chat-border), var(--chat-card-rim);
-  overflow: hidden;
-  transition: box-shadow 160ms ease;
-}
-
-.md-code[data-tap-copy="code"] pre {
-  cursor: pointer;
-}
-
-.md-code[data-copied="true"] {
-  box-shadow: 0 2px 12px -3px rgba(0, 0, 0, 0.05), 0 0 0 1px color-mix(in srgb, var(--chat-ok) 55%, transparent), var(--chat-card-rim);
-}
-
-.md-code-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 6px 10px 6px 14px;
-  background: var(--chat-code-head);
-  border-bottom: 1px solid var(--chat-border);
-}
-
-.md-code-lang {
-  font-family: var(--chat-font-mono);
-  font-size: 0.7rem;
-  color: var(--chat-ink-muted);
-  text-transform: lowercase;
-}
-
-.md-code pre {
-  margin: 0;
-  padding: 13px 15px;
-  overflow-x: auto;
-  font-family: var(--chat-font-mono);
-  font-size: var(--chat-code-size);
-  line-height: 1.56;
-  color: var(--chat-ink);
-}
-
-.md-code pre code {
-  background: none;
-  padding: 0;
-  font-size: inherit;
-}
-
-/* Tables */
-.md-table-wrap {
-  margin: 0.9em 0;
-  overflow-x: auto;
-  border: 0;
-  border-radius: 16px;
-  background: var(--chat-surface);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  box-shadow: 0 2px 12px -3px rgba(0, 0, 0, 0.05), 0 0 0 1px var(--chat-border), var(--chat-card-rim);
-}
-
-.md-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 0.8125rem;
-  line-height: 1.46;
-}
-
-.md-table th,
-.md-table td {
-  padding: 8px 13px;
-  text-align: left;
-  border-bottom: 1px solid var(--chat-border);
-}
-
-.md-table th {
-  font-weight: 600;
-  font-size: 0.72rem;
-  color: var(--chat-ink-muted);
-  background: var(--chat-sunken);
-  white-space: nowrap;
-}
-
-.md-table tr:last-child td {
-  border-bottom: 0;
-}
-
-/* Images */
-.md-figure {
-  margin: 0.9em 0;
-  display: inline-flex;
-  flex-direction: column;
-  gap: 6px;
-  max-width: min(35rem, 100%);
-}
-
-.md-img-wrap {
-  position: relative;
-  overflow: hidden;
-  border-radius: 16px;
-  border: 0;
-  box-shadow: 0 6px 22px -6px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--chat-border);
-  background: var(--chat-sunken);
-  min-height: 48px;
-}
-
-.md-img {
-  display: block;
-  max-width: 100%;
-  max-height: 24rem;
-  width: auto;
-  height: auto;
-  object-fit: contain;
-  cursor: zoom-in;
-  transition: opacity 220ms ease;
-}
-
-.md-img.is-loading { opacity: 0; }
-
-.md-figcaption {
-  font-size: 0.76rem;
-  color: var(--chat-ink-muted);
-}
-
-.md-img-fallback {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 8px 12px;
-  font-family: var(--chat-font-mono);
-  font-size: 0.75rem;
-  color: var(--chat-ink-muted);
-  background: var(--chat-sunken);
-  border-radius: 12px;
-  box-shadow: 0 0 0 1px var(--chat-border);
-}
-
-/* Streaming caret */
-.md.is-streaming > :last-child::after {
-  content: "";
-  display: inline-block;
-  width: 6px;
-  height: 1.05em;
-  margin-left: 3px;
-  vertical-align: -0.18em;
-  background: var(--chat-ink);
-  border-radius: 2px;
-  animation: caret-blink 900ms steps(2, end) infinite;
-}
-
-@keyframes caret-blink {
-  0%, 100% { opacity: 0.85; }
-  50% { opacity: 0.15; }
-}
-
-@keyframes live-pulse {
-  0%, 100% { opacity: 1; transform: scale(1); }
-  50% { opacity: 0.4; transform: scale(0.85); }
-}
-
-/* --- Reply footer -------------------------------------------------------- */
-
-.turn-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-  min-height: 1.75rem;
-}
-
-.turn-metrics {
-  font-family: var(--chat-font-mono);
-  font-size: 0.72rem;
-  color: var(--chat-ink-faint);
-  font-variant-numeric: tabular-nums;
-}
-
-.turn-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  opacity: 0.62;
-  transition: opacity 150ms ease;
-}
-
-.turn:hover .turn-actions,
-.turn:focus-within .turn-actions {
-  opacity: 1;
-}
-
-.turn-action {
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  height: 26px;
-  padding: 0 9px;
-  background: transparent;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  color: var(--chat-ink-muted);
-  font-family: var(--chat-font-ui);
-  font-size: 0.75rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-.turn-action:hover {
-  background: var(--chat-fill);
-  color: var(--chat-ink);
-}
-
-.turn-action svg {
-  width: 13px;
-  height: 13px;
-}
-
-/* --- Jump to latest ------------------------------------------------------ */
-
-.chat-jump {
-  position: absolute;
-  left: 50%;
-  bottom: 9.25rem;
-  transform: translateX(-50%) translateY(8px);
-  opacity: 0;
-  pointer-events: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 32px;
-  padding: 0 14px;
-  background: var(--chat-glass-bg-strong);
-  backdrop-filter: var(--chat-glass-blur);
-  -webkit-backdrop-filter: var(--chat-glass-blur);
-  color: var(--chat-ink);
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
-  font-size: 0.76rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: opacity 180ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 180ms ease;
-  z-index: 10;
-}
-
-.chat-jump:hover {
-  box-shadow: var(--chat-glass-shadow-hover), var(--chat-glass-rim);
-}
-
-.chat-jump.is-visible {
-  opacity: 1;
-  pointer-events: auto;
-  transform: translateX(-50%) translateY(0);
-}
+  padding: 0 15px;
+}
+"""###,
+        "css/composer.css": ###"""
+/* Floating composer, attachments, slash/mention popovers, context ring, and queue tray. */
 
 /* --- Composer ------------------------------------------------------------ */
 
@@ -9260,28 +7769,6 @@ html[data-toolbar-minimized="1"] .chat-toolbar-extra,
   background: transparent;
   pointer-events: none;
   z-index: 11;
-}
-
-.chat-composer {
-  position: relative;
-  width: 100%;
-  max-width: calc(var(--chat-max-width) + 2.5rem);
-  margin: 0 auto;
-  box-sizing: border-box;
-  background: var(--chat-composer-bg);
-  backdrop-filter: blur(14px) saturate(160%);
-  -webkit-backdrop-filter: blur(14px) saturate(160%);
-  border: 0;
-  border-radius: var(--chat-radius-composer);
-  corner-shape: round;
-  box-shadow: var(--chat-composer-shadow);
-  pointer-events: auto;
-  transition: box-shadow 200ms cubic-bezier(0.2, 0.8, 0.2, 1), transform 200ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.chat-composer:focus-within {
-  box-shadow: var(--chat-composer-focus-shadow);
-  transform: translateY(-1px);
 }
 
 .chat-composer.is-dragover {
@@ -10208,23 +8695,6 @@ html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
   margin-left: auto;
 }
 
-.composer-input {
-  display: block;
-  width: 100%;
-  box-sizing: border-box;
-  min-height: 3.15rem;
-  max-height: 15rem;
-  padding: 14px 18px 8px;
-  border: 0;
-  background: transparent;
-  color: var(--chat-ink);
-  font-family: var(--chat-font-prose);
-  font-size: var(--chat-prose-size);
-  line-height: 1.5;
-  resize: none;
-  outline: none;
-}
-
 .composer-input::placeholder {
   color: var(--chat-ink-faint);
 }
@@ -10250,22 +8720,6 @@ html[data-theme="dark"] .tools-item input[type="checkbox"]:checked::after {
   flex-wrap: wrap;
 }
 
-.composer-bar-right {
-  flex: none;
-}
-
-.composer-folder-btn {
-  max-width: min(14rem, 48vw);
-  min-width: 0;
-}
-
-#workspace-btn-label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.chat-composer-wrap:has(.tools-popover:not([hidden])),
 .chat-composer-wrap:has(.attach-popover:not([hidden])),
 .chat-composer-wrap:has(.ctx-popover:not([hidden])),
 .chat-composer-wrap:has(.chat-model-dropdown .app-options:not([hidden])) {
@@ -10593,6 +9047,24 @@ html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
   transform: scale(0.94);
 }
 
+.composer-bar .composer-options-btn {
+  position: relative;
+}
+
+.composer-bar .composer-options-btn.has-active-options::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-info);
+  box-shadow: 0 0 0 2px var(--chat-popover-bg);
+  pointer-events: none;
+}
+
 .composer-bar .composer-options-btn[aria-expanded="true"] {
   background: var(--chat-surface);
   color: var(--chat-ink);
@@ -10693,8 +9165,8 @@ html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
   margin-left: 1px;
   border-radius: 999px;
   corner-shape: round;
-  background: color-mix(in srgb, var(--chat-accent, var(--chat-info)) 13%, var(--chat-fill));
-  color: var(--chat-accent, var(--chat-info));
+  background: color-mix(in srgb, var(--chat-info) 13%, var(--chat-fill));
+  color: var(--chat-info);
   font-family: var(--chat-font-mono);
   font-size: 0.68rem;
   font-weight: 600;
@@ -10704,186 +9176,6 @@ html[data-theme="dark"] .attach-pop-item.is-attached .attach-pop-check {
 
 .composer-pill-badge[hidden] {
   display: none;
-}
-
-/* Unified composer options & tools popover */
-.tools-popover {
-  position: absolute;
-  left: 0;
-  bottom: calc(100% + 10px);
-  width: min(23rem, calc(100vw - 24px));
-  max-height: min(30rem, calc(100dvh - 10rem));
-  display: flex;
-  flex-direction: column;
-  background: var(--chat-popover-bg);
-  border: 0;
-  border-radius: 18px;
-  corner-shape: round;
-  box-shadow: var(--chat-glass-shadow-hover), 0 0 0 1px var(--chat-border-strong);
-  overflow: hidden;
-  z-index: 25;
-  animation: tools-popover-in 150ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
-}
-
-.opt-section {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px;
-  border-bottom: 1px solid var(--chat-border);
-  flex: none;
-}
-
-.opt-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  box-sizing: border-box;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 11px;
-  corner-shape: round;
-  background: transparent;
-  color: var(--chat-ink);
-  text-align: left;
-  font-family: var(--chat-font-ui);
-}
-
-.opt-row--action,
-.opt-row--toggle {
-  cursor: pointer;
-  transition: background-color 130ms ease;
-}
-
-.opt-row--action:hover,
-.opt-row--action:focus-visible,
-.opt-row--toggle:hover,
-.opt-row--toggle:focus-visible {
-  background: var(--chat-fill);
-  outline: none;
-}
-
-.opt-row-left {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  min-width: 0;
-  flex: 1;
-}
-
-.opt-row-icon {
-  width: 28px;
-  height: 28px;
-  border-radius: 8px;
-  background: var(--chat-fill);
-  color: var(--chat-ink-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-
-.opt-row-icon .app-icon {
-  width: 14px;
-  height: 14px;
-}
-
-.opt-row-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.opt-row-title {
-  font-size: 0.785rem;
-  font-weight: 500;
-  color: var(--chat-ink);
-  line-height: 1.25;
-}
-
-.opt-row-sub {
-  font-size: 0.7rem;
-  color: var(--chat-ink-muted);
-  line-height: 1.28;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.opt-row-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex: none;
-  color: var(--chat-ink-muted);
-}
-
-.opt-row-value {
-  font-size: 0.74rem;
-  font-weight: 500;
-  color: var(--chat-ink-muted);
-}
-
-.opt-row-value.is-active {
-  color: var(--chat-info);
-}
-
-.opt-row-chev {
-  display: inline-flex;
-  align-items: center;
-  color: var(--chat-ink-faint);
-}
-
-.opt-row-chev .app-icon {
-  width: 13px;
-  height: 13px;
-}
-
-.opt-segmented {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px;
-  border-radius: 9px;
-  background: var(--chat-fill);
-  box-shadow: inset 0 0 0 1px var(--chat-border);
-  flex: none;
-}
-
-.opt-seg-btn {
-  height: 24px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--chat-ink-muted);
-  font-family: var(--chat-font-ui);
-  font-size: 0.72rem;
-  font-weight: 500;
-  line-height: 1;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
-}
-
-.opt-seg-btn[hidden] {
-  display: none;
-}
-
-.opt-seg-btn:hover {
-  color: var(--chat-ink);
-}
-
-.opt-seg-btn[aria-checked="true"] {
-  background: var(--chat-popover-bg);
-  color: var(--chat-ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.14), 0 0 0 0.5px var(--chat-border-strong);
-}
-
-html[data-theme="dark"] .opt-seg-btn[aria-checked="true"] {
-  background: rgba(255, 255, 255, 0.12);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
 }
 
 /* Slash command autocomplete popover + inline /help card */
@@ -10901,7 +9193,7 @@ html[data-theme="dark"] .opt-seg-btn[aria-checked="true"] {
   box-shadow: var(--chat-glass-shadow-hover), 0 0 0 1px var(--chat-border-strong);
   overflow: hidden;
   z-index: 26;
-  animation: tools-popover-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+  animation: popover-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
 .slash-popover[hidden] {
@@ -11048,7 +9340,7 @@ html[data-theme="dark"] .opt-seg-btn[aria-checked="true"] {
   text-overflow: ellipsis;
 }
 
-@keyframes tools-popover-in {
+@keyframes popover-in {
   from {
     opacity: 0;
     transform: translateY(6px) scale(0.985);
@@ -11059,244 +9351,36 @@ html[data-theme="dark"] .opt-seg-btn[aria-checked="true"] {
   }
 }
 
-.tools-popover-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 10px 12px 9px 14px;
-  border-bottom: 1px solid var(--chat-border);
+.composer-bar-right {
   flex: none;
-}
-
-.tools-popover-title-row {
   display: inline-flex;
-  align-items: baseline;
-  gap: 7px;
-  min-width: 0;
-}
-
-.tools-popover-title {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--chat-ink);
-}
-
-.tools-popover-summary {
-  font-family: var(--chat-font-mono);
-  font-size: 0.68rem;
-  font-variant-numeric: tabular-nums;
-  color: var(--chat-ink-muted);
-}
-
-.tools-popover-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-}
-
-.tools-master-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  height: 24px;
-  padding: 0 10px;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-fill);
-  color: var(--chat-ink-secondary);
-  font-family: var(--chat-font-ui);
-  font-size: 0.72rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, transform 120ms ease;
-}
-
-.tools-master-btn:hover {
-  background: var(--chat-fill-hover);
-  color: var(--chat-ink);
-}
-
-.tools-master-btn:active {
-  transform: scale(0.96);
-}
-
-.tools-master-btn.is-accent {
-  background: color-mix(in srgb, var(--chat-info) 14%, transparent);
-  color: var(--chat-info);
-}
-
-.tools-master-btn.is-accent:hover {
-  background: color-mix(in srgb, var(--chat-info) 22%, transparent);
-}
-
-.tools-popover-list {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  padding: 6px;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.tools-popover-list::-webkit-scrollbar {
-  width: 7px;
-}
-
-.tools-popover-list::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--chat-ink) 16%, transparent);
-  border: 2px solid transparent;
-  background-clip: content-box;
-  border-radius: 999px;
-  corner-shape: round;
-}
-
-.tools-popover-empty {
-  padding: 14px 12px;
-  font-size: 0.76rem;
-  color: var(--chat-ink-muted);
-  text-align: center;
-}
-
-.tools-popover-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  width: 100%;
-  padding: 8px 10px;
-  border: 0;
-  border-radius: 11px;
-  corner-shape: round;
-  background: transparent;
-  color: var(--chat-ink);
-  text-align: left;
-  cursor: pointer;
-  transition: background-color 130ms ease, opacity 130ms ease;
-}
-
-.tools-popover-item:hover,
-.tools-popover-item:focus-visible {
-  background: var(--chat-fill);
-  outline: none;
-}
-
-.tools-popover-item[aria-checked="false"] .tools-popover-item-name {
-  color: var(--chat-ink-secondary);
-}
-
-.tools-popover-item[aria-checked="false"] .tools-popover-item-desc {
-  color: var(--chat-ink-faint);
-}
-
-.tools-popover-item-main {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1;
-}
-
-.tools-popover-item-top {
-  display: flex;
   align-items: center;
   gap: 6px;
-  min-width: 0;
 }
 
-.tools-popover-item-name {
-  font-family: var(--chat-font-mono);
-  font-size: 0.74rem;
-  font-weight: 500;
-  color: var(--chat-ink);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tools-popover-item-tag {
-  display: inline-flex;
-  align-items: center;
-  height: 17px;
-  padding: 0 6px;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-fill);
-  color: var(--chat-ink-muted);
-  font-family: var(--chat-font-ui);
-  font-size: 0.64rem;
-  font-weight: 500;
-  line-height: 1;
-  flex: none;
-}
-
-.tools-popover-item-tag--specialist {
-  background: color-mix(in srgb, var(--chat-info) 13%, transparent);
-  color: var(--chat-info);
-}
-
-.tools-popover-item-tag--folder {
-  background: color-mix(in srgb, var(--chat-ok) 13%, transparent);
-  color: var(--chat-ok);
-}
-
-.tools-popover-item-desc {
-  font-family: var(--chat-font-ui);
-  font-size: 0.71rem;
-  line-height: 1.32;
-  color: var(--chat-ink-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.tools-popover-switch {
-  position: relative;
+.composer-stop {
   width: 32px;
-  height: 18px;
-  border-radius: 999px;
+  height: 32px;
+  padding: 0;
+  border-radius: 999px !important;
   corner-shape: round;
-  background: var(--chat-fill-hover);
-  box-shadow: inset 0 0 0 1px var(--chat-border);
-  flex: none;
-  transition: background-color 150ms ease, box-shadow 150ms ease;
+  border: 1px solid var(--chat-border-strong) !important;
+  background: var(--chat-surface) !important;
+  color: var(--chat-ink-secondary) !important;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease, transform 120ms ease;
 }
 
-.tools-popover-switch-thumb {
-  position: absolute;
-  top: 2px;
-  left: 2px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  corner-shape: round;
-  background: #ffffff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
-  transition: transform 150ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 150ms ease;
+.composer-stop[hidden] {
+  display: none;
 }
 
-html[data-theme="dark"] .tools-popover-item[aria-checked="false"] .tools-popover-switch-thumb,
-html[data-theme="dark"] .opt-row--toggle[aria-checked="false"] .tools-popover-switch-thumb {
-  background: rgba(245, 244, 238, 0.75);
+.composer-stop:hover {
+  background: var(--chat-fill-hover) !important;
+  color: var(--chat-ink) !important;
 }
 
-.tools-popover-item[aria-checked="true"] .tools-popover-switch,
-.opt-row--toggle[aria-checked="true"] .tools-popover-switch {
-  background: var(--chat-info);
-  box-shadow: none;
-}
-
-html[data-theme="dark"] .tools-popover-item[aria-checked="true"] .tools-popover-switch-thumb,
-html[data-theme="dark"] .opt-row--toggle[aria-checked="true"] .tools-popover-switch-thumb {
-  background: #101216;
-}
-
-.tools-popover-item[aria-checked="true"] .tools-popover-switch-thumb,
-.opt-row--toggle[aria-checked="true"] .tools-popover-switch-thumb {
-  transform: translateX(14px);
+.composer-stop:active {
+  transform: scale(0.94);
 }
 
 .composer-send {
@@ -11309,7 +9393,163 @@ html[data-theme="dark"] .opt-row--toggle[aria-checked="true"] .tools-popover-swi
   background: var(--chat-send-bg) !important;
   color: var(--chat-send-fg) !important;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.16);
-  transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 140ms ease;
+  transition: transform 140ms cubic-bezier(0.2, 0.8, 0.2, 1), opacity 140ms ease, background-color 140ms ease;
+}
+
+.composer-send.is-queue {
+  background: var(--chat-info) !important;
+  color: #ffffff !important;
+}
+
+html[data-theme="dark"] .composer-send.is-queue {
+  color: #101216 !important;
+}
+
+/* Queued follow-up messages tray above the composer */
+
+.queue-tray[hidden] {
+  display: none;
+}
+
+.queue-tray-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 5px;
+}
+
+.queue-tray-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--chat-ink-muted);
+  letter-spacing: 0.01em;
+}
+
+.queue-tray-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--chat-info) 14%, transparent);
+  color: var(--chat-info);
+  font-size: 0.68rem;
+  font-weight: 600;
+}
+
+.queue-tray-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.queue-tray-action {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 7px;
+  border-radius: 999px;
+  corner-shape: round;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.71rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.queue-tray-action:hover {
+  background: var(--chat-fill-hover);
+  color: var(--chat-ink);
+}
+
+.queue-tray-action.is-primary {
+  background: color-mix(in srgb, var(--chat-info) 14%, transparent);
+  color: var(--chat-info);
+  font-weight: 600;
+}
+
+.queue-tray-action.is-primary:hover {
+  background: color-mix(in srgb, var(--chat-info) 22%, transparent);
+}
+
+.queue-tray-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 132px;
+  overflow-y: auto;
+}
+
+.queue-item-arrow {
+  flex: none;
+  font-size: 0.78rem;
+  color: var(--chat-info);
+  line-height: 1;
+}
+
+.queue-item-text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 0.79rem;
+  color: var(--chat-ink);
+}
+
+.queue-item-att {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill);
+  color: var(--chat-ink-muted);
+  font-size: 0.69rem;
+  white-space: nowrap;
+}
+
+.queue-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  flex: none;
+}
+
+.queue-item-btn {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 6px;
+  border-radius: 6px;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.71rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.queue-item-btn:hover {
+  background: var(--chat-fill-hover);
+  color: var(--chat-ink);
+}
+
+.queue-item-rm {
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 2px 5px;
+}
+
+.queue-item-rm:hover {
+  color: var(--chat-err);
 }
 
 .composer-send:hover:not(:disabled) {
@@ -11347,999 +9587,183 @@ html[data-theme="dark"] .opt-row--toggle[aria-checked="true"] .tools-popover-swi
   margin-left: auto;
 }
 
-/* --- Modals and lightbox ------------------------------------------------- */
-
-dialog.app-modal,
-dialog.lightbox {
-  background: var(--chat-glass-bg-strong);
-  backdrop-filter: blur(16px) saturate(160%);
-  -webkit-backdrop-filter: blur(16px) saturate(160%);
-  color: var(--chat-ink);
-  border: 0;
-  border-radius: var(--chat-radius-modal);
-  corner-shape: round;
-  box-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--chat-border), var(--chat-glass-rim);
-  overflow: hidden;
+/* Bottom fade scrim behind floating composer (Swarm ConversationComposerBar) */
+.chat-composer-wrap::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: -24px;
+  bottom: 0;
+  background: linear-gradient(
+    to bottom,
+    transparent 0%,
+    var(--chat-canvas) 48%,
+    var(--chat-canvas) 100%
+  );
+  pointer-events: none;
+  z-index: -1;
 }
 
-dialog.app-modal::backdrop,
-dialog.lightbox::backdrop {
-  background: rgba(10, 12, 16, 0.42);
-  backdrop-filter: blur(10px);
-  -webkit-backdrop-filter: blur(10px);
+/* --- 5. Swarm Composer (808px width, 28px radius, 36px controls) --------- */
+
+.chat-composer,
+.queue-tray,
+.composer-hint {
+  max-width: 808px;
 }
 
-dialog.app-modal .app-modal-head,
-dialog.app-modal .app-modal-foot,
-.lightbox-head {
-  border-color: var(--chat-border);
-  background: transparent;
-}
-
-dialog.app-modal .app-btn,
-dialog.app-modal .app-btn--outline {
-  height: 34px;
-  border-radius: 999px;
-  corner-shape: round;
-  padding: 0 15px;
-  font-size: 0.8rem;
-}
-
-dialog.app-modal .app-modal-close {
-  border-radius: 999px;
-  corner-shape: round;
-}
-
-dialog.lightbox {
-  width: min(92vw, 72rem);
-  max-width: none;
-  max-height: 90dvh;
-  margin: auto;
-  padding: 0;
-}
-
-.lightbox-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--chat-border);
-}
-
-.lightbox-title {
-  font-family: var(--chat-font-mono);
-  font-size: 0.76rem;
-  color: var(--chat-ink-muted);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.lightbox-stage {
-  display: grid;
-  place-items: center;
-  overflow: auto;
-  max-height: calc(90dvh - 54px);
-  padding: 18px;
-  background: var(--chat-sunken);
-}
-
-.lightbox-img {
-  max-width: 100%;
-  max-height: calc(90dvh - 92px);
-  object-fit: contain;
-  border-radius: 14px;
-  transition: transform 160ms ease;
-}
-
-/* --- Settings and SDK modals --------------------------------------------- */
-
-.settings-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-}
-
-.tools-checklist {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  max-height: 12rem;
-  overflow-y: auto;
-  padding: 10px 12px;
-  background: var(--chat-sunken);
-  border: 0;
-  box-shadow: 0 0 0 1px var(--chat-border);
-  border-radius: 14px;
-}
-
-.tools-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-}
-
-.tools-item-text {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
-  min-width: 0;
-}
-
-.tools-item-name {
-  font-family: var(--chat-font-mono);
-  font-size: 0.76rem;
-  font-weight: 500;
-  color: var(--chat-ink);
-}
-
-.tools-item-desc {
-  font-size: 0.7rem;
-  color: var(--chat-ink-muted);
-  line-height: 1.35;
-}
-
-.settings-docs-banner {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  padding: 12px 14px;
-  border-radius: 14px;
-  background: var(--chat-sunken);
-  box-shadow: 0 0 0 1px var(--chat-border);
-  color: var(--chat-ink);
-  text-decoration: none;
-  transition: background-color 140ms ease, box-shadow 140ms ease;
-}
-
-.settings-docs-banner:hover {
-  background: var(--chat-fill-hover);
-  box-shadow: 0 0 0 1px var(--chat-border-strong);
-}
-
-.settings-docs-mark {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: none;
-}
-
-.settings-docs-mark svg {
-  width: 26px;
-  height: 25px;
-  display: block;
-}
-
-.settings-docs-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-  flex: 1;
-}
-
-.settings-docs-title {
-  font-size: 0.84rem;
-  font-weight: 600;
-  color: var(--chat-ink);
-  line-height: 1.25;
-}
-
-.settings-docs-sub {
-  font-size: 0.74rem;
-  color: var(--chat-ink-muted);
-  line-height: 1.35;
-}
-
-.settings-docs-cta {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  flex: none;
-  padding: 5px 10px;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-surface);
-  box-shadow: 0 0 0 1px var(--chat-border);
-  font-size: 0.75rem;
-  font-weight: 600;
-  color: var(--chat-ink);
-  white-space: nowrap;
-}
-
-.settings-docs-cta svg {
-  width: 13px;
-  height: 13px;
-  display: block;
-}
-
-/* --- Share Studio -------------------------------------------------------- */
-
-dialog.studio-modal {
-  width: min(94vw, 56rem);
-  max-width: 56rem;
-}
-
-.studio-head-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.studio-tabs {
-  display: inline-flex;
-  align-items: center;
-  padding: 3px;
-  background: var(--chat-fill);
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-}
-
-.studio-tab {
-  height: 26px;
-  padding: 0 12px;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: transparent;
-  color: var(--chat-ink-muted);
-  font-family: var(--chat-font-ui);
-  font-size: 0.76rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
-}
-
-.studio-tab.is-active {
-  background: var(--chat-glass-bg-strong);
-  color: var(--chat-ink);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12), var(--chat-card-rim);
-}
-
-.studio-body {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.studio-controls {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.studio-pills {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 3px;
-  background: var(--chat-fill);
-  border-radius: 999px;
-  corner-shape: round;
-  flex-wrap: wrap;
-}
-
-.studio-pills .composer-pill {
-  height: 28px;
-  padding: 0 12px;
-  background: transparent;
-  color: var(--chat-ink-muted);
-  font-size: 0.76rem;
-}
-
-.studio-pills .composer-pill:hover {
-  background: color-mix(in srgb, var(--chat-ink) 5%, transparent);
-  color: var(--chat-ink);
-}
-
-.studio-pills .composer-pill[aria-pressed="true"] {
-  background: var(--chat-glass-bg-strong);
-  color: var(--chat-ink);
-  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12), var(--chat-card-rim);
-}
-
-.studio-preview-wrap {
-  display: grid;
-  place-items: center;
-  padding: 4px 0 6px;
-  background: transparent;
-  border: 0;
-  min-height: 16rem;
-  max-height: 56dvh;
-  overflow: visible;
-}
-
-.studio-canvas {
-  display: block;
-  max-width: 100%;
-  max-height: calc(56dvh - 10px);
-  width: auto;
-  height: auto;
-  border-radius: 16px;
-  corner-shape: round;
-  box-shadow: 0 14px 38px -10px rgba(0, 0, 0, 0.18), 0 0 0 1px var(--chat-border);
-}
-
-.studio-status-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.studio-status-text {
-  font-family: var(--chat-font-mono);
-  font-size: 0.72rem;
-  color: var(--chat-ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.studio-foot {
-  justify-content: flex-end;
-}
-
-.studio-foot-card,
-.studio-foot-video {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-/* --- Benchmark ----------------------------------------------------------- */
-
-.bench-view {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  overflow-x: hidden;
-  padding: 5.5rem var(--chat-gutter) 4rem;
-}
-
-.bench-inner {
+.chat-composer {
+  position: relative;
   width: 100%;
-  max-width: 52rem;
+  max-width: calc(var(--chat-max-width) + 2.5rem);
   margin: 0 auto;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.bench-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.bench-top-left,
-.bench-top-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.bench-title {
-  margin: 0;
-  font-family: var(--chat-font-ui);
-  font-size: 1.5rem;
-  font-weight: 600;
-  letter-spacing: -0.03em;
-  color: var(--chat-ink);
-}
-
-.bench-hw-pill {
-  display: inline-flex;
-  align-items: center;
-  height: 26px;
-  padding: 0 11px;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-fill);
-  font-family: var(--chat-font-mono);
-  font-size: 0.72rem;
-  color: var(--chat-ink-muted);
-}
-
-.bench-ghost-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 32px;
-  padding: 0 13px;
+  box-sizing: border-box;
+  background: var(--chat-composer-bg);
+  backdrop-filter: blur(14px) saturate(160%);
+  -webkit-backdrop-filter: blur(14px) saturate(160%);
   border: 0;
-  border-radius: 999px;
+  border-radius: 28px;
   corner-shape: round;
-  background: var(--chat-fill);
-  color: var(--chat-ink);
-  font-family: var(--chat-font-ui);
-  font-size: 0.78rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms ease, transform 120ms ease;
+  box-shadow: var(--chat-float-shadow), 0 0 0 0.5px var(--chat-border);
+  pointer-events: auto;
+  transition: box-shadow var(--chat-motion-quick), transform var(--chat-motion-quick);
 }
 
-.bench-ghost-btn:hover {
-  background: var(--chat-fill-hover);
+.chat-composer:focus-within {
+  box-shadow: var(--chat-composer-focus-shadow);
+  transform: none;
 }
 
-.bench-card {
-  background: var(--chat-glass-bg);
-  backdrop-filter: var(--chat-glass-blur);
-  -webkit-backdrop-filter: var(--chat-glass-blur);
+.composer-input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 3.15rem;
+  max-height: 15rem;
+  padding: 14px 18px 8px;
   border: 0;
-  border-radius: 20px;
-  corner-shape: round;
-  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
-  padding: 16px 18px;
+  background: transparent;
+  color: var(--chat-ink);
+  font-family: var(--chat-font-prose);
+  font-size: 0.875rem;
+  line-height: 1.5;
+  resize: none;
+  outline: none;
 }
 
-.bench-controls {
-  display: flex;
-  flex-direction: column;
-  gap: 13px;
-}
-
-.bench-control-row,
-.bench-subrow {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.bench-label {
-  font-family: var(--chat-font-mono);
-  font-size: 0.7rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--chat-ink-muted);
-  flex: none;
-}
-
-.bench-run-btn {
-  margin-left: auto;
+.composer-bar .chat-icon-btn,
+.composer-send,
+.composer-stop {
+  width: 34px;
   height: 34px;
-  padding: 0 16px;
-  border: 0 !important;
-  border-radius: 999px !important;
-  corner-shape: round;
-  background: var(--chat-send-bg) !important;
-  color: var(--chat-send-fg) !important;
-  font-size: 0.8rem;
-  font-weight: 500;
-  gap: 6px;
 }
 
-.bench-models {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  flex-wrap: wrap;
-  flex: 1;
-}
-
-.bench-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 30px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-fill);
-  color: var(--chat-ink-muted);
-  font-family: var(--chat-font-ui);
-  font-size: 0.78rem;
-  font-weight: 500;
-  cursor: pointer;
-  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
-}
-
-.bench-chip[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--chat-surface) 85%, transparent);
-  color: var(--chat-ink);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.06), 0 0 0 1px var(--chat-border-strong);
-}
-
-.bench-chip-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  corner-shape: round;
-  background: var(--chat-border-strong);
-}
-
-.bench-chip[aria-pressed="true"] .bench-chip-dot {
-  background: var(--chat-ok);
-}
-
-.bench-chip-ed {
-  font-family: var(--chat-font-mono);
-  font-size: 0.68rem;
-  padding: 1px 7px;
-  border-radius: 999px;
-  corner-shape: round;
-  background: color-mix(in srgb, var(--chat-info) 12%, transparent);
-  color: var(--chat-info);
-}
-
-.bench-status-bar {
-  padding-top: 10px;
-  border-top: 1px solid var(--chat-border);
-  font-family: var(--chat-font-mono);
-  font-size: 0.74rem;
-  color: var(--chat-ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.bench-hero {
-  display: grid;
-  grid-template-columns: repeat(4, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.bench-kpi {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 13px 15px;
-  border-radius: 18px;
-  corner-shape: round;
-  background: var(--chat-glass-bg);
-  backdrop-filter: var(--chat-glass-blur);
-  -webkit-backdrop-filter: var(--chat-glass-blur);
-  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
-}
-
-.bench-kpi-label {
-  font-family: var(--chat-font-mono);
-  font-size: 0.68rem;
-  text-transform: uppercase;
-  letter-spacing: 0.06em;
-  color: var(--chat-ink-muted);
-}
-
-.bench-kpi-value {
-  font-family: var(--chat-font-mono);
-  font-size: 1.25rem;
-  font-weight: 600;
-  color: var(--chat-ink);
-  font-variant-numeric: tabular-nums;
-}
-
-.bench-kpi-value.is-accent {
-  color: var(--chat-info);
-}
-
-.bench-results {
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-.bench-empty {
-  padding: 18px 8px;
-  text-align: center;
-  font-size: 0.85rem;
-  color: var(--chat-ink-muted);
-}
-
-.bench-row {
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-  padding: 9px 11px;
-  margin: -4px -11px;
-  border-radius: 12px;
-  corner-shape: round;
-  cursor: pointer;
-  transition: background-color 140ms ease;
-}
-
-.bench-row:hover {
-  background: var(--chat-fill);
-}
-
-.bench-row.is-selected {
-  background: color-mix(in srgb, var(--chat-info) 10%, transparent);
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-info) 24%, transparent);
-}
-
-.bench-export-title-group {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.bench-carousel-count {
-  font-family: var(--chat-font-mono);
-  font-size: 0.73rem;
-  color: var(--chat-ink-muted);
-  padding: 2px 8px;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-fill);
-}
-
-.bench-carousel-bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.bench-carousel-bar[hidden] {
-  display: none;
-}
-
-.bench-carousel-arrow {
-  width: 30px;
-  height: 30px;
-  min-width: 30px;
-  padding: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  flex-shrink: 0;
-}
-
-.bench-carousel-tabs {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  overflow-x: auto;
-  flex: 1;
-  padding: 2px 1px;
-  scrollbar-width: none;
-}
-
-.bench-carousel-tabs::-webkit-scrollbar {
-  display: none;
-}
-
-.bench-carousel-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 28px;
-  padding: 0 11px;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-fill);
-  color: var(--chat-ink-secondary);
-  font-family: var(--chat-font-ui);
-  font-size: 0.76rem;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-  flex-shrink: 0;
-  transition: background-color 140ms ease, color 140ms ease;
-}
-
-.bench-carousel-tab:hover {
-  background: color-mix(in srgb, var(--chat-ink) 10%, transparent);
-  color: var(--chat-ink);
-}
-
-.bench-carousel-tab[aria-selected="true"] {
-  background: var(--chat-ink);
-  color: var(--chat-canvas);
-}
-
-.bench-carousel-tab-rate {
-  font-family: var(--chat-font-mono);
-  font-size: 0.7rem;
+.composer-bar .chat-icon-btn:active,
+.composer-send:active:not(:disabled),
+.composer-stop:active {
+  transform: scale(0.94);
   opacity: 0.78;
 }
 
-.bench-row-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
+/* Queue tray in Swarm elevated glass aesthetic */
+.queue-tray {
+  width: 100%;
+  max-width: calc(var(--chat-max-width) + 2.5rem);
+  margin: 0 auto 8px;
+  padding: 9px 13px 10px;
+  box-sizing: border-box;
+  border-radius: 18px;
+  background: var(--chat-elevated);
+  backdrop-filter: var(--chat-glass-blur);
+  -webkit-backdrop-filter: var(--chat-glass-blur);
+  box-shadow: var(--chat-float-shadow), 0 0 0 0.5px var(--chat-border);
+  pointer-events: auto;
+  animation: popover-in 140ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
 
-.bench-row-name {
+.queue-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--chat-surface);
+  box-shadow: none;
+  min-width: 0;
+}
+
+/* Quiet non-default mode badge in footer meta row (opens Chat settings -> General) */
+.composer-mode-badge {
   display: inline-flex;
   align-items: center;
-  gap: 8px;
-  font-size: 0.875rem;
-}
-
-.bench-row-stats {
-  display: inline-flex;
-  align-items: center;
-  gap: 12px;
-  font-family: var(--chat-font-mono);
-  font-size: 0.76rem;
-  color: var(--chat-ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
-.bench-stat-speed {
-  color: var(--chat-ink);
-  font-weight: 600;
-}
-
-.bench-bar-track {
-  height: 8px;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-fill);
-  overflow: hidden;
-}
-
-.bench-bar-fill {
-  height: 100%;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-info);
-  transition: width 260ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.bench-export {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
-}
-
-.bench-export-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.bench-export-title {
-  font-size: 0.875rem;
-  font-weight: 600;
-  color: var(--chat-ink);
-}
-
-.bench-export-controls {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.bench-export-foot {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-  flex-wrap: wrap;
-}
-
-.bench-export-foot .app-btn,
-.bench-export-foot .app-btn--outline {
-  border-radius: 999px;
-  corner-shape: round;
-  padding: 0 15px;
-}
-
-/* --- Toast --------------------------------------------------------------- */
-
-.chat-toast-wrap {
-  position: absolute;
-  top: calc(var(--chat-top-clearance, 5.25rem) + 4px);
-  bottom: auto;
-  left: 50%;
-  width: max-content;
-  max-width: calc(100vw - 24px);
-  z-index: 30;
-  pointer-events: none;
-  opacity: 0;
-  transform: translate(-50%, -8px);
-  transition: opacity 180ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.chat-toast-wrap .app-toast {
-  background: var(--chat-popover-bg);
+  height: 20px;
+  padding: 0 7px;
   border: 0;
   border-radius: 999px;
   corner-shape: round;
-  box-shadow: var(--chat-glass-shadow), 0 0 0 1px var(--chat-border-strong);
-  padding: 8px 15px;
-  max-width: min(32rem, calc(100vw - 24px));
-  width: max-content;
+  font-family: var(--chat-font-ui);
+  font-size: 0.6875rem;
+  font-weight: 500;
+  letter-spacing: 0.01em;
+  background: var(--chat-fill);
+  color: var(--chat-ink-secondary);
+  cursor: pointer;
+  transition: background-color var(--chat-motion-quick), color var(--chat-motion-quick);
 }
 
-.chat-toast-wrap .app-toast-text {
-  overflow-wrap: break-word;
+.composer-mode-badge[hidden] {
+  display: none;
 }
 
-.chat-toast-wrap.is-visible {
-  opacity: 1;
-  transform: translate(-50%, 0);
+.composer-mode-badge.is-plan {
+  background: color-mix(in srgb, var(--chat-info) 14%, transparent);
+  color: var(--chat-info);
 }
 
-/* --- Responsive ---------------------------------------------------------- */
-
-@media (max-width: 860px) {
-  .chat-hw-badge {
-    display: none;
-  }
+.composer-mode-badge.is-auto {
+  background: color-mix(in srgb, var(--chat-attention) 15%, transparent);
+  color: var(--chat-attention);
 }
 
-@media (max-width: 640px) {
-  .chat-header {
-    padding: 10px 10px;
-    gap: 6px;
-  }
-  .chat-header-left {
-    min-width: 0;
-    flex: 0 1 auto;
-  }
-  .chat-header-right-group {
-    gap: 5px;
-    flex: none;
-  }
-  .chat-header-left,
-  .chat-header-right,
-  .chat-header-pill {
-    padding: 3px 5px;
-    gap: 2px;
-  }
-  .chat-header-new,
-  html[data-toolbar-minimized="1"] .chat-toolbar-tray,
-  .chat-toolbar-tray.is-minimized {
-    padding: 3px;
-  }
-  .chat-toolbar-extra {
-    gap: 2px;
-  }
-  #new-chat-btn {
-    width: 30px;
-    padding: 0;
-  }
-  #new-chat-btn span,
-  .chat-record-btn {
-    display: none;
-  }
-  body.chat-shell {
-    --chat-top-clearance: 5.5rem;
-  }
-  body.chat-shell.has-diff-bar {
-    --chat-top-clearance: 9.25rem;
-  }
-  .chat-scroll {
-    padding: var(--chat-top-clearance) 14px 9.5rem;
-  }
-  .chat-diff-bar {
-    top: 56px;
-    left: 12px;
-    right: 12px;
-    transform: none;
-    max-width: none;
-    justify-content: space-between;
-    border-radius: 18px;
-    corner-shape: round;
-    padding: 7px 12px;
-    gap: 6px 10px;
-    font-size: 0.7rem;
-  }
-  .chat-diff-bar input[type="range"] {
-    width: 58px;
-  }
-  #edition-badge:not(.is-loading),
-  .composer-model-edition-sep:not(.is-loading),
-  .bench-btn-label,
-  .chat-hw-badge,
-  .composer-hint-text {
-    display: none;
-  }
-  .chat-header .chat-bench-btn,
-  .chat-header .chat-files-btn,
-  .chat-header .chat-sessions-btn,
-  .chat-header .chat-cron-btn {
-    width: 30px;
-    padding: 0;
-  }
-  .bench-hero {
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-  }
-  .settings-grid {
-    grid-template-columns: 1fr;
-  }
-  .user-bubble {
-    max-width: 92%;
-  }
-  .chat-composer-wrap {
-    padding: 12px 12px max(10px, env(safe-area-inset-bottom));
-  }
-  .chat-composer {
-    border-radius: 22px;
-  }
-  .composer-input {
-    min-height: 2.85rem;
-    padding: 12px 14px 6px;
-    font-size: 0.9375rem;
-    line-height: 1.45;
-  }
-  .composer-bar {
-    padding: 4px 8px 8px;
-    gap: 6px;
-  }
-  .composer-bar-left {
-    flex-wrap: nowrap;
-    gap: 5px;
-    overflow-x: auto;
-    overflow-y: hidden;
-    scrollbar-width: none;
-    -webkit-overflow-scrolling: touch;
-  }
-  .composer-bar-left::-webkit-scrollbar {
-    display: none;
-  }
-  .composer-bar .chat-icon-btn {
-    width: 30px;
-    height: 30px;
-    flex: none;
-  }
-  .composer-pill {
-    height: 28px;
-    padding: 0 9px;
-    gap: 4px;
-    font-size: 0.73rem;
-  }
-  .composer-folder-btn {
-    max-width: 8.5rem;
-  }
-  .composer-send {
-    width: 30px;
-    height: 30px;
-  }
-  .composer-hint {
-    margin-top: 5px;
-    padding: 0 6px;
-  }
-  .chat-toast-wrap {
-    top: 58px;
-  }
-  .chat-toast-wrap .app-toast {
-    padding: 7px 13px;
-    font-size: 0.78rem;
-  }
-  .composer-attach-wrap,
-  .composer-tools-wrap {
-    position: static;
-  }
-  .attach-popover,
-  .tools-popover {
-    left: 0;
-    right: 0;
-    width: auto;
-    max-width: none;
-    bottom: calc(100% + 8px);
-    max-height: min(26rem, calc(100dvh - 9.5rem));
-  }
+.composer-mode-badge:hover {
+  filter: brightness(0.96);
 }
 
-@media (max-width: 380px) {
-  .chat-brand-name {
-    display: none;
-  }
+.chat-model-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+  background: color-mix(in srgb, var(--chat-info) 12%, transparent);
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .turn,
-  .tools-popover,
-  .md.is-streaming > :last-child::after {
-    animation: none;
-  }
+.chat-model-status[hidden] {
+  display: none;
 }
 
+.chat-model-status-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-info);
+  animation: chat-model-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes chat-model-pulse {
+  0%, 100% { opacity: 0.35; transform: scale(0.88); }
+  50% { opacity: 1; transform: scale(1); }
+}
+"""###,
+        "css/files.css": ###"""
+/* Split-pane Files inspector: browser, diff, source, Markdown preview, editor, history, and artifacts. */
 
 /* ============================================================================
  * Split-Pane Document & Diff Canvas
@@ -12391,21 +9815,6 @@ body.chat-shell.is-resizing-ws-pane .workspace-pane {
 .chat-files-btn[aria-pressed="true"] {
   background: var(--chat-fill-hover) !important;
   color: var(--chat-ink) !important;
-}
-
-.workspace-pane {
-  position: absolute;
-  top: 64px;
-  right: 16px;
-  bottom: 16px;
-  width: var(--ws-pane-width);
-  display: flex;
-  flex-direction: column;
-  background: var(--chat-pane-bg);
-  border-radius: 20px;
-  box-shadow: var(--chat-pane-shadow);
-  overflow: hidden;
-  z-index: 10;
 }
 
 .ws-pane-resize {
@@ -12828,187 +10237,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   display: none;
 }
 
-.inline-approval-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 13px 15px;
-  border-radius: 16px;
-  background: var(--chat-surface);
-  box-shadow: 0 2px 12px -3px rgba(0, 0, 0, 0.06), 0 0 0 1px var(--chat-border-strong), var(--chat-card-rim);
-}
-
-.inline-approval-card.is-locked-warning {
-  box-shadow: inset 3px 0 0 var(--chat-warn), 0 2px 12px -3px rgba(0, 0, 0, 0.06), 0 0 0 1px var(--chat-border-strong);
-}
-
-.inline-approval-head {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.inline-approval-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-width: 0;
-}
-
-.inline-approval-title {
-  font-size: 0.85rem;
-  font-weight: 600;
-  color: var(--chat-ink);
-  line-height: 1.3;
-}
-
-.inline-approval-sub {
-  font-size: 0.76rem;
-  color: var(--chat-ink-muted);
-  line-height: 1.35;
-}
-
-.inline-approval-diff {
-  max-height: 11rem;
-}
-
-.inline-approval-actions {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-.inline-approval-actions .app-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-  height: 30px;
-  padding: 0 13px;
-  font-size: 0.77rem;
-  font-weight: 500;
-  border-radius: 999px;
-  corner-shape: round;
-}
-
-.inline-approval-actions .app-btn svg {
-  width: 12px;
-  height: 12px;
-}
-
-.ws-approval-actions .app-btn,
-.ws-editor-actions .app-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-
-#ws-approve-file {
-  max-width: 15.5rem;
-  background: var(--chat-surface);
-}
-
-#ws-approve-file span {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.ws-newfile-err {
-  margin-top: 6px;
-  font-size: 0.76rem;
-  color: var(--chat-err);
-}
-
-.ws-approval-banner.is-locked-warning {
-  background: var(--chat-pane-head-bg);
-  box-shadow: inset 3px 0 0 var(--chat-warn);
-}
-
-.ws-approval-banner.is-locked-warning .ws-btn-apply {
-  background: transparent;
-  color: var(--chat-ink);
-  border: 1px solid var(--chat-border-strong);
-}
-
-.ws-approval-banner.is-locked-warning #ws-approve-decline {
-  background: var(--chat-send-bg);
-  color: var(--chat-send-fg);
-  border: 0;
-}
-
-.ws-stat-locks {
-  display: inline-flex;
-  align-items: center;
-  gap: 3px;
-  padding: 1px 6px;
-  border-radius: 999px;
-  corner-shape: round;
-  background: color-mix(in srgb, var(--chat-warn) 16%, transparent);
-  color: var(--chat-ink);
-  font-weight: 500;
-}
-
-.ws-tab-lock {
-  display: inline-flex;
-  align-items: center;
-  color: var(--chat-warn);
-}
-
-.ws-lock-tip {
-  padding: 7px 14px;
-  border-bottom: 1px solid var(--chat-border);
-  background: var(--chat-sunken);
-  color: var(--chat-ink-muted);
-  font-size: 0.72rem;
-}
-
-.ws-lock-tip--row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-}
-
-.ws-browse-btn {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 28px;
-  height: 28px;
-  margin-left: -6px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  corner-shape: round;
-  background: transparent;
-  color: var(--chat-ink-secondary);
-  cursor: pointer;
-  flex: none;
-  transition: background 140ms ease, color 140ms ease;
-}
-
-.ws-browse-btn:hover,
-.ws-browse-btn[aria-pressed="true"] {
-  background: var(--chat-fill);
-  color: var(--chat-ink);
-}
-
 /* Split-pane File Browser */
-
-.ws-browser-view {
-  display: flex;
-  flex-direction: column;
-  padding: 16px 18px 28px;
-  gap: 12px;
-}
-
-.ws-browser-top {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
 
 .ws-browser-search {
   height: 32px;
@@ -13034,30 +10263,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   border-radius: 999px;
   corner-shape: round;
   flex: none;
-}
-
-.ws-browser-list {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-}
-
-.ws-browser-item {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  width: 100%;
-  padding: 9px 12px;
-  border: 1px solid var(--chat-border);
-  border-radius: 10px;
-  background: var(--chat-surface);
-  color: var(--chat-ink);
-  font-family: var(--chat-font-mono);
-  font-size: 0.78rem;
-  text-align: left;
-  cursor: pointer;
-  transition: background 120ms ease, border-color 120ms ease;
 }
 
 .ws-browser-item:hover {
@@ -13087,16 +10292,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .ws-browser-meta {
   flex: none;
   color: var(--chat-ink-muted);
-  font-size: 0.72rem;
-}
-
-.ws-browser-gitbar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 2px 2px 4px;
-  font-family: var(--chat-font-mono);
   font-size: 0.72rem;
 }
 
@@ -13166,289 +10361,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   background: var(--chat-sunken);
 }
 
-/* Scheduled local tasks (Cron) */
-
-.chat-cron-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.chat-cron-btn.is-cron-running {
-  border-color: color-mix(in srgb, var(--chat-ok) 55%, var(--chat-border));
-}
-
-.cron-btn-count {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  min-width: 17px;
-  height: 17px;
-  padding: 0 5px;
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-sunken);
-  color: var(--chat-ink);
-  font-family: var(--chat-font-mono);
-  font-size: 0.68rem;
-  font-weight: 600;
-  line-height: 1;
-}
-
-.cron-modal-body {
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.cron-create-card {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-}
-
-.cron-presets {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.cron-presets .composer-pill[aria-pressed="true"] {
-  background: var(--chat-fill-hover);
-  box-shadow: 0 0 0 1px var(--chat-border-strong);
-  color: var(--chat-ink);
-  font-weight: 500;
-}
-
-.cron-form-grid {
-  display: grid;
-  grid-template-columns: 1fr 1fr;
-  gap: 8px;
-}
-
-.cron-prompt-input {
-  width: 100%;
-  min-height: 58px;
-  resize: vertical;
-}
-
-.cron-create-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.cron-meta-hint {
-  font-size: 0.75rem;
-  color: var(--chat-ink-muted);
-}
-
-.cron-list {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding-top: 14px;
-  border-top: 1px solid var(--chat-border);
-}
-
-.cron-empty {
-  padding: 12px 8px;
-  text-align: center;
-  font-size: 0.82rem;
-  color: var(--chat-ink-muted);
-}
-
-.cron-item {
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 12px 14px;
-  border: 1px solid var(--chat-border);
-  border-radius: 12px;
-  background: var(--chat-surface);
-}
-
-.cron-item.is-paused {
-  opacity: 0.76;
-}
-
-.cron-item-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
-
-.cron-item-title-row {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.cron-status-dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 999px;
-  flex: none;
-  background: var(--chat-ok);
-}
-
-.cron-status-dot.is-running {
-  background: var(--chat-info);
-  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-info) 22%, transparent);
-}
-
-.cron-status-dot.is-paused {
-  background: var(--chat-ink-faint);
-}
-
-.cron-status-dot.is-error {
-  background: var(--chat-err);
-}
-
-.cron-item-name {
-  font-size: 0.86rem;
-  font-weight: 600;
-  color: var(--chat-ink);
-}
-
-.cron-item-id {
-  font-family: var(--chat-font-mono);
-  font-size: 0.7rem;
-  color: var(--chat-ink-faint);
-}
-
-.cron-item-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-}
-
-.cron-act-btn {
-  height: 28px;
-  padding: 0 10px;
-  font-size: 0.74rem;
-}
-
-.cron-item-meta {
-  display: flex;
-  align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  font-family: var(--chat-font-mono);
-  font-size: 0.72rem;
-  color: var(--chat-ink-muted);
-}
-
-.cron-item-prompt {
-  margin: 0;
-  font-size: 0.8rem;
-  line-height: 1.45;
-  color: var(--chat-ink);
-}
-
-.cron-last-run {
-  margin-top: 4px;
-  font-size: 0.76rem;
-  color: var(--chat-ink-muted);
-}
-
-.cron-last-run summary {
-  cursor: pointer;
-  user-select: none;
-}
-
-.cron-last-run pre {
-  margin-top: 6px;
-  max-height: 180px;
-  overflow: auto;
-}
-
-@media (max-width: 640px) {
-  .cron-form-grid {
-    grid-template-columns: 1fr;
-  }
-  .cron-create-foot {
-    flex-direction: column;
-    align-items: stretch;
-  }
-}
-
-.ws-approval-copy {
-  display: flex;
-  flex-direction: column;
-  gap: 3px;
-  min-width: 0;
-}
-
-.ws-approval-title {
-  font-size: 0.84rem;
-  font-weight: 600;
-  line-height: 1.38;
-  color: var(--chat-ink);
-  white-space: normal;
-}
-
-.ws-approval-sub {
-  font-size: 0.74rem;
-  line-height: 1.35;
-  color: var(--chat-ink-muted);
-}
-
-.ws-approval-actions {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  padding-top: 2px;
-  flex: none;
-}
-
-.ws-approval-actions .app-btn {
-  height: 30px;
-  padding: 0 13px;
-  font-size: 0.77rem;
-  font-weight: 500;
-  border-radius: 999px;
-  corner-shape: round;
-}
-
-.ws-btn-apply {
-  background: var(--chat-send-bg);
-  color: var(--chat-send-fg);
-  border: 1px solid var(--chat-send-bg);
-}
-
-.ws-btn-decline {
-  background: transparent;
-  border-color: transparent;
-  color: var(--chat-ink-muted);
-  padding: 0 10px;
-}
-
-.ws-btn-decline:hover {
-  background: var(--chat-fill);
-  border-color: transparent;
-  color: var(--chat-ink);
-}
-
-.ws-pane-body {
-  flex: 1;
-  min-height: 0;
-  overflow: auto;
-  background: var(--chat-surface);
-}
-
-.ws-pane-empty {
-  padding: 36px 20px;
-  text-align: center;
-  color: var(--chat-ink-muted);
-  font-size: 0.84rem;
-}
-
 /* Unified Diff Table */
 
 .ws-diff-table {
@@ -13466,14 +10378,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   word-break: break-word;
 }
 
-.ws-diff-row.is-add {
-  background: color-mix(in srgb, var(--chat-ok) 13%, transparent);
-}
-
-.ws-diff-row.is-del {
-  background: color-mix(in srgb, var(--chat-err) 13%, transparent);
-}
-
 .ws-diff-ln {
   padding-right: 8px;
   text-align: right;
@@ -13487,34 +10391,12 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   user-select: none;
 }
 
-.ws-diff-row.is-add .ws-diff-sign {
-  color: var(--chat-ok);
-}
-
-.ws-diff-row.is-del .ws-diff-sign {
-  color: var(--chat-err);
-}
-
 .ws-diff-code {
   color: var(--chat-ink);
 }
 
 .ws-diff-row.is-ctx .ws-diff-code {
   color: var(--chat-ink-secondary);
-}
-
-.ws-diff-word-add {
-  background: color-mix(in srgb, var(--chat-ok) 28%, transparent);
-  color: inherit;
-  border-radius: 3px;
-  padding: 0 1px;
-}
-
-.ws-diff-word-del {
-  background: color-mix(in srgb, var(--chat-err) 28%, transparent);
-  color: inherit;
-  border-radius: 3px;
-  padding: 0 1px;
 }
 
 .ws-diff-fold {
@@ -13557,11 +10439,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   border-left: 3px solid transparent;
   white-space: pre-wrap;
   word-break: break-word;
-}
-
-.ws-code-row.is-changed {
-  border-left-color: var(--chat-ok);
-  background: color-mix(in srgb, var(--chat-ok) 10%, transparent);
 }
 
 .ws-code-row.is-locked-line,
@@ -13637,11 +10514,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   border-radius: 50%;
   background: var(--chat-ok);
   flex: none;
-}
-
-.ws-doc-sheet {
-  min-height: 100%;
-  background: var(--chat-surface);
 }
 
 .ws-doc-header {
@@ -13929,32 +10801,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   padding: 8px 12px;
   font-size: 0.84rem;
 }
-
-/* Syntax highlighting tokens (light & dark mode) */
-
-.tok-kw { color: #9c27b0; font-weight: 500; }
-.tok-str { color: #b45309; }
-.tok-com { color: var(--chat-ink-faint); font-style: italic; }
-.tok-num { color: #0f766e; }
-.tok-type { color: #1d6f8a; }
-.tok-key { color: #1d6f8a; }
-.tok-flag { color: #6d4c9f; }
-
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) .tok-kw { color: #d19cf2; }
-  :root:not([data-theme="light"]) .tok-str { color: #f0b27a; }
-  :root:not([data-theme="light"]) .tok-num { color: #76d7c4; }
-  :root:not([data-theme="light"]) .tok-type { color: #7fb3d5; }
-  :root:not([data-theme="light"]) .tok-key { color: #7fb3d5; }
-  :root:not([data-theme="light"]) .tok-flag { color: #bb8fce; }
-}
-
-[data-theme="dark"] .tok-kw { color: #d19cf2; }
-[data-theme="dark"] .tok-str { color: #f0b27a; }
-[data-theme="dark"] .tok-num { color: #76d7c4; }
-[data-theme="dark"] .tok-type { color: #7fb3d5; }
-[data-theme="dark"] .tok-key { color: #7fb3d5; }
-[data-theme="dark"] .tok-flag { color: #bb8fce; }
 
 /* Block wrapper & subtle left-margin lock/edit rail */
 
@@ -14268,87 +11114,1019 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   corner-shape: round;
 }
 
-/* Inline Tool Card enhancements */
-
-.tool-card.is-awaiting-approval {
-  border-color: var(--chat-border-strong);
+/* Sandboxed HTML Artifact Preview in Split-Pane Canvas */
+.ws-html-preview-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 440px;
 }
 
-.tool-approval-bar {
+.ws-html-bar {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  flex-wrap: wrap;
-  padding: 12px 14px;
-  border-top: 1px solid var(--chat-border);
-  background: var(--chat-sunken);
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--chat-border);
 }
 
-.tool-approval-copy {
+.ws-html-bar-left,
+.ws-html-bar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.ws-html-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.ws-html-badge {
+  padding: 2px 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+  border: 1px solid var(--chat-border);
+}
+
+.ws-html-iframe {
+  flex: 1 1 auto;
+  width: 100%;
+  min-height: 500px;
+  border: none;
+  background: #ffffff;
+}
+
+/* --- 7. Swarm Files Inspector Panel (macOS FileBrowser + DocumentPane) --- */
+
+.workspace-pane {
+  position: absolute;
+  top: 64px;
+  right: 16px;
+  bottom: 16px;
+  width: var(--ws-pane-width);
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  background: var(--chat-pane-bg);
+  border-radius: 18px;
+  box-shadow: var(--chat-float-shadow), 0 0 0 0.5px var(--chat-border-strong);
+  overflow: hidden;
+  z-index: 10;
+}
+
+@media (max-width: 960px) {
+  .workspace-pane {
+    background: var(--chat-popover-bg);
+  }
+}
+
+/* Swarm FileBrowser: clean canvas, capsule search, plain borderless rows */
+.ws-browser-view {
+  display: flex;
+  flex-direction: column;
+  padding: 12px 14px 28px;
+  gap: 10px;
+  background: var(--chat-canvas);
+  min-height: 100%;
+}
+
+.ws-browser-top {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.ws-browser-gitbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px 2px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+}
+
+.ws-browser-top-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.ws-search-capsule {
+  position: relative;
+  display: flex;
+  align-items: center;
+  background: var(--chat-fill);
+  border-radius: 999px;
+  corner-shape: round;
+  padding: 0 12px;
+  height: 32px;
+  gap: 7px;
+  transition: box-shadow var(--chat-motion-quick), background-color var(--chat-motion-quick);
+}
+
+.ws-search-capsule:focus-within {
+  background: var(--chat-elevated);
+  box-shadow: 0 0 0 1px var(--chat-border-strong);
+}
+
+.ws-search-icon {
+  display: inline-flex;
+  color: var(--chat-ink-muted);
+  flex: none;
+}
+
+.ws-search-icon svg {
+  width: 13px;
+  height: 13px;
+}
+
+.ws-search-capsule .ws-browser-search {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0 !important;
+  background: transparent !important;
+  box-shadow: none !important;
+  font-size: 0.8125rem;
+  color: var(--chat-ink);
+  outline: none;
+}
+
+.ws-browser-list {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.ws-browser-row {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  border-radius: 8px;
+  transition: background-color var(--chat-motion-quick);
+}
+
+.ws-browser-row:hover {
+  background: var(--chat-fill);
+}
+
+.ws-browser-row.is-active {
+  background: color-mix(in srgb, var(--chat-info) 11%, transparent);
+}
+
+.ws-browser-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  padding: 6px 8px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--chat-ink);
+  font-family: var(--chat-font-mono);
+  font-size: 0.8rem;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease;
+  flex: 1;
+  min-width: 0;
+  box-shadow: none;
+  line-height: 1.3;
+}
+
+.ws-browser-item:hover,
+.ws-browser-item.is-active {
+  background: transparent;
+  border-color: transparent;
+}
+
+.ws-browser-main {
+  display: flex;
+  align-items: center;
+  gap: 9px;
   min-width: 0;
   flex: 1;
 }
 
-.tool-approval-title {
-  font-size: 0.78rem;
+.ws-file-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  flex: none;
+  color: var(--chat-ink-muted);
+}
+
+.ws-file-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.ws-file-icon.is-md { color: var(--chat-info); }
+.ws-file-icon.is-code { color: var(--chat-ink-secondary); }
+.ws-file-icon.is-media { color: var(--chat-attention); }
+
+.ws-browser-title-wrap {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  min-width: 0;
+  flex: 1;
+}
+
+.ws-browser-filename {
+  color: var(--chat-ink);
+  font-weight: 450;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
+  max-width: 100%;
+}
+
+.ws-browser-filename:has(+ .ws-browser-dir) {
+  max-width: 72%;
+}
+
+.ws-browser-filename.is-git-mod { color: var(--chat-attention); }
+.ws-browser-filename.is-git-add { color: var(--diff-added); }
+
+.ws-browser-dir {
+  font-family: var(--chat-font-ui);
+  font-size: 0.72rem;
+  color: var(--chat-ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.ws-browser-attach {
+  opacity: 0;
+  transition: opacity var(--chat-motion-quick), background-color var(--chat-motion-quick), color var(--chat-motion-quick);
+}
+
+.ws-browser-row:hover .ws-browser-attach,
+.ws-browser-attach.is-attached,
+.ws-browser-attach:focus-visible {
+  opacity: 1;
+}
+
+/* Swarm Document Preview (1.0x heading scale on Theme.document) */
+.ws-doc-sheet {
+  min-height: 100%;
+  background: var(--chat-pane-bg);
+}
+
+.ws-md-preview.md h1 { font-size: 1.6em; }
+.ws-md-preview.md h2 { font-size: 1.3em; border-bottom: 0; padding-bottom: 0; }
+.ws-md-preview.md h3 { font-size: 1.1em; }
+
+/* Swarm DiffView Palette.Diff colors */
+.ws-diff-row.is-add {
+  background: var(--diff-added-line);
+}
+.ws-diff-row.is-del {
+  background: var(--diff-removed-line);
+}
+.ws-diff-row.is-add .ws-diff-ln { background: var(--diff-added-gutter); color: var(--diff-added); }
+.ws-diff-row.is-del .ws-diff-ln { background: var(--diff-removed-gutter); color: var(--diff-removed); }
+.ws-diff-row.is-add .ws-diff-sign {
+  color: var(--diff-added);
+}
+.ws-diff-row.is-del .ws-diff-sign {
+  color: var(--diff-removed);
+}
+.ws-diff-word-add {
+  background: var(--diff-added-word);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+.ws-diff-word-del {
+  background: var(--diff-removed-word);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 1px;
+}
+.ws-code-row.is-changed {
+  border-left-color: var(--chat-ok);
+  background: var(--diff-added-line);
+}
+"""###,
+        "css/markdown.css": ###"""
+/* Editorial Markdown prose, code blocks, syntax tokens, and tables. */
+
+/* --- Markdown ------------------------------------------------------------ */
+
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+
+.md strong {
   font-weight: 600;
   color: var(--chat-ink);
+}
+
+.md ul > li::marker {
+  color: var(--chat-ink-faint);
+}
+
+.md li.md-task-item {
+  list-style: none;
+  margin-left: -1.35em;
+}
+
+.md li > ul, .md li > ol { margin: 0.32em 0; }
+
+.md blockquote[data-tap-copy="quote"] {
+  cursor: pointer;
+  padding-right: 54px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.md blockquote[data-tap-copy="quote"]:hover {
+  background: color-mix(in srgb, var(--chat-fill) 72%, transparent);
+}
+
+.md blockquote[data-tap-copy="quote"]::after {
+  content: "Copy";
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--chat-surface);
+  box-shadow: 0 0 0 1px var(--chat-border);
+  font-family: var(--chat-font-ui);
+  font-size: 0.68rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--chat-ink-muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.md blockquote[data-tap-copy="quote"]:hover::after {
+  opacity: 1;
+}
+
+.md blockquote[data-tap-copy="quote"][data-copied="true"] {
+  border-left-color: var(--chat-ok);
+}
+
+.md blockquote[data-tap-copy="quote"][data-copied="true"]::after {
+  content: "Copied";
+  opacity: 1;
+  color: var(--chat-ok);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--chat-ok) 45%, transparent);
+}
+
+.md-callout {
+  margin: 0.9em 0;
+  padding: 11px 15px;
+  border-radius: 13px;
+  border-left: 3px solid var(--chat-info);
+  background: color-mix(in srgb, var(--chat-info) 8%, var(--chat-surface));
+  box-shadow: 0 0 0 1px var(--chat-border);
+}
+
+.md-callout--warning,
+.md-callout--caution {
+  border-left-color: #c67a28;
+  background: color-mix(in srgb, #c67a28 9%, var(--chat-surface));
+}
+
+.md-callout--tip {
+  border-left-color: var(--chat-ok);
+  background: color-mix(in srgb, var(--chat-ok) 8%, var(--chat-surface));
+}
+
+.md-callout-title {
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--chat-ink);
+  margin-bottom: 4px;
+}
+
+.md-callout-body > :last-child {
+  margin-bottom: 0;
+}
+
+.md hr {
+  margin: 1.15em 0;
+  border: 0;
+  border-top: 1px solid var(--chat-border);
+}
+
+.md a {
+  color: var(--chat-link);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  text-decoration-color: color-mix(in srgb, var(--chat-link) 38%, transparent);
+  transition: text-decoration-color 140ms ease;
+}
+
+.md a:hover {
+  text-decoration-color: var(--chat-link);
+}
+
+.md a .link-ext {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-left: 2px;
+  vertical-align: -1px;
+  opacity: 0.6;
+}
+
+.md a.md-code-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  max-width: 100%;
+}
+
+.md a.md-code-link code {
+  color: var(--chat-link);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  text-decoration-color: color-mix(in srgb, var(--chat-link) 38%, transparent);
+  transition: text-decoration-color 140ms ease, background-color 140ms ease;
+  overflow-wrap: anywhere;
+}
+
+.md a.md-code-link:hover code {
+  text-decoration-color: var(--chat-link);
+  background: color-mix(in srgb, var(--chat-link) 10%, var(--chat-fill));
+}
+
+.md ul.md-url-list {
+  list-style: none;
+  margin: 0.85em 0;
+  padding: 9px 12px;
+  background: var(--chat-code-bg);
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--chat-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.md ul.md-url-list li {
+  margin: 0;
+  padding: 0;
+}
+
+/* Code blocks */
+
+.md-code[data-tap-copy="code"] pre {
+  cursor: pointer;
+}
+
+.md-code[data-copied="true"] {
+  box-shadow: 0 2px 12px -3px rgba(0, 0, 0, 0.05), 0 0 0 1px color-mix(in srgb, var(--chat-ok) 55%, transparent), var(--chat-card-rim);
+}
+
+.md-code pre code {
+  background: none;
+  padding: 0;
+  font-size: inherit;
+}
+
+/* Tables */
+
+/* Images */
+.md-figure {
+  margin: 0.9em 0;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(35rem, 100%);
+}
+
+.md-img-wrap {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 0;
+  box-shadow: 0 6px 22px -6px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--chat-border);
+  background: var(--chat-sunken);
+  min-height: 48px;
+}
+
+.md-img {
+  display: block;
+  max-width: 100%;
+  max-height: 24rem;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  cursor: zoom-in;
+  transition: opacity 220ms ease;
+}
+
+.md-img.is-loading { opacity: 0; }
+
+.md-figcaption {
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
+}
+
+.md-img-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.75rem;
+  color: var(--chat-ink-muted);
+  background: var(--chat-sunken);
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--chat-border);
+}
+
+/* Streaming caret */
+.md.is-streaming > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.18em;
+  background: var(--chat-ink);
+  border-radius: 2px;
+  animation: caret-blink 900ms steps(2, end) infinite;
+}
+
+@keyframes caret-blink {
+  0%, 100% { opacity: 0.85; }
+  50% { opacity: 0.15; }
+}
+
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.85); }
+}
+
+/* --- 4. Swarm Markdown Prose, Code Blocks, Tables & Blockquotes ---------- */
+
+.md {
+  font-family: var(--chat-font-prose);
+  font-size: 0.875rem;
+  line-height: 1.58;
+  color: var(--chat-ink);
+  word-break: break-word;
+  text-wrap: pretty;
+}
+
+.md p {
+  margin: 0 0 1.05em;
+}
+
+.md h1, .md h2, .md h3, .md h4 {
+  font-family: var(--chat-font-ui);
+  font-weight: 600;
+  letter-spacing: -0.022em;
+  line-height: 1.3;
+  margin: 1.35em 0 0.5em;
+  color: var(--chat-ink);
+  text-wrap: balance;
+}
+
+.md h1 {
+  font-size: 1.33em;
+  letter-spacing: -0.018em;
+  line-height: 1.24;
+  margin: 1.75em 0 0.65em;
+}
+
+.md h2 {
+  font-size: 1.165em;
+  padding-bottom: 0;
+  border-bottom: 0;
+  letter-spacing: -0.01em;
+  line-height: 1.28;
+  margin: 1.85em 0 0.58em;
+}
+
+.md h3 {
+  font-size: 1.055em;
+  letter-spacing: -0.004em;
+  line-height: 1.32;
+  margin: 1.6em 0 0.5em;
+}
+
+.md h4 {
+  font-size: 1em;
+  margin: 1.4em 0 0.42em;
+}
+
+.md ul, .md ol {
+  margin: 0.35em 0 1.25em;
+  padding-left: 1.45em;
+}
+
+.md li {
+  margin: 0.52em 0;
+  padding-left: 0.15em;
+  line-height: 1.52;
+}
+
+.md ol > li::marker {
+  font-family: var(--chat-font-ui);
+  font-size: 0.82em;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.md :not(pre) > code {
+  font-family: var(--chat-font-mono);
+  font-size: 0.88em;
+  padding: 0.12em 0.38em;
+  background: var(--chat-surface);
+  border-radius: 5px;
+  color: var(--chat-ink);
+}
+
+/* Swarm Blockquote: 3% primary tint, 3px left bar, right corners 12px */
+.md blockquote {
+  position: relative;
+  margin: 1.25em 0 1.6em;
+  padding: 11px 16px;
+  border-left: 3px solid color-mix(in srgb, var(--chat-ink) 18%, transparent);
+  border-radius: 0 12px 12px 0;
+  background: color-mix(in srgb, var(--chat-ink) 3%, transparent);
+  color: var(--chat-ink-secondary);
+}
+
+/* Swarm Code Block: unified surface, 12px radius, 0.5px hairline, NO separate top bar */
+.md-code {
+  margin: 1.15em 0 1.35em;
+  background: var(--chat-surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 0;
+  border-radius: 12px;
+  box-shadow: 0 0 0 0.5px var(--chat-border);
+  overflow: hidden;
+  transition: box-shadow 160ms ease;
+  position: relative;
+}
+
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px 2px 15px;
+  background: transparent;
+  border-bottom: 0;
+}
+
+.md-code-lang {
+  font-family: var(--chat-font-ui);
+  font-size: 0.625rem;
+  color: var(--chat-ink-muted);
+  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.md-code .md-copy-btn {
+  opacity: 0;
+  transition: opacity var(--chat-motion-quick), background-color var(--chat-motion-quick), color var(--chat-motion-quick);
+}
+
+.md-code:hover .md-copy-btn,
+.md-code:focus-within .md-copy-btn,
+.md-code[data-copied="true"] .md-copy-btn {
+  opacity: 1;
+}
+
+.md-code pre {
+  margin: 0;
+  padding: 6px 15px 13px;
+  overflow-x: auto;
+  font-family: var(--chat-font-mono);
+  font-size: 0.75rem;
+  line-height: 1.54;
+  color: var(--chat-ink);
+}
+
+/* Swarm Palette.Code syntax token colors */
+.tok-kw   { color: var(--code-kw); font-weight: 500; }
+.tok-str  { color: var(--code-str); }
+.tok-com  { color: var(--code-com); }
+.tok-num  { color: var(--code-num); }
+.tok-type { color: var(--code-type); }
+.tok-key  { color: var(--code-key); }
+.tok-flag { color: var(--code-flag); }
+
+/* Swarm Table: horizontal borders only, tinted header row, zero outer card shadow */
+.md-table-wrap {
+  margin: 1.2em 0 1.6em;
+  overflow-x: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+  line-height: 1.46;
+  font-variant-numeric: tabular-nums;
+}
+
+.md-table th,
+.md-table td {
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--chat-border);
+}
+
+.md-table th {
+  font-weight: 600;
+  font-size: 0.78rem;
+  color: var(--chat-ink);
+  background: var(--chat-surface);
+  white-space: nowrap;
+}
+
+.md-table th:first-child {
+  border-radius: 8px 0 0 0;
+}
+
+.md-table th:last-child {
+  border-radius: 0 8px 0 0;
+}
+
+.md-table tr:last-child td {
+  border-bottom: 1px solid var(--chat-border);
+}
+"""###,
+        "css/modals.css": ###"""
+/* Modals: Chat settings, Share Studio, Schedules, Sessions, Protected paths, and Skills. */
+
+/* --- Modals and lightbox ------------------------------------------------- */
+
+dialog.app-modal,
+dialog.lightbox {
+  background: var(--chat-glass-bg-strong);
+  backdrop-filter: blur(16px) saturate(160%);
+  -webkit-backdrop-filter: blur(16px) saturate(160%);
+  color: var(--chat-ink);
+  border: 0;
+  border-radius: var(--chat-radius-modal);
+  corner-shape: round;
+  box-shadow: 0 24px 64px -12px rgba(0, 0, 0, 0.28), 0 0 0 1px var(--chat-border), var(--chat-glass-rim);
+  overflow: hidden;
+}
+
+dialog.app-modal::backdrop,
+dialog.lightbox::backdrop {
+  background: rgba(10, 12, 16, 0.42);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+}
+
+dialog.app-modal .app-modal-head,
+dialog.app-modal .app-modal-foot,
+.lightbox-head {
+  border-color: var(--chat-border);
+  background: transparent;
+}
+
+dialog.app-modal .app-btn,
+dialog.app-modal .app-btn--outline {
+  height: 34px;
+  border-radius: 999px;
+  corner-shape: round;
+  padding: 0 15px;
+  font-size: 0.8rem;
+}
+
+dialog.app-modal:focus,
+dialog.lightbox:focus {
+  outline: none;
+}
+
+dialog.app-modal .app-modal-close {
+  border-radius: 999px;
+  corner-shape: round;
+}
+
+dialog.app-modal .app-modal-close:focus-visible {
+  outline: none;
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--chat-info) 45%, transparent);
+}
+
+dialog.lightbox {
+  width: min(92vw, 72rem);
+  max-width: none;
+  max-height: 90dvh;
+  margin: auto;
+  padding: 0;
+}
+
+.lightbox-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--chat-border);
+}
+
+.lightbox-title {
+  font-family: var(--chat-font-mono);
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.tool-approval-sub {
-  font-size: 0.71rem;
-  color: var(--chat-ink-muted);
-}
-
-.tool-approval-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex: none;
-}
-
-.tool-approval-actions .app-btn {
-  height: 28px;
-  padding: 0 11px;
-  font-size: 0.74rem;
-  border-radius: 999px;
-  corner-shape: round;
-}
-
-.composer-web-btn[aria-pressed="true"] .composer-pill-dot {
-  background: var(--chat-ok);
-}
-
-.composer-web-btn[aria-pressed="false"] .composer-pill-dot {
-  display: none;
-}
-
-.web-search-box {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  padding: 12px 14px;
-  border: 1px solid var(--chat-border);
-  border-radius: 12px;
+.lightbox-stage {
+  display: grid;
+  place-items: center;
+  overflow: auto;
+  max-height: calc(90dvh - 54px);
+  padding: 18px;
   background: var(--chat-sunken);
 }
 
-.web-search-status-row {
+.lightbox-img {
+  max-width: 100%;
+  max-height: calc(90dvh - 92px);
+  object-fit: contain;
+  border-radius: 14px;
+  transition: transform 160ms ease;
+}
+
+/* --- Settings and SDK modals --------------------------------------------- */
+
+dialog.settings-modal {
+  width: min(600px, calc(100vw - 2rem));
+  max-width: 600px;
+}
+
+.settings-modal-head {
+  padding: 15px 16px 13px 20px;
+  border-bottom: 0;
+}
+
+.settings-modal-head .app-modal-title {
+  font-size: 0.96rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.settings-nav {
+  padding: 0 20px 13px;
+  border-bottom: 1px solid var(--chat-border);
+}
+
+.settings-tabs {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 2px;
+  padding: 3px;
+  border-radius: 11px;
+  background: var(--chat-surface);
+  box-shadow: inset 0 0 0 1px var(--chat-border);
+}
+
+.settings-tab {
+  height: 30px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.78rem;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+@media (max-width: 520px) {
+  .settings-nav {
+    padding: 0 12px 11px;
+  }
+  .settings-tab {
+    padding: 0 4px;
+    font-size: 0.72rem;
+  }
+}
+
+.settings-tab:hover {
+  color: var(--chat-ink);
+}
+
+.settings-tab.is-active {
+  background: var(--chat-popover-bg);
+  color: var(--chat-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0 0 0.5px var(--chat-border-strong);
+}
+
+html[data-theme="dark"] .settings-tab.is-active {
+  background: rgba(255, 255, 255, 0.11);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+}
+
+.settings-modal-body {
+  padding: 14px 20px 16px;
+  height: auto;
+  max-height: min(62dvh, calc(100dvh - 13rem), 520px);
+  overflow-y: auto;
+  gap: 0;
+}
+
+.settings-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.settings-panel[hidden] {
+  display: none;
+}
+
+.settings-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 15px;
+  border-radius: 14px;
+  background: var(--chat-elevated);
+  box-shadow: 0 1px 2px rgba(48, 43, 30, 0.04), 0 0 0 1px var(--chat-border);
+}
+
+html[data-theme="dark"] .settings-card {
+  background: var(--chat-surface);
+  box-shadow: 0 0 0 1px var(--chat-border);
+}
+
+.settings-card--flush {
+  padding: 0;
+  gap: 0;
+  overflow: hidden;
+}
+
+.settings-divider {
+  height: 1px;
+  background: var(--chat-border);
+  margin: 0 -15px;
+}
+
+.settings-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 12px;
-  flex-wrap: wrap;
+  gap: 14px;
 }
 
-.web-search-copy {
+.settings-row-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.settings-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.settings-row-copy {
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -14356,316 +12134,880 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   flex: 1;
 }
 
-.web-search-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  font-size: 0.82rem;
+.settings-row-title {
+  font-size: 0.83rem;
+  font-weight: 550;
   color: var(--chat-ink);
-  font-weight: 500;
+  line-height: 1.3;
 }
 
-.web-search-status::before {
-  content: "";
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  flex: none;
-  background: var(--chat-ink-muted);
-}
-
-.web-search-status.is-connected::before {
-  background: var(--chat-ok);
-}
-
-.web-search-sub {
+.settings-row-desc {
   font-size: 0.74rem;
   color: var(--chat-ink-muted);
   line-height: 1.4;
 }
 
-.web-search-key-details {
+.settings-meta-badge {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+  white-space: nowrap;
+}
+
+.settings-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 2px;
+}
+
+.settings-section-head--spaced {
+  margin-top: 6px;
+}
+
+.settings-section-title {
+  font-size: 0.74rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--chat-ink-muted);
+}
+
+.settings-tools-head-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.settings-mini-btn {
+  appearance: none;
+  border: 0;
+  background: var(--chat-fill);
+  color: var(--chat-ink-secondary);
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  corner-shape: round;
+  font-family: var(--chat-font-ui);
+  font-size: 0.7rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.settings-mini-btn:hover {
+  background: var(--chat-fill-hover);
+  color: var(--chat-ink);
+}
+
+.settings-mini-btn[hidden] {
+  display: none;
+}
+
+.ws-folder-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 26px;
+  max-width: 140px;
+  padding: 0 9px;
+  border: 1px solid var(--chat-border);
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill);
+  color: var(--chat-ink-secondary);
+  font-family: var(--chat-font-ui);
+  font-size: 0.72rem;
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex: none;
+  transition: background-color 140ms ease, color 140ms ease, border-color 140ms ease;
+}
+
+.ws-folder-btn svg {
+  width: 13px;
+  height: 13px;
+  flex: none;
+}
+
+.ws-folder-btn span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ws-folder-btn:hover {
+  background: var(--chat-fill-hover);
+  color: var(--chat-ink);
+  border-color: var(--chat-border-strong);
+}
+
+.opt-segmented {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  border-radius: 10px;
+  corner-shape: round;
+  background: var(--chat-surface);
+  box-shadow: inset 0 0 0 1px var(--chat-border);
+  flex: none;
+}
+
+html[data-theme="dark"] .opt-segmented {
+  background: var(--chat-fill);
+}
+
+.opt-seg-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 7px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.74rem;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.opt-seg-btn[hidden] {
+  display: none;
+}
+
+.opt-seg-btn:hover {
+  color: var(--chat-ink);
+}
+
+.opt-seg-btn[aria-checked="true"] {
+  background: var(--chat-popover-bg);
+  color: var(--chat-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.10), 0 0 0 0.5px var(--chat-border-strong);
+}
+
+html[data-theme="dark"] .opt-seg-btn[aria-checked="true"] {
+  background: rgba(255, 255, 255, 0.11);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+}
+
+.settings-theme-seg .opt-seg-btn {
+  min-width: 58px;
+  height: 26px;
+  padding: 0 10px;
+  font-size: 0.75rem;
+}
+
+/* Tactile Apple-style switch for settings rows */
+.settings-switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  cursor: pointer;
+}
+
+.settings-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+}
+
+.settings-switch input {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  z-index: 1;
+}
+
+.settings-switch-track {
+  position: relative;
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill-hover);
+  box-shadow: inset 0 0 0 1px var(--chat-border-strong);
+  transition: background-color 160ms ease, box-shadow 160ms ease;
+}
+
+.settings-switch-track::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.22);
+  transition: transform 160ms cubic-bezier(0.2, 0.8, 0.2, 1), background-color 160ms ease;
+}
+
+html[data-theme="dark"] .settings-switch-track::after {
+  background: rgba(245, 244, 238, 0.82);
+}
+
+.settings-switch input:checked + .settings-switch-track {
+  background: var(--chat-info);
+  box-shadow: none;
+}
+
+.settings-switch input:checked + .settings-switch-track::after {
+  transform: translateX(16px);
+  background: #ffffff;
+}
+
+html[data-theme="dark"] .settings-switch input:checked + .settings-switch-track::after {
+  background: #101216;
+}
+
+.settings-switch input:focus-visible + .settings-switch-track {
+  outline: 2px solid var(--chat-info);
+  outline-offset: 2px;
+}
+
+.settings-switch input:disabled {
+  cursor: not-allowed;
+}
+
+.settings-switch input:disabled + .settings-switch-track {
+  opacity: 0.42;
+}
+
+/* Collapsible Advanced disclosure inside settings */
+.settings-disclosure {
+  margin: 0;
+}
+
+.settings-disclosure-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  list-style: none;
+  cursor: pointer;
+  user-select: none;
+  font-size: 0.8rem;
+  font-weight: 500;
+  color: var(--chat-ink-secondary);
+}
+
+.settings-disclosure-summary::-webkit-details-marker {
+  display: none;
+}
+
+.settings-disclosure-summary::after {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-right: 1.5px solid var(--chat-ink-muted);
+  border-bottom: 1.5px solid var(--chat-ink-muted);
+  transform: rotate(45deg);
+  transition: transform 150ms ease;
+  margin-right: 3px;
+}
+
+.settings-disclosure[open] .settings-disclosure-summary::after {
+  transform: rotate(-135deg);
+}
+
+.settings-disclosure-summary:hover {
+  color: var(--chat-ink);
+}
+
+.settings-disclosure-hint {
+  margin-left: auto;
+  margin-right: 6px;
+  font-size: 0.72rem;
+  font-weight: 400;
+  color: var(--chat-ink-muted);
+}
+
+.settings-disclosure-body {
+  margin-top: 12px;
+}
+
+.settings-inline-details {
   border-top: 1px solid var(--chat-border);
   padding-top: 9px;
 }
 
-.web-search-key-summary {
+.settings-builtin-help {
+  margin-top: 6px;
+  display: block;
+  line-height: 1.5;
+}
+
+.settings-modal-foot {
+  justify-content: space-between;
+  align-items: center;
+  padding: 12px 20px;
+}
+
+.settings-foot-hint {
+  font-size: 0.73rem;
+  color: var(--chat-ink-muted);
+}
+
+.settings-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.tools-checklist {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-tool-row {
+  padding: 10px 14px;
+  transition: background-color 120ms ease;
+}
+
+.settings-tool-row + .settings-tool-row {
+  border-top: 1px solid var(--chat-border);
+}
+
+.settings-tool-row:hover {
+  background: var(--chat-fill);
+}
+
+.tools-item {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.tools-item-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tools-item-name {
+  font-family: var(--chat-font-mono);
+  font-size: 0.77rem;
+  font-weight: 550;
+  color: var(--chat-ink);
+}
+
+.tools-item-desc {
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+  line-height: 1.38;
+}
+
+.settings-docs-banner {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 14px;
+  background: var(--chat-sunken);
+  box-shadow: 0 0 0 1px var(--chat-border);
+  color: var(--chat-ink);
+  text-decoration: none;
+  transition: background-color 140ms ease, box-shadow 140ms ease;
+}
+
+.settings-docs-banner:hover {
+  background: var(--chat-fill-hover);
+  box-shadow: 0 0 0 1px var(--chat-border-strong);
+}
+
+.settings-docs-mark {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+}
+
+.settings-docs-mark svg {
+  width: 26px;
+  height: 25px;
+  display: block;
+}
+
+.settings-docs-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.settings-docs-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  line-height: 1.25;
+}
+
+.settings-docs-sub {
+  font-size: 0.74rem;
+  color: var(--chat-ink-muted);
+  line-height: 1.35;
+}
+
+.settings-docs-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+  padding: 5px 10px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-surface);
+  box-shadow: 0 0 0 1px var(--chat-border);
+  font-size: 0.75rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  white-space: nowrap;
+}
+
+.settings-docs-cta svg {
+  width: 13px;
+  height: 13px;
+  display: block;
+}
+
+/* --- Share Studio -------------------------------------------------------- */
+
+dialog.studio-modal {
+  width: min(94vw, 56rem);
+  max-width: 56rem;
+}
+
+.studio-head-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.studio-tabs {
+  display: inline-flex;
+  align-items: center;
+  padding: 3px;
+  background: var(--chat-fill);
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+}
+
+.studio-tab {
+  height: 26px;
+  padding: 0 12px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.76rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.studio-tab.is-active {
+  background: var(--chat-glass-bg-strong);
+  color: var(--chat-ink);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12), var(--chat-card-rim);
+}
+
+.studio-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.studio-controls {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.studio-pills {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 3px;
+  background: var(--chat-fill);
+  border-radius: 999px;
+  corner-shape: round;
+  flex-wrap: wrap;
+}
+
+.studio-pills .composer-pill {
+  height: 28px;
+  padding: 0 12px;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  font-size: 0.76rem;
+}
+
+.studio-pills .composer-pill:hover {
+  background: color-mix(in srgb, var(--chat-ink) 5%, transparent);
+  color: var(--chat-ink);
+}
+
+.studio-pills .composer-pill[aria-pressed="true"] {
+  background: var(--chat-glass-bg-strong);
+  color: var(--chat-ink);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.12), var(--chat-card-rim);
+}
+
+.studio-preview-wrap {
+  display: grid;
+  place-items: center;
+  padding: 4px 0 6px;
+  background: transparent;
+  border: 0;
+  min-height: 16rem;
+  max-height: 56dvh;
+  overflow: visible;
+}
+
+.studio-canvas {
+  display: block;
+  max-width: 100%;
+  max-height: calc(56dvh - 10px);
+  width: auto;
+  height: auto;
+  border-radius: 16px;
+  corner-shape: round;
+  box-shadow: 0 14px 38px -10px rgba(0, 0, 0, 0.18), 0 0 0 1px var(--chat-border);
+}
+
+.studio-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.studio-status-text {
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.studio-foot {
+  justify-content: flex-end;
+}
+
+.studio-foot-card,
+.studio-foot-video {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Scheduled local tasks (Cron) */
+
+.chat-cron-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-cron-btn.is-cron-running {
+  border-color: color-mix(in srgb, var(--chat-ok) 55%, var(--chat-border));
+}
+
+.cron-btn-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 17px;
+  height: 17px;
+  padding: 0 5px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-sunken);
+  color: var(--chat-ink);
+  font-family: var(--chat-font-mono);
+  font-size: 0.68rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.cron-modal-body {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.cron-create-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.cron-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.cron-presets .composer-pill[aria-pressed="true"] {
+  background: var(--chat-fill-hover);
+  box-shadow: 0 0 0 1px var(--chat-border-strong);
+  color: var(--chat-ink);
+  font-weight: 500;
+}
+
+.cron-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+}
+
+.cron-prompt-input {
+  width: 100%;
+  min-height: 58px;
+  resize: vertical;
+}
+
+.cron-create-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.cron-meta-hint {
   font-size: 0.75rem;
   color: var(--chat-ink-muted);
+}
+
+.cron-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding-top: 14px;
+  border-top: 1px solid var(--chat-border);
+}
+
+.cron-empty {
+  padding: 12px 8px;
+  text-align: center;
+  font-size: 0.82rem;
+  color: var(--chat-ink-muted);
+}
+
+.cron-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px 14px;
+  border: 1px solid var(--chat-border);
+  border-radius: 12px;
+  background: var(--chat-surface);
+}
+
+.cron-item.is-paused {
+  opacity: 0.76;
+}
+
+.cron-item-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.cron-item-title-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.cron-status-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  flex: none;
+  background: var(--chat-ok);
+}
+
+.cron-status-dot.is-running {
+  background: var(--chat-info);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-info) 22%, transparent);
+}
+
+.cron-status-dot.is-paused {
+  background: var(--chat-ink-faint);
+}
+
+.cron-status-dot.is-error {
+  background: var(--chat-err);
+}
+
+.cron-item-name {
+  font-size: 0.86rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+}
+
+.cron-item-id {
+  font-family: var(--chat-font-mono);
+  font-size: 0.7rem;
+  color: var(--chat-ink-faint);
+}
+
+.cron-item-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.cron-act-btn {
+  height: 28px;
+  padding: 0 10px;
+  font-size: 0.74rem;
+}
+
+.cron-item-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+}
+
+.cron-item-prompt {
+  margin: 0;
+  font-size: 0.8rem;
+  line-height: 1.45;
+  color: var(--chat-ink);
+}
+
+.cron-last-run {
+  margin-top: 4px;
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
+}
+
+.cron-last-run summary {
   cursor: pointer;
   user-select: none;
 }
 
-.web-search-key-summary:hover {
+.cron-last-run pre {
+  margin-top: 6px;
+  max-height: 180px;
+  overflow: auto;
+}
+
+@media (max-width: 640px) {
+  .cron-form-grid {
+    grid-template-columns: 1fr;
+  }
+  .cron-create-foot {
+    flex-direction: column;
+    align-items: stretch;
+  }
+}
+
+.ws-approval-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ws-approval-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  line-height: 1.38;
   color: var(--chat-ink);
+  white-space: normal;
 }
 
-.web-search-key-details[open] .web-search-key-summary {
-  margin-bottom: 8px;
-}
-
-.web-search-key-hint {
-  margin: 6px 0 0;
-  font-size: 0.73rem;
+.ws-approval-sub {
+  font-size: 0.74rem;
+  line-height: 1.35;
   color: var(--chat-ink-muted);
 }
 
-.web-search-key-hint a {
-  color: inherit;
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-
-.web-search-actions {
-  display: inline-flex;
+.ws-approval-actions {
+  display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
+  gap: 8px;
+  padding-top: 2px;
   flex: none;
 }
 
-.web-search-actions .app-btn,
-.web-search-key-row .app-btn {
+.ws-approval-actions .app-btn {
   height: 30px;
   padding: 0 13px;
-  font-size: 0.76rem;
+  font-size: 0.77rem;
+  font-weight: 500;
   border-radius: 999px;
   corner-shape: round;
 }
 
-.web-search-key-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
+.ws-btn-apply {
+  background: var(--chat-send-bg);
+  color: var(--chat-send-fg);
+  border: 1px solid var(--chat-send-bg);
 }
 
-.web-search-key-row .app-input {
-  flex: 1;
-  min-width: 0;
-  height: 32px;
-  font-size: 0.8rem;
-  background: var(--chat-surface);
-}
-
-.web-search-feedback {
-  margin: 0;
-  font-size: 0.76rem;
-  color: var(--chat-ink-muted);
-  line-height: 1.4;
-}
-
-.web-search-feedback.is-error {
-  color: var(--chat-err);
-}
-
-.web-search-feedback.is-ok {
-  color: var(--chat-ok);
-}
-
-.web-search-feedback a {
-  color: inherit;
-  text-decoration: underline;
-}
-
-.perms-toggle-row {
-  border-top: 1px solid var(--chat-border);
-  padding-top: 9px;
-  align-items: flex-start;
-}
-
-#set-auto-edit-row {
-  border-top: none;
-  padding-top: 0;
-}
-
-.perms-warning {
-  margin: 0;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid color-mix(in srgb, var(--chat-warn) 38%, transparent);
-  background: color-mix(in srgb, var(--chat-warn) 10%, var(--chat-surface));
-  color: var(--chat-ink);
-  font-size: 0.76rem;
-  line-height: 1.4;
-}
-
-.perms-allowlist {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  border-top: 1px solid var(--chat-border);
-  padding-top: 9px;
-}
-
-.perms-rules-list {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.perms-rule-chip {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 8px 3px 10px;
-  border-radius: 999px;
-  border: 1px solid var(--chat-border);
-  background: var(--chat-surface);
-  color: var(--chat-ink);
-  font-family: var(--chat-font-mono);
-  font-size: 0.73rem;
-}
-
-.perms-rule-remove {
-  appearance: none;
-  border: none;
+.ws-btn-decline {
   background: transparent;
+  border-color: transparent;
   color: var(--chat-ink-muted);
-  cursor: pointer;
-  padding: 0 2px;
-  font-size: 0.85rem;
-  line-height: 1;
+  padding: 0 10px;
 }
 
-.perms-rule-remove:hover {
-  color: var(--chat-err);
-}
-
-.composer-mode-btn.is-plan {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-info) 55%, transparent);
-  color: var(--chat-info);
-}
-
-.composer-mode-btn.is-plan .composer-pill-dot {
-  display: inline-block;
-  background: var(--chat-info);
-  opacity: 1;
-}
-
-.composer-mode-btn.is-auto {
-  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--chat-warn) 55%, transparent);
-  color: var(--chat-warn);
-}
-
-.composer-mode-btn.is-auto .composer-pill-dot {
-  display: inline-block;
-  background: var(--chat-warn);
-  opacity: 1;
-}
-
-.tool-web-auth-cta {
-  padding: 10px 12px;
-  border-top: 1px solid var(--chat-border);
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.tool-web-auth-copy {
-  font-size: 0.76rem;
-  color: var(--chat-ink-muted);
-  line-height: 1.4;
-}
-
-.tool-web-auth-actions {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-
-.tool-web-auth-cta .app-btn {
-  height: 28px;
-  padding: 0 11px;
-  font-size: 0.74rem;
-}
-
-.tool-view-btn {
-  height: 22px;
-  padding: 0 8px;
-  margin-right: 4px;
-  border: 1px solid var(--chat-border-strong);
-  border-radius: 999px;
-  corner-shape: round;
-  background: var(--chat-surface);
+.ws-btn-decline:hover {
+  background: var(--chat-fill);
+  border-color: transparent;
   color: var(--chat-ink);
-  font-family: var(--chat-font-ui);
-  font-size: 0.71rem;
-  font-weight: 500;
-  cursor: pointer;
 }
 
-.tool-view-btn:hover {
-  background: var(--chat-fill-hover);
+.ws-pane-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--chat-surface);
 }
 
-@media (max-width: 960px) {
-  body.chat-shell.has-workspace-pane {
-    --ws-pane-width: 0px;
-  }
-  body.chat-shell.has-workspace-pane .chat-stage,
-  body.chat-shell.has-workspace-pane .chat-composer-wrap {
-    margin-right: 0;
-    right: 0;
-  }
-  .workspace-pane {
-    left: 10px;
-    right: 10px;
-    width: auto;
-    z-index: 20;
-    background: var(--chat-popover-bg);
-  }
-  body.chat-shell.has-workspace-pane .chat-toast-wrap,
-  body.chat-shell.has-workspace-pane .chat-record-banner,
-  body.chat-shell.has-workspace-pane .chat-diff-bar {
-    left: 50%;
-  }
-  .ws-pane-resize {
-    display: none;
-  }
-}
-
-@supports not (backdrop-filter: blur(1px)) {
-  .workspace-pane {
-    background: var(--chat-popover-bg);
-  }
-}
-
-@media (hover: none) {
-  .ws-block-lock-btn,
-  .ws-block-edit-btn {
-    opacity: 0.65;
-  }
-}
-
-.chat-model-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 3px 9px;
-  border-radius: 999px;
-  font-size: 0.72rem;
-  font-weight: 500;
+.ws-pane-empty {
+  padding: 36px 20px;
+  text-align: center;
   color: var(--chat-ink-muted);
-  background: color-mix(in srgb, var(--chat-info) 12%, transparent);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.chat-model-status[hidden] {
-  display: none;
-}
-
-.chat-model-status-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  background: var(--chat-info);
-  animation: chat-model-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes chat-model-pulse {
-  0%, 100% { opacity: 0.35; transform: scale(0.88); }
-  50% { opacity: 1; transform: scale(1); }
+  font-size: 0.84rem;
 }
 
 /* Protected paths, custom skills settings, workspace protect button, and unified sessions modal */
@@ -14726,7 +13068,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 .skills-settings-list {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
 }
 
 .skills-settings-item {
@@ -14734,9 +13076,20 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   align-items: flex-start;
   justify-content: space-between;
   gap: 10px;
-  padding: 7px 9px;
-  border-radius: 8px;
-  background: var(--chat-surface);
+  padding: 8px 0;
+  background: transparent;
+}
+
+.skills-settings-item:first-child {
+  padding-top: 2px;
+}
+
+.skills-settings-item:last-child {
+  padding-bottom: 2px;
+}
+
+.skills-settings-item + .skills-settings-item {
+  border-top: 1px solid var(--chat-border);
 }
 
 .skills-settings-main {
@@ -14899,56 +13252,10 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   }
 }
 
-/* Sandboxed HTML Artifact Preview in Split-Pane Canvas */
-.ws-html-preview-shell {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-  min-height: 440px;
-}
-
-.ws-html-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 10px 14px;
-  border-bottom: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.2));
-}
-
-.ws-html-bar-left,
-.ws-html-bar-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.ws-html-name {
-  font-size: 13px;
-  font-weight: 600;
-}
-
-.ws-html-badge {
-  padding: 2px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 500;
-  color: var(--text-muted, #646a67);
-  border: 1px solid var(--border-subtle, rgba(128, 128, 128, 0.25));
-}
-
-.ws-html-iframe {
-  flex: 1 1 auto;
-  width: 100%;
-  min-height: 500px;
-  border: none;
-  background: #ffffff;
-}
-
 /* Chart palette selector in Chat settings */
 .canvas-palette-row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 8px;
 }
 
@@ -14956,39 +13263,2657 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 34px;
-  padding: 0 12px;
-  border: 1px solid var(--chat-border-strong);
-  border-radius: 999px;
-  background: var(--chat-surface);
+  min-width: 0;
+  height: 36px;
+  padding: 0 11px;
+  border: 1px solid var(--chat-border);
+  border-radius: 10px;
+  background: var(--chat-canvas);
   color: var(--chat-ink);
   font-family: var(--chat-font-ui);
-  font-size: 12.5px;
+  font-size: 0.77rem;
   font-weight: 500;
+  overflow: hidden;
   cursor: pointer;
   transition: background-color 140ms ease, border-color 140ms ease, box-shadow 140ms ease;
 }
 
+html[data-theme="dark"] .canvas-palette-pill {
+  background: var(--chat-popover-bg);
+  border-color: var(--chat-border-strong);
+}
+
+.canvas-palette-pill > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .canvas-palette-pill:hover {
-  background: var(--chat-fill-hover);
+  border-color: color-mix(in srgb, var(--chat-ink) 26%, transparent);
+  background: var(--chat-fill);
 }
 
 .canvas-palette-pill[aria-checked="true"] {
-  border-color: var(--chat-ink);
-  box-shadow: 0 0 0 1px var(--chat-ink);
+  border-color: var(--chat-info);
+  background: color-mix(in srgb, var(--chat-info) 8%, var(--chat-popover-bg));
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--chat-info) 45%, transparent);
 }
 
 .canvas-palette-dots {
   display: inline-flex;
   align-items: center;
   gap: 3px;
+  flex: none;
 }
 
 .canvas-palette-dot {
   width: 8px;
   height: 8px;
   border-radius: 999px;
+  corner-shape: round;
   box-shadow: inset 0 0 0 0.5px rgba(0, 0, 0, 0.14);
+}
+
+@media (max-width: 520px) {
+  .canvas-palette-row {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+  }
+  .canvas-palette-pill {
+    gap: 6px;
+    padding: 0 8px;
+    font-size: 0.73rem;
+  }
+  .canvas-palette-dots {
+    gap: 2.5px;
+  }
+  .canvas-palette-dot {
+    width: 7px;
+    height: 7px;
+  }
+  .settings-row {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .settings-foot-hint {
+    display: none;
+  }
+  .settings-modal .app-modal-foot {
+    justify-content: flex-end;
+  }
+}
+"""###,
+        "css/responsive.css": ###"""
+/* Responsive breakpoints, mobile pane overlay, touch fallbacks, and reduced motion. */
+
+@media (max-width: 640px) {
+  .chat-header {
+    padding: 10px 10px;
+    gap: 6px;
+  }
+  .chat-header-left {
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .chat-header-right-group {
+    gap: 5px;
+    flex: none;
+  }
+  .chat-header-left,
+  .chat-header-right,
+  .chat-header-pill {
+    padding: 3px 5px;
+    gap: 2px;
+  }
+  .chat-header-new,
+  html[data-toolbar-minimized="1"] .chat-toolbar-tray,
+  .chat-toolbar-tray.is-minimized {
+    padding: 3px;
+  }
+  .chat-toolbar-extra {
+    gap: 2px;
+  }
+  #new-chat-btn {
+    width: 30px;
+    padding: 0;
+  }
+  #new-chat-btn span,
+  .chat-record-btn {
+    display: none;
+  }
+  body.chat-shell {
+    --chat-top-clearance: 5.5rem;
+  }
+  body.chat-shell.has-diff-bar {
+    --chat-top-clearance: 9.25rem;
+  }
+  .chat-scroll {
+    padding: var(--chat-top-clearance) 14px 9.5rem;
+  }
+  .chat-diff-bar {
+    top: 56px;
+    left: 12px;
+    right: 12px;
+    transform: none;
+    max-width: none;
+    justify-content: space-between;
+    border-radius: 18px;
+    corner-shape: round;
+    padding: 7px 12px;
+    gap: 6px 10px;
+    font-size: 0.7rem;
+  }
+  .chat-diff-bar input[type="range"] {
+    width: 58px;
+  }
+  #edition-badge:not(.is-loading),
+  .composer-model-edition-sep:not(.is-loading),
+  .bench-btn-label,
+  .composer-hint-text {
+    display: none;
+  }
+  .chat-header .chat-bench-btn,
+  .chat-header .chat-files-btn,
+  .chat-header .chat-sessions-btn,
+  .chat-header .chat-cron-btn {
+    width: 30px;
+    padding: 0;
+  }
+  .bench-hero {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+  .user-bubble {
+    max-width: 92%;
+  }
+  .chat-composer-wrap {
+    padding: 12px 12px max(10px, env(safe-area-inset-bottom));
+  }
+  .chat-composer {
+    border-radius: 22px;
+  }
+  .composer-input {
+    min-height: 2.85rem;
+    padding: 12px 14px 6px;
+    font-size: 0.9375rem;
+    line-height: 1.45;
+  }
+  .composer-bar {
+    padding: 4px 8px 8px;
+    gap: 6px;
+  }
+  .composer-bar-left {
+    flex-wrap: nowrap;
+    gap: 5px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .composer-bar-left::-webkit-scrollbar {
+    display: none;
+  }
+  .composer-bar .chat-icon-btn {
+    width: 30px;
+    height: 30px;
+    flex: none;
+  }
+  .composer-pill {
+    height: 28px;
+    padding: 0 9px;
+    gap: 4px;
+    font-size: 0.73rem;
+  }
+  .composer-send,
+  .composer-stop {
+    width: 30px;
+    height: 30px;
+  }
+  .composer-hint {
+    margin-top: 5px;
+    padding: 0 6px;
+  }
+  .chat-toast-wrap {
+    top: 58px;
+  }
+  .chat-toast-wrap .app-toast {
+    padding: 7px 13px;
+    font-size: 0.78rem;
+  }
+  .composer-attach-wrap,
+  .composer-tools-wrap {
+    position: static;
+  }
+  .attach-popover {
+    left: 0;
+    right: 0;
+    width: auto;
+    max-width: none;
+    bottom: calc(100% + 8px);
+    max-height: min(26rem, calc(100dvh - 9.5rem));
+  }
+}
+
+@media (max-width: 440px) {
+  .chat-brand-name {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn {
+    animation: none;
+    transition: none;
+  }
+  .chat-model-status-dot,
+  .md.is-streaming > :last-child::after {
+    animation: none;
+  }
+}
+
+@media (max-width: 960px) {
+  body.chat-shell.has-workspace-pane {
+    --ws-pane-width: 0px;
+  }
+  body.chat-shell.has-workspace-pane .chat-stage,
+  body.chat-shell.has-workspace-pane .chat-composer-wrap {
+    margin-right: 0;
+    right: 0;
+  }
+  .workspace-pane {
+    left: 10px;
+    right: 10px;
+    width: auto;
+    z-index: 20;
+    background: var(--chat-popover-bg);
+  }
+  body.chat-shell.has-workspace-pane .chat-toast-wrap,
+  body.chat-shell.has-workspace-pane .chat-record-banner,
+  body.chat-shell.has-workspace-pane .chat-diff-bar {
+    left: 50%;
+  }
+  .ws-pane-resize {
+    display: none;
+  }
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  .workspace-pane {
+    background: var(--chat-popover-bg);
+  }
+}
+
+@media (hover: none) {
+  .ws-block-lock-btn,
+  .ws-block-edit-btn {
+    opacity: 0.65;
+  }
+  .turn-actions,
+  .md-code .md-copy-btn,
+  .ws-browser-attach {
+    opacity: 0.85;
+  }
+}
+"""###,
+        "css/shell.css": ###"""
+/* Floating toolbar, model picker, and diffusion controls. */
+
+/* --- Toolbar ------------------------------------------------------------- */
+
+.chat-header {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 12px 18px;
+  background: transparent;
+  border-bottom: 0;
+  pointer-events: none;
+  z-index: 22;
+}
+
+.chat-header-right-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  pointer-events: none;
+}
+
+@media (min-width: 1080px) {
+  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) {
+    display: grid;
+    grid-template-columns: 1fr auto 1fr;
+    align-items: center;
+  }
+  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-header-left {
+    justify-self: start;
+  }
+  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-header-right-group {
+    display: contents;
+  }
+  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-toolbar-tray {
+    justify-self: center;
+  }
+  html:not([data-toolbar-minimized="1"]) .chat-header:not(:has(.chat-toolbar-tray.is-minimized)) .chat-header-new {
+    justify-self: end;
+  }
+}
+
+.chat-header-left,
+.chat-header-right,
+.chat-header-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  padding: 4px 6px;
+  background: var(--chat-glass-bg);
+  backdrop-filter: var(--chat-glass-blur);
+  -webkit-backdrop-filter: var(--chat-glass-blur);
+  border-radius: 999px;
+  corner-shape: round;
+  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
+  pointer-events: auto;
+  transition: box-shadow 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.chat-header-left:hover,
+.chat-header-right:hover,
+.chat-header-pill:hover {
+  box-shadow: var(--chat-glass-shadow-hover), var(--chat-glass-rim);
+}
+
+.chat-header-new {
+  padding: 4px;
+}
+
+.chat-toolbar-extra {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+html[data-toolbar-minimized="1"] .chat-toolbar-tray,
+.chat-toolbar-tray.is-minimized {
+  padding: 4px;
+}
+
+html[data-toolbar-minimized="1"] .chat-toolbar-extra,
+.chat-header-right.is-minimized .chat-toolbar-extra {
+  display: none;
+}
+
+.chat-toolbar-toggle svg {
+  width: 15px;
+  height: 15px;
+}
+
+.chat-brand {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 8px 0 4px;
+  border-radius: 999px;
+  corner-shape: round;
+  color: var(--chat-ink);
+  text-decoration: none;
+  flex: none;
+}
+
+.chat-brand-name {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  color: var(--chat-ink);
+  white-space: nowrap;
+}
+
+.chat-brand svg {
+  width: 21px;
+  height: 20px;
+  flex: none;
+  display: block;
+}
+
+.chat-brand .brandmark-mark-bg {
+  fill: transparent;
+}
+
+.chat-brand .brandmark-mark-fg {
+  fill: var(--chat-ink);
+}
+
+.chat-header-left {
+  gap: 2px;
+}
+
+#brand-mark,
+#model-chevron,
+#tools-toggle-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  line-height: 1;
+}
+
+.chat-header .app-filter,
+.chat-header .app-btn,
+.chat-header .app-btn--outline {
+  height: 30px;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  box-shadow: none;
+  color: var(--chat-ink);
+  font-family: var(--chat-font-ui);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  transition: background-color 150ms ease, color 150ms ease, transform 120ms ease;
+}
+
+.chat-header .app-filter {
+  padding: 0 10px 0 8px;
+  gap: 6px;
+  max-width: min(17rem, 42vw);
+}
+
+.chat-header .app-filter:hover,
+.chat-header .app-btn:hover {
+  background: var(--chat-fill);
+}
+
+.chat-header .app-btn:active,
+.chat-header .app-filter:active {
+  transform: scale(0.96);
+}
+
+.chat-header .app-btn--outline {
+  padding: 0 11px;
+}
+
+.chat-header .chat-icon-btn {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  color: var(--chat-ink-secondary);
+}
+
+.chat-header .chat-icon-btn:hover {
+  color: var(--chat-ink);
+}
+
+.chat-header .chat-bench-btn {
+  gap: 5px;
+  padding: 0 10px;
+  color: var(--chat-ink-secondary);
+}
+
+.chat-header .chat-bench-btn:hover,
+.chat-header .chat-bench-btn[aria-pressed="true"] {
+  background: var(--chat-fill-hover);
+  color: var(--chat-ink);
+}
+
+.chat-header .chat-record-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--chat-err) 14%, transparent);
+  color: var(--chat-err);
+}
+
+.empty-bench-pill {
+  background: color-mix(in srgb, var(--chat-info) 12%, transparent);
+  color: var(--chat-info);
+  cursor: pointer;
+  transition: background-color 140ms ease, transform 120ms ease;
+}
+
+.empty-bench-pill:hover {
+  background: color-mix(in srgb, var(--chat-info) 20%, transparent);
+}
+
+.empty-bench-pill:active {
+  transform: scale(0.96);
+}
+
+.empty-bench-pill svg {
+  width: 12px;
+  height: 12px;
+}
+
+.chat-header .app-badge {
+  height: 24px;
+  padding: 0 9px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill);
+  color: var(--chat-ink-secondary);
+  font-size: 0.72rem;
+  font-weight: 500;
+}
+
+.chat-header .app-badge--info {
+  background: color-mix(in srgb, var(--chat-info) 12%, transparent);
+  color: var(--chat-info);
+}
+
+#edition-badge::before {
+  display: none;
+}
+
+.composer-model-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 24px;
+  padding: 0 4px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.74rem;
+  font-weight: 500;
+  line-height: 1;
+  cursor: pointer;
+  max-width: min(21rem, 68vw);
+  transition: background-color 130ms ease, color 130ms ease;
+}
+
+.composer-model-btn:hover,
+.composer-model-btn:focus-visible,
+.composer-model-btn[aria-expanded="true"] {
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+  outline: none;
+}
+
+.composer-model-btn .chat-model-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+  letter-spacing: -0.005em;
+  color: var(--chat-ink-muted);
+}
+
+.composer-model-btn:hover .chat-model-label,
+.composer-model-btn[aria-expanded="true"] .chat-model-label {
+  color: var(--chat-ink);
+}
+
+.composer-model-sep {
+  color: var(--chat-ink-faint);
+  user-select: none;
+}
+
+.composer-model-edition {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--chat-ink-faint);
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.composer-model-btn #model-chevron svg {
+  width: 11px;
+  height: 11px;
+  display: block;
+  color: var(--chat-ink-faint);
+  transform: translateY(-0.5px);
+}
+
+.chat-model-dropdown .chat-think-bar {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 6px 8px;
+  margin-bottom: 4px;
+  border-bottom: 1px solid var(--chat-border);
+}
+
+.chat-think-bar-label {
+  font-size: 0.72rem;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+  padding-left: 2px;
+  flex: none;
+}
+
+.chat-think-switch {
+  display: inline-grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 2px;
+  padding: 2px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill);
+  flex: 1;
+}
+
+.chat-think-tab {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  border-radius: 999px;
+  corner-shape: round;
+  height: 24px;
+  padding: 0 6px;
+  font-family: var(--chat-font-ui);
+  font-size: 0.7rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 130ms ease, color 130ms ease, box-shadow 130ms ease;
+}
+
+.chat-think-tab:hover {
+  color: var(--chat-ink);
+}
+
+.chat-think-tab[aria-checked="true"] {
+  background: var(--chat-glass-bg-strong);
+  color: var(--chat-ink);
+  font-weight: 600;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--chat-border);
+}
+
+.chat-model-dropdown .app-options {
+  left: auto;
+  right: 0;
+  top: auto;
+  bottom: calc(100% + 10px);
+  min-width: min(19rem, calc(100vw - 24px));
+  max-width: calc(100vw - 24px);
+  max-height: min(32rem, calc(100vh - 7rem));
+  padding: 6px;
+  overflow-y: auto;
+  background: var(--chat-popover-bg);
+  border: 0;
+  border-radius: 18px;
+  box-shadow: var(--chat-glass-shadow-hover), 0 0 0 1px var(--chat-border-strong);
+  z-index: 65;
+}
+
+.chat-model-dropdown .app-option {
+  border-radius: 12px;
+  padding: 8px 10px;
+  color: var(--chat-ink);
+}
+
+.chat-model-dropdown .app-option:hover,
+.chat-model-dropdown .app-option[aria-selected="true"] {
+  background: var(--chat-fill);
+}
+
+/* Segmented Silver / Standard edition toggle at the top of the model picker. */
+.chat-model-dropdown .chat-edition-bar {
+  list-style: none;
+  padding: 4px 6px 6px;
+}
+
+.chat-edition-switch {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill);
+}
+
+.chat-edition-tab {
+  appearance: none;
+  -webkit-appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--chat-ink-secondary);
+  border-radius: 999px;
+  corner-shape: round;
+  height: 28px;
+  padding: 0 10px;
+  display: inline-flex;
+  align-items: baseline;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  font-family: var(--chat-font-ui);
+  transition: background-color 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.chat-edition-tab:hover {
+  color: var(--chat-ink);
+}
+
+.chat-edition-tab[aria-selected="true"] {
+  background: var(--chat-glass-bg-strong);
+  color: var(--chat-ink);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--chat-border);
+}
+
+.chat-edition-tab-name {
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.chat-edition-tab-sub {
+  font-size: 0.68rem;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+}
+
+.chat-edition-tab[aria-selected="true"] .chat-edition-tab-sub {
+  color: var(--chat-info);
+}
+
+.chat-edition-empty {
+  list-style: none;
+  padding: 8px 10px 6px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--chat-ink-muted);
+}
+
+.chat-edition-empty-title {
+  font-weight: 600;
+  color: var(--chat-ink-secondary);
+}
+
+.chat-edition-empty-sub {
+  color: var(--chat-ink-muted);
+}
+
+.chat-edition-cmd {
+  display: inline-block;
+  align-self: flex-start;
+  margin-top: 2px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+  font-family: var(--chat-font-mono);
+  font-size: 0.69rem;
+  white-space: nowrap;
+}
+
+/* Models to download, under the downloaded ones in the model picker. */
+.chat-model-dropdown .chat-pull-heading {
+  padding: 10px 10px 4px 31px;
+  color: var(--chat-ink-muted);
+  font-size: 0.72rem;
+  font-weight: 500;
+  list-style: none;
+}
+
+.chat-model-dropdown .chat-pull-row {
+  flex-direction: column;
+  align-items: stretch;
+  gap: 6px;
+  height: auto;
+  padding: 4px 10px 4px 31px;
+  cursor: default;
+}
+
+.chat-model-dropdown .chat-pull-row:hover {
+  background: transparent;
+}
+
+.chat-model-dropdown .chat-pull-row[aria-disabled="true"] .app-option-label {
+  color: var(--chat-ink-faint);
+}
+
+.chat-pull-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 26px;
+}
+
+.chat-model-dropdown .chat-pull-btn {
+  height: 26px;
+  padding: 0 10px;
+  border-radius: 999px;
+  corner-shape: round;
+  border: 1px solid var(--chat-border-strong);
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+  font-size: 0.72rem;
+  gap: 6px;
+}
+
+.chat-model-dropdown .chat-pull-btn:hover {
+  background: var(--chat-fill-hover);
+}
+
+.chat-pull-size {
+  font-family: var(--chat-font-mono);
+  color: var(--chat-ink-muted);
+}
+
+.chat-pull-progress {
+  height: 4px;
+  overflow: hidden;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill-hover);
+}
+
+.chat-pull-bar {
+  display: block;
+  height: 100%;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-info);
+  transition: width 240ms ease;
+}
+
+.chat-pull-meta {
+  display: flex;
+  justify-content: space-between;
+  font-family: var(--chat-font-mono);
+  font-size: 0.68rem;
+  color: var(--chat-ink-muted);
+}
+
+.chat-pull-note {
+  font-size: 0.72rem;
+  line-height: 1.4;
+  color: var(--chat-ink-muted);
+  white-space: normal;
+}
+
+.chat-pull-note--error {
+  color: var(--chat-err);
+}
+
+
+.chat-icon-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 999px;
+  corner-shape: round;
+}
+
+/* --- Record and diffusion pills ------------------------------------------ */
+
+.chat-record-banner {
+  position: absolute;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 32px);
+  padding: 7px 10px 7px 14px;
+  background: var(--chat-glass-bg-strong);
+  backdrop-filter: var(--chat-glass-blur);
+  -webkit-backdrop-filter: var(--chat-glass-blur);
+  border-radius: 999px;
+  corner-shape: round;
+  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
+  font-size: 0.78rem;
+  color: var(--chat-ink);
+  z-index: 11;
+}
+
+.record-banner-left {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.record-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--chat-err);
+  flex: none;
+  animation: live-pulse 1s ease-in-out infinite;
+}
+
+.record-cancel-btn {
+  height: 24px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+  font-size: 0.74rem;
+}
+
+.chat-diff-bar {
+  position: absolute;
+  top: 60px;
+  left: 50%;
+  transform: translateX(-50%);
+  display: none;
+  align-items: center;
+  justify-content: center;
+  gap: 14px;
+  flex-wrap: wrap;
+  max-width: calc(100vw - 24px);
+  padding: 6px 14px;
+  background: var(--chat-glass-bg);
+  backdrop-filter: var(--chat-glass-blur);
+  -webkit-backdrop-filter: var(--chat-glass-blur);
+  border-radius: 999px;
+  corner-shape: round;
+  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
+  font-family: var(--chat-font-mono);
+  font-size: 0.74rem;
+  color: var(--chat-ink-muted);
+  z-index: 11;
+}
+
+.chat-diff-bar.is-visible {
+  display: inline-flex;
+}
+
+.chat-diff-bar .app-badge {
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--chat-info) 14%, transparent);
+  color: var(--chat-info);
+}
+
+.chat-diff-bar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chat-diff-bar select {
+  height: 24px;
+  padding: 0 8px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.74rem;
+  background: var(--chat-fill);
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  color: var(--chat-ink);
+  outline: none;
+}
+
+.chat-diff-bar input[type="range"] {
+  width: 78px;
+  accent-color: var(--chat-ink);
+}
+"""###,
+        "css/steps.css": ###"""
+/* Live working status (NowRow), reasoning blocks, folded steps, and approvals. */
+
+/* --- Live working status (Swarm NowRow style) ---------------------------- */
+
+.turn-status {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin: 2px 0;
+  padding: 3px 0;
+  color: var(--chat-ink-muted);
+  font-size: 0.875rem;
+  line-height: 1.4;
+  min-width: 0;
+}
+
+.turn-status[hidden] {
+  display: none;
+}
+
+.turn-status-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 500;
+  line-height: 1.4;
+  min-height: 1.4em;
+  min-width: 0;
+}
+
+.turn-status-spinner {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 14px;
+  flex: none;
+}
+
+.turn-status .loader {
+  width: 9px;
+  height: 10px;
+  color: var(--chat-ink-muted);
+  flex: none;
+}
+
+.turn-status .loader--chase .loader-cell,
+.think-icon .loader--chase .loader-cell,
+.steps-state .loader--chase .loader-cell,
+.tool-state .loader--chase .loader-cell {
+  opacity: 0.3;
+}
+
+.turn-status-label-wrap {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  line-height: 1.4;
+}
+
+.turn-status-label {
+  color: var(--chat-ink);
+  font-weight: 500;
+  min-width: 0;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.turn-status-dots {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  line-height: 1.4;
+  color: var(--chat-ink-muted);
+  margin-left: 1px;
+}
+
+.turn-status-dots > span {
+  opacity: 0.18;
+  animation: turn-dots-pulse 1.35s infinite ease-in-out;
+}
+
+.turn-status-dots > span:nth-child(2) {
+  animation-delay: 0.22s;
+}
+
+.turn-status-dots > span:nth-child(3) {
+  animation-delay: 0.44s;
+}
+
+@keyframes turn-dots-pulse {
+  0%, 100% { opacity: 0.18; }
+  35%, 60% { opacity: 0.92; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn-status-dots > span {
+    animation: none;
+    opacity: 0.7;
+  }
+}
+
+.turn-status-meta {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 6px;
+  font-family: var(--chat-font-ui);
+  font-size: 0.78rem;
+  font-weight: 400;
+  color: var(--chat-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.turn-status-meta > span:not([hidden]) ~ span:not([hidden])::before {
+  content: "· ";
+  color: var(--chat-ink-faint);
+}
+
+.turn-status-thought[hidden] {
+  display: none;
+}
+
+/* --- Reasoning block ----------------------------------------------------- */
+
+.think-block {
+  margin: 2px 0;
+  width: 100%;
+}
+
+.think-toggle {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+  max-width: 100%;
+  padding: 4px 0;
+  background: none;
+  border: 0;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  line-height: 1.4;
+  cursor: pointer;
+  text-align: left;
+}
+
+.think-block[data-streaming="true"] .think-toggle {
+  display: flex;
+  width: 100%;
+}
+
+.think-toggle:hover {
+  color: var(--chat-ink);
+}
+
+.think-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  align-self: center;
+  width: 10px;
+  height: 11px;
+  flex-shrink: 0;
+}
+
+.think-icon .loader {
+  width: 7.5px;
+  height: 8px;
+  color: var(--chat-ink-muted);
+}
+
+.think-icon .app-icon {
+  width: 10px;
+  height: 10px;
+  color: var(--chat-ink-muted);
+  transition: transform 160ms ease;
+}
+
+.think-block[data-open="true"] .think-icon .app-icon {
+  transform: rotate(90deg);
+}
+
+.think-label {
+  font-weight: 500;
+  color: var(--chat-ink-secondary);
+  flex-shrink: 0;
+}
+
+.think-time {
+  font-family: var(--chat-font-mono);
+  font-size: 0.73rem;
+  color: var(--chat-ink-faint);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.think-tok {
+  font-family: var(--chat-font-mono);
+  font-size: 0.73rem;
+  color: var(--chat-ink-faint);
+  font-variant-numeric: tabular-nums;
+  flex-shrink: 0;
+}
+
+.think-tok::before {
+  content: "· ";
+  color: var(--chat-ink-faint);
+}
+
+.think-status {
+  color: var(--chat-ink-faint);
+  font-weight: 400;
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.think-status::before {
+  content: "· ";
+  color: var(--chat-ink-faint);
+}
+
+.think-body {
+  display: none;
+  margin-top: 4px;
+  padding: 2px 0 4px 22px;
+  border-left: 0;
+  background: transparent;
+  font-size: 0.8125rem;
+  line-height: 1.56;
+  color: var(--chat-ink-muted);
+  word-break: break-word;
+  max-height: 18rem;
+  overflow-y: auto;
+}
+
+.think-body p,
+.think-body ul,
+.think-body ol {
+  color: var(--chat-ink-muted);
+}
+
+.think-block[data-open="true"] .think-body {
+  display: block;
+}
+
+/* --- Folded steps summary & tool call cards ------------------------------ */
+
+.steps-group {
+  margin: 2px 0;
+  width: 100%;
+  min-width: 0;
+}
+
+.steps-group[hidden] {
+  display: none;
+}
+
+.steps-summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  padding: 3px 0;
+  background: none;
+  border: 0;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.84rem;
+  font-weight: 450;
+  line-height: 1.4;
+  cursor: pointer;
+  text-align: left;
+  transition: color 140ms ease;
+}
+
+.steps-summary:hover {
+  color: var(--chat-ink);
+}
+
+.steps-state {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--chat-ink-muted);
+}
+
+.steps-state .app-icon {
+  width: 13.5px;
+  height: 13.5px;
+}
+
+.steps-state .loader {
+  width: 8.5px;
+  height: 9px;
+  color: var(--chat-ink-muted);
+}
+
+.steps-err-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--chat-attention);
+  flex: none;
+}
+
+.steps-err-icon .app-icon {
+  width: 13.5px;
+  height: 13.5px;
+}
+
+.steps-summary-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.steps-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 12px;
+  height: 12px;
+  flex: none;
+  color: var(--chat-ink-faint);
+}
+
+.steps-chevron .app-icon {
+  width: 10.5px;
+  height: 10.5px;
+  transition: transform 150ms ease;
+}
+
+.steps-group[data-open="true"] .steps-chevron .app-icon {
+  transform: rotate(90deg);
+}
+
+.steps-group:not([data-open="true"]) > .steps-body {
+  display: none;
+}
+
+.steps-group[data-open="true"] > .steps-body {
+  display: flex;
+}
+
+/* Single-step headless mode (matches Swarm StepDetail(headless: calls.count == 1)) */
+.steps-group[data-single="true"] .tool-card > .tool-head,
+.steps-group[data-single="true"] .tool-card > .tool-tail-preview {
+  display: none;
+}
+
+.steps-group[data-single="true"] .tool-card > .tool-detail {
+  display: flex;
+  padding-left: 0;
+  padding-top: 0;
+}
+
+/* --- Compaction checkpoint card ------------------------------------------ */
+
+.compaction-card {
+  margin: 4px 0;
+  border-radius: 14px;
+  background: var(--chat-sunken);
+  box-shadow: 0 0 0 1px var(--chat-border);
+  overflow: hidden;
+}
+
+.compaction-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 13px;
+  background: transparent;
+  border: 0;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.78rem;
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: color 140ms ease, background-color 140ms ease;
+}
+
+.compaction-toggle:hover {
+  color: var(--chat-ink);
+  background: var(--chat-fill);
+}
+
+.compaction-chevron {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 11px;
+  height: 11px;
+  flex: none;
+}
+
+.compaction-chevron .app-icon {
+  width: 10px;
+  height: 10px;
+  transition: transform 160ms ease;
+}
+
+.compaction-card[data-open="true"] .compaction-chevron .app-icon {
+  transform: rotate(90deg);
+}
+
+.compaction-body {
+  display: none;
+  padding: 10px 14px 12px;
+  border-top: 1px solid var(--chat-border);
+  font-size: 0.8rem;
+  line-height: 1.5;
+  color: var(--chat-ink-secondary);
+}
+
+.compaction-card[data-open="true"] .compaction-body {
+  display: block;
+}
+
+.tool-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tool-card {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+  overflow: visible;
+}
+
+.tool-card:hover {
+  box-shadow: none;
+}
+
+.tool-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 2px 0;
+  background: transparent;
+  border: 0;
+  text-align: left;
+  cursor: pointer;
+  color: var(--chat-ink-muted);
+  line-height: 1.35;
+  transition: color 140ms ease;
+}
+
+.tool-head:hover {
+  background: transparent;
+  color: var(--chat-ink);
+}
+
+.tool-card.is-error .tool-head,
+.tool-card.is-error .tool-name,
+.tool-card.is-error .tool-state {
+  color: var(--chat-attention);
+}
+
+.tool-state {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 15px;
+  height: 15px;
+  flex: none;
+  color: var(--chat-ink-muted);
+}
+
+.tool-state .app-icon {
+  width: 13px;
+  height: 13px;
+}
+
+.tool-state .loader {
+  width: 8px;
+  height: 9px;
+  color: var(--chat-ink-muted);
+}
+
+.tool-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  corner-shape: round;
+  background: var(--chat-ink-muted);
+  display: block;
+}
+
+.tool-dot--ok { background: var(--chat-ok); }
+.tool-dot--err { background: var(--chat-attention); }
+
+.tool-name {
+  font-family: var(--chat-font-ui);
+  font-size: 0.83rem;
+  font-weight: 450;
+  line-height: 1.35;
+  color: var(--chat-ink-secondary);
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  flex: none;
+  font-family: var(--chat-font-ui);
+  font-size: 0.74rem;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  color: var(--chat-ink-faint);
+}
+
+.tool-meta .app-icon {
+  width: 10px;
+  height: 10px;
+  transition: transform 150ms ease;
+}
+
+.tool-card[data-open="true"] .tool-meta .app-icon {
+  transform: rotate(90deg);
+}
+
+.tool-tail-preview {
+  padding-left: 23px;
+  margin-top: 1px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  line-height: 1.35;
+  color: var(--chat-ink-faint);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.tool-card[data-open="true"] .tool-tail-preview {
+  display: none;
+}
+
+.tool-detail {
+  display: none;
+  border-top: 0;
+  background: transparent;
+  padding: 6px 0 4px 23px;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.tool-card[data-open="true"] .tool-detail {
+  display: flex;
+}
+
+.tool-section-label {
+  font-family: var(--chat-font-mono);
+  font-size: 0.66rem;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--chat-ink-muted);
+  margin-bottom: 4px;
+}
+
+.tool-pre {
+  margin: 0;
+  padding: 10px 12px;
+  background: var(--chat-surface);
+  border: 0;
+  box-shadow: 0 0 0 0.5px var(--chat-border);
+  border-radius: 12px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.75rem;
+  line-height: 1.52;
+  color: var(--chat-ink-secondary);
+  overflow-x: auto;
+  max-height: 15rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tool-cmd {
+  background: var(--chat-elevated);
+  color: var(--chat-ink);
+}
+
+.tool-diff-add {
+  display: block;
+  color: var(--chat-ok);
+  background: color-mix(in srgb, var(--chat-ok) 10%, transparent);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.tool-diff-del {
+  display: block;
+  color: var(--chat-err);
+  background: color-mix(in srgb, var(--chat-err) 10%, transparent);
+  border-radius: 4px;
+  padding: 0 4px;
+}
+
+.tool-diff-ctx {
+  display: block;
+  color: var(--chat-ink-faint);
+  padding: 0 4px;
+}
+
+/* Swarm ScopedApproval style: quiet canvas layout, elevated code block, capsule buttons, scope links */
+.inline-approval-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 6px 0 4px;
+  border-radius: 0;
+  background: transparent;
+  box-shadow: none;
+}
+
+.inline-approval-card.is-locked-warning {
+  box-shadow: none;
+}
+
+.approval-forced-pill {
+  display: inline-flex;
+  align-items: center;
+  align-self: flex-start;
+  gap: 5px;
+  padding: 3px 9px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--chat-warn) 12%, transparent);
+  color: var(--chat-warn);
+  font-size: 0.73rem;
+  font-weight: 600;
+}
+
+.approval-forced-pill .app-icon {
+  width: 11px;
+  height: 11px;
+}
+
+.inline-approval-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.inline-approval-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.inline-approval-title {
+  font-size: 0.9rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  line-height: 1.35;
+}
+
+.inline-approval-sub {
+  font-size: 0.78rem;
+  color: var(--chat-ink-muted);
+  line-height: 1.4;
+}
+
+.inline-approval-warn {
+  font-size: 0.78rem;
+  color: var(--chat-warn);
+  line-height: 1.4;
+}
+
+.inline-approval-diff {
+  background: var(--chat-elevated);
+  max-height: 13rem;
+}
+
+.inline-approval-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.inline-approval-actions .app-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 78px;
+  height: 32px;
+  padding: 0 16px;
+  font-size: 0.8rem;
+  font-weight: 600;
+  border-radius: 999px;
+  corner-shape: round;
+}
+
+.inline-approval-actions .ws-btn-apply {
+  background: var(--chat-send-bg);
+  color: var(--chat-send-fg);
+  border: 0;
+}
+
+.inline-approval-actions .ws-btn-decline {
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+  border: 0;
+}
+
+.inline-approval-actions .ws-btn-decline:hover {
+  background: var(--chat-fill-hover);
+}
+
+.approval-scopes {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  font-size: 0.8rem;
+  line-height: 1.4;
+}
+
+.approval-scopes-label {
+  color: var(--chat-ink-muted);
+}
+
+.approval-scope-link {
+  appearance: none;
+  border: 0;
+  background: transparent;
+  padding: 2px 0;
+  color: var(--chat-link);
+  font-family: var(--chat-font-ui);
+  font-size: 0.8rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.approval-scope-link:hover {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.ws-approval-actions .app-btn,
+.ws-editor-actions .app-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+#ws-approve-file {
+  max-width: 15.5rem;
+  background: var(--chat-surface);
+}
+
+#ws-approve-file span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ws-newfile-err {
+  margin-top: 6px;
+  font-size: 0.76rem;
+  color: var(--chat-err);
+}
+
+.ws-approval-banner.is-locked-warning {
+  background: var(--chat-pane-head-bg);
+  box-shadow: inset 3px 0 0 var(--chat-warn);
+}
+
+.ws-approval-banner.is-locked-warning .ws-btn-apply {
+  background: transparent;
+  color: var(--chat-ink);
+  border: 1px solid var(--chat-border-strong);
+}
+
+.ws-approval-banner.is-locked-warning #ws-approve-decline {
+  background: var(--chat-send-bg);
+  color: var(--chat-send-fg);
+  border: 0;
+}
+
+.ws-stat-locks {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  corner-shape: round;
+  background: color-mix(in srgb, var(--chat-warn) 16%, transparent);
+  color: var(--chat-ink);
+  font-weight: 500;
+}
+
+.ws-tab-lock {
+  display: inline-flex;
+  align-items: center;
+  color: var(--chat-warn);
+}
+
+.ws-lock-tip {
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--chat-border);
+  background: var(--chat-sunken);
+  color: var(--chat-ink-muted);
+  font-size: 0.72rem;
+}
+
+.ws-lock-tip--row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.ws-browse-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  margin-left: -6px;
+  padding: 0;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  background: transparent;
+  color: var(--chat-ink-secondary);
+  cursor: pointer;
+  flex: none;
+  transition: background 140ms ease, color 140ms ease;
+}
+
+.ws-browse-btn:hover,
+.ws-browse-btn[aria-pressed="true"] {
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+}
+
+/* Inline Tool Card enhancements */
+
+.tool-card.is-awaiting-approval {
+  border-color: var(--chat-border-strong);
+}
+
+.tool-approval-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 12px 14px;
+  border-top: 1px solid var(--chat-border);
+  background: var(--chat-sunken);
+}
+
+.tool-approval-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.tool-approval-title {
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tool-approval-sub {
+  font-size: 0.71rem;
+  color: var(--chat-ink-muted);
+}
+
+.tool-approval-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.tool-approval-actions .app-btn {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 0.74rem;
+  border-radius: 999px;
+  corner-shape: round;
+}
+
+.composer-web-btn[aria-pressed="true"] .composer-pill-dot {
+  background: var(--chat-ok);
+}
+
+.composer-web-btn[aria-pressed="false"] .composer-pill-dot {
+  display: none;
+}
+
+.web-search-box {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 14px;
+  border: 1px solid var(--chat-border);
+  border-radius: 12px;
+  background: var(--chat-sunken);
+}
+
+.web-search-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.web-search-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  flex: 1;
+}
+
+.web-search-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 0.82rem;
+  color: var(--chat-ink);
+  font-weight: 500;
+}
+
+.web-search-status::before {
+  content: "";
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  flex: none;
+  background: var(--chat-ink-muted);
+}
+
+.web-search-status.is-connected::before {
+  background: var(--chat-ok);
+}
+
+.web-search-sub {
+  font-size: 0.74rem;
+  color: var(--chat-ink-muted);
+  line-height: 1.4;
+}
+
+.web-search-key-details {
+  border-top: 1px solid var(--chat-border);
+  padding-top: 9px;
+}
+
+.web-search-key-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  list-style: none;
+  font-size: 0.77rem;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+  cursor: pointer;
+  user-select: none;
+}
+
+.web-search-key-summary::-webkit-details-marker {
+  display: none;
+}
+
+.web-search-key-summary::after {
+  content: "";
+  width: 5.5px;
+  height: 5.5px;
+  border-right: 1.5px solid currentColor;
+  border-bottom: 1.5px solid currentColor;
+  transform: rotate(45deg);
+  transition: transform 150ms ease;
+  margin-right: 3px;
+}
+
+details[open] > .web-search-key-summary::after {
+  transform: rotate(-135deg);
+}
+
+.web-search-key-summary:hover {
+  color: var(--chat-ink);
+}
+
+.web-search-key-details[open] .web-search-key-summary {
+  margin-bottom: 8px;
+}
+
+.web-search-key-hint {
+  margin: 6px 0 0;
+  font-size: 0.73rem;
+  color: var(--chat-ink-muted);
+}
+
+.web-search-key-hint a {
+  color: inherit;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.web-search-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.web-search-actions .app-btn,
+.web-search-key-row .app-btn {
+  height: 30px;
+  padding: 0 13px;
+  font-size: 0.76rem;
+  border-radius: 999px;
+  corner-shape: round;
+}
+
+.web-search-key-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.web-search-key-row .app-input {
+  flex: 1;
+  min-width: 0;
+  height: 32px;
+  font-size: 0.8rem;
+  background: var(--chat-surface);
+}
+
+.web-search-feedback {
+  margin: 0;
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
+  line-height: 1.4;
+}
+
+.web-search-feedback.is-error {
+  color: var(--chat-err);
+}
+
+.web-search-feedback.is-ok {
+  color: var(--chat-ok);
+}
+
+.web-search-feedback a {
+  color: inherit;
+  text-decoration: underline;
+}
+
+.perms-toggle-row {
+  border-top: 1px solid var(--chat-border);
+  padding-top: 9px;
+  align-items: flex-start;
+}
+
+#set-auto-edit-row {
+  border-top: none;
+  padding-top: 0;
+}
+
+.perms-warning {
+  margin: 0;
+  padding: 9px 12px;
+  border-radius: 10px;
+  border-left: 2.5px solid var(--chat-warn);
+  background: color-mix(in srgb, var(--chat-warn) 7%, var(--chat-sunken));
+  color: var(--chat-ink-secondary);
+  font-size: 0.74rem;
+  line-height: 1.45;
+}
+
+.perms-allowlist {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  border-top: 1px solid var(--chat-border);
+  padding-top: 9px;
+}
+
+.perms-rules-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.perms-rule-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px 3px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--chat-border);
+  background: var(--chat-surface);
+  color: var(--chat-ink);
+  font-family: var(--chat-font-mono);
+  font-size: 0.73rem;
+}
+
+.perms-rule-remove {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--chat-ink-muted);
+  cursor: pointer;
+  padding: 0 2px;
+  font-size: 0.85rem;
+  line-height: 1;
+}
+
+.perms-rule-remove:hover {
+  color: var(--chat-err);
+}
+
+.tool-web-auth-cta {
+  padding: 10px 12px;
+  border-top: 1px solid var(--chat-border);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tool-web-auth-copy {
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
+  line-height: 1.4;
+}
+
+.tool-web-auth-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.tool-web-auth-cta .app-btn {
+  height: 28px;
+  padding: 0 11px;
+  font-size: 0.74rem;
+}
+
+.tool-view-btn {
+  height: 22px;
+  padding: 0 8px;
+  margin-right: 4px;
+  border: 1px solid var(--chat-border-strong);
+  border-radius: 999px;
+  corner-shape: round;
+  background: var(--chat-surface);
+  color: var(--chat-ink);
+  font-family: var(--chat-font-ui);
+  font-size: 0.71rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.tool-view-btn:hover {
+  background: var(--chat-fill-hover);
+}
+
+/* --- 6. Swarm NowRow Height Reservation & Steps Polish ------------------- */
+
+/* Keep live thinking in a single Swarm NowRow while streaming, unless expanded. */
+.turn-stack:has(> .turn-status:not([hidden])) > .think-block[data-streaming="true"]:not([data-open="true"]) {
+  display: none;
+}
+
+.turn-status-thought {
+  padding-left: 22px;
+  font-size: 0.8125rem;
+  color: var(--chat-ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-height: 1.35em;
+  transition: opacity var(--chat-motion-quick);
+}
+
+.steps-body {
+  display: none;
+  margin-top: 6px;
+  padding-left: 23px;
+  transition: opacity var(--chat-motion-quick);
+}
+
+@starting-style {
+  .steps-group[data-open="true"] > .steps-body {
+    opacity: 0;
+  }
+}
+"""###,
+        "css/thread.css": ###"""
+/* Chat thread stage, scroll fade, bubbles, empty state, and turn actions. */
+
+/* --- Thread -------------------------------------------------------------- */
+
+.chat-stage {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-scroll {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  scroll-behavior: auto;
+  padding: var(--chat-top-clearance) var(--chat-gutter) 10.5rem;
+  scroll-padding-top: var(--chat-top-clearance);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
+  mask-image: linear-gradient(to bottom, #000 0, #000 calc(100% - 7.5rem), transparent calc(100% - 1.25rem));
+}
+
+/* Keep short conversations anchored above the composer instead of leaving a
+   tall empty void underneath, while letting taller threads fill from the top
+   clearance down without clipping under the toolbar or Diffusion Canvas bar. */
+.chat-thread > .turn:not(.turn ~ .turn) {
+  margin-top: auto;
+}
+
+/* --- Empty state --------------------------------------------------------- */
+
+.chat-empty {
+  margin: auto 0;
+  padding: 1.5rem 0 1rem;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  gap: 7px;
+}
+
+.chat-empty-mark svg {
+  width: 30px;
+  height: 29px;
+  display: block;
+}
+
+.chat-empty-mark .brandmark-mark-bg {
+  fill: transparent;
+}
+
+.chat-empty-mark .brandmark-mark-fg {
+  fill: var(--chat-ink);
+}
+
+.chat-empty-title {
+  margin: 0;
+  font-family: var(--chat-font-ui);
+  font-size: 1.125rem;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  line-height: 1.25;
+  color: var(--chat-ink);
+}
+
+.chat-empty-sub {
+  margin: 0;
+  max-width: 28rem;
+  font-size: 0.8125rem;
+  color: var(--chat-ink-muted);
+  line-height: 1.55;
+  text-wrap: balance;
+}
+
+.chat-empty-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.chat-empty-meta .empty-bench-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  height: 26px;
+  min-height: 26px;
+  padding: 0 11px;
+  margin: 0;
+  box-sizing: border-box;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  font-family: var(--chat-font-ui);
+  font-size: 0.74rem;
+  font-weight: 500;
+  line-height: 1;
+  vertical-align: middle;
+}
+
+/* --- Messages ------------------------------------------------------------ */
+
+@keyframes turn-in {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+
+.turn--user {
+  align-items: flex-end;
+}
+
+.turn--assistant {
+  align-items: stretch;
+}
+
+.user-bubble a {
+  color: var(--chat-link);
+}
+
+.user-attachments {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+  max-width: min(38.75rem, 86%);
+}
+
+.user-thumb {
+  display: block;
+  width: 132px;
+  height: 96px;
+  object-fit: cover;
+  border-radius: var(--chat-radius-media);
+  border: 0;
+  box-shadow: 0 4px 14px -3px rgba(0, 0, 0, 0.14), 0 0 0 1px var(--chat-border);
+  background: var(--chat-sunken);
+  cursor: zoom-in;
+  transition: transform 160ms ease, box-shadow 160ms ease;
+}
+
+.user-thumb:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 8px 20px -4px rgba(0, 0, 0, 0.2), 0 0 0 1px var(--chat-border-strong);
+}
+
+.assistant-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  min-width: 0;
+}
+
+/* --- Diffusion canvas ---------------------------------------------------- */
+
+.diff-canvas {
+  background: var(--chat-glass-bg);
+  backdrop-filter: var(--chat-glass-blur);
+  -webkit-backdrop-filter: var(--chat-glass-blur);
+  border: 0;
+  border-radius: var(--chat-radius-card);
+  box-shadow: var(--chat-glass-shadow), var(--chat-glass-rim);
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.diff-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  color: var(--chat-ink-muted);
+}
+
+.diff-track {
+  height: 3px;
+  background: var(--chat-fill);
+  border-radius: 999px;
+  corner-shape: round;
+  overflow: hidden;
+}
+
+.diff-fill {
+  height: 100%;
+  background: var(--chat-ink);
+  border-radius: 999px;
+  corner-shape: round;
+  transition: width 70ms linear;
+}
+
+.diff-text {
+  font-family: var(--chat-font-prose);
+  font-size: var(--chat-prose-size);
+  line-height: var(--chat-prose-leading);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+.tok-locked { color: var(--chat-ink); }
+.tok-fresh {
+  color: var(--chat-diff-fresh-ink);
+  background: var(--chat-diff-fresh-bg);
+  border-radius: 4px;
+  padding: 0 2px;
+}
+.tok-draft { color: var(--chat-diff-draft-ink); }
+
+/* --- Reply footer -------------------------------------------------------- */
+
+.turn-metrics {
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  color: var(--chat-ink-faint);
+  font-variant-numeric: tabular-nums;
+}
+
+.turn:hover .turn-actions,
+.turn:focus-within .turn-actions {
+  opacity: 1;
+}
+
+.turn-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 26px;
+  padding: 0 9px;
+  background: transparent;
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  color: var(--chat-ink-muted);
+  font-family: var(--chat-font-ui);
+  font-size: 0.75rem;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+
+.turn-action:hover {
+  background: var(--chat-fill);
+  color: var(--chat-ink);
+}
+
+.turn-action svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* --- 2. Top Scroll Fade & Bottom Composer Scrim -------------------------- */
+
+.chat-stage::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 82px;
+  background: linear-gradient(
+    to bottom,
+    color-mix(in srgb, var(--chat-canvas) 94%, transparent) 0%,
+    color-mix(in srgb, var(--chat-canvas) 76%, transparent) 55%,
+    transparent 100%
+  );
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 58%, transparent 100%);
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity var(--chat-motion-quick);
+  z-index: 6;
+}
+
+.chat-stage.is-scrolled::before {
+  opacity: 1;
+}
+
+/* --- 3. Thread Rhythm, User Bubble, Empty State & Scroll-to-Bottom ------- */
+
+.chat-thread {
+  width: 100%;
+  max-width: 760px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+  min-height: 100%;
+}
+
+body.chat-shell:has(.queue-tray:not([hidden])) .chat-thread {
+  padding-bottom: 250px;
+}
+
+.turn {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  animation: none;
+  transition: opacity var(--chat-motion-gentle), transform var(--chat-motion-gentle);
+}
+
+@starting-style {
+  .turn {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.turn:not(:last-child) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 120px;
+}
+
+.user-bubble {
+  max-width: min(620px, 82%);
+  padding: 10px 14px;
+  background: var(--chat-user-bg);
+  border: 0;
+  border-radius: 22px;
+  box-shadow: none;
+  font-family: var(--chat-font-prose);
+  font-size: 0.875rem;
+  line-height: 1.54;
+  color: var(--chat-ink);
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-wrap: pretty;
+}
+
+/* Swarm EmptyState MarkTile (48x48, Radius.card 18px) */
+.chat-empty-mark {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 4px;
+  border-radius: 18px;
+  corner-shape: squircle;
+  background: var(--chat-surface);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.06), 0 0 0 0.5px var(--chat-border);
+}
+
+html[data-theme="dark"] .chat-empty-mark {
+  box-shadow: 0 0 0 0.5px var(--chat-border);
+}
+
+/* Swarm Scroll-to-bottom circle (36x36 elevated circle above dynamic composer/queue stack) */
+.chat-jump {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 10px);
+  z-index: 12;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--chat-elevated);
+  color: var(--chat-ink);
+  border: 0;
+  box-shadow: var(--chat-float-shadow), 0 0 0 0.5px var(--chat-border);
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(-50%) scale(0.84);
+  transition: opacity var(--chat-motion-quick), transform var(--chat-motion-quick), background-color var(--chat-motion-quick);
+}
+
+.chat-jump.is-visible {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(-50%) scale(1);
+}
+
+.chat-jump:hover {
+  background: var(--chat-surface);
+}
+
+.chat-jump .app-icon {
+  width: 15px;
+  height: 15px;
+}
+
+/* Quiet turn footer hover reveal */
+.turn-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  min-height: 1.75rem;
+  margin-top: -4px;
+}
+
+.turn-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  transition: opacity var(--chat-motion-quick);
+}
+
+.turn:hover .turn-actions,
+.turn:focus-within .turn-actions,
+.turn:last-child .turn-actions {
+  opacity: 0.72;
+}
+
+.turn .turn-actions:hover {
+  opacity: 1;
 }
 """###,
         "index.html": ###"""
@@ -15030,6 +15955,24 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   <link rel="stylesheet" href="/assets/theme.css">
   <link rel="stylesheet" href="/assets/chat.css">
   <link rel="stylesheet" href="/assets/vendor/ant-canvas.css">
+  <link rel="modulepreload" href="/assets/js/app.js">
+  <link rel="modulepreload" href="/assets/js/state.js">
+  <link rel="modulepreload" href="/assets/js/icons.js">
+  <link rel="modulepreload" href="/assets/js/markdown.js">
+  <link rel="modulepreload" href="/assets/js/tools.js">
+  <link rel="modulepreload" href="/assets/js/steps.js">
+  <link rel="modulepreload" href="/assets/js/compaction.js">
+  <link rel="modulepreload" href="/assets/js/workspace-pane.js">
+  <link rel="modulepreload" href="/assets/js/workspace-doc.js">
+  <link rel="modulepreload" href="/assets/js/workspace-browser.js">
+  <link rel="modulepreload" href="/assets/js/file-icons.js">
+  <link rel="modulepreload" href="/assets/js/settings-modal.js">
+  <link rel="modulepreload" href="/assets/js/workspace-modal.js">
+  <link rel="modulepreload" href="/assets/js/share-studio.js">
+  <link rel="modulepreload" href="/assets/js/schedule.js">
+  <link rel="modulepreload" href="/assets/js/sessions.js">
+  <link rel="modulepreload" href="/assets/js/benchmark.js">
+  <link rel="modulepreload" href="/assets/js/studio.js">
 </head>
 <body class="app chat-shell">
 
@@ -15044,8 +15987,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
     <div class="chat-header-right-group">
       <div class="chat-header-right chat-toolbar-tray" id="header-toolbar">
         <div class="chat-toolbar-extra" id="header-toolbar-extra">
-          <span class="app-badge app-badge--outline chat-hw-badge" id="hw-badge">__HARDWARE__</span>
-          <button class="app-btn app-btn--outline chat-files-btn" id="files-pane-btn" type="button" aria-pressed="false" title="Toggle split-pane file and diff viewer" aria-label="Toggle Files pane" hidden></button>
+          <button class="app-btn app-btn--outline chat-files-btn" id="files-pane-btn" type="button" aria-pressed="false" title="Browse files or connect a working folder" aria-label="Files"></button>
           <button class="app-btn app-btn--outline chat-sessions-btn" id="sessions-btn" type="button" title="Browse and resume CLI and Web Chat sessions (/sessions)" aria-label="Chat history" hidden></button>
           <button class="app-btn app-btn--outline chat-cron-btn" id="cron-btn" type="button" title="Scheduled local tasks (/schedule)" aria-label="Scheduled local tasks"></button>
           <button class="app-btn app-btn--outline chat-bench-btn" id="bench-btn" type="button" aria-pressed="false" title="Open Benchmark" aria-label="Open Benchmark"></button>
@@ -15106,7 +16048,6 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
       </div>
     </main>
 
-    <button class="chat-jump" id="jump-btn" type="button"></button>
   </div>
 
   <!-- Split-pane Document & Diff Canvas -->
@@ -15125,6 +16066,7 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
           <button class="ws-attach-btn" id="ws-attach-file-btn" type="button" title="Attach this file to chat" aria-label="Attach this file to chat" hidden></button>
           <button class="ws-protect-btn" id="ws-protect-btn" type="button" aria-pressed="false" title="Always ask before editing this file" hidden></button>
           <button class="ws-agents-btn" id="ws-agents-btn" type="button" title="Workspace instructions (AGENTS.md)" hidden></button>
+          <button class="ws-folder-btn" id="ws-folder-manage-btn" type="button" title="Change or disconnect working folder" aria-label="Change working folder"></button>
           <button class="app-modal-close ws-pane-close" id="ws-pane-close" type="button" aria-label="Close file pane"></button>
         </div>
       </div>
@@ -15259,6 +16201,8 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   </section>
 
   <footer class="chat-composer-wrap">
+    <button class="chat-jump" id="jump-btn" type="button"></button>
+    <div class="queue-tray" id="queue-tray" aria-label="Queued follow-up messages" hidden></div>
     <form class="chat-composer" id="composer-form">
       <div id="composer">
         <div class="slash-popover" id="slash-popover" role="listbox" aria-label="Slash commands" hidden></div>
@@ -15289,71 +16233,10 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
               </div>
             </div>
             <div class="composer-tools-wrap" id="tools-wrap">
-              <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn composer-options-btn" id="tools-toggle" type="button" aria-haspopup="dialog" aria-expanded="false" aria-controls="tools-popover" title="Folder, edit mode, web search, and local tools" aria-label="Chat options">
+              <button class="app-btn app-btn--outline app-btn--icon chat-icon-btn composer-options-btn" id="tools-toggle" type="button" title="Chat settings" aria-label="Chat settings">
                 <span id="tools-toggle-icon"></span>
               </button>
-              <div class="tools-popover" id="tools-popover" role="dialog" aria-label="Chat options" hidden>
-                <div class="opt-section">
-                  <button class="opt-row opt-row--action" id="opt-folder-row" type="button">
-                    <span class="opt-row-left">
-                      <span class="opt-row-icon" id="opt-folder-icon"></span>
-                      <span class="opt-row-copy">
-                        <span class="opt-row-title">Working folder</span>
-                        <span class="opt-row-sub" id="opt-folder-sub">Not connected</span>
-                      </span>
-                    </span>
-                    <span class="opt-row-right">
-                      <span class="opt-row-value" id="opt-folder-action">Add</span>
-                      <span class="opt-row-chev" id="opt-folder-chev"></span>
-                    </span>
-                  </button>
-                  <div class="opt-row opt-row--mode">
-                    <span class="opt-row-left">
-                      <span class="opt-row-icon" id="opt-mode-icon"></span>
-                      <span class="opt-row-copy">
-                        <span class="opt-row-title">Edit mode</span>
-                        <span class="opt-row-sub" id="opt-mode-sub">Ask before editing</span>
-                      </span>
-                    </span>
-                    <div class="opt-segmented" id="opt-mode-segmented" role="radiogroup" aria-label="Edit mode">
-                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="ask" aria-checked="true">Ask</button>
-                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="plan" aria-checked="false">Plan</button>
-                      <button class="opt-seg-btn" type="button" role="radio" data-opt-mode="auto-edit" aria-checked="false" hidden>Auto</button>
-                    </div>
-                  </div>
-                  <button class="opt-row opt-row--toggle" id="opt-web-row" type="button" role="switch" aria-checked="false">
-                    <span class="opt-row-left">
-                      <span class="opt-row-icon" id="opt-web-icon"></span>
-                      <span class="opt-row-copy">
-                        <span class="opt-row-title">Web search</span>
-                        <span class="opt-row-sub" id="opt-web-sub">Ask before each request</span>
-                      </span>
-                    </span>
-                    <span class="tools-popover-switch" aria-hidden="true"><span class="tools-popover-switch-thumb"></span></span>
-                  </button>
-                </div>
-                <div class="tools-popover-head">
-                  <div class="tools-popover-title-row">
-                    <span class="tools-popover-title">Tools</span>
-                    <span class="tools-popover-summary" id="tools-popover-summary"></span>
-                  </div>
-                  <div class="tools-popover-actions">
-                    <button class="tools-master-btn is-accent" id="tools-enable-all" type="button" hidden>Enable all</button>
-                    <button class="tools-master-btn" id="tools-master-toggle" type="button">Turn off all</button>
-                  </div>
-                </div>
-                <div class="tools-popover-list" id="tools-popover-list"></div>
-              </div>
             </div>
-            <button class="composer-pill composer-folder-btn" id="workspace-btn" type="button" aria-pressed="false" title="Configure local working folder" hidden>
-              <span class="composer-pill-dot" aria-hidden="true"></span>
-              <span id="workspace-btn-icon"></span>
-              <span id="workspace-btn-label">Add folder</span>
-            </button>
-            <button class="composer-pill composer-mode-btn" id="mode-toggle-btn" type="button" title="Switch mode: Ask before editing, Plan first, or Auto-edit (Shift+Tab)" hidden>
-              <span class="composer-pill-dot" aria-hidden="true"></span>
-              <span id="mode-toggle-label">Ask</span>
-            </button>
             <button class="composer-pill composer-web-btn" id="web-toggle-btn" type="button" aria-pressed="false" title="Web search is on. Click to turn off." hidden>
               <span class="composer-pill-dot" aria-hidden="true"></span>
               <span id="web-toggle-icon"></span>
@@ -15365,14 +16248,16 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
             </button>
           </div>
           <div class="composer-bar-right">
+            <button class="app-btn app-btn--outline app-btn--icon composer-stop" id="stop-btn" type="button" title="Stop generating (Esc)" aria-label="Stop generating" hidden></button>
             <button class="app-btn app-btn--icon composer-send" id="send-btn" type="submit" title="Send message" aria-label="Send message"></button>
           </div>
         </div>
       </div>
     </form>
     <div class="composer-hint">
-      <span class="composer-hint-text">Enter to send, Shift+Enter for newline, paste or drop files</span>
+      <span class="composer-hint-text" id="composer-hint-text">Enter to send, Shift+Enter for newline, paste or drop files</span>
       <div class="composer-hint-right">
+        <button class="composer-mode-badge" id="composer-mode-badge" type="button" title="Edit mode. Click to change in Chat settings." hidden></button>
         <span class="chat-model-status" id="model-status" hidden aria-live="polite">
           <span class="chat-model-status-dot" aria-hidden="true"></span>
           <span id="model-status-text">Loading...</span>
@@ -15449,42 +16334,171 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
   </dialog>
 
   <!-- Settings -->
-  <dialog class="app-modal app-modal--wide" id="settings-modal">
-    <div class="app-modal-head">
+  <dialog class="app-modal settings-modal" id="settings-modal">
+    <div class="app-modal-head settings-modal-head">
       <h2 class="app-modal-title">Chat settings</h2>
       <button class="app-modal-close" id="settings-close" type="button" aria-label="Close"></button>
     </div>
-    <div class="app-modal-body">
-      <div class="app-field">
-        <label class="app-label" for="set-system">System prompt</label>
-        <textarea class="app-textarea" id="set-system" rows="3" placeholder="Optional instructions for the model..."></textarea>
+    <div class="settings-nav">
+      <div class="settings-tabs" id="settings-tabs" role="tablist" aria-label="Settings sections">
+        <button class="settings-tab is-active" id="settings-tab-general" type="button" role="tab" aria-selected="true" aria-controls="settings-panel-general" data-settings-tab="general">General</button>
+        <button class="settings-tab" id="settings-tab-permissions" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-permissions" data-settings-tab="permissions">Permissions</button>
+        <button class="settings-tab" id="settings-tab-web" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-web" data-settings-tab="web">Web</button>
+        <button class="settings-tab" id="settings-tab-tools" type="button" role="tab" aria-selected="false" aria-controls="settings-panel-tools" data-settings-tab="tools">Tools</button>
       </div>
-      <div class="settings-grid">
-        <div class="app-field">
-          <label class="app-label" for="set-temp">Temperature</label>
-          <input class="app-input" id="set-temp" type="number" min="0" max="2" step="0.05" value="0.6">
+    </div>
+    <div class="app-modal-body settings-modal-body" id="settings-modal-body">
+
+      <!-- General tab -->
+      <section class="settings-panel" id="settings-panel-general" role="tabpanel" aria-labelledby="settings-tab-general" data-settings-panel="general">
+        <div class="settings-card">
+          <div class="settings-row">
+            <div class="settings-row-copy">
+              <span class="settings-row-title">Edit mode</span>
+              <span class="settings-row-desc" id="set-mode-sub">Ask before editing</span>
+            </div>
+            <div class="opt-segmented settings-theme-seg" id="set-mode-segmented" role="radiogroup" aria-label="Edit mode">
+              <button class="opt-seg-btn" type="button" role="radio" data-set-mode="ask" aria-checked="true">Ask</button>
+              <button class="opt-seg-btn" type="button" role="radio" data-set-mode="plan" aria-checked="false">Plan</button>
+              <button class="opt-seg-btn" type="button" role="radio" data-set-mode="auto-edit" aria-checked="false" hidden>Auto</button>
+            </div>
+          </div>
+          <div class="settings-divider"></div>
+          <label class="settings-switch-row" id="set-web-enabled-row">
+            <span class="settings-row-copy">
+              <span class="settings-row-title">Web search</span>
+              <span class="settings-row-desc" id="set-web-enabled-sub">Ask before each request</span>
+            </span>
+            <span class="settings-switch">
+              <input type="checkbox" id="set-web-enabled">
+              <span class="settings-switch-track" aria-hidden="true"></span>
+            </span>
+          </label>
         </div>
-        <div class="app-field">
-          <label class="app-label" for="set-max-tokens">Max tokens</label>
-          <input class="app-input" id="set-max-tokens" type="number" min="64" step="256" placeholder="Auto (context)">
+
+        <div class="settings-card">
+          <div class="settings-row">
+            <div class="settings-row-copy">
+              <span class="settings-row-title">Appearance</span>
+              <span class="settings-row-desc">Match your system or pick a theme.</span>
+            </div>
+            <div class="opt-segmented settings-theme-seg" id="set-theme-segmented" role="radiogroup" aria-label="Appearance">
+              <button class="opt-seg-btn" type="button" role="radio" data-set-theme="system" aria-checked="true">System</button>
+              <button class="opt-seg-btn" type="button" role="radio" data-set-theme="light" aria-checked="false">Light</button>
+              <button class="opt-seg-btn" type="button" role="radio" data-set-theme="dark" aria-checked="false">Dark</button>
+            </div>
+          </div>
+          <div class="settings-divider"></div>
+          <div class="settings-stack">
+            <div class="settings-row-copy">
+              <span class="settings-row-title">Chart colors</span>
+              <span class="settings-row-desc">Palette for reports, charts, and tables.</span>
+            </div>
+            <div class="canvas-palette-row" id="set-canvas-palette" role="radiogroup" aria-label="Chart colors"></div>
+          </div>
         </div>
-      </div>
-      <div class="app-field">
-        <label class="app-label" for="set-context">Context window</label>
-        <span class="app-select">
-          <select class="app-input" id="set-context"></select>
-          <svg class="app-icon" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
-        </span>
-        <div class="app-help" id="set-context-summary"></div>
-        <p class="app-help" id="set-context-note" hidden></p>
-      </div>
-      <div class="app-field">
-        <span class="app-label">Chart colors</span>
-        <div class="canvas-palette-row" id="set-canvas-palette" role="radiogroup" aria-label="Chart colors"></div>
-      </div>
-      <div class="app-field">
-        <span class="app-label">Web search</span>
-        <div class="web-search-box">
+
+        <div class="settings-card">
+          <div class="settings-stack">
+            <div class="settings-row-head">
+              <label class="settings-row-title" for="set-context">Context window</label>
+              <span class="settings-meta-badge" id="set-context-summary"></span>
+            </div>
+            <span class="app-select">
+              <select class="app-input" id="set-context"></select>
+              <svg class="app-icon" viewBox="0 0 12 12" fill="none" aria-hidden="true"><path d="M2.5 4.5 6 8l3.5-3.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
+            </span>
+            <p class="app-help" id="set-context-note" hidden></p>
+          </div>
+          <div class="settings-divider"></div>
+          <div class="settings-stack">
+            <label class="settings-row-title" for="set-system">System prompt</label>
+            <textarea class="app-textarea" id="set-system" rows="2" placeholder="Optional instructions for the model..."></textarea>
+          </div>
+          <div class="settings-divider"></div>
+          <details class="settings-disclosure" id="set-advanced-details">
+            <summary class="settings-disclosure-summary">
+              <span>Sampling and token limits</span>
+              <span class="settings-disclosure-hint">Temperature, max tokens</span>
+            </summary>
+            <div class="settings-grid settings-disclosure-body">
+              <div class="app-field">
+                <label class="app-label" for="set-temp">Temperature</label>
+                <input class="app-input" id="set-temp" type="number" min="0" max="2" step="0.05" value="0.6">
+              </div>
+              <div class="app-field">
+                <label class="app-label" for="set-max-tokens">Max tokens</label>
+                <input class="app-input" id="set-max-tokens" type="number" min="64" step="256" placeholder="Auto (context)">
+              </div>
+            </div>
+          </details>
+        </div>
+
+        <a class="settings-docs-banner" href="https://desertant.com/docs" target="_blank" rel="noopener noreferrer">
+          <span class="settings-docs-mark" id="settings-docs-mark" aria-hidden="true"></span>
+          <span class="settings-docs-copy">
+            <span class="settings-docs-title">Build with Desert Ant models</span>
+            <span class="settings-docs-sub">Run local LLMs and specialist models in Swift, Kotlin, TypeScript, or Python.</span>
+          </span>
+          <span class="settings-docs-cta">Docs <span id="settings-docs-ext" aria-hidden="true"></span></span>
+        </a>
+      </section>
+
+      <!-- Permissions tab -->
+      <section class="settings-panel" id="settings-panel-permissions" role="tabpanel" aria-labelledby="settings-tab-permissions" data-settings-panel="permissions" hidden>
+        <div class="settings-card" id="set-permissions-field">
+          <label class="settings-switch-row" id="set-auto-edit-row">
+            <span class="settings-row-copy">
+              <span class="settings-row-title">Auto-edit files and safe tests</span>
+              <span class="settings-row-desc" id="set-auto-edit-desc">Apply edits to unlocked files and run safe build or test commands without asking.</span>
+            </span>
+            <span class="settings-switch">
+              <input type="checkbox" id="set-auto-edit">
+              <span class="settings-switch-track" aria-hidden="true"></span>
+            </span>
+          </label>
+          <p class="perms-warning" id="set-auto-edit-warning" hidden>Auto-edit applies unlocked file edits and runs safe build or test commands without asking. Protected paths, locked lines, destructive Git actions, and shell commands still ask, and every edit saves a backup in History.</p>
+        </div>
+
+        <div class="settings-card" id="set-allowlist-wrap">
+          <div class="settings-stack">
+            <div class="settings-row-copy">
+              <span class="settings-row-title">Project allowlist</span>
+              <span class="settings-row-desc">Allow specific file globs or web hosts without asking each time.</span>
+            </div>
+            <div class="web-search-key-row">
+              <input class="app-input" id="set-allow-rule-input" type="text" autocomplete="off" spellcheck="false" placeholder="docs/*.md, src/**, or web:docs.swift.org" aria-label="Add project allowlist rule">
+              <button class="app-btn app-btn--outline" id="set-allow-rule-add" type="button">Add</button>
+            </div>
+            <div class="perms-rules-list" id="set-allow-rules-list"></div>
+          </div>
+        </div>
+
+        <div class="settings-card" id="set-protected-wrap">
+          <div class="settings-stack">
+            <div class="settings-row-copy">
+              <span class="settings-row-title">Protected files and folders</span>
+              <span class="settings-row-desc">Always ask before editing, even when auto-edit is on.</span>
+            </div>
+            <div class="web-search-key-row">
+              <input class="app-input" id="set-protected-input" type="text" autocomplete="off" spellcheck="false" placeholder="chapters/final/**, pricing.md, or .github/**" aria-label="Add protected file or folder pattern">
+              <button class="app-btn app-btn--outline" id="set-protected-add" type="button">Protect</button>
+            </div>
+            <div class="perms-rules-list" id="set-protected-list"></div>
+            <details class="settings-inline-details">
+              <summary class="web-search-key-summary">Built-in protected paths</summary>
+              <p class="app-help settings-builtin-help">Always ask: <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.desertant/**</code>, <code>.github/workflows/**</code>, <code>Package.swift</code>, <code>package.json</code>, <code>Dockerfile*</code>, <code>Makefile</code>. Secrets like <code>.env</code> and private keys stay blocked.</p>
+            </details>
+          </div>
+        </div>
+
+        <p class="web-search-feedback" id="set-perms-feedback" hidden></p>
+        <p class="app-help" id="set-perms-help">Allowlist and protected rules save outside your folder so Git stays clean.</p>
+      </section>
+
+      <!-- Web tab -->
+      <section class="settings-panel" id="settings-panel-web" role="tabpanel" aria-labelledby="settings-tab-web" data-settings-panel="web" hidden>
+        <div class="settings-card">
           <div class="web-search-status-row">
             <div class="web-search-copy">
               <span class="web-search-status" id="set-web-status">Free Tavily search</span>
@@ -15503,54 +16517,43 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
             </div>
             <p class="web-search-key-hint">Create a free key at <a href="https://app.tavily.com/home" target="_blank" rel="noopener noreferrer">app.tavily.com</a>.</p>
           </details>
-          <label class="app-check perms-toggle-row" id="set-web-always-row">
-            <input type="checkbox" id="set-web-always">
-            <span class="tools-item-text">
-              <span class="tools-item-name">Always allow web browsing</span>
-              <span class="tools-item-desc">Run web searches and public page reads without asking each time. Local and private addresses stay blocked.</span>
-            </span>
-          </label>
           <p class="web-search-feedback" id="set-web-feedback" hidden></p>
         </div>
-        <p class="app-help" id="set-web-help">Web stays off until you turn it on in the chat bar. You approve each search and page before it runs.</p>
-      </div>
-      <div class="app-field" id="set-permissions-field">
-        <span class="app-label">Editing and project allowlist</span>
-        <div class="web-search-box">
-          <label class="app-check perms-toggle-row" id="set-auto-edit-row">
-            <input type="checkbox" id="set-auto-edit">
-            <span class="tools-item-text">
-              <span class="tools-item-name">Auto-edit files and safe tests</span>
-              <span class="tools-item-desc" id="set-auto-edit-desc">Apply edits to unlocked files and run safe build or test commands without asking.</span>
+
+        <div class="settings-card">
+          <label class="settings-switch-row" id="set-web-always-row">
+            <span class="settings-row-copy">
+              <span class="settings-row-title">Always allow web browsing</span>
+              <span class="settings-row-desc">Run web searches and public page reads without asking each time. Local and private addresses stay blocked.</span>
+            </span>
+            <span class="settings-switch">
+              <input type="checkbox" id="set-web-always">
+              <span class="settings-switch-track" aria-hidden="true"></span>
             </span>
           </label>
-          <p class="perms-warning" id="set-auto-edit-warning" hidden>Auto-edit applies unlocked file edits and runs safe build or test commands without asking. Protected paths, locked lines, destructive Git actions, and shell commands still ask, and every edit saves a backup in History.</p>
-          <div class="perms-allowlist" id="set-allowlist-wrap">
-            <div class="web-search-key-row">
-              <input class="app-input" id="set-allow-rule-input" type="text" autocomplete="off" spellcheck="false" placeholder="docs/*.md, src/**, or web:docs.swift.org" aria-label="Add project allowlist rule">
-              <button class="app-btn app-btn--outline" id="set-allow-rule-add" type="button">Add</button>
-            </div>
-            <div class="perms-rules-list" id="set-allow-rules-list"></div>
-          </div>
-          <div class="perms-allowlist" id="set-protected-wrap">
-            <div class="perms-subhead">
-              <span class="tools-item-name">Protected files and folders</span>
-              <span class="tools-item-desc">Always ask before editing, even when auto-edit is on.</span>
-            </div>
-            <div class="web-search-key-row">
-              <input class="app-input" id="set-protected-input" type="text" autocomplete="off" spellcheck="false" placeholder="chapters/final/**, pricing.md, or .github/**" aria-label="Add protected file or folder pattern">
-              <button class="app-btn app-btn--outline" id="set-protected-add" type="button">Protect</button>
-            </div>
-            <div class="perms-rules-list" id="set-protected-list"></div>
-            <p class="app-help">Built-in workspace paths always ask: <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.desertant/**</code>, <code>.github/workflows/**</code>, <code>Package.swift</code>, <code>package.json</code>, <code>Dockerfile*</code>, <code>Makefile</code>. Secrets like <code>.env</code> and private keys stay blocked.</p>
-          </div>
-          <p class="web-search-feedback" id="set-perms-feedback" hidden></p>
         </div>
-        <p class="app-help" id="set-perms-help">Project allowlist and protected rules are saved outside your folder so Git stays clean.</p>
-      </div>
-      <div class="app-field" id="set-skills-field">
-        <span class="app-label">Slash skills and quick actions</span>
-        <div class="web-search-box">
+
+        <p class="app-help" id="set-web-help">Web search stays off until you turn it on in chat options.</p>
+      </section>
+
+      <!-- Tools & Skills tab -->
+      <section class="settings-panel" id="settings-panel-tools" role="tabpanel" aria-labelledby="settings-tab-tools" data-settings-panel="tools" hidden>
+        <div class="settings-section-head">
+          <span class="settings-section-title">Enabled tools</span>
+          <div class="settings-tools-head-right">
+            <span class="settings-meta-badge" id="settings-tools-count"></span>
+            <button class="settings-mini-btn" id="settings-tools-toggle-all" type="button">Turn off all</button>
+          </div>
+        </div>
+        <div class="settings-card settings-card--flush">
+          <div class="tools-checklist" id="settings-tools"></div>
+        </div>
+        <p class="app-help">Specialist tools run locally via Desert Ant CLI on this machine.</p>
+
+        <div class="settings-section-head settings-section-head--spaced" id="set-skills-field">
+          <span class="settings-section-title">Slash skills</span>
+        </div>
+        <div class="settings-card">
           <div class="skills-settings-list" id="set-skills-list"></div>
           <details class="web-search-key-details" id="set-skill-details">
             <summary class="web-search-key-summary">Create a custom skill</summary>
@@ -15572,22 +16575,11 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
           <p class="web-search-feedback" id="set-skills-feedback" hidden></p>
         </div>
         <p class="app-help">Type <code>/</code> in chat to run any skill. Custom skills save to your working folder or <code>~/.config/desertant/commands/</code>.</p>
-      </div>
-      <div class="app-field">
-        <span class="app-label">Enabled tools</span>
-        <div class="tools-checklist" id="settings-tools"></div>
-        <p class="app-help">Specialist tools run locally via Desert Ant CLI on this machine.</p>
-      </div>
-      <a class="settings-docs-banner" href="https://desertant.com/docs" target="_blank" rel="noopener noreferrer">
-        <span class="settings-docs-mark" id="settings-docs-mark" aria-hidden="true"></span>
-        <span class="settings-docs-copy">
-          <span class="settings-docs-title">Build with Desert Ant models</span>
-          <span class="settings-docs-sub">Run local LLMs and specialist models in Swift, Kotlin, TypeScript, or Python.</span>
-        </span>
-        <span class="settings-docs-cta">Docs <span id="settings-docs-ext" aria-hidden="true"></span></span>
-      </a>
+      </section>
+
     </div>
-    <div class="app-modal-foot">
+    <div class="app-modal-foot settings-modal-foot">
+      <span class="settings-foot-hint">Appearance, colors, and switches apply right away.</span>
       <button class="app-btn" id="settings-save" type="button">Save</button>
     </div>
   </dialog>
@@ -15760,9 +16752,21 @@ body.is-resizing-ws-pane .ws-pane-resize::after {
 </html>
 """###,
         "js/app.js": ###"""
-/* Web Chat application controller: streams chat over SSE, renders reasoning,
- * inline links, and images with a lightbox, runs the tool calling loop, and
- * draws the DiffusionGemma canvas. */
+/* ============================================================================
+ * Desert Ant Web Chat core controller: initialization, model picker, composer
+ * and queue, SSE streaming loop, tool dispatch, and slash commands.
+ *
+ * Modular subsystems live in:
+ * - state.js            Shared state, settings storage, and UI utilities
+ * - steps.js            Swarm StepsRow, ToolCard, and ScopedApproval UI
+ * - compaction.js       Token estimation and Pi-style context compaction
+ * - settings-modal.js   Unified 4-tab Chat settings, Tavily, permissions, skills
+ * - workspace-modal.js  Working folder picker and directory browser
+ * - workspace-pane.js   Split-pane Files inspector (with workspace-doc/browser)
+ * - share-studio.js     Share Studio PNG card and WebM replay modal
+ * - schedule.js         Scheduled local tasks (Schedule) modal
+ * - sessions.js         Unified CLI & Web Chat history modal
+ * ============================================================================ */
 
 import { MARK_SVG, ICONS, loaderHTML } from "./icons.js";
 import { CHART_PALETTES, resolveTheme, themeToCssVars } from "../vendor/ant-canvas.esm.js";
@@ -15778,262 +16782,74 @@ import {
 import {
   loadAvailableTools,
   executeToolCall,
-  summarizeToolArgs,
-  formatJSON,
-  describeToolStep,
   describeActiveToolStep,
   summarizeToolSteps,
   buildCompactDiff,
 } from "./tools.js";
-import {
-  buildTimeline,
-  canvasToPNGBlob,
-  recordRealTimeVideo,
-  renderStudioFrame,
-  slugify,
-} from "./studio.js";
 import { createBenchmarkController } from "./benchmark.js";
 import { createWorkspacePane } from "./workspace-pane.js";
-
-const BOOT = window.__DA_SERVE__ || {
-  model: "local-model",
-  displayName: "Desert Ant",
-  edition: "Local",
-  hardware: "On-device",
-  isDiffusion: false,
-};
-
-const STORAGE = {
-  theme: "da.webchat.theme",
-  canvasPalette: "da.webchat.canvasPalette",
-  settings: "da.webchat.settings",
-  toolbarMinimized: "da.webchat.toolbarMinimized",
-};
+import {
+  BOOT,
+  STORAGE,
+  CONTEXT_PRESETS,
+  el,
+  state,
+  formatElapsed,
+  formatClock,
+  formatTokenCount,
+  normalizeEditionKey,
+  editionDisplayLabel,
+  modelWireSpec,
+  saveSettings,
+  loadToolbarMinimized,
+  formatFileBytes,
+  scrollToBottom,
+  flashCopiedBlock,
+  copyText,
+  showToast,
+  openDialogClean,
+} from "./state.js";
+import {
+  formatCompactTokens,
+  estimateMessageTokens,
+  computeWebReadByteBudget,
+  computeWebToolByteBudget,
+  safeSliceHead,
+  trimWebToolPayload,
+  microCompactWebMessages,
+  trimWebOversizedToolMessages,
+  estimateMessagesTokens,
+  extractWebFileOps,
+  extractMessageText,
+  serializeMessagesForCompaction,
+  stripFileOpsXML,
+  appendCompactionCard,
+} from "./compaction.js";
+import {
+  bindStepsWorkspacePane,
+  stepIconForTool,
+  appendToolCard,
+  updateToolCard,
+  mountInlineCommandApproval,
+  mountInlinePlanApproval,
+  askGitApprovalOnCard,
+  askWebApprovalOnCard,
+} from "./steps.js";
+import {
+  setRecordArmed,
+  openStudioModal,
+  bindStudioEvents,
+} from "./share-studio.js";
+import { createScheduleController } from "./schedule.js";
+import { createSessionsController } from "./sessions.js";
+import { createWorkspaceModalController } from "./workspace-modal.js";
+import { createSettingsModalController } from "./settings-modal.js";
 
 let workspacePane = null;
 let benchmark = null;
+bindStepsWorkspacePane(() => workspacePane);
 
 const MAX_TOOL_ROUNDS = 0; // 0 = unlimited; user Stop/Esc, auto-compaction, and loop detection bound runs.
-
-function formatElapsed(seconds, { final = false } = {}) {
-  const clamped = Math.max(0, Number(seconds) || 0);
-  if (clamped >= 60) {
-    const total = Math.floor(clamped);
-    const mins = Math.floor(total / 60);
-    const secs = String(total % 60).padStart(2, "0");
-    return `${mins}m ${secs}s`;
-  }
-  if (final) {
-    return clamped >= 10 ? `${Math.round(clamped)}s` : `${clamped.toFixed(1)}s`;
-  }
-  return `${Math.floor(clamped)}s`;
-}
-
-function formatClock(seconds) {
-  const total = Math.max(0, Math.floor(Number(seconds) || 0));
-  const mins = Math.floor(total / 60);
-  const secs = String(total % 60).padStart(2, "0");
-  return `${mins}:${secs}`;
-}
-
-function formatTokenCount(count) {
-  const n = Math.max(0, Math.round(Number(count) || 0));
-  if (n >= 1000) {
-    const k = n / 1000;
-    return k >= 100 ? `${Math.round(k)}k tokens` : `${k.toFixed(1)}k tokens`;
-  }
-  return `${n} tokens`;
-}
-
-// --- State -----------------------------------------------------------------
-
-function normalizeEditionKey(raw) {
-  const s = String(raw || "").trim().toLowerCase();
-  if (s === "standard" || s === "desert ant") return "standard";
-  return "silver";
-}
-
-function editionDisplayLabel(key) {
-  return key === "standard" ? "Standard" : "Silver";
-}
-
-function modelWireSpec(id, editionKey) {
-  if (!id) return "";
-  return editionKey ? `${id}:${editionKey}` : id;
-}
-
-const initialEditionKey = normalizeEditionKey(BOOT.edition);
-
-const state = {
-  models: [{ id: BOOT.model, displayName: BOOT.displayName, edition: editionDisplayLabel(initialEditionKey), editionKey: initialEditionKey }],
-  activeModel: BOOT.model,
-  activeEdition: initialEditionKey,
-  pickerEdition: initialEditionKey,
-  loadedModel: modelWireSpec(BOOT.model, initialEditionKey),  // The model:edition the server has in memory
-  loadingModel: null,       // The model:edition a preload is bringing in, if any
-  modelWeightBytes: 0,      // Active model weight size in bytes from /health
-  warmedModels: new Set(),  // Models that have completed at least one real turn since loading
-  contextWindow: 32768,
-  maxContextWindow: null,
-  contextNote: null,
-  contextMode: "auto",
-  supportsVision: Boolean(BOOT.supportsVision),
-  contextEngine: {
-    sweetSpotTokens: 12288,
-    modelTier: "small",
-    kvHitRate: 0,
-    kvCachedTokens: 0,
-    lastFoldMs: null,
-    lastFoldSaved: 0,
-  },
-  compaction: { summary: null, readFiles: [], modifiedFiles: [] },
-  catalogByEdition: { silver: [], standard: [] },
-  catalogLoaded: { silver: false, standard: false },
-  canDownload: false,       // False when the server is reachable from other machines
-  webEnabled: false,        // Opt-in per session; asks approval before each search or URL
-  webSearchAuth: null,      // Cached /v1/web/search/status response
-  permissions: {
-    canConfigure: false,
-    workspaceActive: false,
-    workspaceName: null,
-    workspaceWritable: false,
-    autoEdit: false,
-    alwaysAllowWeb: false,
-    rules: [],
-    protectedPaths: [],
-    builtInProtected: [],
-  },
-  sessionId: null,
-  sessionLoadSeq: 0,
-  sessionSystemPrompt: null,
-  sessionSaveChain: Promise.resolve(),
-  sessionsAvailable: null,
-  sessions: [],
-  chatTitleExplicit: false,
-  lastUserDisplayText: "",
-  tavilyOAuthPending: false,
-  tavilyOAuthStartedAt: 0,
-  allowedWebHosts: new Set(),
-  pulls: {},                // Downloads in progress: { ["id:edition"]: { completed, total, error } }
-  isDiffusion: Boolean(BOOT.isDiffusion),
-  runSeq: 0,
-  chatSessionSeq: 0,
-  chatTitle: null,
-  chatTitleUpgraded: false,
-  messages: [],        // OpenAI chat history sent to /v1/chat/completions
-  attachments: [],     // Pending composer uploads: [{ url, path, name, mime }]
-  tools: [],           // Loaded from /v1/tools + built-ins
-  toolsPopoverOpen: false,
-  slashOpen: false,
-  slashIndex: 0,
-  slashItems: [],
-  skills: [
-    { name: "proofread", description: "Fix grammar, typos, and awkward phrasing while preserving your voice", argumentsHint: "[@file or text]", category: "writing", preferredMode: null, source: "built-in" },
-    { name: "tighten", description: "Make a draft shorter, clearer, and easier to scan without losing detail", argumentsHint: "[@file or section]", category: "writing", preferredMode: null, source: "built-in" },
-    { name: "outline", description: "Draft a clear, structured heading outline before writing", argumentsHint: "<topic or @file>", category: "writing", preferredMode: "plan", source: "built-in" },
-    { name: "summarize", description: "Distill key points, decisions, and open questions from a file or note", argumentsHint: "[@file or topic]", category: "writing", preferredMode: null, source: "built-in" },
-    { name: "review", description: "Review recent Git changes or a file for bugs, edge cases, and clarity", argumentsHint: "[@file or diff]", category: "coding", preferredMode: "plan", source: "built-in" },
-    { name: "explain", description: "Explain how a file, function, or section works in plain English", argumentsHint: "[@file or symbol]", category: "coding", preferredMode: null, source: "built-in" },
-  ],
-  skillsCanManage: false,
-  mentionOpen: false,
-  mentionIndex: 0,
-  mentionItems: [],
-  mentionRange: null,
-  mentionReqSeq: 0,
-  mentionTimer: null,
-  mentionAbort: null,
-  mode: "ask", // "ask" | "plan" | "auto-edit"
-  modeUserSet: false,
-  workspace: {
-    active: Boolean(BOOT.workspace),
-    displayName: BOOT.workspace || null,
-    path: BOOT.workspacePath || null,
-    writable: Boolean(BOOT.workspaceWritable),
-    defaultPath: BOOT.defaultWorkspacePath || "~/DesertAnt",
-  },
-  settings: loadSettings(),
-  theme: loadTheme(),
-  busy: false,
-  abortController: null,
-  pinnedToBottom: true,
-  lightboxZoom: 1,
-  turns: [],           // Completed turns for Share Studio cards and 1.0x video replay
-  recordArmed: false,
-  studio: {
-    turn: null,
-    mode: "card",      // "card" | "video"
-    format: "card",    // "card" | "landscape" | "square" | "vertical"
-    theme: "light",    // "light" | "dark"
-    previewRAF: null,
-    recording: false,
-    abortRecorder: null,
-  },
-};
-
-function loadSettings() {
-  // 0.6 is what Qwen 3.5 asks for when it thinks; at 0.2 it repeats itself on long code answers.
-  // maxTokens null means uncapped (server uses the remaining context window).
-  const defaults = {
-    systemPrompt: "",
-    temperature: 0.6,
-    maxTokens: null,
-    reasoningEffort: "auto",
-    tools: true,
-    disabledTools: [],
-    version: 4,
-  };
-  try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE.settings) || "null");
-    if (!raw) return defaults;
-    const merged = { ...defaults, ...raw };
-    // Settings saved before version 4 carried the old 2048 or 16384 default caps; move them to uncapped.
-    if ((!raw.version || raw.version < 4) && (raw.maxTokens === 16384 || raw.maxTokens === "16384" || Number(raw.maxTokens) <= 2048)) {
-      merged.maxTokens = null;
-    }
-    // Settings saved before version 3 kept the old 0.2 default; move them to the new one.
-    if ((!raw.version || raw.version < 3) && Number(raw.temperature) === 0.2) {
-      merged.temperature = 0.6;
-    }
-    if (merged.maxTokens !== null && merged.maxTokens !== "" && merged.maxTokens !== undefined) {
-      const parsedMax = Math.floor(Number(merged.maxTokens));
-      merged.maxTokens = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.max(64, parsedMax) : null;
-    } else {
-      merged.maxTokens = null;
-    }
-    merged.tools = typeof merged.tools === "boolean" ? merged.tools : true;
-    merged.disabledTools = Array.isArray(merged.disabledTools)
-      ? merged.disabledTools.filter((name) => typeof name === "string" && name.length > 0)
-      : [];
-    const validEfforts = new Set(["auto", "none", "low", "medium", "high"]);
-    merged.reasoningEffort = validEfforts.has(merged.reasoningEffort) ? merged.reasoningEffort : "auto";
-    merged.version = 4;
-    return merged;
-  } catch {
-    return defaults;
-  }
-}
-
-function saveSettings() {
-  try {
-    localStorage.setItem(STORAGE.settings, JSON.stringify(state.settings));
-  } catch {}
-}
-
-function loadTheme() {
-  try {
-    const saved = localStorage.getItem(STORAGE.theme);
-    if (saved === "light" || saved === "dark" || saved === "system") return saved;
-  } catch {}
-  return "system";
-}
-
-function loadToolbarMinimized() {
-  try {
-    return localStorage.getItem(STORAGE.toolbarMinimized) === "1";
-  } catch {}
-  return false;
-}
 
 function applyToolbarMinimized(minimized) {
   state.toolbarMinimized = Boolean(minimized);
@@ -16096,6 +16912,44 @@ function renderCanvasPaletteSettings() {
   });
 }
 
+function syncThemeSettingsUI() {
+  const seg = el("set-theme-segmented");
+  if (!seg) return;
+  for (const btn of seg.querySelectorAll("[data-set-theme]")) {
+    btn.setAttribute("aria-checked", String(btn.dataset.setTheme === state.theme));
+  }
+}
+
+function selectSettingsTab(tabName) {
+  const valid = ["general", "permissions", "web", "tools"];
+  const next = valid.includes(tabName) ? tabName : "general";
+  state.settingsTab = next;
+  for (const tab of document.querySelectorAll("#settings-tabs [data-settings-tab]")) {
+    const active = tab.dataset.settingsTab === next;
+    tab.classList.toggle("is-active", active);
+    tab.setAttribute("aria-selected", String(active));
+  }
+  for (const panel of document.querySelectorAll("#settings-modal [data-settings-panel]")) {
+    panel.hidden = panel.dataset.settingsPanel !== next;
+  }
+  const body = el("settings-modal-body");
+  if (body) body.scrollTop = 0;
+}
+
+function updateSettingsToolsCount() {
+  const badge = el("settings-tools-count");
+  const list = el("settings-tools");
+  const toggleBtn = el("settings-tools-toggle-all");
+  if (!badge || !list) return;
+  const total = list.querySelectorAll("input[type=checkbox]").length;
+  const enabled = list.querySelectorAll("input[type=checkbox]:checked").length;
+  badge.textContent = total > 0 ? `${enabled} of ${total} active` : "None";
+  if (toggleBtn) {
+    toggleBtn.hidden = total === 0;
+    toggleBtn.textContent = enabled > 0 ? "Turn off all" : "Enable all";
+  }
+}
+
 function applyTheme(mode) {
   state.theme = mode;
   try { localStorage.setItem(STORAGE.theme, mode); } catch {}
@@ -16117,9 +16971,9 @@ function applyTheme(mode) {
     btn.title = label;
     btn.setAttribute("aria-label", label);
   }
+  syncThemeSettingsUI();
+  renderCanvasPaletteSettings();
 }
-
-const el = (id) => document.getElementById(id);
 
 // --- Initialization --------------------------------------------------------
 
@@ -16136,7 +16990,7 @@ function init() {
   el("files-pane-btn").innerHTML = `${ICONS.folder}<span class="bench-btn-label">Files</span>`;
   el("ws-pane-close").innerHTML = ICONS.x;
   el("record-btn").innerHTML = ICONS.record;
-  el("settings-btn").innerHTML = ICONS.sliders;
+  el("settings-btn").innerHTML = ICONS.tune;
   const docsMark = el("settings-docs-mark");
   if (docsMark) docsMark.innerHTML = MARK_SVG;
   const docsExt = el("settings-docs-ext");
@@ -16144,15 +16998,17 @@ function init() {
   el("new-chat-btn").innerHTML = `${ICONS.plus}<span>New</span>`;
   el("attach-btn").innerHTML = ICONS.paperclip;
   el("tools-toggle-icon").innerHTML = ICONS.tune;
-  el("opt-folder-icon").innerHTML = ICONS.folder;
-  el("opt-folder-chev").innerHTML = ICONS.chevronRight;
-  el("opt-mode-icon").innerHTML = ICONS.shield;
-  el("opt-web-icon").innerHTML = ICONS.globe;
   el("tools-off-chip-icon").innerHTML = ICONS.wrench;
-  el("workspace-btn-icon").innerHTML = ICONS.folder;
+  if (el("ws-folder-manage-btn")) el("ws-folder-manage-btn").innerHTML = `${ICONS.folder}<span>Folder</span>`;
   el("workspace-close").innerHTML = ICONS.x;
+  if (el("stop-btn")) el("stop-btn").innerHTML = ICONS.stop;
   el("send-btn").innerHTML = ICONS.send;
-  el("jump-btn").innerHTML = `${ICONS.arrowDown}<span>Jump to latest</span>`;
+  const jumpBtn = el("jump-btn");
+  if (jumpBtn) {
+    jumpBtn.innerHTML = ICONS.arrowDown;
+    jumpBtn.title = "Jump to latest";
+    jumpBtn.setAttribute("aria-label", "Jump to latest");
+  }
   el("lightbox-zoom-out").innerHTML = ICONS.zoomOut;
   el("lightbox-zoom-in").innerHTML = ICONS.zoomIn;
   el("lightbox-close").innerHTML = ICONS.x;
@@ -16168,7 +17024,6 @@ function init() {
 
   el("model-label").textContent = BOOT.displayName;
   el("edition-badge").textContent = BOOT.edition;
-  el("hw-badge").textContent = BOOT.hardware;
   updateWorkspacePill({
     active: Boolean(BOOT.workspace),
     displayName: BOOT.workspace || null,
@@ -16212,11 +17067,9 @@ function init() {
   });
   el("bench-btn")?.addEventListener("click", () => {
     workspacePane?.setOpen(false);
-    closeToolsPopover();
     benchmark.toggle();
   });
   el("empty-bench-btn")?.addEventListener("click", () => {
-    closeToolsPopover();
     benchmark.open();
   });
 
@@ -16296,7 +17149,6 @@ function bindEvents() {
   const modelList = el("model-options");
   const toggleModelMenu = (e) => {
     e.stopPropagation();
-    closeToolsPopover();
     closeAttachPopover();
     const ctxPop = el("ctx-popover");
     if (ctxPop) ctxPop.hidden = true;
@@ -16315,9 +17167,6 @@ function bindEvents() {
       modelList.hidden = true;
       modelBtn.setAttribute("aria-expanded", "false");
     }
-    if (state.toolsPopoverOpen && !e.target.closest("#tools-wrap")) {
-      closeToolsPopover();
-    }
     if (state.slashOpen && !e.target.closest("#composer")) {
       closeSlashPopover();
     }
@@ -16332,7 +17181,14 @@ function bindEvents() {
   });
   el("files-pane-btn")?.addEventListener("click", () => {
     benchmark?.close();
-    workspacePane.toggle();
+    if (state.workspace.active) {
+      workspacePane.toggle();
+    } else {
+      openWorkspaceModal();
+    }
+  });
+  el("ws-folder-manage-btn")?.addEventListener("click", () => {
+    openWorkspaceModal();
   });
   el("empty-files-btn")?.addEventListener("click", () => {
     benchmark?.close();
@@ -16344,7 +17200,6 @@ function bindEvents() {
   const wsPathInput = el("workspace-path-input");
   if (wsDefBtn) wsDefBtn.textContent = `Use ${defaultWorkspacePath}`;
   if (wsPathInput) wsPathInput.placeholder = defaultWorkspacePath;
-  el("workspace-btn")?.addEventListener("click", () => openWorkspaceModal());
   el("workspace-close")?.addEventListener("click", () => el("workspace-modal")?.close());
   el("workspace-cancel-btn")?.addEventListener("click", () => el("workspace-modal")?.close());
   wsDefBtn?.addEventListener("click", () => {
@@ -16421,22 +17276,26 @@ function bindEvents() {
     );
   };
   webBtn?.addEventListener("click", toggleWebSearch);
-  el("opt-web-row")?.addEventListener("click", toggleWebSearch);
-  el("opt-folder-row")?.addEventListener("click", () => {
-    closeToolsPopover();
-    openWorkspaceModal();
+  el("set-web-enabled")?.addEventListener("change", (e) => {
+    setWebEnabled(Boolean(e.target.checked));
+    showToast(
+      state.webEnabled
+        ? (state.permissions.alwaysAllowWeb ? "Web on (always allow)." : "Web on. You approve each request.")
+        : "Web off",
+      state.webEnabled ? "success" : ""
+    );
   });
-  el("opt-mode-segmented")?.addEventListener("click", (e) => {
-    const seg = e.target.closest("[data-opt-mode]");
+  el("set-mode-segmented")?.addEventListener("click", (e) => {
+    const seg = e.target.closest("[data-set-mode]");
     if (!seg) return;
-    const next = seg.dataset.optMode;
+    const next = seg.dataset.setMode;
     if (next && next !== state.mode) {
       void setWebMode(next);
     }
   });
   el("tools-off-chip")?.addEventListener("click", (e) => {
     e.stopPropagation();
-    openToolsPopover();
+    openSettingsModal("tools");
   });
 
   el("set-web-always")?.addEventListener("change", (e) => {
@@ -16479,9 +17338,65 @@ function bindEvents() {
   void refreshSkills();
   initSessionsUI();
 
-  el("settings-btn").addEventListener("click", openSettingsModal);
+  const persistSettingsToolsNow = () => {
+    const list = el("settings-tools");
+    if (!list) return;
+    const checked = new Set();
+    for (const cb of list.querySelectorAll("input[type=checkbox]:checked")) {
+      checked.add(cb.value);
+    }
+    const allNames = state.tools.map((t) => t.function?.name || t.name).filter(Boolean);
+    if (checked.size === 0 && allNames.length > 0) {
+      state.settings.tools = false;
+      state.settings.disabledTools = allNames;
+    } else {
+      state.settings.tools = true;
+      state.settings.disabledTools = allNames.filter((n) => !checked.has(n));
+    }
+    saveSettings();
+    syncToolsPill();
+    updateSettingsToolsCount();
+  };
+
+  el("settings-btn").addEventListener("click", () => openSettingsModal("general"));
+  el("composer-mode-badge")?.addEventListener("click", () => openSettingsModal("general"));
   el("settings-close").addEventListener("click", () => el("settings-modal").close());
   el("settings-save").addEventListener("click", saveSettingsModal);
+  el("settings-tools-toggle-all")?.addEventListener("click", () => {
+    const list = el("settings-tools");
+    if (!list) return;
+    const boxes = [...list.querySelectorAll("input[type=checkbox]")];
+    const anyChecked = boxes.some((cb) => cb.checked);
+    for (const cb of boxes) cb.checked = !anyChecked;
+    persistSettingsToolsNow();
+  });
+  el("settings-modal")?.addEventListener("click", (e) => {
+    if (e.target === el("settings-modal")) el("settings-modal").close();
+  });
+  el("settings-tabs")?.addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-settings-tab]");
+    if (!tab) return;
+    selectSettingsTab(tab.dataset.settingsTab);
+  });
+  el("settings-tabs")?.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    const tabs = Array.from(document.querySelectorAll("#settings-tabs [data-settings-tab]"));
+    const idx = tabs.indexOf(document.activeElement);
+    if (idx < 0) return;
+    e.preventDefault();
+    const nextTab = tabs[(idx + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+    selectSettingsTab(nextTab.dataset.settingsTab);
+    nextTab.focus();
+  });
+  el("set-theme-segmented")?.addEventListener("click", (e) => {
+    const seg = e.target.closest("[data-set-theme]");
+    if (!seg) return;
+    const next = seg.dataset.setTheme;
+    if (next && next !== state.theme) {
+      applyTheme(next);
+    }
+  });
+  el("settings-tools")?.addEventListener("change", () => persistSettingsToolsNow());
   el("set-web-oauth-btn")?.addEventListener("click", () => void startTavilyOAuth());
   el("set-web-logout-btn")?.addEventListener("click", () => void clearTavilyCredentials());
   el("set-web-key-save")?.addEventListener("click", () => void saveTavilyKeyFromSettings());
@@ -16524,40 +17439,7 @@ function bindEvents() {
       modelList.hidden = true;
       modelBtn.setAttribute("aria-expanded", "false");
     }
-    toggleToolsPopover();
-  });
-  el("tools-enable-all")?.addEventListener("click", () => {
-    state.settings.tools = true;
-    state.settings.disabledTools = [];
-    saveSettings();
-    syncToolsPill();
-  });
-  el("tools-master-toggle")?.addEventListener("click", () => {
-    const enabledCount = activeLocalToolCount();
-    if (state.settings.tools && enabledCount > 0) {
-      state.settings.tools = false;
-    } else {
-      state.settings.tools = true;
-      state.settings.disabledTools = [];
-    }
-    saveSettings();
-    syncToolsPill();
-  });
-  el("tools-popover-list")?.addEventListener("click", (e) => {
-    const item = e.target.closest("[data-tool-name]");
-    if (!item) return;
-    toggleSingleTool(item.dataset.toolName);
-  });
-  el("tools-popover")?.addEventListener("keydown", (e) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    const rows = [...(el("tools-popover")?.querySelectorAll(".tools-popover-item") || [])];
-    if (!rows.length) return;
-    e.preventDefault();
-    const cur = rows.indexOf(document.activeElement);
-    const next = e.key === "ArrowDown"
-      ? (cur + 1) % rows.length
-      : (cur <= 0 ? rows.length - 1 : cur - 1);
-    rows[next]?.focus();
+    openSettingsModal("general");
   });
 
   el("diff-entropy").addEventListener("input", (e) => {
@@ -16580,9 +17462,6 @@ function bindEvents() {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
       if (state.mentionOpen && !getActiveMentionAtCursor()) closeMentionPopover();
     }
-  });
-  el("mode-toggle-btn")?.addEventListener("click", () => {
-    void cycleWebMode();
   });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Tab" && e.shiftKey && !e.isComposing) {
@@ -16660,9 +17539,20 @@ function bindEvents() {
         return;
       }
     }
+    if (e.key === "ArrowUp" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing) {
+      if (input.value === "" && state.queuedMessages.length > 0) {
+        e.preventDefault();
+        recallQueuedMessage(-1);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      if (!state.busy) submitPrompt();
+      if (state.busy) {
+        enqueueComposerMessage();
+      } else {
+        submitPrompt();
+      }
     }
   });
   el("slash-popover")?.addEventListener("mousedown", (e) => {
@@ -16833,8 +17723,7 @@ function bindEvents() {
       e.stopPropagation();
       const willOpen = ctxPop.hidden;
       if (willOpen) {
-        closeToolsPopover();
-        closeAttachPopover();
+            closeAttachPopover();
         const ml = el("model-options");
         if (ml) ml.hidden = true;
         el("model-btn")?.setAttribute("aria-expanded", "false");
@@ -16874,21 +17763,51 @@ function bindEvents() {
   }
   updateContextMeter();
 
+  el("stop-btn")?.addEventListener("click", () => {
+    stopGeneration();
+  });
+  el("queue-tray")?.addEventListener("click", (e) => {
+    const rmBtn = e.target.closest("[data-queue-remove]");
+    if (rmBtn) {
+      removeQueuedMessage(Number(rmBtn.dataset.queueRemove));
+      return;
+    }
+    const editBtn = e.target.closest("[data-queue-edit]");
+    if (editBtn) {
+      recallQueuedMessage(Number(editBtn.dataset.queueEdit));
+      return;
+    }
+    if (e.target.closest("[data-queue-clear]")) {
+      state.queuedMessages = [];
+      renderQueueTray();
+      return;
+    }
+    if (e.target.closest("[data-queue-send-next]")) {
+      drainNextQueuedMessage();
+    }
+  });
   el("composer-form").addEventListener("submit", (e) => {
     e.preventDefault();
     if (state.busy) {
-      stopGeneration();
+      const hasDraft = Boolean((el("input")?.value || "").trim() || state.attachments.length > 0);
+      if (hasDraft) {
+        enqueueComposerMessage();
+      } else {
+        stopGeneration();
+      }
     } else {
       submitPrompt();
     }
   });
 
   const scrollEl = el("scroll");
+  const stageEl = scrollEl?.closest(".chat-stage");
   scrollEl.addEventListener("scroll", () => {
     const gap = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-    state.pinnedToBottom = gap < 48;
+    state.pinnedToBottom = gap < 80;
     el("jump-btn").classList.toggle("is-visible", !state.pinnedToBottom && state.messages.length > 0);
-  });
+    if (stageEl) stageEl.classList.toggle("is-scrolled", scrollEl.scrollTop > 2);
+  }, { passive: true });
   el("jump-btn").addEventListener("click", () => {
     state.pinnedToBottom = true;
     scrollToBottom(true);
@@ -16990,9 +17909,6 @@ function bindEvents() {
       } else if (state.slashOpen) {
         e.preventDefault();
         closeSlashPopover();
-      } else if (state.toolsPopoverOpen) {
-        e.preventDefault();
-        closeToolsPopover({ restoreFocus: true });
       } else if (attachPop && !attachPop.hidden) {
         e.preventDefault();
         closeAttachPopover();
@@ -17776,7 +18692,27 @@ function updateWorkspacePill(ws) {
   });
   const filesBtn = el("files-pane-btn");
   if (filesBtn) {
-    filesBtn.hidden = !state.workspace.active;
+    filesBtn.hidden = false;
+    filesBtn.classList.toggle("has-workspace", Boolean(state.workspace.active));
+    if (state.workspace.active && state.workspace.displayName) {
+      const gitTag = state.workspace.gitBranch
+        ? ` · ${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
+        : "";
+      filesBtn.title = `Files in ${state.workspace.displayName}${gitTag}`;
+    } else {
+      filesBtn.title = "Connect a local working folder";
+    }
+  }
+  const wsFolderBtn = el("ws-folder-manage-btn");
+  if (wsFolderBtn) {
+    if (state.workspace.active && state.workspace.displayName) {
+      wsFolderBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(state.workspace.displayName)}</span>`;
+      const rw = state.workspace.writable ? "read & write" : "read-only";
+      wsFolderBtn.title = `${state.workspace.path || state.workspace.displayName} (${rw}) · Click to change or disconnect`;
+    } else {
+      wsFolderBtn.innerHTML = `${ICONS.folder}<span>Folder</span>`;
+      wsFolderBtn.title = "Connect a working folder";
+    }
   }
   const emptyFilesBtn = el("empty-files-btn");
   if (emptyFilesBtn) {
@@ -17787,31 +18723,6 @@ function updateWorkspacePill(ws) {
   }
   if (!state.workspace.active) {
     workspacePane?.close();
-  }
-  const btn = el("workspace-btn");
-  const label = el("workspace-btn-label");
-  if (btn && label) {
-    if (state.workspace.active && state.workspace.displayName) {
-      btn.hidden = false;
-      btn.setAttribute("aria-pressed", "true");
-      const gitTag = state.workspace.gitBranch
-        ? `${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
-        : "";
-      label.textContent = gitTag
-        ? `${state.workspace.displayName} · ${gitTag}`
-        : (state.workspace.hasAgentsFile ? `${state.workspace.displayName} · AGENTS.md` : state.workspace.displayName);
-      const agentsNote = state.workspace.hasAgentsFile
-        ? ` · AGENTS.md active (${state.workspace.agentsWords} words)`
-        : "";
-      const gitNote = gitTag ? ` · git ${gitTag}` : "";
-      btn.title = `${state.workspace.path || state.workspace.displayName} (${state.workspace.writable ? "read & write" : "read-only"})${gitNote}${agentsNote} · click to manage`;
-    } else {
-      btn.hidden = true;
-      btn.setAttribute("aria-pressed", "false");
-      label.textContent = "Add folder";
-      const defPath = state.workspace.defaultPath;
-      btn.title = `Connect a local working folder (for example ${defPath})`;
-    }
   }
   syncOptionsPopover();
 }
@@ -17825,503 +18736,34 @@ async function fetchWorkspace() {
   } catch {}
 }
 
-const workspaceModalState = {
-  data: null,
-  dirListing: null,
-  canConfigure: true,
-};
-
-function updateWorkspaceModalNoteForPath(rawPath) {
-  const note = el("workspace-note");
-  if (!note) return;
-  if (!workspaceModalState.canConfigure) {
-    note.textContent = "The working folder can only be changed on the machine running da serve. Pass --dir when you start it.";
-    note.hidden = false;
-    return;
-  }
-  const trimmed = String(rawPath || "").trim();
-  const isHomeOrRoot = trimmed === "~" || trimmed === "/" || trimmed === "\\";
-  if (isHomeOrRoot && el("workspace-writable-check")?.checked) {
-    note.textContent = "Writes are blocked on the whole home folder. Pick a subfolder, or uncheck read & write to connect read-only.";
-    note.hidden = false;
-  } else {
-    note.hidden = true;
-  }
-}
-
-function renderWorkspaceModalFiles() {
-  const data = workspaceModalState.data;
-  const filesBox = el("workspace-files-box");
-  const filesList = el("workspace-files-list");
-  const filesTitle = el("workspace-files-title");
-  const filesMode = el("workspace-files-mode");
-  if (!filesBox || !filesList) return;
-  if (data && data.active) {
-    filesBox.hidden = false;
-    const files = Array.isArray(data.files) ? data.files : [];
-    if (filesTitle) filesTitle.textContent = `${data.path || data.displayName} (${files.length} ${files.length === 1 ? "file" : "files"})`;
-    if (filesMode) filesMode.textContent = data.writable ? "read & write" : "read-only";
-    filesList.innerHTML = files.length
-      ? files.map((f) => {
-          const attached = isWorkspaceFileAttached(f.path);
-          return (
-            `<div class="ws-file-row" data-ws-modal-file="${escapeHTML(f.path)}" title="Click to open ${escapeHTML(f.path)}">` +
-              `<span class="ws-file-row-name">${escapeHTML(f.path)}</span>` +
-              `<span class="ws-file-row-right">` +
-                `<span class="composer-file-meta">${escapeHTML(formatFileBytes(f.bytes))}</span>` +
-                `<button class="ws-file-row-attach${attached ? " is-attached" : ""}" type="button" data-ws-modal-attach="${escapeHTML(f.path)}" title="${attached ? "Remove from chat" : "Attach to chat"}" aria-label="${attached ? "Remove" : "Attach"} ${escapeHTML(f.path)}">${attached ? ICONS.check : ICONS.plus}</button>` +
-              `</span>` +
-            `</div>`
-          );
-        }).join("")
-      : `<div class="ws-file-empty">Folder is empty. Ask the model to save a note or drop files here.</div>`;
-  } else {
-    filesBox.hidden = true;
-  }
-}
-
-function renderWorkspaceDirList() {
-  const listing = workspaceModalState.dirListing;
-  const listEl = el("workspace-dir-list");
-  const crumbsEl = el("workspace-dir-crumbs");
-  const upBtn = el("workspace-dir-up");
-  if (!listing || !listEl) return;
-  if (upBtn) {
-    upBtn.disabled = !listing.parentPath;
-    upBtn.dataset.parentPath = listing.parentPath || "";
-  }
-  if (crumbsEl) {
-    const crumbs = Array.isArray(listing.breadcrumbs) ? listing.breadcrumbs : [];
-    crumbsEl.innerHTML = crumbs.map((c, idx) => {
-      const isLast = idx === crumbs.length - 1;
-      const sep = idx > 0 ? `<span class="ws-dir-crumb-sep" aria-hidden="true">/</span>` : "";
-      return `${sep}<button class="ws-dir-crumb${isLast ? " is-last" : ""}" type="button" data-dir-crumb="${escapeHTML(c.path)}">${escapeHTML(c.name)}</button>`;
-    }).join("");
-    crumbsEl.scrollLeft = crumbsEl.scrollWidth;
-  }
-  const q = (el("workspace-dir-filter")?.value || "").trim().toLowerCase();
-  const dirs = (Array.isArray(listing.directories) ? listing.directories : []).filter((d) =>
-    !q || d.name.toLowerCase().includes(q)
-  );
-  listEl.innerHTML = dirs.length
-    ? dirs.map((d) => {
-        const badges = [
-          d.hasGit ? `<span class="ws-dir-badge">git</span>` : "",
-          d.isCurrent ? `<span class="ws-dir-badge ws-dir-badge--current">active</span>` : "",
-        ].join("");
-        return (
-          `<button class="ws-dir-row" type="button" data-dir-path="${escapeHTML(d.path)}">` +
-            `<span class="ws-dir-row-left">${ICONS.folder}<span class="ws-dir-row-name">${escapeHTML(d.name)}</span></span>` +
-            `<span class="ws-dir-row-badges">${badges}</span>` +
-          `</button>`
-        );
-      }).join("")
-    : `<div class="ws-file-empty">${q ? "No matching subfolders." : "No subfolders here."}</div>`;
-}
-
-async function loadWorkspaceDirBrowser(targetPath, { syncInput = false } = {}) {
-  const listEl = el("workspace-dir-list");
-  if (listEl && !workspaceModalState.dirListing) {
-    listEl.innerHTML = `<div class="ws-file-empty">Loading folders...</div>`;
-  }
-  try {
-    const qs = targetPath ? `?path=${encodeURIComponent(targetPath)}` : "";
-    const resp = await fetch(`/v1/workspace/directories${qs}`);
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      if (listEl) listEl.innerHTML = `<div class="ws-file-empty">${escapeHTML(data?.error?.message || "Could not list folders.")}</div>`;
-      return;
-    }
-    workspaceModalState.dirListing = data;
-    const filterEl = el("workspace-dir-filter");
-    if (filterEl) filterEl.value = "";
-    renderWorkspaceDirList();
-    if (syncInput && data.currentPath) {
-      const inp = el("workspace-path-input");
-      if (inp) inp.value = data.currentPath;
-      updateWorkspaceModalNoteForPath(data.currentPath);
-    }
-  } catch {
-    if (listEl) listEl.innerHTML = `<div class="ws-file-empty">Could not list folders.</div>`;
-  }
-}
-
-function toggleWorkspaceDirBrowser(forceOpen = null) {
-  const box = el("workspace-dir-browser");
-  const btn = el("workspace-tree-btn");
-  if (!box) return;
-  const open = forceOpen !== null ? Boolean(forceOpen) : box.hidden;
-  box.hidden = !open;
-  if (btn) btn.setAttribute("aria-expanded", String(open));
-  if (open) {
-    const startPath = (el("workspace-path-input")?.value || "").trim() || "~";
-    void loadWorkspaceDirBrowser(startPath, { syncInput: false });
-  }
-}
-
-async function openWorkspaceModal() {
-  closeToolsPopover();
-  closeAttachPopover();
-  const modal = el("workspace-modal");
-  if (!modal) return;
-  modal.showModal();
-  try {
-    const resp = await fetch("/v1/workspace");
-    if (!resp.ok) throw new Error();
-    const data = await resp.json();
-    workspaceModalState.data = data;
-    workspaceModalState.canConfigure = data.canConfigure !== false;
-    updateWorkspacePill(data);
-    const input = el("workspace-path-input");
-    const check = el("workspace-writable-check");
-    const saveBtn = el("workspace-save-btn");
-    const discBtn = el("workspace-disconnect-btn");
-    const browseBtn = el("workspace-browse-btn");
-    const treeBtn = el("workspace-tree-btn");
-    const defBtn = el("workspace-default-btn");
-    const recentBox = el("workspace-recent-box");
-    const recentList = el("workspace-recent-list");
-    const defPath = data.defaultPath || BOOT.defaultWorkspacePath || "~/DesertAnt";
-    const nativeLabel = data.nativePickerLabel || "Browse";
-
-    if (input) {
-      input.placeholder = defPath;
-      input.value = data.path || defPath;
-      input.disabled = data.canConfigure === false;
-    }
-    if (check) {
-      check.checked = data.active ? Boolean(data.writable) : true;
-      check.disabled = data.canConfigure === false;
-      check.onchange = () => updateWorkspaceModalNoteForPath(input?.value || "");
-    }
-    if (saveBtn) {
-      saveBtn.textContent = data.active ? "Update Folder" : "Connect Folder";
-      saveBtn.disabled = data.canConfigure === false;
-    }
-    if (browseBtn) {
-      const showNative = data.canConfigure !== false && data.canBrowseNative !== false;
-      browseBtn.hidden = !showNative;
-      browseBtn.disabled = !showNative;
-      browseBtn.dataset.nativeLabel = nativeLabel;
-      browseBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(nativeLabel)}...</span>`;
-    }
-    if (treeBtn) {
-      const canTree = data.canConfigure !== false;
-      treeBtn.hidden = !canTree;
-      treeBtn.disabled = !canTree;
-    }
-    const recents = Array.isArray(data.recentFolders) ? data.recentFolders : [];
-    const defInRecents = recents.some((r) => (r.path || "").toLowerCase() === defPath.toLowerCase());
-    if (defBtn) {
-      defBtn.dataset.defaultPath = defPath;
-      defBtn.textContent = `Use ${defPath}`;
-      defBtn.hidden = defInRecents;
-      defBtn.disabled = data.canConfigure === false;
-    }
-    if (discBtn) discBtn.hidden = !data.active || data.canConfigure === false;
-    if (recentBox && recentList) {
-      if (recents.length > 0 && data.canConfigure !== false) {
-        recentBox.hidden = false;
-        recentList.innerHTML = recents.map((r) => {
-          const cur = r.isCurrent ? " is-current" : "";
-          const dot = r.isCurrent ? `<span class="ws-recent-chip-dot" aria-hidden="true"></span>` : "";
-          return (
-            `<button class="ws-recent-chip${cur}" type="button" data-recent-folder="${escapeHTML(r.path)}" title="${escapeHTML(r.path)}">` +
-              dot +
-              `<span class="ws-recent-chip-name">${escapeHTML(r.displayName)}</span>` +
-              `<span class="ws-recent-chip-path">${escapeHTML(r.path)}</span>` +
-            `</button>`
-          );
-        }).join("");
-      } else {
-        recentBox.hidden = true;
-      }
-    }
-    // Auto-open the inline folder browser on hosts without a native OS dialog (remote/Tailscale/Linux).
-    toggleWorkspaceDirBrowser(data.canConfigure !== false && data.canBrowseNative === false);
-    updateWorkspaceModalNoteForPath(input?.value || "");
-    renderWorkspaceModalFiles();
-  } catch {
-    // Servers without /v1/workspace keep the folder state from boot.
-  }
-}
-
-async function browseWorkspaceFolder() {
-  const browseBtn = el("workspace-browse-btn");
-  const input = el("workspace-path-input");
-  const nativeLabel = browseBtn?.dataset.nativeLabel || "Finder";
-  if (browseBtn) {
-    browseBtn.disabled = true;
-    browseBtn.textContent = "Choosing...";
-  }
-  try {
-    const resp = await fetch("/v1/workspace/browse", { method: "POST" });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      showToast(data?.error?.message || "Folder picker unavailable on this host");
-      toggleWorkspaceDirBrowser(true);
-      return;
-    }
-    if (!data.cancelled && data.path && input) {
-      input.value = data.path;
-      updateWorkspaceModalNoteForPath(data.path);
-      if (!el("workspace-dir-browser")?.hidden) {
-        void loadWorkspaceDirBrowser(data.path, { syncInput: false });
-      }
-      input.focus();
-    }
-  } catch {
-    showToast("Could not open folder picker");
-  } finally {
-    if (browseBtn) {
-      browseBtn.disabled = false;
-      browseBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(nativeLabel)}...</span>`;
-    }
-  }
-}
-
-async function saveWorkspaceFromModal() {
-  const fallback = BOOT.defaultWorkspacePath || "~/DesertAnt";
-  const pathVal = (el("workspace-path-input")?.value || "").trim() || fallback;
-  const writable = Boolean(el("workspace-writable-check")?.checked);
-  try {
-    const resp = await fetch("/v1/workspace", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "set", path: pathVal, writable }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      showToast(data?.error?.message || "Could not connect folder");
-      return;
-    }
-    updateWorkspacePill(data);
-    await initTools();
-    void refreshPermissions();
-    el("workspace-modal")?.close();
-    showToast(`Working folder ready: ${data.path} (${data.writable ? "read & write" : "read-only"})`);
-  } catch {
-    showToast("Could not connect folder");
-  }
-}
-
-async function clearWorkspaceFromModal() {
-  try {
-    const resp = await fetch("/v1/workspace", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "clear" }),
-    });
-    if (resp.ok) {
-      updateWorkspacePill({ active: false });
-      await initTools();
-      void refreshPermissions();
-      el("workspace-modal")?.close();
-      showToast("Working folder disconnected");
-    }
-  } catch {
-    showToast("Could not disconnect folder");
-  }
-}
-
-const TOOL_SHORT_DESCRIPTIONS = {
-  desertant_redact: "Redact personal data (names, emails, numbers)",
-  desertant_emo: "Match text to the best-fitting emoji",
-  desertant_tongue: "Detect language (84 languages)",
-  desertant_toxic: "Flag toxic or harmful messages",
-  desertant_eye: "Caption and inspect images on device",
-  desertant_voz: "Transcribe speech audio on device",
-  desertant_clear: "Clean up and level speech audio",
-  desertant_uhm: "Find filler words in speech",
-  desertant_groove: "Find the beats, tempo, and sections of a song",
-  desertant_clips: "Pick the highest-scoring clips",
-  desertant_title: "Suggest a title and short description for text",
-  desertant_who: "Diarize speakers in audio",
-  desertant_moderator: "Flag nudity or sexual content in images",
-  workspace_list_files: "List files in the connected folder",
-  workspace_read_file: "Read a file from the connected folder",
-  workspace_search_files: "Search text across files in folder",
-  workspace_edit_file: "Edit a file in folder",
-  workspace_write_file: "Save or update a file in folder",
-  workspace_edit_document: "Edit or create a document in folder",
-  render_report: "Compile an offline interactive HTML report with charts",
-  workspace_git: "Inspect status, diff, log, blame, and local commits",
-  workspace_run: "Run build, test, or lint commands inside the folder",
-  run_specialist: "Run any local Desert Ant specialist model on device",
-  get_current_time: "Current local date, time, and timezone",
-  calculate: "Evaluate math expressions locally",
-};
-
-function describeToolForPopover(tool) {
-  const name = tool?.function?.name || tool?.name || "";
-  let group = "Built-in";
-  let tagClass = "";
-  let rank = 2;
-  if (name.startsWith("desertant_") || name === "run_specialist") {
-    group = "Specialist";
-    tagClass = "tools-popover-item-tag--specialist";
-    rank = 0;
-  } else if (name.startsWith("workspace_")) {
-    group = "Folder";
-    tagClass = "tools-popover-item-tag--folder";
-    rank = 1;
-  }
-  let desc = TOOL_SHORT_DESCRIPTIONS[name] || "";
-  if (!desc) {
-    const raw = String(tool?.function?.description || "").trim();
-    const firstSentence = raw.split(/(?<=[.?!])\s+/)[0] || raw;
-    desc = firstSentence.replace(/\.$/, "");
-    if (desc.length > 68) desc = desc.slice(0, 65).trimEnd() + "...";
-  }
-  return { name, group, tagClass, rank, desc };
-}
-
-function renderToolsPopover() {
-  const listEl = el("tools-popover-list");
-  const summaryEl = el("tools-popover-summary");
-  const enableAllBtn = el("tools-enable-all");
-  const masterBtn = el("tools-master-toggle");
-  if (!listEl) return;
-
-  const totalCount = state.tools.length;
-  const enabledCount = activeLocalToolCount();
-  const disabledSet = getDisabledToolsSet();
-  const masterOn = Boolean(state.settings.tools) && enabledCount > 0;
-
-  if (summaryEl) {
-    summaryEl.textContent = totalCount > 0
-      ? (masterOn ? `${enabledCount} of ${totalCount} on` : "All off")
-      : "";
-  }
-  if (enableAllBtn) {
-    enableAllBtn.hidden = !(masterOn && enabledCount < totalCount);
-  }
-  if (masterBtn) {
-    masterBtn.hidden = totalCount === 0;
-    if (masterOn) {
-      masterBtn.textContent = "Turn off all";
-      masterBtn.classList.remove("is-accent");
-    } else {
-      masterBtn.textContent = "Enable all";
-      masterBtn.classList.add("is-accent");
-    }
-  }
-
-  if (!totalCount) {
-    listEl.innerHTML = `<div class="tools-popover-empty">No local tools available.</div>`;
-    return;
-  }
-
-  const decorated = state.tools
-    .map((t, idx) => ({ ...describeToolForPopover(t), idx }))
-    .filter((item) => item.name)
-    .sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx));
-
-  listEl.innerHTML = decorated.map((item) => {
-    const checked = Boolean(state.settings.tools) && !disabledSet.has(item.name);
-    const tagCls = item.tagClass ? ` ${item.tagClass}` : "";
-    return (
-      `<button class="tools-popover-item" type="button" role="menuitemcheckbox" aria-checked="${checked}" data-tool-name="${escapeHTML(item.name)}">` +
-        `<span class="tools-popover-item-main">` +
-          `<span class="tools-popover-item-top">` +
-            `<span class="tools-popover-item-name">${escapeHTML(item.name)}</span>` +
-            `<span class="tools-popover-item-tag${tagCls}">${escapeHTML(item.group)}</span>` +
-          `</span>` +
-          (item.desc ? `<span class="tools-popover-item-desc">${escapeHTML(item.desc)}</span>` : "") +
-        `</span>` +
-        `<span class="tools-popover-switch" aria-hidden="true"><span class="tools-popover-switch-thumb"></span></span>` +
-      `</button>`
-    );
-  }).join("");
-}
-
-function toggleSingleTool(toolName) {
-  if (!toolName) return;
-  const allNames = state.tools.map((t) => t.function?.name || t.name).filter(Boolean);
-  const disabledSet = getDisabledToolsSet();
-  const currentlyActive = Boolean(state.settings.tools) && !disabledSet.has(toolName);
-  if (!state.settings.tools) {
-    state.settings.tools = true;
-    state.settings.disabledTools = allNames.filter((n) => n !== toolName);
-  } else if (currentlyActive) {
-    disabledSet.add(toolName);
-    state.settings.disabledTools = [...disabledSet];
-  } else {
-    disabledSet.delete(toolName);
-    state.settings.disabledTools = [...disabledSet];
-  }
-  saveSettings();
-  syncToolsPill();
-}
-
 function syncOptionsPopover() {
-  const folderSub = el("opt-folder-sub");
-  const folderAction = el("opt-folder-action");
-  if (folderSub && folderAction) {
-    if (state.workspace.active && state.workspace.displayName) {
-      const gitTag = state.workspace.gitBranch
-        ? ` · ${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
-        : "";
-      const rwTag = state.workspace.writable ? "" : " · read-only";
-      folderSub.textContent = `${state.workspace.displayName}${gitTag}${rwTag}`;
-      folderAction.textContent = "Manage";
-      folderAction.classList.add("is-active");
-    } else {
-      folderSub.textContent = "Not connected";
-      folderAction.textContent = "Add";
-      folderAction.classList.remove("is-active");
-    }
-  }
-
-  const modeSub = el("opt-mode-sub");
-  if (modeSub) {
-    modeSub.textContent = state.mode === "plan"
-      ? "Plan first (read-only)"
-      : (state.mode === "auto-edit" ? "Auto-edit unlocked files" : "Ask before editing");
-  }
+  const modeText = state.mode === "plan"
+    ? "Plan first (read-only)"
+    : (state.mode === "auto-edit" ? "Auto-edit unlocked files" : "Ask before editing");
+  const modeSub = el("set-mode-sub");
+  if (modeSub) modeSub.textContent = modeText;
   const canAuto = Boolean(state.workspace.active && state.workspace.writable && state.permissions.canConfigure);
-  for (const seg of document.querySelectorAll("#opt-mode-segmented [data-opt-mode]")) {
-    const mode = seg.dataset.optMode;
+  for (const seg of document.querySelectorAll("#set-mode-segmented [data-set-mode]")) {
+    const mode = seg.dataset.setMode;
     if (mode === "auto-edit") seg.hidden = !canAuto;
     seg.setAttribute("aria-checked", String(state.mode === mode));
   }
 
-  const webRow = el("opt-web-row");
-  const webSub = el("opt-web-sub");
-  if (webRow) webRow.setAttribute("aria-checked", String(Boolean(state.webEnabled)));
-  if (webSub) {
-    webSub.textContent = state.permissions.alwaysAllowWeb
+  const webEnabledCb = el("set-web-enabled");
+  const webEnabledSub = el("set-web-enabled-sub");
+  if (webEnabledCb) webEnabledCb.checked = Boolean(state.webEnabled);
+  if (webEnabledSub) {
+    webEnabledSub.textContent = state.permissions.alwaysAllowWeb
       ? "Always allowed"
       : "Ask before each request";
   }
-}
 
-function openToolsPopover() {
-  const pop = el("tools-popover");
-  const pill = el("tools-toggle");
-  if (!pop || !pill) return;
-  state.toolsPopoverOpen = true;
-  syncOptionsPopover();
-  renderToolsPopover();
-  pop.hidden = false;
-  pill.setAttribute("aria-expanded", "true");
-}
-
-function closeToolsPopover({ restoreFocus = false } = {}) {
-  const pop = el("tools-popover");
-  const pill = el("tools-toggle");
-  if (!pop) return;
-  state.toolsPopoverOpen = false;
-  pop.hidden = true;
-  pill?.setAttribute("aria-expanded", "false");
-  if (restoreFocus) pill?.focus();
-}
-
-function toggleToolsPopover() {
-  if (state.toolsPopoverOpen) {
-    closeToolsPopover();
-  } else {
-    openToolsPopover();
+  const toolsBtn = el("tools-toggle");
+  if (toolsBtn) {
+    const totalCount = state.tools.length;
+    const enabledCount = activeLocalToolCount();
+    const toolsOff = totalCount > 0 && (!state.settings.tools || enabledCount === 0);
+    toolsBtn.classList.toggle("has-active-options", Boolean(state.webEnabled || state.mode !== "ask" || toolsOff));
   }
 }
 
@@ -18375,35 +18817,28 @@ function buildSessionSystemPrompt(activeTools, effectiveMode = state.mode) {
 }
 
 function syncModePill() {
-  const btn = el("mode-toggle-btn");
-  const lbl = el("mode-toggle-label");
-  if (btn && lbl) {
-    btn.classList.remove("is-plan", "is-auto");
+  const badge = el("composer-mode-badge");
+  if (badge) {
+    badge.classList.remove("is-plan", "is-auto");
     if (state.mode === "plan") {
-      lbl.textContent = "Plan";
-      btn.classList.add("is-plan");
-      btn.hidden = false;
+      badge.textContent = "Plan";
+      badge.classList.add("is-plan");
+      badge.hidden = false;
     } else if (state.mode === "auto-edit") {
-      lbl.textContent = "Auto-edit";
-      btn.classList.add("is-auto");
-      btn.hidden = false;
+      badge.textContent = "Auto-edit";
+      badge.classList.add("is-auto");
+      badge.hidden = false;
     } else {
-      lbl.textContent = "Ask";
-      btn.hidden = true;
+      badge.textContent = "";
+      badge.hidden = true;
     }
   }
   syncOptionsPopover();
 }
 
-function setWebMode(nextMode, { skipConfirm = false } = {}) {
+function setWebMode(nextMode) {
   if (nextMode === "auto-edit" && (!state.workspace.active || !state.workspace.writable || !state.permissions.canConfigure)) {
     nextMode = "plan";
-  }
-  if (nextMode === "auto-edit" && state.mode !== "auto-edit" && !skipConfirm) {
-    const ok = window.confirm(
-      `Turn on Auto-edit for ${state.workspace.displayName || "this folder"}? Unlocked files and safe build or test commands run without asking in this chat. Protected paths, locked lines, destructive Git actions, and shell commands still ask, and every edit saves a backup.`
-    );
-    if (!ok) return;
   }
   state.mode = nextMode;
   state.modeUserSet = true;
@@ -18532,7 +18967,6 @@ function updateMentionPopover() {
 }
 
 function syncToolsPill() {
-  const pill = el("tools-toggle");
   const offChip = el("tools-off-chip");
   const totalCount = state.tools.length;
   const enabledCount = activeLocalToolCount();
@@ -18540,22 +18974,9 @@ function syncToolsPill() {
   if (offChip) {
     offChip.hidden = !toolsOff;
   }
-  if (pill) {
-    pill.classList.toggle("has-active-options", Boolean(state.workspace.active || state.webEnabled || state.mode !== "ask" || toolsOff));
-  }
   syncOptionsPopover();
-  if (state.toolsPopoverOpen) {
-    renderToolsPopover();
-  }
 }
 
-// --- Attachments -----------------------------------------------------------
-
-function formatFileBytes(bytes) {
-  if (!bytes || !Number.isFinite(bytes)) return "";
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
 
 async function uploadAttachment(file) {
   try {
@@ -18770,7 +19191,6 @@ function toggleAttachPopover() {
   if (!pop || !btn) return;
   const willOpen = pop.hidden;
   if (willOpen) {
-    closeToolsPopover();
     const ml = el("model-options");
     if (ml) ml.hidden = true;
     el("model-btn")?.setAttribute("aria-expanded", "false");
@@ -18900,6 +19320,7 @@ function renderComposerAttachments() {
   };
   renderAttachPopover();
   workspacePane?.refreshAttachments?.();
+  syncComposerActionButtons();
 }
 
 // --- Chat flow and tool calling loop ---------------------------------------
@@ -18908,15 +19329,162 @@ function autoGrowInput() {
   const input = el("input");
   input.style.height = "auto";
   input.style.height = Math.min(input.scrollHeight, 240) + "px";
+  syncComposerActionButtons();
+}
+
+function syncComposerActionButtons() {
+  const input = el("input");
+  const hasDraft = Boolean((input?.value || "").trim() || state.attachments.length > 0);
+  const sendBtn = el("send-btn");
+  const stopBtn = el("stop-btn");
+  const hint = el("composer-hint-text");
+  if (state.busy) {
+    if (hasDraft) {
+      if (stopBtn) stopBtn.hidden = false;
+      if (sendBtn) {
+        sendBtn.innerHTML = ICONS.send;
+        sendBtn.classList.add("is-queue");
+        sendBtn.title = "Queue follow-up (Enter)";
+        sendBtn.setAttribute("aria-label", "Queue follow-up");
+      }
+    } else {
+      if (stopBtn) stopBtn.hidden = true;
+      if (sendBtn) {
+        sendBtn.innerHTML = ICONS.stop;
+        sendBtn.classList.remove("is-queue");
+        sendBtn.title = "Stop generating (Esc)";
+        sendBtn.setAttribute("aria-label", "Stop generating");
+      }
+    }
+    if (hint) {
+      hint.textContent = state.queuedMessages.length > 0
+        ? "Enter to queue another, Up arrow to edit last queued, Esc to stop"
+        : "Enter to queue follow-up, Shift+Enter for newline, Esc to stop";
+    }
+  } else {
+    if (stopBtn) stopBtn.hidden = true;
+    if (sendBtn) {
+      sendBtn.innerHTML = ICONS.send;
+      sendBtn.classList.remove("is-queue");
+      sendBtn.title = "Send message";
+      sendBtn.setAttribute("aria-label", "Send message");
+    }
+    if (hint) {
+      hint.textContent = "Enter to send, Shift+Enter for newline, paste or drop files";
+    }
+  }
+}
+
+function renderQueueTray() {
+  const tray = el("queue-tray");
+  if (!tray) return;
+  const items = state.queuedMessages;
+  if (!items.length) {
+    tray.hidden = true;
+    tray.innerHTML = "";
+    syncComposerActionButtons();
+    return;
+  }
+  const sendNextBtn = !state.busy
+    ? `<button class="queue-tray-action is-primary" type="button" data-queue-send-next>Send next</button>`
+    : "";
+  const clearBtn = items.length > 1
+    ? `<button class="queue-tray-action" type="button" data-queue-clear>Clear</button>`
+    : "";
+  const rows = items.map((item, idx) => {
+    const preview = (item.text || "").replace(/\s+/g, " ").trim();
+    const attCount = Array.isArray(item.attachments) ? item.attachments.length : 0;
+    const attLabel = attCount > 0 ? `${attCount} ${attCount === 1 ? "attachment" : "attachments"}` : "";
+    const label = preview || attLabel || "Follow-up";
+    const attPill = preview && attLabel
+      ? `<span class="queue-item-att">+${escapeHTML(attLabel)}</span>`
+      : "";
+    return (
+      `<div class="queue-item">` +
+        `<span class="queue-item-arrow" aria-hidden="true">&#8627;</span>` +
+        `<span class="queue-item-text" title="${escapeHTML(item.text || attLabel)}">${escapeHTML(label)}</span>` +
+        `${attPill}` +
+        `<span class="queue-item-actions">` +
+          `<button class="queue-item-btn" type="button" data-queue-edit="${idx}" title="Move back to input to edit">Edit</button>` +
+          `<button class="queue-item-btn queue-item-rm" type="button" data-queue-remove="${idx}" aria-label="Remove queued message">&times;</button>` +
+        `</span>` +
+      `</div>`
+    );
+  }).join("");
+  tray.innerHTML =
+    `<div class="queue-tray-head">` +
+      `<span class="queue-tray-title">Queued <span class="queue-tray-count">${items.length}</span></span>` +
+      `<span class="queue-tray-actions">${sendNextBtn}${clearBtn}</span>` +
+    `</div>` +
+    `<div class="queue-tray-list">${rows}</div>`;
+  tray.hidden = false;
+  syncComposerActionButtons();
+}
+
+function enqueueComposerMessage() {
+  const input = el("input");
+  const text = (input?.value || "").trim();
+  const atts = state.attachments.slice();
+  if (!text && !atts.length) return false;
+  closeSlashPopover();
+  closeMentionPopover();
+  if (input) input.value = "";
+  state.attachments = [];
+  state.queuedMessages.push({
+    id: ++state.queueSeq,
+    text,
+    attachments: atts,
+  });
+  renderComposerAttachments();
+  autoGrowInput();
+  renderQueueTray();
+  focusComposerInput();
+  return true;
+}
+
+function recallQueuedMessage(index = -1) {
+  if (!state.queuedMessages.length) return;
+  const idx = index < 0 ? state.queuedMessages.length - 1 : index;
+  if (idx < 0 || idx >= state.queuedMessages.length) return;
+  const [item] = state.queuedMessages.splice(idx, 1);
+  const input = el("input");
+  if (input && item.text) {
+    const existing = input.value.trim();
+    input.value = existing ? `${item.text}\n${existing}` : item.text;
+  }
+  if (Array.isArray(item.attachments) && item.attachments.length > 0) {
+    state.attachments.push(...item.attachments);
+    renderComposerAttachments();
+  }
+  renderQueueTray();
+  autoGrowInput();
+  if (input) {
+    input.focus();
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  }
+}
+
+function removeQueuedMessage(index) {
+  if (index < 0 || index >= state.queuedMessages.length) return;
+  state.queuedMessages.splice(index, 1);
+  renderQueueTray();
+}
+
+function drainNextQueuedMessage() {
+  if (state.busy || !state.queuedMessages.length) return;
+  const next = state.queuedMessages.shift();
+  renderQueueTray();
+  if (next) {
+    void submitPrompt(next.text, next.attachments);
+  }
 }
 
 function setBusy(on) {
   state.busy = on;
   el("composer-form")?.setAttribute("data-busy", String(on));
-  const btn = el("send-btn");
-  btn.innerHTML = on ? ICONS.stop : ICONS.send;
-  btn.title = on ? "Stop generating (Esc)" : "Send message";
-  btn.setAttribute("aria-label", on ? "Stop generating" : "Send message");
+  renderQueueTray();
+  syncComposerActionButtons();
 }
 
 function stopGeneration() {
@@ -18942,13 +19510,16 @@ function clearChat() {
   benchmark?.close();
   workspacePane?.resetSession();
   state.allowedWebHosts.clear();
+  state.allowedSessionCommands.clear();
   state.messages = [];
   state.turns = [];
   state.compaction = { summary: null, readFiles: [], modifiedFiles: [] };
   state.contextEngine.lastFoldMs = null;
   state.contextEngine.lastFoldSaved = 0;
   state.attachments = [];
+  state.queuedMessages = [];
   renderComposerAttachments();
+  renderQueueTray();
   updateContextMeter();
   const thread = el("thread");
   const empty = el("empty");
@@ -18959,13 +19530,6 @@ function clearChat() {
   }
   el("jump-btn").classList.remove("is-visible");
   focusComposerInput();
-}
-
-function scrollToBottom(force = false) {
-  if (!force && !state.pinnedToBottom) return;
-  const scrollEl = el("scroll");
-  scrollEl.scrollTop = scrollEl.scrollHeight;
-  if (force) el("jump-btn").classList.remove("is-visible");
 }
 
 async function submitPrompt(overrideText = null, overrideAttachments = null, options = {}) {
@@ -19226,13 +19790,13 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         `<span class="turn-status-label">${initialAntLabel}</span>` +
         `<span class="turn-status-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>` +
       `</span>` +
-    `</div>` +
-    `<div class="turn-status-meta">` +
-      `<span class="turn-status-clock">0:00</span>` +
-      `<span class="turn-status-note" hidden></span>` +
-      `<span class="turn-status-tokens" hidden></span>` +
-      `<span class="turn-status-steps" hidden></span>` +
-      `<span class="turn-status-speed" hidden></span>` +
+      `<span class="turn-status-meta">` +
+        `<span class="turn-status-clock">0:00</span>` +
+        `<span class="turn-status-note" hidden></span>` +
+        `<span class="turn-status-tokens" hidden></span>` +
+        `<span class="turn-status-steps" hidden></span>` +
+        `<span class="turn-status-speed" hidden></span>` +
+      `</span>` +
     `</div>` +
     `<div class="turn-status-thought" hidden></div>`;
   stack.appendChild(statusRow);
@@ -19253,6 +19817,8 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
   let currentPhase = "Reading prompt";
   let currentPhaseNote = "";
   let latestThoughtLine = "";
+  let displayedThoughtLine = "";
+  let displayedThoughtAt = 0;
   let awaitingUserApproval = false;
   let runningTools = false;
   let completedRoundsTokens = 0;
@@ -19280,11 +19846,25 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
     stepsGroup.hidden = stepEntries.length === 0;
     if (stepEntries.length === 0) return;
     stepsGroup.dataset.running = String(isRunning);
+    stepsGroup.dataset.single = String(stepEntries.length === 1);
     const hasErr = stepEntries.some((entry) => entry.ok === false && !entry.declined);
+    stepsGroup.classList.toggle("has-error", hasErr);
     if (isRunning) {
       stepsStateEl.innerHTML = loaderHTML("chase", "loader--sm");
+    } else if (stepEntries.length === 1) {
+      stepsStateEl.innerHTML = stepIconForTool(stepEntries[0].call.function?.name);
     } else {
-      stepsStateEl.innerHTML = `<span class="tool-dot ${hasErr ? "tool-dot--err" : "tool-dot--ok"}"></span>`;
+      stepsStateEl.innerHTML = ICONS.list;
+    }
+    let errIcon = stepsSummaryBtn.querySelector(".steps-err-icon");
+    if (hasErr && !errIcon) {
+      errIcon = document.createElement("span");
+      errIcon.className = "steps-err-icon";
+      errIcon.setAttribute("aria-label", "A step failed");
+      errIcon.innerHTML = ICONS.alertCircle;
+      stepsSummaryBtn.insertBefore(errIcon, stepsSummaryBtn.querySelector(".steps-chevron"));
+    } else if (!hasErr && errIcon) {
+      errIcon.remove();
     }
     stepsSummaryTextEl.textContent = summarizeToolSteps(stepEntries.map((entry) => entry.call));
   };
@@ -19367,7 +19947,13 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         thinkEl.dataset.streaming === "true" &&
         thinkEl.dataset.open !== "true";
       if (showThoughtLine) {
-        statusThoughtEl.textContent = latestThoughtLine;
+        // ReadingPace smoothing: grow-in-place immediately, hold new sentences 1.8s so fast models stay readable.
+        const isPrefixGrowth = displayedThoughtLine && latestThoughtLine.startsWith(displayedThoughtLine);
+        if (!displayedThoughtLine || isPrefixGrowth || (now - displayedThoughtAt >= 1800)) {
+          displayedThoughtLine = latestThoughtLine;
+          if (!isPrefixGrowth) displayedThoughtAt = now;
+        }
+        statusThoughtEl.textContent = displayedThoughtLine;
         statusThoughtEl.hidden = false;
       } else {
         statusThoughtEl.hidden = true;
@@ -20303,303 +20889,23 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       }
     }
     renderTurnFooter(footEl, finalMarkdown, lastTimings, lastUsage, turnSnapshot, lastUserMsg, Boolean(forcePlanMode));
+    const wasAborted = Boolean(signal.aborted);
     setBusy(false);
     state.abortController = null;
     scrollToBottom();
     if (state.recordArmed && turnSnapshot) {
       setRecordArmed(false);
       openStudioModal(turnSnapshot, "video");
+    } else if (!wasAborted && runId === state.runSeq && state.queuedMessages.length > 0) {
+      setTimeout(() => {
+        if (runId === state.runSeq) drainNextQueuedMessage();
+      }, 0);
     } else {
       focusComposerInput();
     }
   }
 }
 
-function appendToolCard(container, call) {
-  const card = document.createElement("div");
-  card.className = "tool-card";
-  card.dataset.open = "false";
-  const step = describeToolStep(call);
-  const doneTitle = step.target ? `${step.verb} ${step.target}` : step.verb;
-  card.dataset.doneTitle = doneTitle;
-  const preview = summarizeToolArgs(call.function.arguments);
-  card.innerHTML =
-    `<button class="tool-head" type="button">` +
-      `<span class="tool-state">${loaderHTML("chase", "loader--sm")}</span>` +
-      `<span class="tool-name" title="${escapeHTML(call.function.name)}">${escapeHTML(step.activeLabel)}</span>` +
-      `<span class="tool-arg-preview">${escapeHTML(preview)}</span>` +
-      `<span class="tool-meta"><span class="tool-time">running</span>${ICONS.chevronRight}</span>` +
-    `</button>` +
-    `<div class="tool-detail">` +
-      `<div class="tool-diff-wrap" hidden><div class="tool-section-label">Diff</div><pre class="tool-pre tool-diff"></pre></div>` +
-      `<div><div class="tool-section-label">Arguments</div><pre class="tool-pre">${escapeHTML(formatJSON(call.function.arguments))}</pre></div>` +
-      `<div class="tool-output-wrap" hidden><div class="tool-section-label">Result</div><pre class="tool-pre tool-output"></pre></div>` +
-    `</div>`;
-  card.querySelector(".tool-head").addEventListener("click", () => {
-    card.dataset.open = card.dataset.open === "true" ? "false" : "true";
-  });
-  container.appendChild(card);
-  return card;
-}
-
-function updateToolCard(card, result) {
-  const stateEl = card.querySelector(".tool-state");
-  stateEl.innerHTML = `<span class="tool-dot ${result.ok ? "tool-dot--ok" : "tool-dot--err"}"></span>`;
-  const nameEl = card.querySelector(".tool-name");
-  if (nameEl && card.dataset.doneTitle && result.ok) {
-    nameEl.textContent = card.dataset.doneTitle;
-  }
-  card.querySelector(".tool-time").textContent = result.badgeText || `${result.elapsedMs}ms`;
-  if (result.diffText) {
-    const diffWrap = card.querySelector(".tool-diff-wrap");
-    const diffPre = card.querySelector(".tool-diff");
-    if (diffWrap && diffPre) {
-      diffWrap.hidden = false;
-      diffPre.innerHTML = renderDiffLinesHTML(result.diffText);
-    }
-  }
-  const outWrap = card.querySelector(".tool-output-wrap");
-  outWrap.hidden = false;
-  card.querySelector(".tool-output").textContent = formatJSON(result.content);
-  if (result.viewPath) {
-    const meta = card.querySelector(".tool-meta");
-    if (meta && !meta.querySelector(".tool-view-btn")) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "tool-view-btn";
-      btn.textContent = result.viewLabel || "View";
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        workspacePane.focusPath(result.viewPath, result.viewMode || null);
-      });
-      meta.insertBefore(btn, meta.firstChild);
-    }
-  }
-  if (!result.ok && !result.declined) card.dataset.open = "true";
-}
-
-function renderDiffLinesHTML(diffText) {
-  return String(diffText || "")
-    .split("\n")
-    .map((line) => {
-      if (line.startsWith("+ ")) return `<span class="tool-diff-add">${escapeHTML(line)}</span>`;
-      if (line.startsWith("- ")) return `<span class="tool-diff-del">${escapeHTML(line)}</span>`;
-      return `<span class="tool-diff-ctx">${escapeHTML(line)}</span>`;
-    })
-    .join("\n");
-}
-
-function mountInlineCommandApproval(slot, plan, onDecision) {
-  if (!slot) return () => {};
-  const isDanger = Boolean(plan.forcePrompt);
-  const titleText = plan.summary || `Run ${plan.command}`;
-  const friendlyScope = String(plan.scope || "").replace(/^run:/i, "").trim();
-  const subText = isDanger
-    ? (Array.isArray(plan.warningLines) && plan.warningLines.length
-      ? plan.warningLines[0]
-      : "Requires one-time confirmation before running.")
-    : `Timeout ${plan.timeoutSeconds || 45}s`;
-
-  const box = document.createElement("div");
-  box.className = `inline-approval-card${isDanger ? " is-locked-warning" : ""}`;
-  box.innerHTML =
-    `<div class="inline-approval-head">` +
-      `<div class="inline-approval-copy">` +
-        `<strong class="inline-approval-title">${escapeHTML(titleText)}</strong>` +
-        `<span class="inline-approval-sub">${escapeHTML(subText)}</span>` +
-      `</div>` +
-    `</div>` +
-    `<pre class="tool-pre inline-approval-diff"><code>$ ${escapeHTML(plan.command || "")}</code></pre>` +
-    `<div class="inline-approval-actions">` +
-      `<button class="app-btn ws-btn-apply" type="button" data-cmd-act="run">${ICONS.check}<span>${isDanger ? "Run once" : "Run"}</span></button>` +
-      (!isDanger && plan.autoEditEligible && state.permissions.canConfigure && state.mode !== "auto-edit"
-        ? `<button class="app-btn app-btn--outline" type="button" data-cmd-act="auto-edit" title="Run unlocked edits and safe build/test commands without asking in this chat">Auto-edit</button>`
-        : "") +
-      (!isDanger && state.permissions.canConfigure && friendlyScope
-        ? `<button class="app-btn app-btn--outline" type="button" data-cmd-act="allow-project">Always allow "${escapeHTML(friendlyScope)}"</button>`
-        : "") +
-      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-cmd-act="decline">Decline</button>` +
-    `</div>`;
-
-  box.addEventListener("click", (e) => {
-    const actBtn = e.target.closest("[data-cmd-act]");
-    if (!actBtn) return;
-    e.stopPropagation();
-    onDecision(actBtn.dataset.cmdAct);
-  });
-
-  slot.innerHTML = "";
-  slot.appendChild(box);
-  slot.hidden = false;
-  scrollToBottom();
-  return () => {
-    box.remove();
-    if (!slot.childElementCount) slot.hidden = true;
-  };
-}
-
-function mountInlinePlanApproval(slot, plan, onDecision) {
-  if (!slot) return () => {};
-  const fileLabel = String(plan.path || "file").split("/").pop() || plan.path || "file";
-  const hasLockedLines = Boolean(plan.forcePrompt && Array.isArray(plan.touchedLocks) && plan.touchedLocks.length > 0);
-  const isProtected = Boolean(plan.forcePrompt && !hasLockedLines);
-  const isForced = hasLockedLines || isProtected;
-  const titleText = hasLockedLines
-    ? `Locked lines affected in ${fileLabel}`
-    : isProtected
-      ? `Protected file: ${fileLabel}`
-      : (plan.summary || `Edit ${fileLabel}`);
-  const subText = hasLockedLines
-    ? (Array.isArray(plan.warningLines) && plan.warningLines.length
-      ? plan.warningLines[0]
-      : "This edit changes text you locked. Confirm to override, or keep locked.")
-    : isProtected
-      ? (Array.isArray(plan.warningLines) && plan.warningLines.length
-        ? plan.warningLines[0]
-        : "This file is on your protected warn list. Confirm to apply once, or decline.")
-      : "Auto-backup saved before writing";
-  const diffPreview = buildCompactDiff(plan.beforeContent, plan.afterContent, 14);
-
-  const box = document.createElement("div");
-  box.className = `inline-approval-card${isForced ? " is-locked-warning" : ""}`;
-  box.innerHTML =
-    `<div class="inline-approval-head">` +
-      `<div class="inline-approval-copy">` +
-        `<strong class="inline-approval-title">${escapeHTML(titleText)}</strong>` +
-        `<span class="inline-approval-sub">${escapeHTML(subText)}</span>` +
-      `</div>` +
-      `<button class="tool-view-btn" type="button" data-inline-view>Full diff</button>` +
-    `</div>` +
-    (diffPreview ? `<pre class="tool-pre tool-diff inline-approval-diff">${renderDiffLinesHTML(diffPreview)}</pre>` : "") +
-    `<div class="inline-approval-actions">` +
-      `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply">${ICONS.check}<span>${hasLockedLines ? "Override lock and apply" : (isProtected ? "Apply once" : "Apply")}</span></button>` +
-      (!isForced && state.permissions.canConfigure && state.mode !== "auto-edit"
-        ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="auto-edit" title="Apply unlocked edits and run safe build/test commands without asking in this chat">Auto-edit</button>`
-        : "") +
-      (!isForced ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-file">Allow ${escapeHTML(fileLabel)}</button>` : "") +
-      (!isForced && state.permissions.canConfigure ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-project">Allow in project</button>` : "") +
-      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${hasLockedLines ? "Keep locked" : "Decline"}</button>` +
-    `</div>`;
-
-  box.addEventListener("click", (e) => {
-    const viewBtn = e.target.closest("[data-inline-view]");
-    if (viewBtn) {
-      e.stopPropagation();
-      workspacePane.focusPath(plan.path, "diff");
-      return;
-    }
-    const actBtn = e.target.closest("[data-inline-act]");
-    if (!actBtn) return;
-    e.stopPropagation();
-    onDecision(actBtn.getAttribute("data-inline-act"));
-  });
-
-  slot.innerHTML = "";
-  slot.appendChild(box);
-  slot.hidden = false;
-  scrollToBottom();
-
-  return () => {
-    box.remove();
-    if (!slot.childElementCount) slot.hidden = true;
-  };
-}
-
-function askGitApprovalOnCard(card, title, detail, signal, approvalSlot = null) {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve("decline");
-      return;
-    }
-    const bar = document.createElement("div");
-    bar.className = approvalSlot ? "inline-approval-card" : "tool-approval-bar";
-    bar.innerHTML =
-      `<div class="tool-approval-copy">` +
-        `<strong class="tool-approval-title">${escapeHTML(title)}</strong>` +
-        `<span class="tool-approval-sub">${escapeHTML(detail)}</span>` +
-      `</div>` +
-      `<div class="tool-approval-actions">` +
-        `<button class="app-btn ws-btn-apply" type="button" data-git-act="approve">${ICONS.check}<span>Approve</span></button>` +
-        `<button class="app-btn app-btn--outline" type="button" data-git-act="decline">Decline</button>` +
-      `</div>`;
-    if (approvalSlot) {
-      approvalSlot.innerHTML = "";
-      approvalSlot.appendChild(bar);
-      approvalSlot.hidden = false;
-    } else {
-      card.appendChild(bar);
-    }
-    card.classList.add("is-awaiting-approval");
-    card.querySelector(".tool-time").textContent = "awaiting approval";
-    scrollToBottom();
-
-    const finish = (decision) => {
-      signal?.removeEventListener("abort", onAbort);
-      bar.remove();
-      if (approvalSlot && !approvalSlot.childElementCount) approvalSlot.hidden = true;
-      card.classList.remove("is-awaiting-approval");
-      resolve(decision);
-    };
-    const onAbort = () => finish("decline");
-    signal?.addEventListener("abort", onAbort, { once: true });
-    bar.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-git-act]");
-      if (!btn) return;
-      e.stopPropagation();
-      finish(btn.getAttribute("data-git-act"));
-    });
-  });
-}
-
-function askWebApprovalOnCard(card, summary, host, signal, approvalSlot = null, opts = null) {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve("decline");
-      return;
-    }
-    const subtitle = opts?.subtitle || "Sends no cookies and runs no JavaScript";
-    const allowHostLabel = opts?.allowHostLabel || (host ? `Allow ${host}` : "");
-    const bar = document.createElement("div");
-    bar.className = approvalSlot ? "inline-approval-card" : "tool-approval-bar";
-    bar.innerHTML =
-      `<div class="tool-approval-copy">` +
-        `<strong class="tool-approval-title">${escapeHTML(summary)}</strong>` +
-        `<span class="tool-approval-sub">${escapeHTML(subtitle)}</span>` +
-      `</div>` +
-      `<div class="tool-approval-actions">` +
-        `<button class="app-btn ws-btn-apply" type="button" data-web-act="once">Allow once</button>` +
-        (host ? `<button class="app-btn app-btn--outline" type="button" data-web-act="host">${escapeHTML(allowHostLabel)}</button>` : "") +
-        (state.permissions.canConfigure && !state.permissions.alwaysAllowWeb ? `<button class="app-btn app-btn--outline" type="button" data-web-act="always-web">Always allow web</button>` : "") +
-        `<button class="app-btn app-btn--outline" type="button" data-web-act="decline">Decline</button>` +
-      `</div>`;
-    if (approvalSlot) {
-      approvalSlot.innerHTML = "";
-      approvalSlot.appendChild(bar);
-      approvalSlot.hidden = false;
-    } else {
-      card.appendChild(bar);
-    }
-    card.classList.add("is-awaiting-approval");
-    card.querySelector(".tool-time").textContent = "awaiting approval";
-    scrollToBottom();
-
-    const finish = (decision) => {
-      signal?.removeEventListener("abort", onAbort);
-      bar.remove();
-      if (approvalSlot && !approvalSlot.childElementCount) approvalSlot.hidden = true;
-      card.classList.remove("is-awaiting-approval");
-      resolve(decision);
-    };
-    const onAbort = () => finish("decline");
-    signal?.addEventListener("abort", onAbort, { once: true });
-    bar.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-web-act]");
-      if (!btn) return;
-      e.stopPropagation();
-      finish(btn.getAttribute("data-web-act"));
-    });
-  });
-}
 
 async function runToolCallWithApproval(call, card, signal, hooks = null) {
   const name = call?.function?.name || "";
@@ -20929,7 +21235,8 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
         return { ok: false, content: planText, elapsedMs: Math.round(performance.now() - t0) };
       }
       const plan = JSON.parse(planText);
-      let decision = (!plan.forcePrompt && plan.autoApproved) ? "run" : null;
+      const sessionAllowed = Boolean(plan.allowSessionGrant && plan.scope && state.allowedSessionCommands.has(plan.scope));
+      let decision = ((!plan.forcePrompt && plan.autoApproved) || sessionAllowed) ? "run" : null;
       if (!decision) {
         card.querySelector(".tool-time").textContent = plan.forcePrompt ? "confirmation required" : "awaiting approval";
         card.classList.add("is-awaiting-approval");
@@ -20972,6 +21279,12 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
           content: JSON.stringify({ error: `Not run: the user declined "${plan.summary}". Do not retry unless asked.` }),
           elapsedMs: Math.round(performance.now() - t0),
         };
+      }
+
+      if (decision === "allow-session" && plan.allowSessionGrant && plan.scope) {
+        state.allowedSessionCommands.add(plan.scope);
+        const scopeName = String(plan.scope).replace(/^(?:run|shell):/i, "").trim() || plan.scope;
+        showToast(`Allowed "${scopeName}" for this chat`);
       }
 
       if (decision === "auto-edit" && !plan.forcePrompt && plan.autoEditEligible) {
@@ -21186,1049 +21499,7 @@ function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null,
   });
 }
 
-// --- Share Studio ----------------------------------------------------------
-
-function setRecordArmed(on) {
-  state.recordArmed = on;
-  el("record-banner").hidden = !on;
-  el("record-btn").setAttribute("aria-pressed", String(on));
-  if (on) {
-    showToast("Send any prompt to record a 1.0x speed video");
-    el("input").focus();
-  }
-}
-
-function stopStudioPreview() {
-  if (state.studio.previewRAF) {
-    cancelAnimationFrame(state.studio.previewRAF);
-    state.studio.previewRAF = null;
-  }
-  if (state.studio.abortRecorder) {
-    state.studio.abortRecorder.abort();
-    state.studio.abortRecorder = null;
-  }
-  state.studio.recording = false;
-}
-
-function openStudioModal(turn, initialMode = "card") {
-  closeToolsPopover();
-  stopStudioPreview();
-  state.studio.turn = turn;
-  state.studio.theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-  state.studio.mode = initialMode;
-  state.studio.format = initialMode === "video" ? "landscape" : "card";
-  syncStudioControls();
-  renderStudioPreview();
-  el("studio-modal").showModal();
-  if (initialMode === "video") {
-    playStudioPreview();
-  }
-}
-
-function syncStudioControls() {
-  const isVideo = state.studio.mode === "video";
-  el("studio-tab-card").classList.toggle("is-active", !isVideo);
-  el("studio-tab-card").setAttribute("aria-selected", String(!isVideo));
-  el("studio-tab-video").classList.toggle("is-active", isVideo);
-  el("studio-tab-video").setAttribute("aria-selected", String(isVideo));
-  el("studio-actions-card").hidden = isVideo;
-  el("studio-actions-video").hidden = !isVideo;
-
-  for (const btn of el("studio-formats").querySelectorAll("[data-studio-format]")) {
-    btn.setAttribute("aria-pressed", String(btn.dataset.studioFormat === state.studio.format));
-  }
-  for (const btn of el("studio-themes").querySelectorAll("[data-studio-theme]")) {
-    btn.setAttribute("aria-pressed", String(btn.dataset.studioTheme === state.studio.theme));
-  }
-}
-
-function renderStudioPreview(elapsedMs = null) {
-  if (!state.studio.turn) return;
-  const isVideo = state.studio.mode === "video";
-  const canvas = el("studio-canvas");
-  renderStudioFrame(canvas, state.studio.turn, {
-    format: state.studio.format,
-    theme: state.studio.theme,
-    isVideo,
-    elapsedMs,
-    dpr: 2,
-  });
-  if (elapsedMs === null) {
-    const tl = buildTimeline(state.studio.turn);
-    const dur = (tl.totalMs / 1000).toFixed(1);
-    el("studio-status").textContent = isVideo
-      ? `1.0x real-time video (${dur}s) · ready to preview or record`
-      : `High-DPI PNG share card · 100% rendered locally`;
-  }
-}
-
-function playStudioPreview() {
-  if (!state.studio.turn || state.studio.recording) return;
-  stopStudioPreview();
-  const canvas = el("studio-canvas");
-  const timeline = buildTimeline(state.studio.turn);
-  const start = performance.now();
-  const tick = () => {
-    const elapsed = performance.now() - start;
-    renderStudioFrame(canvas, state.studio.turn, {
-      format: state.studio.format,
-      theme: state.studio.theme,
-      isVideo: true,
-      elapsedMs: elapsed,
-      timeline,
-      dpr: 2,
-    });
-    const cur = Math.min(elapsed, timeline.totalMs) / 1000;
-    const tot = timeline.totalMs / 1000;
-    el("studio-status").textContent = `Playing 1.0x real-time · ${cur.toFixed(1)}s / ${tot.toFixed(1)}s`;
-    if (elapsed < timeline.totalMs) {
-      state.studio.previewRAF = requestAnimationFrame(tick);
-    } else {
-      state.studio.previewRAF = null;
-      el("studio-status").textContent = `1.0x real-time replay finished (${tot.toFixed(1)}s)`;
-    }
-  };
-  state.studio.previewRAF = requestAnimationFrame(tick);
-}
-
-function triggerDownload(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
-function bindStudioEvents() {
-  const modal = el("studio-modal");
-  el("studio-close").addEventListener("click", () => {
-    stopStudioPreview();
-    modal.close();
-  });
-  modal.addEventListener("close", () => stopStudioPreview());
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) modal.close();
-  });
-
-  for (const tab of modal.querySelectorAll("[data-studio-mode]")) {
-    tab.addEventListener("click", () => {
-      if (state.studio.recording) return;
-      stopStudioPreview();
-      state.studio.mode = tab.dataset.studioMode;
-      if (state.studio.mode === "video" && state.studio.format === "card") {
-        state.studio.format = "landscape";
-      } else if (state.studio.mode === "card" && state.studio.format === "landscape") {
-        state.studio.format = "card";
-      }
-      syncStudioControls();
-      renderStudioPreview();
-      if (state.studio.mode === "video") playStudioPreview();
-    });
-  }
-
-  el("studio-formats").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-studio-format]");
-    if (!btn || state.studio.recording) return;
-    stopStudioPreview();
-    state.studio.format = btn.dataset.studioFormat;
-    syncStudioControls();
-    renderStudioPreview();
-  });
-
-  el("studio-themes").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-studio-theme]");
-    if (!btn || state.studio.recording) return;
-    stopStudioPreview();
-    state.studio.theme = btn.dataset.studioTheme;
-    syncStudioControls();
-    renderStudioPreview();
-  });
-
-  el("studio-arm-next").addEventListener("click", () => {
-    stopStudioPreview();
-    modal.close();
-    setRecordArmed(true);
-  });
-
-  el("studio-copy-png").addEventListener("click", async () => {
-    if (!state.studio.turn) return;
-    try {
-      renderStudioPreview();
-      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": canvasToPNGBlob(el("studio-canvas")) })]);
-        showToast("Share card copied to clipboard");
-      } else if (!window.isSecureContext) {
-        showToast("Image copy needs HTTPS on Tailscale (da serve --tailscale-https), or use Download PNG");
-      } else {
-        const blob = await canvasToPNGBlob(el("studio-canvas"));
-        const name = `desert-ant-${slugify(state.studio.turn.model)}-card.png`;
-        triggerDownload(blob, name);
-        showToast("Downloaded PNG share card");
-      }
-    } catch {
-      showToast("Clipboard image copy unavailable; use Download PNG");
-    }
-  });
-
-  el("studio-download-png").addEventListener("click", async () => {
-    if (!state.studio.turn) return;
-    renderStudioPreview();
-    const blob = await canvasToPNGBlob(el("studio-canvas"));
-    const name = `desert-ant-${slugify(state.studio.turn.model)}-${state.studio.format}.png`;
-    triggerDownload(blob, name);
-    showToast(`Saved ${name}`);
-  });
-
-  el("studio-preview-video").addEventListener("click", () => playStudioPreview());
-
-  el("studio-record-video").addEventListener("click", async () => {
-    if (!state.studio.turn || state.studio.recording) return;
-    stopStudioPreview();
-    state.studio.recording = true;
-    const ctrl = new AbortController();
-    state.studio.abortRecorder = ctrl;
-    const btn = el("studio-record-video");
-    btn.disabled = true;
-    try {
-      const result = await recordRealTimeVideo(el("studio-canvas"), state.studio.turn, {
-        format: state.studio.format,
-        theme: state.studio.theme,
-        dpr: 1.5,
-        signal: ctrl.signal,
-        onProgress: (cur, tot) => {
-          el("studio-status").textContent = `Recording 1.0x video · ${(cur / 1000).toFixed(1)}s / ${(tot / 1000).toFixed(1)}s`;
-        },
-      });
-      if (!ctrl.signal.aborted) {
-        const name = `desert-ant-${slugify(state.studio.turn.model)}-realtime.${result.ext}`;
-        triggerDownload(result.blob, name);
-        el("studio-status").textContent = `Saved ${name} (${Math.round(result.blob.size / 1024)} KB)`;
-        showToast(`Saved ${name}`);
-      }
-    } catch (err) {
-      el("studio-status").textContent = err?.message || "Recording failed";
-      showToast(err?.message || "Could not record video");
-    } finally {
-      state.studio.recording = false;
-      state.studio.abortRecorder = null;
-      btn.disabled = false;
-    }
-  });
-}
-
-// --- Settings and lightbox -------------------------------------------------
-
-function formatContextTokens(n) {
-  if (!Number.isFinite(n) || n <= 0) return "";
-  if (n >= 1048576 && n % 1048576 === 0) return `${n / 1048576}M`;
-  if (n >= 1024) return `${Math.round(n / 1024)}K`;
-  return String(n);
-}
-
-const CONTEXT_PRESETS = [16384, 32768, 65536, 131072, 262144, 524288, 1048576];
-
-function renderSettingsContextSelect() {
-  const selectEl = el("set-context");
-  if (!selectEl) return;
-  const maxPos = Number(state.maxContextWindow) || 0;
-  const active = Number(state.contextWindow) || 0;
-  const currentMode = (state.contextMode || "auto").toLowerCase();
-  const prevValue = selectEl.dataset.dirty === "true" ? selectEl.value : currentMode;
-
-  const opts = [{ value: "auto", label: "Auto (recommended)" }];
-  const cap = maxPos > 0 ? maxPos : Math.max(active, 131072);
-  let includedMax = false;
-  for (const tokens of CONTEXT_PRESETS) {
-    if (tokens > cap) continue;
-    const isModelMax = maxPos > 0 && tokens === maxPos;
-    if (isModelMax) includedMax = true;
-    const tag = isModelMax ? `${formatContextTokens(tokens)} (model max)` : formatContextTokens(tokens);
-    opts.push({ value: String(tokens), label: tag });
-  }
-  if (maxPos > 0 && !includedMax) {
-    opts.push({ value: "max", label: `${formatContextTokens(maxPos)} (model max)` });
-  } else if (maxPos === 0) {
-    opts.push({ value: "max", label: "Max (model limit)" });
-  }
-
-  const desired = prevValue || currentMode || "auto";
-  if (desired !== "auto" && desired !== "max" && !opts.some((o) => o.value === desired)) {
-    const n = Number(desired);
-    const label = Number.isFinite(n) && n > 0 ? `${formatContextTokens(n)} (custom)` : desired;
-    opts.push({ value: desired, label });
-  }
-
-  selectEl.innerHTML = opts
-    .map((o) => `<option value="${escapeHTML(o.value)}">${escapeHTML(o.label)}</option>`)
-    .join("");
-  selectEl.value = opts.some((o) => o.value === desired) ? desired : "auto";
-}
-
-function renderSettingsContextInfo() {
-  const summaryEl = el("set-context-summary");
-  const noteEl = el("set-context-note");
-  renderSettingsContextSelect();
-  if (!summaryEl || !noteEl) return;
-  const active = Number(state.contextWindow) || 0;
-  const maxPos = Number(state.maxContextWindow) || 0;
-  if (maxPos > active && active > 0) {
-    summaryEl.textContent = `Active: ${formatContextTokens(active)} of ${formatContextTokens(maxPos)} tokens`;
-  } else if (active > 0) {
-    summaryEl.textContent = `Active: ${formatContextTokens(active)} tokens`;
-  } else {
-    summaryEl.textContent = "Active: Auto";
-  }
-  if (state.contextNote) {
-    noteEl.textContent = state.contextNote;
-    noteEl.hidden = false;
-  } else {
-    noteEl.textContent = "";
-    noteEl.hidden = true;
-  }
-}
-
-async function applyServerContext(nextMode) {
-  const resp = await fetch("/v1/context", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ context: nextMode }),
-  });
-  let data = null;
-  try {
-    data = await resp.json();
-  } catch {}
-  if (!resp.ok) {
-    const msg = data?.error?.message || `Could not change context window (HTTP ${resp.status})`;
-    throw new Error(msg);
-  }
-  if (Number(data?.context_window) > 0) {
-    state.contextWindow = Number(data.context_window);
-  }
-  state.maxContextWindow = Number(data?.max_context_window) > 0 ? Number(data.max_context_window) : state.maxContextWindow;
-  state.contextNote = typeof data?.context_note === "string" && data.context_note.trim() ? data.context_note.trim() : null;
-  if (typeof data?.context_mode === "string" && data.context_mode.trim()) {
-    state.contextMode = data.context_mode.trim().toLowerCase();
-  } else {
-    state.contextMode = String(nextMode || "auto").toLowerCase();
-  }
-  const selectEl = el("set-context");
-  if (selectEl) selectEl.dataset.dirty = "false";
-  renderSettingsContextInfo();
-  return data;
-}
-
-function attachWebSearchAuthCTA(card, isRateLimit) {
-  if (!card || card.querySelector(".tool-web-auth-cta")) return;
-  const bar = document.createElement("div");
-  bar.className = "tool-web-auth-cta";
-
-  const copy = document.createElement("span");
-  copy.className = "tool-web-auth-copy";
-  if (state.webSearchAuth && state.webSearchAuth.canConfigure === false) {
-    copy.textContent = isRateLimit
-      ? "Free search limit reached. Sign in to Tavily on the host machine to continue."
-      : "Tavily rejected the saved sign-in. Update Tavily on the host machine.";
-    bar.appendChild(copy);
-    card.appendChild(bar);
-    return;
-  }
-  copy.textContent = isRateLimit
-    ? "Free search limit reached. Sign in to Tavily for 1,000 free searches a month."
-    : "Tavily rejected the saved sign-in. Sign in again or update your key.";
-  bar.appendChild(copy);
-
-  const actions = document.createElement("div");
-  actions.className = "tool-web-auth-actions";
-
-  const signInBtn = document.createElement("button");
-  signInBtn.type = "button";
-  signInBtn.className = "app-btn ws-btn-apply";
-  signInBtn.textContent = "Sign in with Tavily";
-  signInBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    void startTavilyOAuth();
-  });
-  actions.appendChild(signInBtn);
-
-  const keyBtn = document.createElement("button");
-  keyBtn.type = "button";
-  keyBtn.className = "app-btn app-btn--outline";
-  keyBtn.textContent = "Use API key";
-  keyBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    openSettingsModal();
-    const details = el("set-web-key-details");
-    if (details) details.open = true;
-    setTimeout(() => el("set-web-key")?.focus(), 80);
-  });
-  actions.appendChild(keyBtn);
-
-  bar.appendChild(actions);
-  card.appendChild(bar);
-}
-
-async function refreshWebSearchStatus() {
-  try {
-    const resp = await fetch("/v1/web/search/status");
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    state.webSearchAuth = data;
-    renderWebSearchSettings();
-    return data;
-  } catch {
-    return null;
-  }
-}
-
-function renderWebSearchSettings() {
-  const statusEl = el("set-web-status");
-  const subEl = el("set-web-sub");
-  const oauthBtn = el("set-web-oauth-btn");
-  const logoutBtn = el("set-web-logout-btn");
-  const keyDetails = el("set-web-key-details");
-  const helpEl = el("set-web-help");
-  const st = state.webSearchAuth;
-  if (!statusEl || !st) return;
-
-  let text = "Free Tavily search";
-  let sub = "No account needed. Sign in to Tavily for 1,000 free searches a month.";
-  if (st.mode === "oauth") {
-    text = "Signed in to Tavily";
-    sub = "1,000 free searches a month, saved on this machine.";
-  } else if (st.mode === "saved_key") {
-    text = `Connected with Tavily key (${st.maskedKey || "tvly-..."})`;
-    sub = "Saved on this machine.";
-  } else if (st.mode === "env_key") {
-    text = `Connected via TAVILY_API_KEY (${st.maskedKey || "tvly-..."})`;
-    sub = "Set in this machine's environment.";
-  }
-  statusEl.textContent = text;
-  statusEl.classList.toggle("is-connected", Boolean(st.configured));
-  if (subEl) subEl.textContent = sub;
-
-  const canConfigure = Boolean(st.canConfigure);
-  if (oauthBtn) {
-    oauthBtn.hidden = !canConfigure;
-    oauthBtn.textContent = st.mode === "oauth" ? "Reconnect" : "Sign in with Tavily";
-  }
-  if (logoutBtn) {
-    logoutBtn.hidden = !canConfigure || !(st.mode === "oauth" || st.mode === "saved_key");
-  }
-  if (keyDetails) {
-    keyDetails.hidden = !canConfigure;
-  }
-  if (helpEl && !canConfigure) {
-    helpEl.textContent = "Tavily sign-in can only be changed on the host machine or your own Tailscale account.";
-  }
-}
-
-function setWebEnabled(next) {
-  state.webEnabled = Boolean(next);
-  if (!state.webEnabled) state.allowedWebHosts.clear();
-  const webBtn = el("web-toggle-btn");
-  if (webBtn) {
-    webBtn.hidden = !state.webEnabled;
-    webBtn.setAttribute("aria-pressed", String(state.webEnabled));
-  }
-  syncToolsPill();
-}
-
-function setWebSearchFeedback(message, kind = "", linkUrl = null) {
-  const fb = el("set-web-feedback");
-  if (!fb) return;
-  if (!message && !linkUrl) {
-    fb.hidden = true;
-    fb.textContent = "";
-    fb.className = "web-search-feedback";
-    return;
-  }
-  fb.className = `web-search-feedback${kind ? ` is-${kind}` : ""}`;
-  fb.textContent = "";
-  if (message) {
-    fb.appendChild(document.createTextNode(message));
-  }
-  if (linkUrl) {
-    if (message) fb.appendChild(document.createTextNode(" "));
-    const a = document.createElement("a");
-    a.href = linkUrl;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.textContent = "Open Tavily sign-in";
-    fb.appendChild(a);
-  }
-  fb.hidden = false;
-}
-
-async function startTavilyOAuth() {
-  const oauthBtn = el("set-web-oauth-btn");
-  if (oauthBtn) {
-    oauthBtn.disabled = true;
-    oauthBtn.textContent = "Opening Tavily...";
-  }
-  setWebSearchFeedback("Starting Tavily sign-in...");
-  // Open synchronously inside the click gesture so Safari/Firefox do not block the popup.
-  const popup = window.open("", "da-tavily-oauth", "width=560,height=720");
-  try {
-    const resp = await fetch("/v1/web/search/oauth/start", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-    });
-    const data = await resp.json();
-    if (!resp.ok || !data.authUrl) {
-      throw new Error(data?.error?.message || data?.error || "Could not start Tavily sign-in.");
-    }
-    state.tavilyOAuthPending = true;
-    state.tavilyOAuthStartedAt = Date.now();
-    if (popup && !popup.closed) {
-      popup.location.href = data.authUrl;
-      setWebSearchFeedback("Finish signing in to Tavily in the opened window.");
-      showToast("Finish signing in to Tavily in the opened window");
-    } else {
-      setWebSearchFeedback("Popup blocked by browser.", "", data.authUrl);
-      showToast("Open Tavily sign-in from Settings");
-    }
-  } catch (err) {
-    if (popup && !popup.closed) popup.close();
-    const msg = err?.message || "Could not start Tavily sign-in.";
-    setWebSearchFeedback(msg, "error");
-    showToast(msg);
-  } finally {
-    if (oauthBtn) {
-      oauthBtn.disabled = false;
-      renderWebSearchSettings();
-    }
-  }
-}
-
-async function saveTavilyKeyFromSettings(explicitKey = null) {
-  const input = el("set-web-key");
-  const saveBtn = el("set-web-key-save");
-  const rawKey = (explicitKey != null ? String(explicitKey) : (input?.value || "")).trim();
-  if (!rawKey) {
-    setWebSearchFeedback("Paste a Tavily API key starting with tvly-.", "error");
-    showToast("Paste a Tavily API key starting with tvly-");
-    input?.focus();
-    return false;
-  }
-  if (saveBtn) saveBtn.disabled = true;
-  try {
-    const resp = await fetch("/v1/web/search/key", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "save", key: rawKey }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      throw new Error(data?.error?.message || data?.error || "Could not save Tavily key.");
-    }
-    if (input) input.value = "";
-    state.webSearchAuth = data;
-    setWebEnabled(true);
-    renderWebSearchSettings();
-    setWebSearchFeedback("Saved Tavily API key.", "ok");
-    showToast("Saved Tavily API key");
-    return true;
-  } catch (err) {
-    const msg = err?.message || "Could not save Tavily key.";
-    setWebSearchFeedback(msg, "error");
-    showToast(msg);
-    return false;
-  } finally {
-    if (saveBtn) saveBtn.disabled = false;
-  }
-}
-
-async function clearTavilyCredentials() {
-  try {
-    const resp = await fetch("/v1/web/search/key", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "clear" }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      throw new Error(data?.error?.message || data?.error || "Could not remove saved Tavily credentials.");
-    }
-    state.webSearchAuth = data;
-    renderWebSearchSettings();
-    setWebSearchFeedback("Removed saved Tavily credentials. Using free search without an account.", "ok");
-    showToast("Removed saved Tavily credentials");
-  } catch (err) {
-    const msg = err?.message || "Could not remove saved Tavily credentials.";
-    setWebSearchFeedback(msg, "error");
-    showToast(msg);
-  }
-}
-
-function simpleGlobMatch(pat, txt) {
-  if (!pat || pat.length > 256) return false;
-  const pLen = pat.length;
-  const tLen = txt.length;
-  const memo = new Int8Array((pLen + 1) * (tLen + 1));
-  function dp(pi, ti) {
-    const idx = pi * (tLen + 1) + ti;
-    if (memo[idx] !== 0) return memo[idx] === 2;
-    let ok = false;
-    if (pi === pLen) {
-      ok = ti === tLen;
-    } else if (pat[pi] === "*") {
-      for (let k = ti; k <= tLen; k++) {
-        if (dp(pi + 1, k)) { ok = true; break; }
-      }
-    } else if (pat[pi] === "?") {
-      ok = ti < tLen && dp(pi + 1, ti + 1);
-    } else {
-      ok = ti < tLen && pat[pi] === txt[ti] && dp(pi + 1, ti + 1);
-    }
-    memo[idx] = ok ? 2 : 1;
-    return ok;
-  }
-  return dp(0, 0);
-}
-
-function matchesProjectWebRule(host) {
-  const cleanHost = String(host || "").trim().toLowerCase();
-  if (!cleanHost) return false;
-  const rules = Array.isArray(state.permissions?.rules) ? state.permissions.rules : [];
-  for (const r of rules) {
-    if (r.kind !== "network") continue;
-    const p = String(r.pattern || "").trim().toLowerCase();
-    if (!p) continue;
-    if (p === "*" || p === "**" || p === cleanHost) return true;
-    if (p.startsWith("*.")) {
-      const dom = p.slice(2);
-      if (cleanHost === dom || cleanHost.endsWith("." + dom)) return true;
-    }
-    if (p.includes("*") || p.includes("?")) {
-      if (simpleGlobMatch(p, cleanHost)) return true;
-    }
-  }
-  return false;
-}
-
-function setPermissionsFeedback(message, kind = "") {
-  const fb = el("set-perms-feedback");
-  if (!fb) return;
-  fb.className = "web-search-feedback" + (kind ? ` is-${kind}` : "");
-  fb.textContent = message || "";
-  fb.hidden = !message;
-}
-
-function renderPermissionsUI() {
-  const p = state.permissions || {};
-  const isAuto = Boolean(p.workspaceActive && p.workspaceWritable && p.autoEdit);
-  if (!state.modeUserSet) {
-    state.mode = isAuto ? "auto-edit" : "ask";
-  } else if (!p.workspaceWritable && state.mode === "auto-edit") {
-    state.mode = "ask";
-  }
-  syncModePill();
-  const webAlwaysCb = el("set-web-always");
-  if (webAlwaysCb) {
-    webAlwaysCb.checked = Boolean(p.alwaysAllowWeb);
-    webAlwaysCb.disabled = !p.canConfigure;
-  }
-  const webHelp = el("set-web-help");
-  if (webHelp) {
-    webHelp.textContent = p.alwaysAllowWeb
-      ? "Web stays off until you turn it on in the chat bar. Public searches and page reads run without asking; local addresses stay blocked."
-      : "Web stays off until you turn it on in the chat bar. You approve each search and page before it runs.";
-  }
-  const autoEditCb = el("set-auto-edit");
-  const autoEditDesc = el("set-auto-edit-desc");
-  const autoEditWarn = el("set-auto-edit-warning");
-  const canEdit = Boolean(p.canConfigure && p.workspaceActive && p.workspaceWritable);
-  if (autoEditCb) {
-    autoEditCb.checked = Boolean(p.autoEdit && canEdit);
-    autoEditCb.disabled = !canEdit;
-  }
-  if (autoEditDesc) {
-    if (!p.workspaceActive) {
-      autoEditDesc.textContent = "Connect a writable working folder to enable auto-edit or project allowlist rules.";
-    } else if (!p.workspaceWritable) {
-      autoEditDesc.textContent = `Working folder ${p.workspaceName || ""} is read-only.`;
-    } else {
-      autoEditDesc.textContent = `Apply edits to unlocked files in ${p.workspaceName || "the working folder"} without asking.`;
-    }
-  }
-  if (autoEditWarn) {
-    autoEditWarn.textContent = `Auto-edit is on for ${p.workspaceName || "the working folder"}. Unlocked files edit without asking. Locked lines still ask, and every edit saves a backup in History.`;
-    autoEditWarn.hidden = !(p.autoEdit && canEdit);
-  }
-  const allowInput = el("set-allow-rule-input");
-  const allowAdd = el("set-allow-rule-add");
-  const canRules = Boolean(p.canConfigure && p.workspaceActive);
-  if (allowInput) allowInput.disabled = !canRules;
-  if (allowAdd) allowAdd.disabled = !canRules;
-
-  const listEl = el("set-allow-rules-list");
-  if (listEl) {
-    const rules = Array.isArray(p.rules) ? p.rules : [];
-    if (!rules.length) {
-      listEl.innerHTML = `<span class="app-help">${p.workspaceActive ? "No project allowlist rules yet." : "Connect a working folder to add rules."}</span>`;
-    } else {
-      listEl.innerHTML = rules.map((r) => (
-        `<span class="perms-rule-chip">` +
-          `<span>${escapeHTML(r.display || r.pattern)}</span>` +
-          (canRules ? `<button class="perms-rule-remove" type="button" data-remove-rule="${escapeHTML(r.display || r.pattern)}" aria-label="Remove rule">&times;</button>` : "") +
-        `</span>`
-      )).join("");
-    }
-  }
-
-  const protInput = el("set-protected-input");
-  const protAdd = el("set-protected-add");
-  if (protInput) protInput.disabled = !canRules;
-  if (protAdd) protAdd.disabled = !canRules;
-  const protListEl = el("set-protected-list");
-  const protectedPaths = Array.isArray(p.protectedPaths) ? p.protectedPaths : [];
-  if (protListEl) {
-    if (!protectedPaths.length) {
-      protListEl.innerHTML = `<span class="app-help">${p.workspaceActive ? "No custom protected paths yet." : "Connect a working folder to protect specific files or folders."}</span>`;
-    } else {
-      protListEl.innerHTML = protectedPaths.map((pat) => (
-        `<span class="perms-rule-chip is-protected">` +
-          `<span>${escapeHTML(pat)}</span>` +
-          (canRules ? `<button class="perms-rule-remove" type="button" data-remove-protected="${escapeHTML(pat)}" aria-label="Remove protected path">&times;</button>` : "") +
-        `</span>`
-      )).join("");
-    }
-  }
-  workspacePane?.setProtectionState?.({
-    canConfigure: canRules,
-    protectedPaths,
-    builtInProtected: Array.isArray(p.builtInProtected) ? p.builtInProtected : [],
-  });
-}
-
-async function refreshPermissions() {
-  try {
-    const resp = await fetch("/v1/permissions");
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    state.permissions = {
-      canConfigure: Boolean(data.canConfigure),
-      workspaceActive: Boolean(data.workspaceActive),
-      workspaceName: data.workspaceName || null,
-      workspaceWritable: Boolean(data.workspaceWritable),
-      autoEdit: Boolean(data.autoEdit),
-      alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
-      rules: Array.isArray(data.rules) ? data.rules : [],
-      protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
-      builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
-    };
-    if (!state.modeUserSet) {
-      if (state.permissions.autoEdit && state.workspace?.writable) {
-        state.mode = "auto-edit";
-      } else if (state.mode === "auto-edit") {
-        state.mode = "ask";
-      }
-      syncModePill();
-    }
-    renderPermissionsUI();
-    return state.permissions;
-  } catch {
-    return null;
-  }
-}
-
-async function updatePermissions(patch) {
-  setPermissionsFeedback("");
-  try {
-    const resp = await fetch("/v1/permissions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const msg = data?.error?.message || `HTTP ${resp.status}`;
-      setPermissionsFeedback(msg, "error");
-      showToast(msg);
-      renderPermissionsUI();
-      return false;
-    }
-    state.permissions = {
-      canConfigure: Boolean(data.canConfigure),
-      workspaceActive: Boolean(data.workspaceActive),
-      workspaceName: data.workspaceName || null,
-      workspaceWritable: Boolean(data.workspaceWritable),
-      autoEdit: Boolean(data.autoEdit),
-      alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
-      rules: Array.isArray(data.rules) ? data.rules : [],
-      protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
-      builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
-    };
-    if (!state.modeUserSet) {
-      if (state.permissions.autoEdit && state.workspace?.writable) {
-        state.mode = "auto-edit";
-      } else if (state.mode === "auto-edit") {
-        state.mode = "ask";
-      }
-      syncModePill();
-    }
-    renderPermissionsUI();
-    if (patch.autoEdit === true) {
-      showToast("Auto-edit is on. Locked lines still ask.");
-    } else if (patch.autoEdit === false) {
-      showToast("Auto-edit is off.");
-    } else if (patch.alwaysAllowWeb === true) {
-      showToast("Web browsing set to always allow.");
-    } else if (patch.alwaysAllowWeb === false) {
-      showToast("Web browsing set to ask each time.");
-    }
-    return true;
-  } catch (err) {
-    const msg = err?.message || "Could not update permissions.";
-    setPermissionsFeedback(msg, "error");
-    renderPermissionsUI();
-    return false;
-  }
-}
-
-async function addPermissionRuleFromInput() {
-  const input = el("set-allow-rule-input");
-  const raw = (input?.value || "").trim();
-  if (!raw) return;
-  const ok = await updatePermissions({ addRule: raw });
-  if (ok && input) {
-    input.value = "";
-    setPermissionsFeedback(`Added ${raw} to project allowlist.`, "ok");
-  }
-}
-
-async function addProtectedPathFromInput() {
-  const input = el("set-protected-input");
-  const raw = (input?.value || "").trim();
-  if (!raw) return;
-  const ok = await updatePermissions({ addProtected: raw });
-  if (ok && input) {
-    input.value = "";
-    setPermissionsFeedback(`Protected ${raw}. Edits will always ask first.`, "ok");
-  }
-}
-
-function setSkillsFeedback(message, kind = "") {
-  const fb = el("set-skills-feedback");
-  if (!fb) return;
-  fb.className = "web-search-feedback" + (kind ? ` is-${kind}` : "");
-  fb.textContent = message || "";
-  fb.hidden = !message;
-}
-
-function renderSkillsSettingsUI() {
-  const listEl = el("set-skills-list");
-  const detailsEl = el("set-skill-details");
-  if (detailsEl) detailsEl.hidden = !state.skillsCanManage;
-  if (!listEl) return;
-  const skills = Array.isArray(state.skills) ? state.skills : [];
-  if (!skills.length) {
-    listEl.innerHTML = `<span class="app-help">No slash skills loaded.</span>`;
-    return;
-  }
-  listEl.innerHTML = skills.map((s) => {
-    const isCustom = s.source && s.source !== "built-in";
-    const planBadge = s.preferredMode === "plan" ? `<span class="skills-settings-badge is-plan">Plan</span>` : "";
-    const catBadge = s.category ? `<span class="skills-settings-badge">${escapeHTML(s.category)}</span>` : "";
-    const srcBadge = s.source ? `<span class="skills-settings-badge">${escapeHTML(s.source)}</span>` : "";
-    const delBtn = isCustom && state.skillsCanManage
-      ? `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-delete-skill="${escapeHTML(s.name)}">Remove</button>`
-      : "";
-    return (
-      `<div class="skills-settings-item">` +
-        `<div class="skills-settings-main">` +
-          `<div class="skills-settings-head">` +
-            `<span class="skills-settings-name">/${escapeHTML(s.name)}</span>` +
-            `${catBadge}${srcBadge}${planBadge}` +
-          `</div>` +
-          `<span class="skills-settings-desc">${escapeHTML(s.description || "")}</span>` +
-        `</div>` +
-        `${delBtn}` +
-      `</div>`
-    );
-  }).join("");
-}
-
-async function saveCustomSkillFromSettings() {
-  setSkillsFeedback("");
-  const nameEl = el("set-skill-name");
-  const descEl = el("set-skill-desc");
-  const promptEl = el("set-skill-prompt");
-  const planEl = el("set-skill-plan");
-  const name = (nameEl?.value || "").trim().replace(/^\/+/, "");
-  const description = (descEl?.value || "").trim();
-  const prompt = (promptEl?.value || "").trim();
-  if (!name || !prompt) {
-    setSkillsFeedback("Enter both a skill name and instructions.", "error");
-    return;
-  }
-  try {
-    const resp = await fetch("/v1/skills", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name,
-        description,
-        prompt,
-        preferredMode: planEl?.checked ? "plan" : null,
-      }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      setSkillsFeedback(data?.error?.message || `HTTP ${resp.status}`, "error");
-      return;
-    }
-    state.skills = Array.isArray(data.skills) ? data.skills : state.skills;
-    state.skillsCanManage = Boolean(data.canManage);
-    renderSkillsSettingsUI();
-  renderCanvasPaletteSettings();
-    const savedName = name.toLowerCase();
-    if (nameEl) nameEl.value = "";
-    if (descEl) descEl.value = "";
-    if (promptEl) promptEl.value = "";
-    if (planEl) planEl.checked = false;
-    setSkillsFeedback(`Saved /${savedName}. Type /${savedName} in chat to run it.`, "ok");
-    showToast(`Saved skill /${savedName}`);
-  } catch (err) {
-    setSkillsFeedback(err?.message || "Could not save skill.", "error");
-  }
-}
-
-async function deleteCustomSkillFromSettings(name) {
-  if (!name) return;
-  setSkillsFeedback("");
-  try {
-    const resp = await fetch("/v1/skills", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "delete", name }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      setSkillsFeedback(data?.error?.message || `HTTP ${resp.status}`, "error");
-      return;
-    }
-    state.skills = Array.isArray(data.skills) ? data.skills : state.skills;
-    state.skillsCanManage = Boolean(data.canManage);
-    renderSkillsSettingsUI();
-  renderCanvasPaletteSettings();
-    setSkillsFeedback(`Removed /${name}.`, "ok");
-    showToast(`Removed skill /${name}`);
-  } catch (err) {
-    setSkillsFeedback(err?.message || "Could not remove skill.", "error");
-  }
-}
-
-function openSettingsModal() {
-  closeToolsPopover();
-  el("set-system").value = state.sessionSystemPrompt !== null ? state.sessionSystemPrompt : state.settings.systemPrompt;
-  el("set-temp").value = String(state.settings.temperature);
-  el("set-max-tokens").value = state.settings.maxTokens ? String(state.settings.maxTokens) : "";
-  const webKeyInput = el("set-web-key");
-  if (webKeyInput) webKeyInput.value = "";
-  setWebSearchFeedback("");
-  setPermissionsFeedback("");
-  setSkillsFeedback("");
-  renderSkillsSettingsUI();
-  renderCanvasPaletteSettings();
-  const ctxSelect = el("set-context");
-  if (ctxSelect) {
-    ctxSelect.dataset.dirty = "false";
-    ctxSelect.onchange = () => { ctxSelect.dataset.dirty = "true"; };
-  }
-  renderSettingsContextInfo();
-  void pollModelHealthOnce();
-  void refreshWebSearchStatus();
-  void refreshPermissions();
-  void refreshSkills();
-
-  const disabledSet = getDisabledToolsSet();
-  const list = el("settings-tools");
-  list.innerHTML = state.tools.map((t) => {
-    const name = t.function.name;
-    const isEnabled = Boolean(state.settings.tools) && !disabledSet.has(name);
-    const checked = isEnabled ? " checked" : "";
-    const desc = t.function.description || "";
-    return `<label class="app-check tools-item">` +
-      `<input type="checkbox" value="${escapeHTML(name)}"${checked}>` +
-      `<span class="tools-item-text">` +
-        `<span class="tools-item-name">${escapeHTML(name)}</span>` +
-        `<span class="tools-item-desc">${escapeHTML(desc)}</span>` +
-      `</span>` +
-    `</label>`;
-  }).join("");
-
-  el("settings-modal").showModal();
-}
-
-async function saveSettingsModal() {
-  const saveBtn = el("settings-save");
-  const ctxSelect = el("set-context");
-  const nextContextMode = ctxSelect ? ctxSelect.value : state.contextMode;
-  const contextChanged = Boolean(ctxSelect) && nextContextMode !== (state.contextMode || "auto");
-  const pendingWebKey = (el("set-web-key")?.value || "").trim();
-  if (pendingWebKey) {
-    const ok = await saveTavilyKeyFromSettings(pendingWebKey);
-    if (!ok) return;
-  }
-
-  state.settings.systemPrompt = el("set-system").value;
-  state.sessionSystemPrompt = null;
-  state.settings.temperature = Math.max(0, Math.min(2, Number(el("set-temp").value) || 0));
-  const rawMax = el("set-max-tokens").value.trim();
-  if (!rawMax) {
-    state.settings.maxTokens = null;
-  } else {
-    const parsedMax = Math.floor(Number(rawMax));
-    state.settings.maxTokens = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.max(64, parsedMax) : null;
-  }
-  state.settings.version = 4;
-
-  const checked = new Set();
-  for (const cb of el("settings-tools").querySelectorAll("input[type=checkbox]:checked")) {
-    checked.add(cb.value);
-  }
-  const allNames = state.tools.map((t) => t.function?.name || t.name).filter(Boolean);
-  if (checked.size === 0 && allNames.length > 0) {
-    state.settings.tools = false;
-    state.settings.disabledTools = allNames;
-  } else {
-    state.settings.tools = true;
-    state.settings.disabledTools = allNames.filter((n) => !checked.has(n));
-  }
-  saveSettings();
-  syncToolsPill();
-
-  if (contextChanged) {
-    if (saveBtn) {
-      saveBtn.disabled = true;
-      saveBtn.textContent = "Applying...";
-    }
-    try {
-      await applyServerContext(nextContextMode);
-      el("settings-modal").close();
-      showToast(`Context set to ${formatContextTokens(state.contextWindow)}`);
-    } catch (err) {
-      showToast(err?.message || "Could not update context window");
-    } finally {
-      if (saveBtn) {
-        saveBtn.disabled = false;
-        saveBtn.textContent = "Save";
-      }
-    }
-    return;
-  }
-
-  el("settings-modal").close();
-  showToast("Settings saved");
-}
-
 function openLightbox(src, alt) {
-  closeToolsPopover();
   state.lightboxZoom = 1;
   const img = el("lightbox-img");
   img.src = src;
@@ -22236,7 +21507,7 @@ function openLightbox(src, alt) {
   img.style.transform = "scale(1)";
   el("lightbox-title").textContent = alt || src;
   el("lightbox-open").href = src;
-  el("lightbox").showModal();
+  openDialogClean(el("lightbox"));
 }
 
 function setLightboxZoom(next) {
@@ -22244,431 +21515,6 @@ function setLightboxZoom(next) {
   el("lightbox-img").style.transform = `scale(${state.lightboxZoom})`;
 }
 
-// --- Utilities -------------------------------------------------------------
-
-function flashCopiedBlock(block) {
-  if (!block) return;
-  block.dataset.copied = "true";
-  clearTimeout(block._copyTimer);
-  block._copyTimer = setTimeout(() => {
-    delete block.dataset.copied;
-  }, 1500);
-}
-
-async function copyText(text, btn) {
-  let ok = false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      ok = true;
-    }
-  } catch {}
-  if (!ok) {
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.setAttribute("readonly", "");
-      ta.style.position = "fixed";
-      ta.style.top = "0";
-      ta.style.left = "0";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      ta.setSelectionRange(0, ta.value.length);
-      ok = document.execCommand("copy");
-      ta.remove();
-    } catch {}
-  }
-  if (!ok) {
-    showToast("Could not access clipboard");
-    return false;
-  }
-  if (btn) {
-    const span = btn.querySelector("span");
-    const prev = span?.textContent;
-    btn.dataset.copied = "true";
-    if (span) span.textContent = "Copied";
-    setTimeout(() => {
-      delete btn.dataset.copied;
-      if (span && prev) span.textContent = prev;
-    }, 1500);
-  }
-  return true;
-}
-
-let toastTimer = null;
-function showToast(message, tone = "") {
-  const wrap = el("toast-wrap");
-  const toast = wrap?.querySelector(".app-toast");
-  if (toast) {
-    toast.classList.remove("app-toast--success", "app-toast--warning", "app-toast--danger", "app-toast--info");
-    if (tone) toast.classList.add(`app-toast--${tone}`);
-  }
-  el("toast-text").textContent = message;
-  wrap.classList.add("is-visible");
-  clearTimeout(toastTimer);
-  const ms = message.length > 50 ? 4200 : 2200;
-  toastTimer = setTimeout(() => wrap.classList.remove("is-visible"), ms);
-}
-
-// --- Context compaction (Pi-style) -----------------------------------------
-
-const COMPACT_TOOL_MAX_CHARS = 2000;
-
-function formatCompactTokens(n) {
-  const v = Math.max(0, Math.round(Number(n) || 0));
-  if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
-  return String(v);
-}
-
-function estimateMessageTokens(msg) {
-  if (!msg) return 0;
-  let chars = 0;
-  if (typeof msg.content === "string") {
-    chars += msg.content.length;
-  } else if (Array.isArray(msg.content)) {
-    for (const part of msg.content) {
-      if (part?.type === "text" && part.text) chars += part.text.length;
-      else if (part?.type === "image_url") chars += 4800;
-    }
-  }
-  if (Array.isArray(msg.tool_calls)) {
-    for (const tc of msg.tool_calls) {
-      chars += String(tc?.function?.name || "").length + String(tc?.function?.arguments || "").length;
-    }
-  }
-  const divisor = msg.role === "tool" ? 2 : 4;
-  return Math.max(1, Math.ceil(chars / divisor)) + 4;
-}
-
-function computeWebReadByteBudget(usedTokens, toolCount = 1) {
-  const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
-  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
-  const usable = Math.max(0, ctxWin - reserve - Math.max(0, usedTokens));
-  const share = Math.max(512, Math.floor(usable / Math.max(4, Math.max(1, toolCount) * 2)));
-  const respCap = computeWebToolByteBudget(usedTokens, toolCount);
-  const rawBudget = Math.min(share * 2, Math.floor(respCap * 0.62));
-  return Math.max(1024, Math.min(50 * 1024, rawBudget));
-}
-
-function computeWebToolByteBudget(usedTokens, toolCount = 1) {
-  const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
-  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
-  const usable = Math.max(0, ctxWin - reserve - Math.max(0, usedTokens));
-  const share = Math.max(768, Math.floor(usable / Math.max(3, Math.max(1, toolCount) * 2)));
-  return Math.max(1536, Math.min(80 * 1024, share * 2));
-}
-
-function safeSliceHead(str, maxLen) {
-  let out = str.slice(0, maxLen);
-  if (out.length > 0) {
-    const code = out.charCodeAt(out.length - 1);
-    if (code >= 0xD800 && code <= 0xDBFF) out = out.slice(0, -1);
-  }
-  return out;
-}
-
-function safeSliceTail(str, startIdx) {
-  let idx = Math.max(0, startIdx);
-  if (idx < str.length) {
-    const code = str.charCodeAt(idx);
-    if (code >= 0xDC00 && code <= 0xDFFF) idx += 1;
-  }
-  return str.slice(idx);
-}
-
-function trimWebToolPayload(text, toolName, maxChars) {
-  const str = String(text || "");
-  const cap = Math.max(512, maxChars);
-  if (str.length <= cap) return str;
-  let hint = "\n... [tool output trimmed to fit remaining context]";
-  if (toolName === "workspace_read_file") {
-    hint = "\n... [output trimmed to fit remaining context; call workspace_read_file with offset and limit, or outline: true / workspace_search_files]";
-  } else if (toolName === "workspace_search_files") {
-    hint = "\n... [search output trimmed to fit remaining context; narrow with path, glob, or files_only: true]";
-  } else if (toolName === "workspace_git") {
-    hint = "\n... [git output trimmed to fit remaining context; narrow with path, stat: true, or limit]";
-  }
-  if (toolName === "workspace_read_file") {
-    const approxSuffix = `\n[... ${str.length} chars omitted]${hint}`;
-    const keep = Math.max(256, cap - approxSuffix.length);
-    let cut = safeSliceHead(str, keep);
-    const nl = cut.lastIndexOf("\n");
-    if (nl > cut.length / 2) cut = cut.slice(0, nl);
-    const omitted = Math.max(1, str.length - cut.length);
-    return `${cut}\n[... ${omitted} chars omitted]${hint}`;
-  }
-  // 60/40 head-and-tail truncation for diffs, searches, logs, and web pages.
-  const approxMarker = `\n\n[... ${str.length} chars omitted ...]${hint}\n\n`;
-  const keepTotal = Math.max(256, cap - approxMarker.length);
-  const headBudget = Math.max(128, Math.floor(keepTotal * 0.6));
-  const tailBudget = Math.max(96, keepTotal - headBudget);
-  let head = safeSliceHead(str, headBudget);
-  const hnl = head.lastIndexOf("\n");
-  if (hnl > head.length / 2) head = head.slice(0, hnl);
-  let tail = safeSliceTail(str, Math.max(head.length, str.length - tailBudget));
-  const tnl = tail.indexOf("\n");
-  if (tnl >= 0 && tnl < tail.length / 2) tail = tail.slice(tnl + 1);
-  const omitted = Math.max(1, str.length - head.length - tail.length);
-  return `${head}\n\n[... ${omitted} chars omitted ...]${hint}\n\n${tail}`;
-}
-
-function webToolResponseSucceeded(body) {
-  const trimmed = String(body || "").trim();
-  if (!trimmed) return false;
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (parsed && typeof parsed === "object") {
-      if (typeof parsed.error === "string" && parsed.error.length > 0) return false;
-      if (parsed.ok === false || parsed.declined === true) return false;
-    }
-  } catch {}
-  return true;
-}
-
-function microCompactWebMessages(ctxWin, overheadTokens = 0, { keepRecentToolRounds = 2, force = false } = {}) {
-  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
-  const targetMax = Math.max(1024, ctxWin - reserve);
-  const extra = Math.max(0, Number(overheadTokens) || 0);
-  if (!force && estimateMessagesTokens(state.messages) + extra <= targetMax) return false;
-
-  const responseByCallId = new Map();
-  for (let i = 0; i < state.messages.length; i++) {
-    const m = state.messages[i];
-    if (m?.role === "tool" && m.tool_call_id) {
-      responseByCallId.set(m.tool_call_id, m.content);
-    }
-  }
-
-  const callsById = new Map();
-  const latestMutatedByPath = new Map();
-  const latestReadByKey = new Map();
-  for (let i = 0; i < state.messages.length; i++) {
-    const m = state.messages[i];
-    if (m?.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
-    for (const tc of m.tool_calls) {
-      const name = tc?.function?.name || "";
-      let args = {};
-      try {
-        args = typeof tc?.function?.arguments === "string" ? JSON.parse(tc.function.arguments) : (tc?.function?.arguments || {});
-      } catch {}
-      const path = typeof args?.path === "string" ? args.path.trim() : "";
-      const normPath = path.replace(/\\/g, "/").replace(/^(\.\/)+/, "").toLowerCase();
-      const readKey = name === "workspace_read_file" && normPath
-        ? `${normPath}#${Number(args.offset) || 1}#${Number(args.limit) || 0}#${args.outline ? 1 : 0}`
-        : null;
-      const succeeded = tc?.id ? webToolResponseSucceeded(responseByCallId.get(tc.id)) : false;
-      if (succeeded) {
-        if ((name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "render_report") && normPath) {
-          latestMutatedByPath.set(normPath, i);
-        }
-        if (readKey) latestReadByKey.set(readKey, i);
-      }
-      if (tc?.id) callsById.set(tc.id, { name, path, normPath, readKey });
-    }
-  }
-
-  // Group contiguous `role === "tool"` messages into tool rounds so parallel tool calls
-  // in the newest rounds stay protected together.
-  const rounds = [];
-  let curRound = null;
-  for (let i = 0; i < state.messages.length; i++) {
-    if (state.messages[i]?.role === "tool") {
-      if (!curRound) {
-        curRound = [];
-        rounds.push(curRound);
-      }
-      curRound.push(i);
-    } else {
-      curRound = null;
-    }
-  }
-  const protectedRoundStart = Math.max(0, rounds.length - Math.max(0, keepRecentToolRounds));
-  let changed = false;
-  for (let r = 0; r < rounds.length; r++) {
-    const isStale = r < protectedRoundStart;
-    for (const idx of rounds[r]) {
-      const msg = state.messages[idx];
-      const body = String(msg?.content || "");
-      if (body.length <= 300) continue;
-      const meta = callsById.get(msg.tool_call_id);
-      const isSuperseded = Boolean(
-        meta?.name === "workspace_read_file" && (
-          (meta.normPath && (latestMutatedByPath.get(meta.normPath) ?? -1) > idx) ||
-          (meta.readKey && (latestReadByKey.get(meta.readKey) ?? -1) > idx)
-        )
-      );
-      const stillOver = force || (estimateMessagesTokens(state.messages) + extra > targetMax);
-      if (!isSuperseded && !(isStale && stillOver)) continue;
-
-      const kb = Math.max(1, Math.round(body.length / 1024));
-      let stub;
-      if (isSuperseded && meta?.path) {
-        stub = `[Superseded: ${meta.path} was edited or re-read later in this session]`;
-      } else if (msg.name === "workspace_read_file") {
-        try {
-          const j = JSON.parse(body);
-          const fp = j.path || meta?.path || "file";
-          stub = (j.startLine && j.endLine && j.totalLines)
-            ? `[Cleared earlier read of ${fp} (lines ${j.startLine}-${j.endLine} of ${j.totalLines}, ${kb}KB) to free context; pass offset=${j.startLine} to re-read]`
-            : `[Cleared earlier read of ${fp} (${kb}KB) to free context; re-read if needed]`;
-        } catch {
-          stub = `[Cleared earlier workspace_read_file output (${kb}KB) to free context; re-read if needed]`;
-        }
-      } else {
-        stub = `[Cleared earlier ${msg.name || "tool"} output (${kb}KB) to free context; re-run if needed]`;
-      }
-      if (stub.length < body.length) {
-        state.messages[idx] = { ...msg, content: stub };
-        changed = true;
-      }
-    }
-  }
-  return changed;
-}
-
-function trimWebOversizedToolMessages(ctxWin, overheadTokens = 0, targetMaxOverride = null) {
-  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
-  const defaultTarget = Math.max(1024, ctxWin - reserve);
-  const targetMax = targetMaxOverride != null ? Math.max(1024, Math.min(targetMaxOverride, defaultTarget)) : defaultTarget;
-  const extra = Math.max(0, Number(overheadTokens) || 0);
-  const toolIndices = [];
-  for (let i = 0; i < state.messages.length; i++) {
-    if (state.messages[i]?.role === "tool") toolIndices.push(i);
-  }
-  if (!toolIndices.length) return false;
-  // Identify the newest contiguous tool round so parallel calls in the latest round are treated evenly.
-  let newestRoundStart = toolIndices[toolIndices.length - 1];
-  for (let p = toolIndices.length - 2; p >= 0; p--) {
-    if (toolIndices[p] === toolIndices[p + 1] - 1) newestRoundStart = toolIndices[p];
-    else break;
-  }
-  let didTrimAny = false;
-  for (let p = 0; p < toolIndices.length; p++) {
-    const total = estimateMessagesTokens(state.messages) + extra;
-    if (total <= targetMax) break;
-    const idx = toolIndices[p];
-    const msg = state.messages[idx];
-    const isNewest = idx >= newestRoundStart;
-    const curToks = estimateMessageTokens(msg);
-    const excess = total - targetMax;
-    const desiredToks = isNewest ? Math.max(512, curToks - excess - 256) : Math.min(curToks, 320);
-    if (desiredToks >= curToks) continue;
-    const trimmed = trimWebToolPayload(msg.content, msg.name || "", Math.max(512, desiredToks * 2));
-    if (trimmed.length < String(msg.content || "").length) {
-      state.messages[idx] = { ...msg, content: trimmed };
-      didTrimAny = true;
-    }
-  }
-  return didTrimAny;
-}
-
-function estimateMessagesTokens(list) {
-  return (list || []).reduce((acc, m) => acc + estimateMessageTokens(m), 0);
-}
-
-function extractWebFileOps(messages, prevRead = [], prevModified = []) {
-  const read = new Set(prevRead);
-  const modified = new Set(prevModified);
-  for (const m of messages || []) {
-    if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
-    for (const tc of m.tool_calls) {
-      const name = tc?.function?.name || "";
-      let args = {};
-      try {
-        args = typeof tc?.function?.arguments === "string" ? JSON.parse(tc.function.arguments) : (tc?.function?.arguments || {});
-      } catch {}
-      const path = typeof args?.path === "string" ? args.path.trim() : "";
-      if (!path) continue;
-      if (name === "workspace_read_file" || name === "workspace_list_files") read.add(path);
-      else if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "render_report") modified.add(path);
-    }
-  }
-  const readFiles = [...read].filter((f) => !modified.has(f)).sort();
-  const modifiedFiles = [...modified].sort();
-  return { readFiles, modifiedFiles };
-}
-
-function extractMessageText(content) {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => (part && typeof part === "object" && part.type === "text" && typeof part.text === "string") ? part.text : "")
-      .filter(Boolean)
-      .join("\n");
-  }
-  return "";
-}
-
-function serializeMessagesForCompaction(messages, maxChars = 48000) {
-  const parts = [];
-  for (const m of messages || []) {
-    if (m.role === "system") continue;
-    if (m.role === "user") {
-      const text = extractMessageText(m.content).trim();
-      if (text) parts.push(`[User]: ${text}`);
-    } else if (m.role === "assistant") {
-      const text = extractMessageText(m.content).trim();
-      if (text) parts.push(`[Assistant]: ${text}`);
-      if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
-        const calls = m.tool_calls.map((tc) => `${tc.function?.name || "tool"}(${summarizeToolArgs(tc.function?.arguments)})`).join("; ");
-        parts.push(`[Assistant tool calls]: ${calls}`);
-      }
-    } else if (m.role === "tool") {
-      const raw = String(m.content || "").trim();
-      let body = raw;
-      if (raw.length > COMPACT_TOOL_MAX_CHARS) {
-        const headChars = Math.max(128, Math.floor((COMPACT_TOOL_MAX_CHARS - 48) * 0.6));
-        const tailChars = Math.max(64, (COMPACT_TOOL_MAX_CHARS - 48) - headChars);
-        const omitted = Math.max(1, raw.length - headChars - tailChars);
-        body = `${safeSliceHead(raw, headChars)}\n\n[... ${omitted} more characters truncated]\n\n${safeSliceTail(raw, raw.length - tailChars)}`;
-      }
-      const label = m.name ? `[Tool result (${m.name})]` : "[Tool result]";
-      parts.push(`${label}: ${body}`);
-    }
-  }
-  const joined = parts.join("\n\n");
-  if (joined.length <= maxChars) return joined;
-  return `[... ${joined.length - maxChars} earlier characters omitted ...]\n\n${safeSliceTail(joined, joined.length - maxChars)}`;
-}
-
-function stripFileOpsXML(text) {
-  return String(text || "")
-    .replace(/\s*<read-files>[\s\S]*?<\/read-files>/g, "")
-    .replace(/\s*<modified-files>[\s\S]*?<\/modified-files>/g, "")
-    .trim();
-}
-
-function appendCompactionCard(info, insertBeforeEl = null) {
-  const thread = el("thread");
-  if (!thread) return;
-  const card = document.createElement("div");
-  card.className = "compaction-card";
-  card.dataset.open = "false";
-  const msPart = typeof info.elapsedMs === "number" && info.elapsedMs > 0
-    ? ` · ${info.elapsedMs < 1000 ? `${Math.max(1, Math.round(info.elapsedMs))}ms` : `${(info.elapsedMs / 1000).toFixed(1)}s`}`
-    : "";
-  const label = `Compacted context · ${formatCompactTokens(info.tokensBefore)} -> ${formatCompactTokens(info.tokensAfter)} tokens${msPart}`;
-  card.innerHTML =
-    `<button class="compaction-toggle" type="button" aria-expanded="false">` +
-      `<span class="compaction-label">${escapeHTML(label)}</span>` +
-      `<span class="compaction-chevron">${ICONS.chevronRight}</span>` +
-    `</button>` +
-    `<div class="compaction-body md">${renderMarkdown(info.summary)}</div>`;
-  const btn = card.querySelector(".compaction-toggle");
-  btn.addEventListener("click", () => {
-    const next = card.dataset.open !== "true";
-    card.dataset.open = String(next);
-    btn.setAttribute("aria-expanded", String(next));
-  });
-  if (insertBeforeEl && insertBeforeEl.parentNode === thread) {
-    thread.insertBefore(card, insertBeforeEl);
-  } else {
-    thread.appendChild(card);
-  }
-  scrollToBottom();
-}
 
 async function compactWebConversation({ reason = "threshold", customInstructions = "", activeUserRequest = "", signal = null, insertBeforeEl = null } = {}) {
   const msgs = state.messages;
@@ -23261,7 +22107,6 @@ function openModelPickerMenu() {
   const modelBtn = el("model-btn");
   const modelList = el("model-options");
   if (!modelList || !modelBtn) return;
-  closeToolsPopover();
   closeAttachPopover();
   const ctxPop = el("ctx-popover");
   if (ctxPop) ctxPop.hidden = true;
@@ -23453,7 +22298,7 @@ function runSlashCommand(cmd, arg) {
 
     case "/tools": {
       if (!arg) {
-        openToolsPopover();
+        openSettingsModal("tools");
         return;
       }
       if (/^(on|all|enable)$/i.test(arg)) {
@@ -23468,7 +22313,7 @@ function runSlashCommand(cmd, arg) {
         syncToolsPill();
         showToast("Local tools turned off");
       } else {
-        openToolsPopover();
+        openSettingsModal("tools");
       }
       return;
     }
@@ -23640,518 +22485,79 @@ function runSlashCommand(cmd, arg) {
   }
 }
 
-// --- Scheduled Local Tasks (Cron UI) ---
+// --- Modular controller wiring ---------------------------------------------
 
-let cronPollTimer = null;
-let cronCanManage = true;
+const {
+  updateWorkspaceModalNoteForPath,
+  renderWorkspaceModalFiles,
+  renderWorkspaceDirList,
+  loadWorkspaceDirBrowser,
+  toggleWorkspaceDirBrowser,
+  openWorkspaceModal,
+  browseWorkspaceFolder,
+  saveWorkspaceFromModal,
+  clearWorkspaceFromModal,
+} = createWorkspaceModalController({
+  closeAttachPopover,
+  initTools,
+  isWorkspaceFileAttached,
+  refreshPermissions: () => refreshPermissions(),
+  updateWorkspacePill,
+});
 
-function initCronUI() {
-  const modal = el("cron-modal");
-  const btn = el("cron-btn");
-  if (!modal || !btn) return;
+const {
+  formatContextTokens,
+  renderSettingsContextInfo,
+  applyServerContext,
+  attachWebSearchAuthCTA,
+  refreshWebSearchStatus,
+  setWebEnabled,
+  setWebSearchFeedback,
+  startTavilyOAuth,
+  saveTavilyKeyFromSettings,
+  clearTavilyCredentials,
+  matchesProjectWebRule,
+  refreshPermissions,
+  updatePermissions,
+  addPermissionRuleFromInput,
+  addProtectedPathFromInput,
+  renderSkillsSettingsUI,
+  saveCustomSkillFromSettings,
+  deleteCustomSkillFromSettings,
+  openSettingsModal,
+  saveSettingsModal,
+} = createSettingsModalController({
+  getDisabledToolsSet,
+  pollModelHealthOnce,
+  refreshSkills,
+  renderCanvasPaletteSettings,
+  selectSettingsTab,
+  syncModePill,
+  syncOptionsPopover,
+  syncThemeSettingsUI,
+  syncToolsPill,
+  updateSettingsToolsCount,
+  getWorkspacePane: () => workspacePane,
+});
 
-  btn.addEventListener("click", openCronModal);
-  el("cron-close")?.addEventListener("click", closeCronModal);
-  modal.addEventListener("close", () => {
-    if (cronPollTimer) {
-      clearInterval(cronPollTimer);
-      cronPollTimer = null;
-    }
-  });
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) closeCronModal();
-  });
+const {
+  initCronUI,
+  openCronModal,
+} = createScheduleController({
+  modelDisplayName,
+});
 
-  el("cron-presets")?.addEventListener("click", (e) => {
-    const pill = e.target.closest("[data-cron-preset]");
-    if (!pill) return;
-    const val = pill.dataset.cronPreset || "";
-    const inp = el("cron-schedule-input");
-    if (inp) inp.value = val;
-    for (const p of el("cron-presets").querySelectorAll("[data-cron-preset]")) {
-      p.setAttribute("aria-pressed", String(p === pill));
-    }
-  });
-
-  el("cron-schedule-input")?.addEventListener("input", () => {
-    const val = (el("cron-schedule-input")?.value || "").trim().toLowerCase();
-    for (const p of el("cron-presets")?.querySelectorAll("[data-cron-preset]") || []) {
-      p.setAttribute("aria-pressed", String((p.dataset.cronPreset || "").toLowerCase() === val));
-    }
-  });
-
-  el("cron-create-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const errEl = el("cron-form-err");
-    if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
-    const schedule = (el("cron-schedule-input")?.value || "").trim();
-    const prompt = (el("cron-prompt-input")?.value || "").trim();
-    const name = (el("cron-name-input")?.value || "").trim();
-    if (!schedule || !prompt) return;
-    const submitBtn = el("cron-submit-btn");
-    if (submitBtn) submitBtn.disabled = true;
-    try {
-      const resp = await fetch("/v1/cron", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          schedule,
-          prompt,
-          name: name || null,
-          model: state.activeModel,
-          edition: state.activeEdition,
-          dir: state.workspace?.active ? state.workspace.path : null,
-          readOnly: true,
-          tools: true,
-        }),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        if (errEl) {
-          errEl.textContent = data?.error?.message || "Could not create schedule.";
-          errEl.hidden = false;
-        }
-        return;
-      }
-      if (el("cron-prompt-input")) el("cron-prompt-input").value = "";
-      if (el("cron-name-input")) el("cron-name-input").value = "";
-      showToast(`Scheduled "${data.name || schedule}"`);
-      await refreshCronList();
-    } catch (err) {
-      if (errEl) {
-        errEl.textContent = err?.message || "Failed to save schedule.";
-        errEl.hidden = false;
-      }
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
-    }
-  });
-
-  el("cron-list")?.addEventListener("click", async (e) => {
-    const actBtn = e.target.closest("[data-cron-act]");
-    if (!actBtn) return;
-    const id = actBtn.dataset.cronId;
-    const act = actBtn.dataset.cronAct;
-    if (!id || !act) return;
-    actBtn.disabled = true;
-    try {
-      if (act === "run") {
-        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/run`, { method: "POST" });
-        if (resp.ok) showToast("Started scheduled task");
-        else {
-          const d = await resp.json().catch(() => ({}));
-          showToast(d?.error?.message || "Could not start task");
-        }
-      } else if (act === "cancel") {
-        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/cancel`, { method: "POST" });
-        if (resp.ok) showToast("Cancelled running task");
-      } else if (act === "pause" || act === "resume") {
-        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/toggle`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: act === "resume" }),
-        });
-        if (resp.ok) showToast(act === "resume" ? "Resumed schedule" : "Paused schedule");
-      } else if (act === "delete") {
-        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/delete`, { method: "POST" });
-        if (resp.ok) showToast("Removed schedule");
-      }
-      await refreshCronList();
-    } finally {
-      actBtn.disabled = false;
-    }
-  });
-
-  // Initial lightweight fetch to show count badge on toolbar.
-  void refreshCronList();
-}
-
-function openCronModal() {
-  const modal = el("cron-modal");
-  if (!modal) return;
-  const hint = el("cron-context-hint");
-  if (hint) {
-    const model = modelDisplayName(state.activeModel);
-    const folder = state.workspace?.active ? ` in ${state.workspace.displayName} (read-only)` : "";
-    hint.textContent = `Uses ${model}${folder}. Runs locally, even when closed.`;
-  }
-  if (!modal.open) modal.showModal();
-  void refreshCronList();
-  if (cronPollTimer) clearInterval(cronPollTimer);
-  cronPollTimer = setInterval(() => {
-    if (modal.open) void refreshCronList();
-  }, 2500);
-}
-
-function closeCronModal() {
-  const modal = el("cron-modal");
-  if (modal?.open) modal.close();
-}
-
-async function refreshCronList() {
-  try {
-    const resp = await fetch("/v1/cron");
-    if (!resp.ok) return;
-    const data = await resp.json();
-    cronCanManage = Boolean(data.canManage);
-    const items = Array.isArray(data.jobs) ? data.jobs : [];
-    const activeCount = items.filter((it) => it.job?.enabled || it.running).length;
-    const anyRunning = items.some((it) => it.running);
-
-    const badge = el("cron-btn-count");
-    const btn = el("cron-btn");
-    if (badge) {
-      badge.textContent = String(activeCount);
-      badge.hidden = activeCount === 0;
-    }
-    if (btn) {
-      btn.classList.toggle("is-cron-running", anyRunning);
-    }
-
-    const createForm = el("cron-create-form");
-    if (createForm) createForm.hidden = !cronCanManage;
-
-    const listEl = el("cron-list");
-    if (!listEl) return;
-    if (!items.length) {
-      const emptyHTML = `<div class="cron-empty">No scheduled tasks yet. Tip: use <code>da cron</code> to schedule from your terminal.</div>`;
-      if (listEl.dataset.lastHtml !== emptyHTML) {
-        listEl.innerHTML = emptyHTML;
-        listEl.dataset.lastHtml = emptyHTML;
-      }
-      return;
-    }
-
-    const openDetailsIds = new Set();
-    for (const det of listEl.querySelectorAll("details.cron-last-run[open]")) {
-      if (det.dataset.cronDetailsId) openDetailsIds.add(det.dataset.cronDetailsId);
-    }
-
-    const rendered = items.map((item) => {
-      const j = item.job;
-      const running = Boolean(item.running);
-      const statusClass = running
-        ? "is-running"
-        : (!j.enabled ? "is-paused" : (j.lastStatus === "error" ? "is-error" : "is-ok"));
-      const statusLabel = running
-        ? "Running now"
-        : (!j.enabled ? "Paused" : (item.nextIn ? `Next ${item.nextIn}` : "Scheduled"));
-      const actions = cronCanManage
-        ? (running
-            ? `<button class="app-btn ws-btn-decline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="cancel">Cancel</button>`
-            : `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="run">Run now</button>` +
-              `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="${j.enabled ? "pause" : "resume"}">${j.enabled ? "Pause" : "Resume"}</button>` +
-              `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="delete">Delete</button>`)
-        : "";
-      const isOpenAttr = openDetailsIds.has(j.id) ? " open" : "";
-      const lastSummary = j.lastSummary
-        ? `<details class="cron-last-run" data-cron-details-id="${escapeHTML(j.id)}"${isOpenAttr}><summary>Last run (${escapeHTML(j.lastStatus || "done")}) · ${escapeHTML(j.lastSummary.slice(0, 90))}${j.lastSummary.length > 90 ? "..." : ""}</summary><pre class="tool-pre">${escapeHTML((item.recentRuns?.[0]?.output || j.lastSummary || "").trim())}</pre></details>`
-        : "";
-      return (
-        `<div class="cron-item ${statusClass}">` +
-          `<div class="cron-item-head">` +
-            `<div class="cron-item-title-row">` +
-              `<span class="cron-status-dot ${statusClass}" aria-hidden="true"></span>` +
-              `<strong class="cron-item-name">${escapeHTML(j.name)}</strong>` +
-              `<code class="cron-item-id">${escapeHTML(j.id)}</code>` +
-            `</div>` +
-            `<div class="cron-item-actions">${actions}</div>` +
-          `</div>` +
-          `<div class="cron-item-meta">` +
-            `<span>${escapeHTML(j.scheduleSummary || j.schedule)}</span>` +
-            `<span>·</span>` +
-            `<span>${escapeHTML(statusLabel)}</span>` +
-            (j.model ? `<span>·</span><span>${escapeHTML(j.model)}</span>` : "") +
-          `</div>` +
-          `<p class="cron-item-prompt">${escapeHTML(j.prompt)}</p>` +
-          lastSummary +
-        `</div>`
-      );
-    }).join("");
-
-    // Skip DOM replacement when nothing changed so open details, text selection, and focus stay stable.
-    if (listEl.dataset.lastHtml !== rendered) {
-      listEl.innerHTML = rendered;
-      listEl.dataset.lastHtml = rendered;
-    }
-  } catch {}
-}
-
-// --- Unified CLI & Web Chat Sessions ---
-
-function formatRelativeTime(unixSeconds) {
-  const diff = Math.max(0, Math.round(Date.now() / 1000 - Number(unixSeconds || 0)));
-  if (diff < 60) return "just now";
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  if (diff < 86400 * 7) return `${Math.floor(diff / 86400)}d ago`;
-  try {
-    return new Date(unixSeconds * 1000).toLocaleDateString();
-  } catch {
-    return "";
-  }
-}
-
-function initSessionsUI() {
-  const btn = el("sessions-btn");
-  const modal = el("sessions-modal");
-  if (!btn || !modal) return;
-
-  btn.addEventListener("click", () => void openSessionsModal());
-  el("sessions-close")?.addEventListener("click", () => modal.close());
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) modal.close();
-  });
-  el("sessions-new-btn")?.addEventListener("click", () => {
-    clearChat();
-    modal.close();
-    showToast("Started a new chat");
-  });
-  el("sessions-search")?.addEventListener("input", () => renderSessionsList());
-  el("sessions-list")?.addEventListener("click", (e) => {
-    const row = e.target.closest("[data-session-id]");
-    if (!row) return;
-    const id = row.getAttribute("data-session-id");
-    if (id) void loadUnifiedSession(id);
-  });
-
-  void refreshSessions(true);
-}
-
-async function refreshSessions(quiet = false) {
-  try {
-    const resp = await fetch("/v1/sessions?limit=30");
-    if (resp.status === 403) {
-      state.sessionsAvailable = false;
-      const btn = el("sessions-btn");
-      if (btn) btn.hidden = true;
-      return false;
-    }
-    if (!resp.ok) return false;
-    const data = await resp.json();
-    state.sessionsAvailable = true;
-    state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
-    const btn = el("sessions-btn");
-    if (btn) btn.hidden = false;
-    if (!quiet) renderSessionsList();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function openSessionsModal() {
-  closeToolsPopover();
-  const modal = el("sessions-modal");
-  if (!modal) return;
-  const search = el("sessions-search");
-  if (search) search.value = "";
-  const listEl = el("sessions-list");
-  if (listEl && !state.sessions.length) {
-    listEl.innerHTML = `<div class="app-help">Loading chat history...</div>`;
-  }
-  const ok = await refreshSessions(true);
-  if (!ok && !state.sessionsAvailable) {
-    showToast("Chat history is only available on the host machine or your own Tailscale account.");
-    return;
-  }
-  renderSessionsList();
-  modal.showModal();
-  setTimeout(() => el("sessions-search")?.focus(), 40);
-}
-
-function renderSessionsList() {
-  const listEl = el("sessions-list");
-  if (!listEl) return;
-  const q = (el("sessions-search")?.value || "").trim().toLowerCase();
-  const filtered = (state.sessions || []).filter((s) => {
-    if (!q) return true;
-    return (
-      String(s.title || "").toLowerCase().includes(q) ||
-      String(s.preview || "").toLowerCase().includes(q) ||
-      String(s.model || "").toLowerCase().includes(q) ||
-      String(s.workspaceName || "").toLowerCase().includes(q)
-    );
-  });
-  if (!filtered.length) {
-    listEl.innerHTML = `<div class="app-help">${q ? "No matching chats." : "No saved CLI or Web Chat sessions yet."}</div>`;
-    return;
-  }
-  listEl.innerHTML = filtered.map((s) => {
-    const isCurrent = state.sessionId && state.sessionId === s.id;
-    const modelLabel = s.displayName || s.model || "Local model";
-    const turnsLabel = `${s.turnCount} turn${s.turnCount === 1 ? "" : "s"}`;
-    const wsBadge = s.workspaceName ? `<span class="skills-settings-badge">${escapeHTML(s.workspaceName)}</span>` : "";
-    const curBadge = isCurrent ? `<span class="skills-settings-badge is-plan">Current</span>` : "";
-    return (
-      `<button class="session-row${isCurrent ? " is-current" : ""}" type="button" data-session-id="${escapeHTML(s.id)}">` +
-        `<div class="session-row-top">` +
-          `<span class="session-row-title">${escapeHTML(s.title || "(untitled chat)")}</span>` +
-          `<span class="session-row-time">${escapeHTML(formatRelativeTime(s.updatedAt))}</span>` +
-        `</div>` +
-        `<div class="session-row-meta">` +
-          `<span>${escapeHTML(modelLabel)}</span>` +
-          `<span>·</span>` +
-          `<span>${escapeHTML(turnsLabel)}</span>` +
-          `${wsBadge}${curBadge}` +
-        `</div>` +
-        (s.preview ? `<div class="session-row-preview">${escapeHTML(s.preview)}</div>` : "") +
-      `</button>`
-    );
-  }).join("");
-}
-
-function appendRestoredAssistantTurn(markdownText) {
-  const turn = document.createElement("div");
-  turn.className = "turn turn--assistant";
-  const stack = document.createElement("div");
-  stack.className = "assistant-stack";
-  const prose = document.createElement("div");
-  prose.className = "md";
-  prose.innerHTML = renderMarkdown(markdownText || "");
-  hydrateMarkdown(prose);
-  stack.appendChild(prose);
-  if (markdownText) {
-    const foot = document.createElement("div");
-    foot.className = "turn-foot";
-    foot.innerHTML =
-      `<span class="turn-metrics"></span>` +
-      `<span class="turn-actions">` +
-        `<button class="turn-action" type="button" data-copy-turn>${ICONS.copy}<span>Copy</span></button>` +
-      `</span>`;
-    foot.querySelector("[data-copy-turn]")?.addEventListener("click", (e) => {
-      copyText(markdownText, e.currentTarget);
-    });
-    stack.appendChild(foot);
-  }
-  turn.appendChild(stack);
-  el("thread").appendChild(turn);
-}
-
-async function loadUnifiedSession(id) {
-  if (state.busy) {
-    showToast("Wait for the current reply to finish before switching sessions");
-    return;
-  }
-  const loadSeq = ++state.sessionLoadSeq;
-  try {
-    const resp = await fetch(`/v1/sessions/${encodeURIComponent(id)}`);
-    if (loadSeq !== state.sessionLoadSeq || state.busy) return;
-    if (!resp.ok) {
-      const err = await resp.json().catch(() => ({}));
-      showToast(err?.error?.message || "Could not load session");
-      return;
-    }
-    const detail = await resp.json();
-    if (loadSeq !== state.sessionLoadSeq || state.busy) return;
-
-    clearChat();
-    state.sessionId = detail.id;
-    state.chatTitle = detail.title || null;
-    state.chatTitleUpgraded = true;
-    state.chatTitleExplicit = Boolean(detail.nameIsExplicit);
-    state.sessionSystemPrompt = typeof detail.systemPrompt === "string" && detail.systemPrompt.trim()
-      ? detail.systemPrompt
-      : null;
-    applyPageTitle();
-
-    const empty = el("empty");
-    if (empty) empty.hidden = true;
-
-    if (detail.compactionSummary) {
-      state.compaction.summary = detail.compactionSummary;
-      state.messages.push(
-        { role: "user", content: `[Earlier conversation compacted]\n\n${detail.compactionSummary}` },
-        { role: "assistant", content: "Understood. I have the compacted context and will continue from here." }
-      );
-      const notice = document.createElement("div");
-      notice.className = "turn turn--assistant";
-      notice.innerHTML = `<div class="assistant-stack"><p class="app-help">Loaded compacted earlier context from this session.</p></div>`;
-      el("thread").appendChild(notice);
-    }
-
-    for (const t of (detail.turns || [])) {
-      if (t.user) {
-        state.messages.push({ role: "user", content: t.user });
-        state.lastUserDisplayText = t.user;
-        appendUserTurn(t.user, []);
-        const assistantBody = t.assistant || "(Tool actions completed in CLI session.)";
-        state.messages.push({ role: "assistant", content: assistantBody });
-        appendRestoredAssistantTurn(assistantBody);
-      } else if (t.assistant) {
-        state.messages.push({ role: "assistant", content: t.assistant });
-        appendRestoredAssistantTurn(t.assistant);
-      }
-    }
-
-    el("sessions-modal")?.close();
-    updateContextMeter();
-    state.pinnedToBottom = true;
-    scrollToBottom(true);
-    focusComposerInput();
-
-    const notes = [];
-    if (detail.workspaceName && (!state.workspace?.active || state.workspace.path !== detail.workspace)) {
-      notes.push(`folder: ${detail.workspaceName}`);
-    }
-    if (detail.model && detail.model !== state.activeModel) {
-      notes.push(`model: ${detail.displayName || detail.model}`);
-    }
-    const suffix = notes.length ? ` (${notes.join(", ")})` : "";
-    showToast(`Resumed "${detail.title || detail.id}"${suffix}`);
-  } catch {
-    if (loadSeq === state.sessionLoadSeq) {
-      showToast("Could not load session");
-    }
-  }
-}
-
-function persistUnifiedSessionTurn({ sessionSeq, userText, assistantText, modelMeta, usage, replaceLastTurn = false }) {
-  if (state.sessionsAvailable === false) return;
-  if (!userText || !assistantText) return;
-  state.sessionSaveChain = state.sessionSaveChain.then(async () => {
-    if (sessionSeq !== state.chatSessionSeq || state.sessionsAvailable === false) return;
-    try {
-      const effectiveSys = state.sessionSystemPrompt !== null
-        ? state.sessionSystemPrompt
-        : (state.settings?.systemPrompt || null);
-      const resp = await fetch("/v1/sessions/turn", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: state.sessionId,
-          title: state.chatTitleExplicit ? (state.chatTitle || null) : null,
-          userText,
-          assistantText,
-          model: modelMeta?.id || state.activeModel,
-          displayName: modelMeta?.displayName || null,
-          edition: state.activeEdition,
-          contextWindow: state.contextWindow || 32768,
-          systemPrompt: effectiveSys,
-          toolsEnabled: Boolean(state.settings?.tools),
-          webEnabled: Boolean(state.webEnabled),
-          promptTokens: usage?.prompt_tokens || 0,
-          completionTokens: usage?.completion_tokens || 0,
-          replaceLastTurn: Boolean(replaceLastTurn),
-        }),
-      });
-      if (resp.status === 403) {
-        state.sessionsAvailable = false;
-        const btn = el("sessions-btn");
-        if (btn) btn.hidden = true;
-        return;
-      }
-      if (!resp.ok) return;
-      const saved = await resp.json();
-      state.sessionsAvailable = true;
-      const btn = el("sessions-btn");
-      if (btn) btn.hidden = false;
-      if (sessionSeq === state.chatSessionSeq && saved?.sessionId) {
-        state.sessionId = saved.sessionId;
-      }
-    } catch {}
-  });
-}
+const {
+  initSessionsUI,
+  openSessionsModal,
+  persistUnifiedSessionTurn,
+} = createSessionsController({
+  clearChat,
+  appendUserTurn,
+  applyPageTitle,
+  focusComposerInput,
+  updateContextMeter,
+});
 
 init();
 """###,
@@ -25447,6 +23853,420 @@ export function createBenchmarkController({ boot, showToast, getTheme }) {
   return { open, close, toggle };
 }
 """###,
+        "js/compaction.js": ###"""
+/* ============================================================================
+ * Token estimation, tool output trimming, and Pi-style context compaction.
+ * ============================================================================ */
+
+import { ICONS } from "./icons.js";
+import { escapeHTML, renderMarkdown } from "./markdown.js";
+import { summarizeToolArgs } from "./tools.js";
+import { el, state, scrollToBottom } from "./state.js";
+
+// --- Context compaction (Pi-style) -----------------------------------------
+
+export const COMPACT_TOOL_MAX_CHARS = 2000;
+
+export function formatCompactTokens(n) {
+  const v = Math.max(0, Math.round(Number(n) || 0));
+  if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
+  return String(v);
+}
+
+export function estimateMessageTokens(msg) {
+  if (!msg) return 0;
+  let chars = 0;
+  if (typeof msg.content === "string") {
+    chars += msg.content.length;
+  } else if (Array.isArray(msg.content)) {
+    for (const part of msg.content) {
+      if (part?.type === "text" && part.text) chars += part.text.length;
+      else if (part?.type === "image_url") chars += 4800;
+    }
+  }
+  if (Array.isArray(msg.tool_calls)) {
+    for (const tc of msg.tool_calls) {
+      chars += String(tc?.function?.name || "").length + String(tc?.function?.arguments || "").length;
+    }
+  }
+  const divisor = msg.role === "tool" ? 2 : 4;
+  return Math.max(1, Math.ceil(chars / divisor)) + 4;
+}
+
+export function computeWebReadByteBudget(usedTokens, toolCount = 1) {
+  const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
+  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
+  const usable = Math.max(0, ctxWin - reserve - Math.max(0, usedTokens));
+  const share = Math.max(512, Math.floor(usable / Math.max(4, Math.max(1, toolCount) * 2)));
+  const respCap = computeWebToolByteBudget(usedTokens, toolCount);
+  const rawBudget = Math.min(share * 2, Math.floor(respCap * 0.62));
+  return Math.max(1024, Math.min(50 * 1024, rawBudget));
+}
+
+export function computeWebToolByteBudget(usedTokens, toolCount = 1) {
+  const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
+  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
+  const usable = Math.max(0, ctxWin - reserve - Math.max(0, usedTokens));
+  const share = Math.max(768, Math.floor(usable / Math.max(3, Math.max(1, toolCount) * 2)));
+  return Math.max(1536, Math.min(80 * 1024, share * 2));
+}
+
+export function safeSliceHead(str, maxLen) {
+  let out = str.slice(0, maxLen);
+  if (out.length > 0) {
+    const code = out.charCodeAt(out.length - 1);
+    if (code >= 0xD800 && code <= 0xDBFF) out = out.slice(0, -1);
+  }
+  return out;
+}
+
+export function safeSliceTail(str, startIdx) {
+  let idx = Math.max(0, startIdx);
+  if (idx < str.length) {
+    const code = str.charCodeAt(idx);
+    if (code >= 0xDC00 && code <= 0xDFFF) idx += 1;
+  }
+  return str.slice(idx);
+}
+
+export function trimWebToolPayload(text, toolName, maxChars) {
+  const str = String(text || "");
+  const cap = Math.max(512, maxChars);
+  if (str.length <= cap) return str;
+  let hint = "\n... [tool output trimmed to fit remaining context]";
+  if (toolName === "workspace_read_file") {
+    hint = "\n... [output trimmed to fit remaining context; call workspace_read_file with offset and limit, or outline: true / workspace_search_files]";
+  } else if (toolName === "workspace_search_files") {
+    hint = "\n... [search output trimmed to fit remaining context; narrow with path, glob, or files_only: true]";
+  } else if (toolName === "workspace_git") {
+    hint = "\n... [git output trimmed to fit remaining context; narrow with path, stat: true, or limit]";
+  }
+  if (toolName === "workspace_read_file") {
+    const approxSuffix = `\n[... ${str.length} chars omitted]${hint}`;
+    const keep = Math.max(256, cap - approxSuffix.length);
+    let cut = safeSliceHead(str, keep);
+    const nl = cut.lastIndexOf("\n");
+    if (nl > cut.length / 2) cut = cut.slice(0, nl);
+    const omitted = Math.max(1, str.length - cut.length);
+    return `${cut}\n[... ${omitted} chars omitted]${hint}`;
+  }
+  // 60/40 head-and-tail truncation for diffs, searches, logs, and web pages.
+  const approxMarker = `\n\n[... ${str.length} chars omitted ...]${hint}\n\n`;
+  const keepTotal = Math.max(256, cap - approxMarker.length);
+  const headBudget = Math.max(128, Math.floor(keepTotal * 0.6));
+  const tailBudget = Math.max(96, keepTotal - headBudget);
+  let head = safeSliceHead(str, headBudget);
+  const hnl = head.lastIndexOf("\n");
+  if (hnl > head.length / 2) head = head.slice(0, hnl);
+  let tail = safeSliceTail(str, Math.max(head.length, str.length - tailBudget));
+  const tnl = tail.indexOf("\n");
+  if (tnl >= 0 && tnl < tail.length / 2) tail = tail.slice(tnl + 1);
+  const omitted = Math.max(1, str.length - head.length - tail.length);
+  return `${head}\n\n[... ${omitted} chars omitted ...]${hint}\n\n${tail}`;
+}
+
+export function webToolResponseSucceeded(body) {
+  const trimmed = String(body || "").trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = JSON.parse(trimmed);
+    if (parsed && typeof parsed === "object") {
+      if (typeof parsed.error === "string" && parsed.error.length > 0) return false;
+      if (parsed.ok === false || parsed.declined === true) return false;
+    }
+  } catch {}
+  return true;
+}
+
+export function microCompactWebMessages(ctxWin, overheadTokens = 0, { keepRecentToolRounds = 2, force = false } = {}) {
+  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
+  const targetMax = Math.max(1024, ctxWin - reserve);
+  const extra = Math.max(0, Number(overheadTokens) || 0);
+  if (!force && estimateMessagesTokens(state.messages) + extra <= targetMax) return false;
+
+  const responseByCallId = new Map();
+  for (let i = 0; i < state.messages.length; i++) {
+    const m = state.messages[i];
+    if (m?.role === "tool" && m.tool_call_id) {
+      responseByCallId.set(m.tool_call_id, m.content);
+    }
+  }
+
+  const callsById = new Map();
+  const latestMutatedByPath = new Map();
+  const latestReadByKey = new Map();
+  for (let i = 0; i < state.messages.length; i++) {
+    const m = state.messages[i];
+    if (m?.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
+    for (const tc of m.tool_calls) {
+      const name = tc?.function?.name || "";
+      let args = {};
+      try {
+        args = typeof tc?.function?.arguments === "string" ? JSON.parse(tc.function.arguments) : (tc?.function?.arguments || {});
+      } catch {}
+      const path = typeof args?.path === "string" ? args.path.trim() : "";
+      const normPath = path.replace(/\\/g, "/").replace(/^(\.\/)+/, "").toLowerCase();
+      const readKey = name === "workspace_read_file" && normPath
+        ? `${normPath}#${Number(args.offset) || 1}#${Number(args.limit) || 0}#${args.outline ? 1 : 0}`
+        : null;
+      const succeeded = tc?.id ? webToolResponseSucceeded(responseByCallId.get(tc.id)) : false;
+      if (succeeded) {
+        if ((name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "render_report") && normPath) {
+          latestMutatedByPath.set(normPath, i);
+        }
+        if (readKey) latestReadByKey.set(readKey, i);
+      }
+      if (tc?.id) callsById.set(tc.id, { name, path, normPath, readKey });
+    }
+  }
+
+  // Group contiguous `role === "tool"` messages into tool rounds so parallel tool calls
+  // in the newest rounds stay protected together.
+  const rounds = [];
+  let curRound = null;
+  for (let i = 0; i < state.messages.length; i++) {
+    if (state.messages[i]?.role === "tool") {
+      if (!curRound) {
+        curRound = [];
+        rounds.push(curRound);
+      }
+      curRound.push(i);
+    } else {
+      curRound = null;
+    }
+  }
+  const protectedRoundStart = Math.max(0, rounds.length - Math.max(0, keepRecentToolRounds));
+  let changed = false;
+  for (let r = 0; r < rounds.length; r++) {
+    const isStale = r < protectedRoundStart;
+    for (const idx of rounds[r]) {
+      const msg = state.messages[idx];
+      const body = String(msg?.content || "");
+      if (body.length <= 300) continue;
+      const meta = callsById.get(msg.tool_call_id);
+      const isSuperseded = Boolean(
+        meta?.name === "workspace_read_file" && (
+          (meta.normPath && (latestMutatedByPath.get(meta.normPath) ?? -1) > idx) ||
+          (meta.readKey && (latestReadByKey.get(meta.readKey) ?? -1) > idx)
+        )
+      );
+      const stillOver = force || (estimateMessagesTokens(state.messages) + extra > targetMax);
+      if (!isSuperseded && !(isStale && stillOver)) continue;
+
+      const kb = Math.max(1, Math.round(body.length / 1024));
+      let stub;
+      if (isSuperseded && meta?.path) {
+        stub = `[Superseded: ${meta.path} was edited or re-read later in this session]`;
+      } else if (msg.name === "workspace_read_file") {
+        try {
+          const j = JSON.parse(body);
+          const fp = j.path || meta?.path || "file";
+          stub = (j.startLine && j.endLine && j.totalLines)
+            ? `[Cleared earlier read of ${fp} (lines ${j.startLine}-${j.endLine} of ${j.totalLines}, ${kb}KB) to free context; pass offset=${j.startLine} to re-read]`
+            : `[Cleared earlier read of ${fp} (${kb}KB) to free context; re-read if needed]`;
+        } catch {
+          stub = `[Cleared earlier workspace_read_file output (${kb}KB) to free context; re-read if needed]`;
+        }
+      } else {
+        stub = `[Cleared earlier ${msg.name || "tool"} output (${kb}KB) to free context; re-run if needed]`;
+      }
+      if (stub.length < body.length) {
+        state.messages[idx] = { ...msg, content: stub };
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
+export function trimWebOversizedToolMessages(ctxWin, overheadTokens = 0, targetMaxOverride = null) {
+  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
+  const defaultTarget = Math.max(1024, ctxWin - reserve);
+  const targetMax = targetMaxOverride != null ? Math.max(1024, Math.min(targetMaxOverride, defaultTarget)) : defaultTarget;
+  const extra = Math.max(0, Number(overheadTokens) || 0);
+  const toolIndices = [];
+  for (let i = 0; i < state.messages.length; i++) {
+    if (state.messages[i]?.role === "tool") toolIndices.push(i);
+  }
+  if (!toolIndices.length) return false;
+  // Identify the newest contiguous tool round so parallel calls in the latest round are treated evenly.
+  let newestRoundStart = toolIndices[toolIndices.length - 1];
+  for (let p = toolIndices.length - 2; p >= 0; p--) {
+    if (toolIndices[p] === toolIndices[p + 1] - 1) newestRoundStart = toolIndices[p];
+    else break;
+  }
+  let didTrimAny = false;
+  for (let p = 0; p < toolIndices.length; p++) {
+    const total = estimateMessagesTokens(state.messages) + extra;
+    if (total <= targetMax) break;
+    const idx = toolIndices[p];
+    const msg = state.messages[idx];
+    const isNewest = idx >= newestRoundStart;
+    const curToks = estimateMessageTokens(msg);
+    const excess = total - targetMax;
+    const desiredToks = isNewest ? Math.max(512, curToks - excess - 256) : Math.min(curToks, 320);
+    if (desiredToks >= curToks) continue;
+    const trimmed = trimWebToolPayload(msg.content, msg.name || "", Math.max(512, desiredToks * 2));
+    if (trimmed.length < String(msg.content || "").length) {
+      state.messages[idx] = { ...msg, content: trimmed };
+      didTrimAny = true;
+    }
+  }
+  return didTrimAny;
+}
+
+export function estimateMessagesTokens(list) {
+  return (list || []).reduce((acc, m) => acc + estimateMessageTokens(m), 0);
+}
+
+export function extractWebFileOps(messages, prevRead = [], prevModified = []) {
+  const read = new Set(prevRead);
+  const modified = new Set(prevModified);
+  for (const m of messages || []) {
+    if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
+    for (const tc of m.tool_calls) {
+      const name = tc?.function?.name || "";
+      let args = {};
+      try {
+        args = typeof tc?.function?.arguments === "string" ? JSON.parse(tc.function.arguments) : (tc?.function?.arguments || {});
+      } catch {}
+      const path = typeof args?.path === "string" ? args.path.trim() : "";
+      if (!path) continue;
+      if (name === "workspace_read_file" || name === "workspace_list_files") read.add(path);
+      else if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "render_report") modified.add(path);
+    }
+  }
+  const readFiles = [...read].filter((f) => !modified.has(f)).sort();
+  const modifiedFiles = [...modified].sort();
+  return { readFiles, modifiedFiles };
+}
+
+export function extractMessageText(content) {
+  if (typeof content === "string") return content;
+  if (Array.isArray(content)) {
+    return content
+      .map((part) => (part && typeof part === "object" && part.type === "text" && typeof part.text === "string") ? part.text : "")
+      .filter(Boolean)
+      .join("\n");
+  }
+  return "";
+}
+
+export function serializeMessagesForCompaction(messages, maxChars = 48000) {
+  const parts = [];
+  for (const m of messages || []) {
+    if (m.role === "system") continue;
+    if (m.role === "user") {
+      const text = extractMessageText(m.content).trim();
+      if (text) parts.push(`[User]: ${text}`);
+    } else if (m.role === "assistant") {
+      const text = extractMessageText(m.content).trim();
+      if (text) parts.push(`[Assistant]: ${text}`);
+      if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
+        const calls = m.tool_calls.map((tc) => `${tc.function?.name || "tool"}(${summarizeToolArgs(tc.function?.arguments)})`).join("; ");
+        parts.push(`[Assistant tool calls]: ${calls}`);
+      }
+    } else if (m.role === "tool") {
+      const raw = String(m.content || "").trim();
+      let body = raw;
+      if (raw.length > COMPACT_TOOL_MAX_CHARS) {
+        const headChars = Math.max(128, Math.floor((COMPACT_TOOL_MAX_CHARS - 48) * 0.6));
+        const tailChars = Math.max(64, (COMPACT_TOOL_MAX_CHARS - 48) - headChars);
+        const omitted = Math.max(1, raw.length - headChars - tailChars);
+        body = `${safeSliceHead(raw, headChars)}\n\n[... ${omitted} more characters truncated]\n\n${safeSliceTail(raw, raw.length - tailChars)}`;
+      }
+      const label = m.name ? `[Tool result (${m.name})]` : "[Tool result]";
+      parts.push(`${label}: ${body}`);
+    }
+  }
+  const joined = parts.join("\n\n");
+  if (joined.length <= maxChars) return joined;
+  return `[... ${joined.length - maxChars} earlier characters omitted ...]\n\n${safeSliceTail(joined, joined.length - maxChars)}`;
+}
+
+export function stripFileOpsXML(text) {
+  return String(text || "")
+    .replace(/\s*<read-files>[\s\S]*?<\/read-files>/g, "")
+    .replace(/\s*<modified-files>[\s\S]*?<\/modified-files>/g, "")
+    .trim();
+}
+
+export function appendCompactionCard(info, insertBeforeEl = null) {
+  const thread = el("thread");
+  if (!thread) return;
+  const card = document.createElement("div");
+  card.className = "compaction-card";
+  card.dataset.open = "false";
+  const msPart = typeof info.elapsedMs === "number" && info.elapsedMs > 0
+    ? ` · ${info.elapsedMs < 1000 ? `${Math.max(1, Math.round(info.elapsedMs))}ms` : `${(info.elapsedMs / 1000).toFixed(1)}s`}`
+    : "";
+  const label = `Compacted context · ${formatCompactTokens(info.tokensBefore)} -> ${formatCompactTokens(info.tokensAfter)} tokens${msPart}`;
+  card.innerHTML =
+    `<button class="compaction-toggle" type="button" aria-expanded="false">` +
+      `<span class="compaction-label">${escapeHTML(label)}</span>` +
+      `<span class="compaction-chevron">${ICONS.chevronRight}</span>` +
+    `</button>` +
+    `<div class="compaction-body md">${renderMarkdown(info.summary)}</div>`;
+  const btn = card.querySelector(".compaction-toggle");
+  btn.addEventListener("click", () => {
+    const next = card.dataset.open !== "true";
+    card.dataset.open = String(next);
+    btn.setAttribute("aria-expanded", String(next));
+  });
+  if (insertBeforeEl && insertBeforeEl.parentNode === thread) {
+    thread.insertBefore(card, insertBeforeEl);
+  } else {
+    thread.appendChild(card);
+  }
+  scrollToBottom();
+}
+"""###,
+        "js/file-icons.js": ###"""
+/* Semantic file-type icons for the Files inspector browser (Swarm macOS style). */
+
+const svg = (paths) =>
+  `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${paths}</svg>`;
+
+export const FILE_ICONS = {
+  search: svg(`<circle cx="11" cy="11" r="7"/><path d="M20 20l-4.2-4.2"/>`),
+  markdown: svg(`<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="M8 13h8"/><path d="M8 17h5"/>`),
+  code: svg(`<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/><path d="m10 13-2 2 2 2"/><path d="m14 13 2 2-2 2"/>`),
+  image: svg(`<rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="10" r="1.5"/><path d="m21 15-5-5-8 8"/>`),
+  media: svg(`<rect x="3" y="5" width="18" height="14" rx="2"/><polygon points="10,9 16,12 10,15" fill="currentColor" stroke="none"/>`),
+  doc: svg(`<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>`),
+};
+
+const CODE_EXTS = new Set([
+  "swift", "js", "mjs", "cjs", "ts", "tsx", "jsx", "py", "rb", "rs", "go",
+  "c", "h", "cpp", "hpp", "java", "kt", "sh", "bash", "zsh", "css", "scss",
+  "html", "htm", "json", "yml", "yaml", "toml", "sql", "xml",
+]);
+
+export function fileIconMeta(filePath, kind = "text") {
+  const name = String(filePath || "");
+  const ext = name.includes(".") ? name.split(".").pop().toLowerCase() : "";
+  if (kind === "image" || /^(png|jpe?g|webp|gif|svg|avif|heic)$/.test(ext)) {
+    return { svg: FILE_ICONS.image, cls: "is-media" };
+  }
+  if (kind === "audio" || kind === "video" || /^(mp3|wav|m4a|mp4|mov|webm)$/.test(ext)) {
+    return { svg: FILE_ICONS.media, cls: "is-media" };
+  }
+  if (ext === "md" || ext === "markdown" || ext === "mdx" || ext === "txt") {
+    return { svg: FILE_ICONS.markdown, cls: "is-md" };
+  }
+  if (CODE_EXTS.has(ext)) {
+    return { svg: FILE_ICONS.code, cls: "is-code" };
+  }
+  return { svg: FILE_ICONS.doc, cls: "" };
+}
+
+export function splitFilePath(fullPath) {
+  const p = String(fullPath || "");
+  const slash = p.lastIndexOf("/");
+  if (slash === -1) return { name: p, dir: "" };
+  return { name: p.slice(slash + 1), dir: p.slice(0, slash) };
+}
+"""###,
         "js/icons.js": ###"""
 /* Pixel mark, loaders, and 24px app icons. Icons follow the brand icon style:
  * 24px grid, 1.8 stroke, round caps and joins, no fill, currentColor. */
@@ -25502,6 +24322,13 @@ export const ICONS = {
   clock: icon(`<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>`),
   history: icon(`<path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/>`),
   shield: icon(`<path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/>`),
+  terminal: icon(`<path d="M5 7l5 5-5 5"/><path d="M12 17h7"/>`),
+  file: icon(`<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6"/>`),
+  pencil: icon(`<path d="M17 3a2.83 2.83 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z"/>`),
+  search: icon(`<circle cx="11" cy="11" r="7"/><path d="M20 20l-4.2-4.2"/>`),
+  list: icon(`<path d="M9 6h11"/><path d="M9 12h11"/><path d="M9 18h11"/><circle cx="4.5" cy="6" r="1" fill="currentColor" stroke="none"/><circle cx="4.5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4.5" cy="18" r="1" fill="currentColor" stroke="none"/>`),
+  alertCircle: icon(`<circle cx="12" cy="12" r="9"/><path d="M12 8v4"/><circle cx="12" cy="16" r="0.8" fill="currentColor" stroke="none"/>`),
+  lock: icon(`<rect x="5" y="11" width="14" height="9" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/>`),
 };
 """###,
         "js/markdown.js": ###"""
@@ -26280,6 +25107,2425 @@ export function renderMarkdown(source, inheritedRefs = null, options = {}) {
   }
 
   return out.join("\n");
+}
+"""###,
+        "js/schedule.js": ###"""
+/* ============================================================================
+ * Scheduled Local Tasks (Schedule / Cron) modal controller.
+ * ============================================================================ */
+
+import { escapeHTML } from "./markdown.js";
+import { el, state, showToast, openDialogClean } from "./state.js";
+
+export function createScheduleController({ modelDisplayName }) {
+  // --- Scheduled Local Tasks (Cron UI) ---
+
+  let cronPollTimer = null;
+  let cronCanManage = true;
+
+  function initCronUI() {
+    const modal = el("cron-modal");
+    const btn = el("cron-btn");
+    if (!modal || !btn) return;
+
+    btn.addEventListener("click", openCronModal);
+    el("cron-close")?.addEventListener("click", closeCronModal);
+    modal.addEventListener("close", () => {
+      if (cronPollTimer) {
+        clearInterval(cronPollTimer);
+        cronPollTimer = null;
+      }
+    });
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) closeCronModal();
+    });
+
+    el("cron-presets")?.addEventListener("click", (e) => {
+      const pill = e.target.closest("[data-cron-preset]");
+      if (!pill) return;
+      const val = pill.dataset.cronPreset || "";
+      const inp = el("cron-schedule-input");
+      if (inp) inp.value = val;
+      for (const p of el("cron-presets").querySelectorAll("[data-cron-preset]")) {
+        p.setAttribute("aria-pressed", String(p === pill));
+      }
+    });
+
+    el("cron-schedule-input")?.addEventListener("input", () => {
+      const val = (el("cron-schedule-input")?.value || "").trim().toLowerCase();
+      for (const p of el("cron-presets")?.querySelectorAll("[data-cron-preset]") || []) {
+        p.setAttribute("aria-pressed", String((p.dataset.cronPreset || "").toLowerCase() === val));
+      }
+    });
+
+    el("cron-create-form")?.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const errEl = el("cron-form-err");
+      if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+      const schedule = (el("cron-schedule-input")?.value || "").trim();
+      const prompt = (el("cron-prompt-input")?.value || "").trim();
+      const name = (el("cron-name-input")?.value || "").trim();
+      if (!schedule || !prompt) return;
+      const submitBtn = el("cron-submit-btn");
+      if (submitBtn) submitBtn.disabled = true;
+      try {
+        const resp = await fetch("/v1/cron", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            schedule,
+            prompt,
+            name: name || null,
+            model: state.activeModel,
+            edition: state.activeEdition,
+            dir: state.workspace?.active ? state.workspace.path : null,
+            readOnly: true,
+            tools: true,
+          }),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok) {
+          if (errEl) {
+            errEl.textContent = data?.error?.message || "Could not create schedule.";
+            errEl.hidden = false;
+          }
+          return;
+        }
+        if (el("cron-prompt-input")) el("cron-prompt-input").value = "";
+        if (el("cron-name-input")) el("cron-name-input").value = "";
+        showToast(`Scheduled "${data.name || schedule}"`);
+        await refreshCronList();
+      } catch (err) {
+        if (errEl) {
+          errEl.textContent = err?.message || "Failed to save schedule.";
+          errEl.hidden = false;
+        }
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+
+    el("cron-list")?.addEventListener("click", async (e) => {
+      const actBtn = e.target.closest("[data-cron-act]");
+      if (!actBtn) return;
+      const id = actBtn.dataset.cronId;
+      const act = actBtn.dataset.cronAct;
+      if (!id || !act) return;
+      actBtn.disabled = true;
+      try {
+        if (act === "run") {
+          const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/run`, { method: "POST" });
+          if (resp.ok) showToast("Started scheduled task");
+          else {
+            const d = await resp.json().catch(() => ({}));
+            showToast(d?.error?.message || "Could not start task");
+          }
+        } else if (act === "cancel") {
+          const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/cancel`, { method: "POST" });
+          if (resp.ok) showToast("Cancelled running task");
+        } else if (act === "pause" || act === "resume") {
+          const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/toggle`, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ enabled: act === "resume" }),
+          });
+          if (resp.ok) showToast(act === "resume" ? "Resumed schedule" : "Paused schedule");
+        } else if (act === "delete") {
+          const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/delete`, { method: "POST" });
+          if (resp.ok) showToast("Removed schedule");
+        }
+        await refreshCronList();
+      } finally {
+        actBtn.disabled = false;
+      }
+    });
+
+    // Initial lightweight fetch to show count badge on toolbar.
+    void refreshCronList();
+  }
+
+  function openCronModal() {
+    const modal = el("cron-modal");
+    if (!modal) return;
+    const hint = el("cron-context-hint");
+    if (hint) {
+      const model = modelDisplayName(state.activeModel);
+      const folder = state.workspace?.active ? ` in ${state.workspace.displayName} (read-only)` : "";
+      hint.textContent = `Uses ${model}${folder}. Runs locally, even when closed.`;
+    }
+    if (!modal.open) openDialogClean(modal);
+    void refreshCronList();
+    if (cronPollTimer) clearInterval(cronPollTimer);
+    cronPollTimer = setInterval(() => {
+      if (modal.open) void refreshCronList();
+    }, 2500);
+  }
+
+  function closeCronModal() {
+    const modal = el("cron-modal");
+    if (modal?.open) modal.close();
+  }
+
+  async function refreshCronList() {
+    try {
+      const resp = await fetch("/v1/cron");
+      if (!resp.ok) return;
+      const data = await resp.json();
+      cronCanManage = Boolean(data.canManage);
+      const items = Array.isArray(data.jobs) ? data.jobs : [];
+      const activeCount = items.filter((it) => it.job?.enabled || it.running).length;
+      const anyRunning = items.some((it) => it.running);
+
+      const badge = el("cron-btn-count");
+      const btn = el("cron-btn");
+      if (badge) {
+        badge.textContent = String(activeCount);
+        badge.hidden = activeCount === 0;
+      }
+      if (btn) {
+        btn.classList.toggle("is-cron-running", anyRunning);
+      }
+
+      const createForm = el("cron-create-form");
+      if (createForm) createForm.hidden = !cronCanManage;
+
+      const listEl = el("cron-list");
+      if (!listEl) return;
+      if (!items.length) {
+        const emptyHTML = `<div class="cron-empty">No scheduled tasks yet. Tip: use <code>da cron</code> to schedule from your terminal.</div>`;
+        if (listEl.dataset.lastHtml !== emptyHTML) {
+          listEl.innerHTML = emptyHTML;
+          listEl.dataset.lastHtml = emptyHTML;
+        }
+        return;
+      }
+
+      const openDetailsIds = new Set();
+      for (const det of listEl.querySelectorAll("details.cron-last-run[open]")) {
+        if (det.dataset.cronDetailsId) openDetailsIds.add(det.dataset.cronDetailsId);
+      }
+
+      const rendered = items.map((item) => {
+        const j = item.job;
+        const running = Boolean(item.running);
+        const statusClass = running
+          ? "is-running"
+          : (!j.enabled ? "is-paused" : (j.lastStatus === "error" ? "is-error" : "is-ok"));
+        const statusLabel = running
+          ? "Running now"
+          : (!j.enabled ? "Paused" : (item.nextIn ? `Next ${item.nextIn}` : "Scheduled"));
+        const actions = cronCanManage
+          ? (running
+              ? `<button class="app-btn ws-btn-decline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="cancel">Cancel</button>`
+              : `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="run">Run now</button>` +
+                `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="${j.enabled ? "pause" : "resume"}">${j.enabled ? "Pause" : "Resume"}</button>` +
+                `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="delete">Delete</button>`)
+          : "";
+        const isOpenAttr = openDetailsIds.has(j.id) ? " open" : "";
+        const lastSummary = j.lastSummary
+          ? `<details class="cron-last-run" data-cron-details-id="${escapeHTML(j.id)}"${isOpenAttr}><summary>Last run (${escapeHTML(j.lastStatus || "done")}) · ${escapeHTML(j.lastSummary.slice(0, 90))}${j.lastSummary.length > 90 ? "..." : ""}</summary><pre class="tool-pre">${escapeHTML((item.recentRuns?.[0]?.output || j.lastSummary || "").trim())}</pre></details>`
+          : "";
+        return (
+          `<div class="cron-item ${statusClass}">` +
+            `<div class="cron-item-head">` +
+              `<div class="cron-item-title-row">` +
+                `<span class="cron-status-dot ${statusClass}" aria-hidden="true"></span>` +
+                `<strong class="cron-item-name">${escapeHTML(j.name)}</strong>` +
+                `<code class="cron-item-id">${escapeHTML(j.id)}</code>` +
+              `</div>` +
+              `<div class="cron-item-actions">${actions}</div>` +
+            `</div>` +
+            `<div class="cron-item-meta">` +
+              `<span>${escapeHTML(j.scheduleSummary || j.schedule)}</span>` +
+              `<span>·</span>` +
+              `<span>${escapeHTML(statusLabel)}</span>` +
+              (j.model ? `<span>·</span><span>${escapeHTML(j.model)}</span>` : "") +
+            `</div>` +
+            `<p class="cron-item-prompt">${escapeHTML(j.prompt)}</p>` +
+            lastSummary +
+          `</div>`
+        );
+      }).join("");
+
+      // Skip DOM replacement when nothing changed so open details, text selection, and focus stay stable.
+      if (listEl.dataset.lastHtml !== rendered) {
+        listEl.innerHTML = rendered;
+        listEl.dataset.lastHtml = rendered;
+      }
+    } catch {}
+  }
+
+  return {
+    initCronUI,
+    openCronModal,
+    closeCronModal,
+    refreshCronList,
+  };
+}
+"""###,
+        "js/sessions.js": ###"""
+/* ============================================================================
+ * Unified CLI & Web Chat Sessions modal, transcript restore, and persistence.
+ * ============================================================================ */
+
+import { ICONS } from "./icons.js";
+import { escapeHTML, renderMarkdown, hydrateMarkdown } from "./markdown.js";
+import { el, state, copyText, showToast, scrollToBottom, openDialogClean } from "./state.js";
+
+export function createSessionsController({
+  clearChat,
+  appendUserTurn,
+  applyPageTitle,
+  focusComposerInput,
+  updateContextMeter,
+}) {
+  // --- Unified CLI & Web Chat Sessions ---
+
+  function formatRelativeTime(unixSeconds) {
+    const diff = Math.max(0, Math.round(Date.now() / 1000 - Number(unixSeconds || 0)));
+    if (diff < 60) return "just now";
+    if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
+    if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
+    if (diff < 86400 * 7) return `${Math.floor(diff / 86400)}d ago`;
+    try {
+      return new Date(unixSeconds * 1000).toLocaleDateString();
+    } catch {
+      return "";
+    }
+  }
+
+  function initSessionsUI() {
+    const btn = el("sessions-btn");
+    const modal = el("sessions-modal");
+    if (!btn || !modal) return;
+
+    btn.addEventListener("click", () => void openSessionsModal());
+    el("sessions-close")?.addEventListener("click", () => modal.close());
+    modal.addEventListener("click", (e) => {
+      if (e.target === modal) modal.close();
+    });
+    el("sessions-new-btn")?.addEventListener("click", () => {
+      clearChat();
+      modal.close();
+      showToast("Started a new chat");
+    });
+    el("sessions-search")?.addEventListener("input", () => renderSessionsList());
+    el("sessions-list")?.addEventListener("click", (e) => {
+      const row = e.target.closest("[data-session-id]");
+      if (!row) return;
+      const id = row.getAttribute("data-session-id");
+      if (id) void loadUnifiedSession(id);
+    });
+
+    void refreshSessions(true);
+  }
+
+  async function refreshSessions(quiet = false) {
+    try {
+      const resp = await fetch("/v1/sessions?limit=30");
+      if (resp.status === 403) {
+        state.sessionsAvailable = false;
+        const btn = el("sessions-btn");
+        if (btn) btn.hidden = true;
+        return false;
+      }
+      if (!resp.ok) return false;
+      const data = await resp.json();
+      state.sessionsAvailable = true;
+      state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
+      const btn = el("sessions-btn");
+      if (btn) btn.hidden = false;
+      if (!quiet) renderSessionsList();
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  async function openSessionsModal() {
+    const modal = el("sessions-modal");
+    if (!modal) return;
+    const search = el("sessions-search");
+    if (search) search.value = "";
+    const listEl = el("sessions-list");
+    if (listEl && !state.sessions.length) {
+      listEl.innerHTML = `<div class="app-help">Loading chat history...</div>`;
+    }
+    const ok = await refreshSessions(true);
+    if (!ok && !state.sessionsAvailable) {
+      showToast("Chat history is only available on the host machine or your own Tailscale account.");
+      return;
+    }
+    renderSessionsList();
+    openDialogClean(modal);
+    setTimeout(() => el("sessions-search")?.focus(), 40);
+  }
+
+  function renderSessionsList() {
+    const listEl = el("sessions-list");
+    if (!listEl) return;
+    const q = (el("sessions-search")?.value || "").trim().toLowerCase();
+    const filtered = (state.sessions || []).filter((s) => {
+      if (!q) return true;
+      return (
+        String(s.title || "").toLowerCase().includes(q) ||
+        String(s.preview || "").toLowerCase().includes(q) ||
+        String(s.model || "").toLowerCase().includes(q) ||
+        String(s.workspaceName || "").toLowerCase().includes(q)
+      );
+    });
+    if (!filtered.length) {
+      listEl.innerHTML = `<div class="app-help">${q ? "No matching chats." : "No saved CLI or Web Chat sessions yet."}</div>`;
+      return;
+    }
+    listEl.innerHTML = filtered.map((s) => {
+      const isCurrent = state.sessionId && state.sessionId === s.id;
+      const modelLabel = s.displayName || s.model || "Local model";
+      const turnsLabel = `${s.turnCount} turn${s.turnCount === 1 ? "" : "s"}`;
+      const wsBadge = s.workspaceName ? `<span class="skills-settings-badge">${escapeHTML(s.workspaceName)}</span>` : "";
+      const curBadge = isCurrent ? `<span class="skills-settings-badge is-plan">Current</span>` : "";
+      return (
+        `<button class="session-row${isCurrent ? " is-current" : ""}" type="button" data-session-id="${escapeHTML(s.id)}">` +
+          `<div class="session-row-top">` +
+            `<span class="session-row-title">${escapeHTML(s.title || "(untitled chat)")}</span>` +
+            `<span class="session-row-time">${escapeHTML(formatRelativeTime(s.updatedAt))}</span>` +
+          `</div>` +
+          `<div class="session-row-meta">` +
+            `<span>${escapeHTML(modelLabel)}</span>` +
+            `<span>·</span>` +
+            `<span>${escapeHTML(turnsLabel)}</span>` +
+            `${wsBadge}${curBadge}` +
+          `</div>` +
+          (s.preview ? `<div class="session-row-preview">${escapeHTML(s.preview)}</div>` : "") +
+        `</button>`
+      );
+    }).join("");
+  }
+
+  function appendRestoredAssistantTurn(markdownText) {
+    const turn = document.createElement("div");
+    turn.className = "turn turn--assistant";
+    const stack = document.createElement("div");
+    stack.className = "assistant-stack";
+    const prose = document.createElement("div");
+    prose.className = "md";
+    prose.innerHTML = renderMarkdown(markdownText || "");
+    hydrateMarkdown(prose);
+    stack.appendChild(prose);
+    if (markdownText) {
+      const foot = document.createElement("div");
+      foot.className = "turn-foot";
+      foot.innerHTML =
+        `<span class="turn-metrics"></span>` +
+        `<span class="turn-actions">` +
+          `<button class="turn-action" type="button" data-copy-turn>${ICONS.copy}<span>Copy</span></button>` +
+        `</span>`;
+      foot.querySelector("[data-copy-turn]")?.addEventListener("click", (e) => {
+        copyText(markdownText, e.currentTarget);
+      });
+      stack.appendChild(foot);
+    }
+    turn.appendChild(stack);
+    el("thread").appendChild(turn);
+  }
+
+  async function loadUnifiedSession(id) {
+    if (state.busy) {
+      showToast("Wait for the current reply to finish before switching sessions");
+      return;
+    }
+    const loadSeq = ++state.sessionLoadSeq;
+    try {
+      const resp = await fetch(`/v1/sessions/${encodeURIComponent(id)}`);
+      if (loadSeq !== state.sessionLoadSeq || state.busy) return;
+      if (!resp.ok) {
+        const err = await resp.json().catch(() => ({}));
+        showToast(err?.error?.message || "Could not load session");
+        return;
+      }
+      const detail = await resp.json();
+      if (loadSeq !== state.sessionLoadSeq || state.busy) return;
+
+      clearChat();
+      state.sessionId = detail.id;
+      state.chatTitle = detail.title || null;
+      state.chatTitleUpgraded = true;
+      state.chatTitleExplicit = Boolean(detail.nameIsExplicit);
+      state.sessionSystemPrompt = typeof detail.systemPrompt === "string" && detail.systemPrompt.trim()
+        ? detail.systemPrompt
+        : null;
+      applyPageTitle();
+
+      const empty = el("empty");
+      if (empty) empty.hidden = true;
+
+      if (detail.compactionSummary) {
+        state.compaction.summary = detail.compactionSummary;
+        state.messages.push(
+          { role: "user", content: `[Earlier conversation compacted]\n\n${detail.compactionSummary}` },
+          { role: "assistant", content: "Understood. I have the compacted context and will continue from here." }
+        );
+        const notice = document.createElement("div");
+        notice.className = "turn turn--assistant";
+        notice.innerHTML = `<div class="assistant-stack"><p class="app-help">Loaded compacted earlier context from this session.</p></div>`;
+        el("thread").appendChild(notice);
+      }
+
+      for (const t of (detail.turns || [])) {
+        if (t.user) {
+          state.messages.push({ role: "user", content: t.user });
+          state.lastUserDisplayText = t.user;
+          appendUserTurn(t.user, []);
+          const assistantBody = t.assistant || "(Tool actions completed in CLI session.)";
+          state.messages.push({ role: "assistant", content: assistantBody });
+          appendRestoredAssistantTurn(assistantBody);
+        } else if (t.assistant) {
+          state.messages.push({ role: "assistant", content: t.assistant });
+          appendRestoredAssistantTurn(t.assistant);
+        }
+      }
+
+      el("sessions-modal")?.close();
+      updateContextMeter();
+      state.pinnedToBottom = true;
+      scrollToBottom(true);
+      focusComposerInput();
+
+      const notes = [];
+      if (detail.workspaceName && (!state.workspace?.active || state.workspace.path !== detail.workspace)) {
+        notes.push(`folder: ${detail.workspaceName}`);
+      }
+      if (detail.model && detail.model !== state.activeModel) {
+        notes.push(`model: ${detail.displayName || detail.model}`);
+      }
+      const suffix = notes.length ? ` (${notes.join(", ")})` : "";
+      showToast(`Resumed "${detail.title || detail.id}"${suffix}`);
+    } catch {
+      if (loadSeq === state.sessionLoadSeq) {
+        showToast("Could not load session");
+      }
+    }
+  }
+
+  function persistUnifiedSessionTurn({ sessionSeq, userText, assistantText, modelMeta, usage, replaceLastTurn = false }) {
+    if (state.sessionsAvailable === false) return;
+    if (!userText || !assistantText) return;
+    state.sessionSaveChain = state.sessionSaveChain.then(async () => {
+      if (sessionSeq !== state.chatSessionSeq || state.sessionsAvailable === false) return;
+      try {
+        const effectiveSys = state.sessionSystemPrompt !== null
+          ? state.sessionSystemPrompt
+          : (state.settings?.systemPrompt || null);
+        const resp = await fetch("/v1/sessions/turn", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            sessionId: state.sessionId,
+            title: state.chatTitleExplicit ? (state.chatTitle || null) : null,
+            userText,
+            assistantText,
+            model: modelMeta?.id || state.activeModel,
+            displayName: modelMeta?.displayName || null,
+            edition: state.activeEdition,
+            contextWindow: state.contextWindow || 32768,
+            systemPrompt: effectiveSys,
+            toolsEnabled: Boolean(state.settings?.tools),
+            webEnabled: Boolean(state.webEnabled),
+            promptTokens: usage?.prompt_tokens || 0,
+            completionTokens: usage?.completion_tokens || 0,
+            replaceLastTurn: Boolean(replaceLastTurn),
+          }),
+        });
+        if (resp.status === 403) {
+          state.sessionsAvailable = false;
+          const btn = el("sessions-btn");
+          if (btn) btn.hidden = true;
+          return;
+        }
+        if (!resp.ok) return;
+        const saved = await resp.json();
+        state.sessionsAvailable = true;
+        const btn = el("sessions-btn");
+        if (btn) btn.hidden = false;
+        if (sessionSeq === state.chatSessionSeq && saved?.sessionId) {
+          state.sessionId = saved.sessionId;
+        }
+      } catch {}
+    });
+  }
+
+  return {
+    initSessionsUI,
+    refreshSessions,
+    openSessionsModal,
+    loadUnifiedSession,
+    persistUnifiedSessionTurn,
+  };
+}
+"""###,
+        "js/settings-modal.js": ###"""
+/* ============================================================================
+ * Unified 4-tab Chat Settings modal: General, Permissions, Web, and Tools.
+ * ============================================================================ */
+
+import { escapeHTML } from "./markdown.js";
+import { CONTEXT_PRESETS, el, state, saveSettings, showToast, openDialogClean } from "./state.js";
+
+export function createSettingsModalController({
+  getDisabledToolsSet,
+  pollModelHealthOnce,
+  refreshSkills,
+  renderCanvasPaletteSettings,
+  selectSettingsTab,
+  syncModePill,
+  syncOptionsPopover,
+  syncThemeSettingsUI,
+  syncToolsPill,
+  updateSettingsToolsCount,
+  getWorkspacePane,
+}) {
+  const workspacePaneProxy = () => getWorkspacePane();
+  // --- Settings and lightbox -------------------------------------------------
+
+  function formatContextTokens(n) {
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (n >= 1048576 && n % 1048576 === 0) return `${n / 1048576}M`;
+    if (n >= 1024) return `${Math.round(n / 1024)}K`;
+    return String(n);
+  }
+
+  function renderSettingsContextSelect() {
+    const selectEl = el("set-context");
+    if (!selectEl) return;
+    const maxPos = Number(state.maxContextWindow) || 0;
+    const active = Number(state.contextWindow) || 0;
+    const currentMode = (state.contextMode || "auto").toLowerCase();
+    const prevValue = selectEl.dataset.dirty === "true" ? selectEl.value : currentMode;
+
+    const opts = [{ value: "auto", label: "Auto (recommended)" }];
+    const cap = maxPos > 0 ? maxPos : Math.max(active, 131072);
+    let includedMax = false;
+    for (const tokens of CONTEXT_PRESETS) {
+      if (tokens > cap) continue;
+      const isModelMax = maxPos > 0 && tokens === maxPos;
+      if (isModelMax) includedMax = true;
+      const tag = isModelMax ? `${formatContextTokens(tokens)} (model max)` : formatContextTokens(tokens);
+      opts.push({ value: String(tokens), label: tag });
+    }
+    if (maxPos > 0 && !includedMax) {
+      opts.push({ value: "max", label: `${formatContextTokens(maxPos)} (model max)` });
+    } else if (maxPos === 0) {
+      opts.push({ value: "max", label: "Max (model limit)" });
+    }
+
+    const desired = prevValue || currentMode || "auto";
+    if (desired !== "auto" && desired !== "max" && !opts.some((o) => o.value === desired)) {
+      const n = Number(desired);
+      const label = Number.isFinite(n) && n > 0 ? `${formatContextTokens(n)} (custom)` : desired;
+      opts.push({ value: desired, label });
+    }
+
+    selectEl.innerHTML = opts
+      .map((o) => `<option value="${escapeHTML(o.value)}">${escapeHTML(o.label)}</option>`)
+      .join("");
+    selectEl.value = opts.some((o) => o.value === desired) ? desired : "auto";
+  }
+
+  function renderSettingsContextInfo() {
+    const summaryEl = el("set-context-summary");
+    const noteEl = el("set-context-note");
+    renderSettingsContextSelect();
+    if (!summaryEl || !noteEl) return;
+    const active = Number(state.contextWindow) || 0;
+    const maxPos = Number(state.maxContextWindow) || 0;
+    if (maxPos > active && active > 0) {
+      summaryEl.textContent = `Active: ${formatContextTokens(active)} of ${formatContextTokens(maxPos)} tokens`;
+    } else if (active > 0) {
+      summaryEl.textContent = `Active: ${formatContextTokens(active)} tokens`;
+    } else {
+      summaryEl.textContent = "Active: Auto";
+    }
+    if (state.contextNote) {
+      noteEl.textContent = state.contextNote;
+      noteEl.hidden = false;
+    } else {
+      noteEl.textContent = "";
+      noteEl.hidden = true;
+    }
+  }
+
+  async function applyServerContext(nextMode) {
+    const resp = await fetch("/v1/context", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ context: nextMode }),
+    });
+    let data = null;
+    try {
+      data = await resp.json();
+    } catch {}
+    if (!resp.ok) {
+      const msg = data?.error?.message || `Could not change context window (HTTP ${resp.status})`;
+      throw new Error(msg);
+    }
+    if (Number(data?.context_window) > 0) {
+      state.contextWindow = Number(data.context_window);
+    }
+    state.maxContextWindow = Number(data?.max_context_window) > 0 ? Number(data.max_context_window) : state.maxContextWindow;
+    state.contextNote = typeof data?.context_note === "string" && data.context_note.trim() ? data.context_note.trim() : null;
+    if (typeof data?.context_mode === "string" && data.context_mode.trim()) {
+      state.contextMode = data.context_mode.trim().toLowerCase();
+    } else {
+      state.contextMode = String(nextMode || "auto").toLowerCase();
+    }
+    const selectEl = el("set-context");
+    if (selectEl) selectEl.dataset.dirty = "false";
+    renderSettingsContextInfo();
+    return data;
+  }
+
+  function attachWebSearchAuthCTA(card, isRateLimit) {
+    if (!card || card.querySelector(".tool-web-auth-cta")) return;
+    const bar = document.createElement("div");
+    bar.className = "tool-web-auth-cta";
+
+    const copy = document.createElement("span");
+    copy.className = "tool-web-auth-copy";
+    if (state.webSearchAuth && state.webSearchAuth.canConfigure === false) {
+      copy.textContent = isRateLimit
+        ? "Free search limit reached. Sign in to Tavily on the host machine to continue."
+        : "Tavily rejected the saved sign-in. Update Tavily on the host machine.";
+      bar.appendChild(copy);
+      card.appendChild(bar);
+      return;
+    }
+    copy.textContent = isRateLimit
+      ? "Free search limit reached. Sign in to Tavily for 1,000 free searches a month."
+      : "Tavily rejected the saved sign-in. Sign in again or update your key.";
+    bar.appendChild(copy);
+
+    const actions = document.createElement("div");
+    actions.className = "tool-web-auth-actions";
+
+    const signInBtn = document.createElement("button");
+    signInBtn.type = "button";
+    signInBtn.className = "app-btn ws-btn-apply";
+    signInBtn.textContent = "Sign in with Tavily";
+    signInBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      void startTavilyOAuth();
+    });
+    actions.appendChild(signInBtn);
+
+    const keyBtn = document.createElement("button");
+    keyBtn.type = "button";
+    keyBtn.className = "app-btn app-btn--outline";
+    keyBtn.textContent = "Use API key";
+    keyBtn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openSettingsModal();
+      const details = el("set-web-key-details");
+      if (details) details.open = true;
+      setTimeout(() => el("set-web-key")?.focus(), 80);
+    });
+    actions.appendChild(keyBtn);
+
+    bar.appendChild(actions);
+    card.appendChild(bar);
+  }
+
+  async function refreshWebSearchStatus() {
+    try {
+      const resp = await fetch("/v1/web/search/status");
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      state.webSearchAuth = data;
+      renderWebSearchSettings();
+      return data;
+    } catch {
+      return null;
+    }
+  }
+
+  function renderWebSearchSettings() {
+    const statusEl = el("set-web-status");
+    const subEl = el("set-web-sub");
+    const oauthBtn = el("set-web-oauth-btn");
+    const logoutBtn = el("set-web-logout-btn");
+    const keyDetails = el("set-web-key-details");
+    const helpEl = el("set-web-help");
+    const st = state.webSearchAuth;
+    if (!statusEl || !st) return;
+
+    let text = "Free Tavily search";
+    let sub = "No account needed. Sign in to Tavily for 1,000 free searches a month.";
+    if (st.mode === "oauth") {
+      text = "Signed in to Tavily";
+      sub = "1,000 free searches a month, saved on this machine.";
+    } else if (st.mode === "saved_key") {
+      text = `Connected with Tavily key (${st.maskedKey || "tvly-..."})`;
+      sub = "Saved on this machine.";
+    } else if (st.mode === "env_key") {
+      text = `Connected via TAVILY_API_KEY (${st.maskedKey || "tvly-..."})`;
+      sub = "Set in this machine's environment.";
+    }
+    statusEl.textContent = text;
+    statusEl.classList.toggle("is-connected", Boolean(st.configured));
+    if (subEl) subEl.textContent = sub;
+
+    const canConfigure = Boolean(st.canConfigure);
+    if (oauthBtn) {
+      oauthBtn.hidden = !canConfigure;
+      oauthBtn.textContent = st.mode === "oauth" ? "Reconnect" : "Sign in with Tavily";
+    }
+    if (logoutBtn) {
+      logoutBtn.hidden = !canConfigure || !(st.mode === "oauth" || st.mode === "saved_key");
+    }
+    if (keyDetails) {
+      keyDetails.hidden = !canConfigure;
+    }
+    if (helpEl && !canConfigure) {
+      helpEl.textContent = "Tavily sign-in can only be changed on the host machine or your own Tailscale account.";
+    }
+  }
+
+  function setWebEnabled(next) {
+    state.webEnabled = Boolean(next);
+    if (!state.webEnabled) state.allowedWebHosts.clear();
+    const webBtn = el("web-toggle-btn");
+    if (webBtn) {
+      webBtn.hidden = !state.webEnabled;
+      webBtn.setAttribute("aria-pressed", String(state.webEnabled));
+    }
+    syncToolsPill();
+  }
+
+  function setWebSearchFeedback(message, kind = "", linkUrl = null) {
+    const fb = el("set-web-feedback");
+    if (!fb) return;
+    if (!message && !linkUrl) {
+      fb.hidden = true;
+      fb.textContent = "";
+      fb.className = "web-search-feedback";
+      return;
+    }
+    fb.className = `web-search-feedback${kind ? ` is-${kind}` : ""}`;
+    fb.textContent = "";
+    if (message) {
+      fb.appendChild(document.createTextNode(message));
+    }
+    if (linkUrl) {
+      if (message) fb.appendChild(document.createTextNode(" "));
+      const a = document.createElement("a");
+      a.href = linkUrl;
+      a.target = "_blank";
+      a.rel = "noopener noreferrer";
+      a.textContent = "Open Tavily sign-in";
+      fb.appendChild(a);
+    }
+    fb.hidden = false;
+  }
+
+  async function startTavilyOAuth() {
+    const oauthBtn = el("set-web-oauth-btn");
+    if (oauthBtn) {
+      oauthBtn.disabled = true;
+      oauthBtn.textContent = "Opening Tavily...";
+    }
+    setWebSearchFeedback("Starting Tavily sign-in...");
+    // Open synchronously inside the click gesture so Safari/Firefox do not block the popup.
+    const popup = window.open("", "da-tavily-oauth", "width=560,height=720");
+    try {
+      const resp = await fetch("/v1/web/search/oauth/start", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: "{}",
+      });
+      const data = await resp.json();
+      if (!resp.ok || !data.authUrl) {
+        throw new Error(data?.error?.message || data?.error || "Could not start Tavily sign-in.");
+      }
+      state.tavilyOAuthPending = true;
+      state.tavilyOAuthStartedAt = Date.now();
+      if (popup && !popup.closed) {
+        popup.location.href = data.authUrl;
+        setWebSearchFeedback("Finish signing in to Tavily in the opened window.");
+        showToast("Finish signing in to Tavily in the opened window");
+      } else {
+        setWebSearchFeedback("Popup blocked by browser.", "", data.authUrl);
+        showToast("Open Tavily sign-in from Settings");
+      }
+    } catch (err) {
+      if (popup && !popup.closed) popup.close();
+      const msg = err?.message || "Could not start Tavily sign-in.";
+      setWebSearchFeedback(msg, "error");
+      showToast(msg);
+    } finally {
+      if (oauthBtn) {
+        oauthBtn.disabled = false;
+        renderWebSearchSettings();
+      }
+    }
+  }
+
+  async function saveTavilyKeyFromSettings(explicitKey = null) {
+    const input = el("set-web-key");
+    const saveBtn = el("set-web-key-save");
+    const rawKey = (explicitKey != null ? String(explicitKey) : (input?.value || "")).trim();
+    if (!rawKey) {
+      setWebSearchFeedback("Paste a Tavily API key starting with tvly-.", "error");
+      showToast("Paste a Tavily API key starting with tvly-");
+      input?.focus();
+      return false;
+    }
+    if (saveBtn) saveBtn.disabled = true;
+    try {
+      const resp = await fetch("/v1/web/search/key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "save", key: rawKey }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data?.error?.message || data?.error || "Could not save Tavily key.");
+      }
+      if (input) input.value = "";
+      state.webSearchAuth = data;
+      setWebEnabled(true);
+      renderWebSearchSettings();
+      setWebSearchFeedback("Saved Tavily API key.", "ok");
+      showToast("Saved Tavily API key");
+      return true;
+    } catch (err) {
+      const msg = err?.message || "Could not save Tavily key.";
+      setWebSearchFeedback(msg, "error");
+      showToast(msg);
+      return false;
+    } finally {
+      if (saveBtn) saveBtn.disabled = false;
+    }
+  }
+
+  async function clearTavilyCredentials() {
+    try {
+      const resp = await fetch("/v1/web/search/key", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "clear" }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        throw new Error(data?.error?.message || data?.error || "Could not remove saved Tavily credentials.");
+      }
+      state.webSearchAuth = data;
+      renderWebSearchSettings();
+      setWebSearchFeedback("Removed saved Tavily credentials. Using free search without an account.", "ok");
+      showToast("Removed saved Tavily credentials");
+    } catch (err) {
+      const msg = err?.message || "Could not remove saved Tavily credentials.";
+      setWebSearchFeedback(msg, "error");
+      showToast(msg);
+    }
+  }
+
+  function simpleGlobMatch(pat, txt) {
+    if (!pat || pat.length > 256) return false;
+    const pLen = pat.length;
+    const tLen = txt.length;
+    const memo = new Int8Array((pLen + 1) * (tLen + 1));
+    function dp(pi, ti) {
+      const idx = pi * (tLen + 1) + ti;
+      if (memo[idx] !== 0) return memo[idx] === 2;
+      let ok = false;
+      if (pi === pLen) {
+        ok = ti === tLen;
+      } else if (pat[pi] === "*") {
+        for (let k = ti; k <= tLen; k++) {
+          if (dp(pi + 1, k)) { ok = true; break; }
+        }
+      } else if (pat[pi] === "?") {
+        ok = ti < tLen && dp(pi + 1, ti + 1);
+      } else {
+        ok = ti < tLen && pat[pi] === txt[ti] && dp(pi + 1, ti + 1);
+      }
+      memo[idx] = ok ? 2 : 1;
+      return ok;
+    }
+    return dp(0, 0);
+  }
+
+  function matchesProjectWebRule(host) {
+    const cleanHost = String(host || "").trim().toLowerCase();
+    if (!cleanHost) return false;
+    const rules = Array.isArray(state.permissions?.rules) ? state.permissions.rules : [];
+    for (const r of rules) {
+      if (r.kind !== "network") continue;
+      const p = String(r.pattern || "").trim().toLowerCase();
+      if (!p) continue;
+      if (p === "*" || p === "**" || p === cleanHost) return true;
+      if (p.startsWith("*.")) {
+        const dom = p.slice(2);
+        if (cleanHost === dom || cleanHost.endsWith("." + dom)) return true;
+      }
+      if (p.includes("*") || p.includes("?")) {
+        if (simpleGlobMatch(p, cleanHost)) return true;
+      }
+    }
+    return false;
+  }
+
+  function setPermissionsFeedback(message, kind = "") {
+    const fb = el("set-perms-feedback");
+    if (!fb) return;
+    fb.className = "web-search-feedback" + (kind ? ` is-${kind}` : "");
+    fb.textContent = message || "";
+    fb.hidden = !message;
+  }
+
+  function renderPermissionsUI() {
+    const p = state.permissions || {};
+    const isAuto = Boolean(p.workspaceActive && p.workspaceWritable && p.autoEdit);
+    if (!state.modeUserSet) {
+      state.mode = isAuto ? "auto-edit" : "ask";
+    } else if (!p.workspaceWritable && state.mode === "auto-edit") {
+      state.mode = "ask";
+    }
+    syncModePill();
+    const webAlwaysCb = el("set-web-always");
+    if (webAlwaysCb) {
+      webAlwaysCb.checked = Boolean(p.alwaysAllowWeb);
+      webAlwaysCb.disabled = !p.canConfigure;
+    }
+    const webHelp = el("set-web-help");
+    if (webHelp) {
+      webHelp.textContent = p.alwaysAllowWeb
+        ? "Web stays off until you turn it on in chat options."
+        : "Web stays off until you turn it on in chat options. You approve each request before it runs.";
+    }
+    const autoEditCb = el("set-auto-edit");
+    const autoEditDesc = el("set-auto-edit-desc");
+    const autoEditWarn = el("set-auto-edit-warning");
+    const canEdit = Boolean(p.canConfigure && p.workspaceActive && p.workspaceWritable);
+    if (autoEditCb) {
+      autoEditCb.checked = Boolean(p.autoEdit && canEdit);
+      autoEditCb.disabled = !canEdit;
+    }
+    if (autoEditDesc) {
+      if (!p.workspaceActive) {
+        autoEditDesc.textContent = "Connect a writable working folder to enable auto-edit or project allowlist rules.";
+      } else if (!p.workspaceWritable) {
+        autoEditDesc.textContent = `Working folder ${p.workspaceName || ""} is read-only.`;
+      } else {
+        autoEditDesc.textContent = `Apply edits to unlocked files in ${p.workspaceName || "the working folder"} without asking.`;
+      }
+    }
+    if (autoEditWarn) {
+      autoEditWarn.textContent = `Auto-edit is on for ${p.workspaceName || "the working folder"}. Unlocked files edit without asking. Locked lines still ask, and every edit saves a backup in History.`;
+      autoEditWarn.hidden = !(p.autoEdit && canEdit);
+    }
+    const allowInput = el("set-allow-rule-input");
+    const allowAdd = el("set-allow-rule-add");
+    const canRules = Boolean(p.canConfigure && p.workspaceActive);
+    if (allowInput) allowInput.disabled = !canRules;
+    if (allowAdd) allowAdd.disabled = !canRules;
+
+    const listEl = el("set-allow-rules-list");
+    if (listEl) {
+      const rules = Array.isArray(p.rules) ? p.rules : [];
+      if (!rules.length) {
+        listEl.innerHTML = `<span class="app-help">${p.workspaceActive ? "No project allowlist rules yet." : "Connect a working folder to add rules."}</span>`;
+      } else {
+        listEl.innerHTML = rules.map((r) => (
+          `<span class="perms-rule-chip">` +
+            `<span>${escapeHTML(r.display || r.pattern)}</span>` +
+            (canRules ? `<button class="perms-rule-remove" type="button" data-remove-rule="${escapeHTML(r.display || r.pattern)}" aria-label="Remove rule">&times;</button>` : "") +
+          `</span>`
+        )).join("");
+      }
+    }
+
+    const protInput = el("set-protected-input");
+    const protAdd = el("set-protected-add");
+    if (protInput) protInput.disabled = !canRules;
+    if (protAdd) protAdd.disabled = !canRules;
+    const protListEl = el("set-protected-list");
+    const protectedPaths = Array.isArray(p.protectedPaths) ? p.protectedPaths : [];
+    if (protListEl) {
+      if (!protectedPaths.length) {
+        protListEl.innerHTML = `<span class="app-help">${p.workspaceActive ? "No custom protected paths yet." : "Connect a working folder to protect specific files or folders."}</span>`;
+      } else {
+        protListEl.innerHTML = protectedPaths.map((pat) => (
+          `<span class="perms-rule-chip is-protected">` +
+            `<span>${escapeHTML(pat)}</span>` +
+            (canRules ? `<button class="perms-rule-remove" type="button" data-remove-protected="${escapeHTML(pat)}" aria-label="Remove protected path">&times;</button>` : "") +
+          `</span>`
+        )).join("");
+      }
+    }
+    workspacePaneProxy()?.setProtectionState?.({
+      canConfigure: canRules,
+      protectedPaths,
+      builtInProtected: Array.isArray(p.builtInProtected) ? p.builtInProtected : [],
+    });
+  }
+
+  async function refreshPermissions() {
+    try {
+      const resp = await fetch("/v1/permissions");
+      if (!resp.ok) return null;
+      const data = await resp.json();
+      state.permissions = {
+        canConfigure: Boolean(data.canConfigure),
+        workspaceActive: Boolean(data.workspaceActive),
+        workspaceName: data.workspaceName || null,
+        workspaceWritable: Boolean(data.workspaceWritable),
+        autoEdit: Boolean(data.autoEdit),
+        alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
+        rules: Array.isArray(data.rules) ? data.rules : [],
+        protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
+        builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
+      };
+      if (!state.modeUserSet) {
+        if (state.permissions.autoEdit && state.workspace?.writable) {
+          state.mode = "auto-edit";
+        } else if (state.mode === "auto-edit") {
+          state.mode = "ask";
+        }
+        syncModePill();
+      }
+      renderPermissionsUI();
+      return state.permissions;
+    } catch {
+      return null;
+    }
+  }
+
+  async function updatePermissions(patch) {
+    setPermissionsFeedback("");
+    try {
+      const resp = await fetch("/v1/permissions", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(patch),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        const msg = data?.error?.message || `HTTP ${resp.status}`;
+        setPermissionsFeedback(msg, "error");
+        showToast(msg);
+        renderPermissionsUI();
+        return false;
+      }
+      state.permissions = {
+        canConfigure: Boolean(data.canConfigure),
+        workspaceActive: Boolean(data.workspaceActive),
+        workspaceName: data.workspaceName || null,
+        workspaceWritable: Boolean(data.workspaceWritable),
+        autoEdit: Boolean(data.autoEdit),
+        alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
+        rules: Array.isArray(data.rules) ? data.rules : [],
+        protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
+        builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
+      };
+      if (!state.modeUserSet) {
+        if (state.permissions.autoEdit && state.workspace?.writable) {
+          state.mode = "auto-edit";
+        } else if (state.mode === "auto-edit") {
+          state.mode = "ask";
+        }
+        syncModePill();
+      }
+      renderPermissionsUI();
+      if (patch.autoEdit === true) {
+        showToast("Auto-edit is on. Locked lines still ask.");
+      } else if (patch.autoEdit === false) {
+        showToast("Auto-edit is off.");
+      } else if (patch.alwaysAllowWeb === true) {
+        showToast("Web browsing set to always allow.");
+      } else if (patch.alwaysAllowWeb === false) {
+        showToast("Web browsing set to ask each time.");
+      }
+      return true;
+    } catch (err) {
+      const msg = err?.message || "Could not update permissions.";
+      setPermissionsFeedback(msg, "error");
+      renderPermissionsUI();
+      return false;
+    }
+  }
+
+  async function addPermissionRuleFromInput() {
+    const input = el("set-allow-rule-input");
+    const raw = (input?.value || "").trim();
+    if (!raw) return;
+    const ok = await updatePermissions({ addRule: raw });
+    if (ok && input) {
+      input.value = "";
+      setPermissionsFeedback(`Added ${raw} to project allowlist.`, "ok");
+    }
+  }
+
+  async function addProtectedPathFromInput() {
+    const input = el("set-protected-input");
+    const raw = (input?.value || "").trim();
+    if (!raw) return;
+    const ok = await updatePermissions({ addProtected: raw });
+    if (ok && input) {
+      input.value = "";
+      setPermissionsFeedback(`Protected ${raw}. Edits will always ask first.`, "ok");
+    }
+  }
+
+  function setSkillsFeedback(message, kind = "") {
+    const fb = el("set-skills-feedback");
+    if (!fb) return;
+    fb.className = "web-search-feedback" + (kind ? ` is-${kind}` : "");
+    fb.textContent = message || "";
+    fb.hidden = !message;
+  }
+
+  function renderSkillsSettingsUI() {
+    const listEl = el("set-skills-list");
+    const detailsEl = el("set-skill-details");
+    if (detailsEl) detailsEl.hidden = !state.skillsCanManage;
+    if (!listEl) return;
+    const skills = Array.isArray(state.skills) ? state.skills : [];
+    if (!skills.length) {
+      listEl.innerHTML = `<span class="app-help">No slash skills loaded.</span>`;
+      return;
+    }
+    listEl.innerHTML = skills.map((s) => {
+      const isCustom = s.source && s.source !== "built-in";
+      const planBadge = s.preferredMode === "plan" ? `<span class="skills-settings-badge is-plan">Plan</span>` : "";
+      const catBadge = s.category ? `<span class="skills-settings-badge">${escapeHTML(s.category)}</span>` : "";
+      const srcBadge = s.source ? `<span class="skills-settings-badge">${escapeHTML(s.source)}</span>` : "";
+      const delBtn = isCustom && state.skillsCanManage
+        ? `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-delete-skill="${escapeHTML(s.name)}">Remove</button>`
+        : "";
+      return (
+        `<div class="skills-settings-item">` +
+          `<div class="skills-settings-main">` +
+            `<div class="skills-settings-head">` +
+              `<span class="skills-settings-name">/${escapeHTML(s.name)}</span>` +
+              `${catBadge}${srcBadge}${planBadge}` +
+            `</div>` +
+            `<span class="skills-settings-desc">${escapeHTML(s.description || "")}</span>` +
+          `</div>` +
+          `${delBtn}` +
+        `</div>`
+      );
+    }).join("");
+  }
+
+  async function saveCustomSkillFromSettings() {
+    setSkillsFeedback("");
+    const nameEl = el("set-skill-name");
+    const descEl = el("set-skill-desc");
+    const promptEl = el("set-skill-prompt");
+    const planEl = el("set-skill-plan");
+    const name = (nameEl?.value || "").trim().replace(/^\/+/, "");
+    const description = (descEl?.value || "").trim();
+    const prompt = (promptEl?.value || "").trim();
+    if (!name || !prompt) {
+      setSkillsFeedback("Enter both a skill name and instructions.", "error");
+      return;
+    }
+    try {
+      const resp = await fetch("/v1/skills", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          name,
+          description,
+          prompt,
+          preferredMode: planEl?.checked ? "plan" : null,
+        }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setSkillsFeedback(data?.error?.message || `HTTP ${resp.status}`, "error");
+        return;
+      }
+      state.skills = Array.isArray(data.skills) ? data.skills : state.skills;
+      state.skillsCanManage = Boolean(data.canManage);
+      renderSkillsSettingsUI();
+      const savedName = name.toLowerCase();
+      if (nameEl) nameEl.value = "";
+      if (descEl) descEl.value = "";
+      if (promptEl) promptEl.value = "";
+      if (planEl) planEl.checked = false;
+      setSkillsFeedback(`Saved /${savedName}. Type /${savedName} in chat to run it.`, "ok");
+      showToast(`Saved skill /${savedName}`);
+    } catch (err) {
+      setSkillsFeedback(err?.message || "Could not save skill.", "error");
+    }
+  }
+
+  async function deleteCustomSkillFromSettings(name) {
+    if (!name) return;
+    setSkillsFeedback("");
+    try {
+      const resp = await fetch("/v1/skills", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "delete", name }),
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        setSkillsFeedback(data?.error?.message || `HTTP ${resp.status}`, "error");
+        return;
+      }
+      state.skills = Array.isArray(data.skills) ? data.skills : state.skills;
+      state.skillsCanManage = Boolean(data.canManage);
+      renderSkillsSettingsUI();
+      setSkillsFeedback(`Removed /${name}.`, "ok");
+      showToast(`Removed skill /${name}`);
+    } catch (err) {
+      setSkillsFeedback(err?.message || "Could not remove skill.", "error");
+    }
+  }
+
+  function openSettingsModal(initialTab = null) {
+    el("set-system").value = state.sessionSystemPrompt !== null ? state.sessionSystemPrompt : state.settings.systemPrompt;
+    el("set-temp").value = String(state.settings.temperature);
+    el("set-max-tokens").value = state.settings.maxTokens ? String(state.settings.maxTokens) : "";
+    const webKeyInput = el("set-web-key");
+    if (webKeyInput) webKeyInput.value = "";
+    setWebSearchFeedback("");
+    setPermissionsFeedback("");
+    setSkillsFeedback("");
+    selectSettingsTab(typeof initialTab === "string" ? initialTab : (state.settingsTab || "general"));
+    syncThemeSettingsUI();
+    syncOptionsPopover();
+    renderSkillsSettingsUI();
+    renderCanvasPaletteSettings();
+    const ctxSelect = el("set-context");
+    if (ctxSelect) {
+      ctxSelect.dataset.dirty = "false";
+      ctxSelect.onchange = () => { ctxSelect.dataset.dirty = "true"; };
+    }
+    renderSettingsContextInfo();
+    void pollModelHealthOnce();
+    void refreshWebSearchStatus();
+    void refreshPermissions();
+    void refreshSkills();
+
+    const disabledSet = getDisabledToolsSet();
+    const list = el("settings-tools");
+    list.innerHTML = state.tools.map((t) => {
+      const name = t.function.name;
+      const isEnabled = Boolean(state.settings.tools) && !disabledSet.has(name);
+      const checked = isEnabled ? " checked" : "";
+      const desc = t.function.description || "";
+      return `<label class="settings-switch-row settings-tool-row">` +
+        `<span class="tools-item-text">` +
+          `<span class="tools-item-name">${escapeHTML(name)}</span>` +
+          `<span class="tools-item-desc">${escapeHTML(desc)}</span>` +
+        `</span>` +
+        `<span class="settings-switch">` +
+          `<input type="checkbox" value="${escapeHTML(name)}"${checked}>` +
+          `<span class="settings-switch-track" aria-hidden="true"></span>` +
+        `</span>` +
+      `</label>`;
+    }).join("");
+    updateSettingsToolsCount();
+
+    openDialogClean(el("settings-modal"));
+  }
+
+  async function saveSettingsModal() {
+    const saveBtn = el("settings-save");
+    const ctxSelect = el("set-context");
+    const nextContextMode = ctxSelect ? ctxSelect.value : state.contextMode;
+    const contextChanged = Boolean(ctxSelect) && nextContextMode !== (state.contextMode || "auto");
+    const pendingWebKey = (el("set-web-key")?.value || "").trim();
+    if (pendingWebKey) {
+      const ok = await saveTavilyKeyFromSettings(pendingWebKey);
+      if (!ok) return;
+    }
+
+    state.settings.systemPrompt = el("set-system").value;
+    state.sessionSystemPrompt = null;
+    state.settings.temperature = Math.max(0, Math.min(2, Number(el("set-temp").value) || 0));
+    const rawMax = el("set-max-tokens").value.trim();
+    if (!rawMax) {
+      state.settings.maxTokens = null;
+    } else {
+      const parsedMax = Math.floor(Number(rawMax));
+      state.settings.maxTokens = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.max(64, parsedMax) : null;
+    }
+    state.settings.version = 4;
+
+    const checked = new Set();
+    for (const cb of el("settings-tools").querySelectorAll("input[type=checkbox]:checked")) {
+      checked.add(cb.value);
+    }
+    const allNames = state.tools.map((t) => t.function?.name || t.name).filter(Boolean);
+    if (checked.size === 0 && allNames.length > 0) {
+      state.settings.tools = false;
+      state.settings.disabledTools = allNames;
+    } else {
+      state.settings.tools = true;
+      state.settings.disabledTools = allNames.filter((n) => !checked.has(n));
+    }
+    saveSettings();
+    syncToolsPill();
+
+    if (contextChanged) {
+      if (saveBtn) {
+        saveBtn.disabled = true;
+        saveBtn.textContent = "Applying...";
+      }
+      try {
+        await applyServerContext(nextContextMode);
+        el("settings-modal").close();
+        showToast(`Context set to ${formatContextTokens(state.contextWindow)}`);
+      } catch (err) {
+        showToast(err?.message || "Could not update context window");
+      } finally {
+        if (saveBtn) {
+          saveBtn.disabled = false;
+          saveBtn.textContent = "Save";
+        }
+      }
+      return;
+    }
+
+    el("settings-modal").close();
+    showToast("Settings saved");
+  }
+
+  return {
+    formatContextTokens,
+    renderSettingsContextSelect,
+    renderSettingsContextInfo,
+    applyServerContext,
+    attachWebSearchAuthCTA,
+    refreshWebSearchStatus,
+    renderWebSearchSettings,
+    setWebEnabled,
+    setWebSearchFeedback,
+    startTavilyOAuth,
+    saveTavilyKeyFromSettings,
+    clearTavilyCredentials,
+    matchesProjectWebRule,
+    renderPermissionsUI,
+    refreshPermissions,
+    updatePermissions,
+    addPermissionRuleFromInput,
+    addProtectedPathFromInput,
+    renderSkillsSettingsUI,
+    saveCustomSkillFromSettings,
+    deleteCustomSkillFromSettings,
+    openSettingsModal,
+    saveSettingsModal,
+  };
+}
+"""###,
+        "js/share-studio.js": ###"""
+/* ============================================================================
+ * Share Studio modal: PNG cards and 1.0x real-time WebM video replay.
+ * ============================================================================ */
+
+import {
+  buildTimeline,
+  canvasToPNGBlob,
+  recordRealTimeVideo,
+  renderStudioFrame,
+  slugify,
+} from "./studio.js";
+import { el, state, showToast, openDialogClean } from "./state.js";
+
+// --- Share Studio ----------------------------------------------------------
+
+export function setRecordArmed(on) {
+  state.recordArmed = on;
+  el("record-banner").hidden = !on;
+  el("record-btn").setAttribute("aria-pressed", String(on));
+  if (on) {
+    showToast("Send any prompt to record a 1.0x speed video");
+    el("input").focus();
+  }
+}
+
+export function stopStudioPreview() {
+  if (state.studio.previewRAF) {
+    cancelAnimationFrame(state.studio.previewRAF);
+    state.studio.previewRAF = null;
+  }
+  if (state.studio.abortRecorder) {
+    state.studio.abortRecorder.abort();
+    state.studio.abortRecorder = null;
+  }
+  state.studio.recording = false;
+}
+
+export function openStudioModal(turn, initialMode = "card") {
+  stopStudioPreview();
+  state.studio.turn = turn;
+  state.studio.theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
+  state.studio.mode = initialMode;
+  state.studio.format = initialMode === "video" ? "landscape" : "card";
+  syncStudioControls();
+  renderStudioPreview();
+  openDialogClean(el("studio-modal"));
+  if (initialMode === "video") {
+    playStudioPreview();
+  }
+}
+
+function syncStudioControls() {
+  const isVideo = state.studio.mode === "video";
+  el("studio-tab-card").classList.toggle("is-active", !isVideo);
+  el("studio-tab-card").setAttribute("aria-selected", String(!isVideo));
+  el("studio-tab-video").classList.toggle("is-active", isVideo);
+  el("studio-tab-video").setAttribute("aria-selected", String(isVideo));
+  el("studio-actions-card").hidden = isVideo;
+  el("studio-actions-video").hidden = !isVideo;
+
+  for (const btn of el("studio-formats").querySelectorAll("[data-studio-format]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.studioFormat === state.studio.format));
+  }
+  for (const btn of el("studio-themes").querySelectorAll("[data-studio-theme]")) {
+    btn.setAttribute("aria-pressed", String(btn.dataset.studioTheme === state.studio.theme));
+  }
+}
+
+function renderStudioPreview(elapsedMs = null) {
+  if (!state.studio.turn) return;
+  const isVideo = state.studio.mode === "video";
+  const canvas = el("studio-canvas");
+  renderStudioFrame(canvas, state.studio.turn, {
+    format: state.studio.format,
+    theme: state.studio.theme,
+    isVideo,
+    elapsedMs,
+    dpr: 2,
+  });
+  if (elapsedMs === null) {
+    const tl = buildTimeline(state.studio.turn);
+    const dur = (tl.totalMs / 1000).toFixed(1);
+    el("studio-status").textContent = isVideo
+      ? `1.0x real-time video (${dur}s) · ready to preview or record`
+      : `High-DPI PNG share card · 100% rendered locally`;
+  }
+}
+
+function playStudioPreview() {
+  if (!state.studio.turn || state.studio.recording) return;
+  stopStudioPreview();
+  const canvas = el("studio-canvas");
+  const timeline = buildTimeline(state.studio.turn);
+  const start = performance.now();
+  const tick = () => {
+    const elapsed = performance.now() - start;
+    renderStudioFrame(canvas, state.studio.turn, {
+      format: state.studio.format,
+      theme: state.studio.theme,
+      isVideo: true,
+      elapsedMs: elapsed,
+      timeline,
+      dpr: 2,
+    });
+    const cur = Math.min(elapsed, timeline.totalMs) / 1000;
+    const tot = timeline.totalMs / 1000;
+    el("studio-status").textContent = `Playing 1.0x real-time · ${cur.toFixed(1)}s / ${tot.toFixed(1)}s`;
+    if (elapsed < timeline.totalMs) {
+      state.studio.previewRAF = requestAnimationFrame(tick);
+    } else {
+      state.studio.previewRAF = null;
+      el("studio-status").textContent = `1.0x real-time replay finished (${tot.toFixed(1)}s)`;
+    }
+  };
+  state.studio.previewRAF = requestAnimationFrame(tick);
+}
+
+function triggerDownload(blob, filename) {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+export function bindStudioEvents() {
+  const modal = el("studio-modal");
+  el("studio-close").addEventListener("click", () => {
+    stopStudioPreview();
+    modal.close();
+  });
+  modal.addEventListener("close", () => stopStudioPreview());
+  modal.addEventListener("click", (e) => {
+    if (e.target === modal) modal.close();
+  });
+
+  for (const tab of modal.querySelectorAll("[data-studio-mode]")) {
+    tab.addEventListener("click", () => {
+      if (state.studio.recording) return;
+      stopStudioPreview();
+      state.studio.mode = tab.dataset.studioMode;
+      if (state.studio.mode === "video" && state.studio.format === "card") {
+        state.studio.format = "landscape";
+      } else if (state.studio.mode === "card" && state.studio.format === "landscape") {
+        state.studio.format = "card";
+      }
+      syncStudioControls();
+      renderStudioPreview();
+      if (state.studio.mode === "video") playStudioPreview();
+    });
+  }
+
+  el("studio-formats").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-studio-format]");
+    if (!btn || state.studio.recording) return;
+    stopStudioPreview();
+    state.studio.format = btn.dataset.studioFormat;
+    syncStudioControls();
+    renderStudioPreview();
+  });
+
+  el("studio-themes").addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-studio-theme]");
+    if (!btn || state.studio.recording) return;
+    stopStudioPreview();
+    state.studio.theme = btn.dataset.studioTheme;
+    syncStudioControls();
+    renderStudioPreview();
+  });
+
+  el("studio-arm-next").addEventListener("click", () => {
+    stopStudioPreview();
+    modal.close();
+    setRecordArmed(true);
+  });
+
+  el("studio-copy-png").addEventListener("click", async () => {
+    if (!state.studio.turn) return;
+    try {
+      renderStudioPreview();
+      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
+        await navigator.clipboard.write([new ClipboardItem({ "image/png": canvasToPNGBlob(el("studio-canvas")) })]);
+        showToast("Share card copied to clipboard");
+      } else if (!window.isSecureContext) {
+        showToast("Image copy needs HTTPS on Tailscale (da serve --tailscale-https), or use Download PNG");
+      } else {
+        const blob = await canvasToPNGBlob(el("studio-canvas"));
+        const name = `desert-ant-${slugify(state.studio.turn.model)}-card.png`;
+        triggerDownload(blob, name);
+        showToast("Downloaded PNG share card");
+      }
+    } catch {
+      showToast("Clipboard image copy unavailable; use Download PNG");
+    }
+  });
+
+  el("studio-download-png").addEventListener("click", async () => {
+    if (!state.studio.turn) return;
+    renderStudioPreview();
+    const blob = await canvasToPNGBlob(el("studio-canvas"));
+    const name = `desert-ant-${slugify(state.studio.turn.model)}-${state.studio.format}.png`;
+    triggerDownload(blob, name);
+    showToast(`Saved ${name}`);
+  });
+
+  el("studio-preview-video").addEventListener("click", () => playStudioPreview());
+
+  el("studio-record-video").addEventListener("click", async () => {
+    if (!state.studio.turn || state.studio.recording) return;
+    stopStudioPreview();
+    state.studio.recording = true;
+    const ctrl = new AbortController();
+    state.studio.abortRecorder = ctrl;
+    const btn = el("studio-record-video");
+    btn.disabled = true;
+    try {
+      const result = await recordRealTimeVideo(el("studio-canvas"), state.studio.turn, {
+        format: state.studio.format,
+        theme: state.studio.theme,
+        dpr: 1.5,
+        signal: ctrl.signal,
+        onProgress: (cur, tot) => {
+          el("studio-status").textContent = `Recording 1.0x video · ${(cur / 1000).toFixed(1)}s / ${(tot / 1000).toFixed(1)}s`;
+        },
+      });
+      if (!ctrl.signal.aborted) {
+        const name = `desert-ant-${slugify(state.studio.turn.model)}-realtime.${result.ext}`;
+        triggerDownload(result.blob, name);
+        el("studio-status").textContent = `Saved ${name} (${Math.round(result.blob.size / 1024)} KB)`;
+        showToast(`Saved ${name}`);
+      }
+    } catch (err) {
+      el("studio-status").textContent = err?.message || "Recording failed";
+      showToast(err?.message || "Could not record video");
+    } finally {
+      state.studio.recording = false;
+      state.studio.abortRecorder = null;
+      btn.disabled = false;
+    }
+  });
+}
+"""###,
+        "js/state.js": ###"""
+/* ============================================================================
+ * Shared Web Chat state, settings storage, DOM helpers, and UI utilities.
+ * ============================================================================ */
+
+export const BOOT = window.__DA_SERVE__ || {
+  model: "local-model",
+  displayName: "Desert Ant",
+  edition: "Local",
+  hardware: "On-device",
+  isDiffusion: false,
+};
+
+export const STORAGE = {
+  theme: "da.webchat.theme",
+  canvasPalette: "da.webchat.canvasPalette",
+  settings: "da.webchat.settings",
+  toolbarMinimized: "da.webchat.toolbarMinimized",
+};
+
+export const CONTEXT_PRESETS = [16384, 32768, 65536, 131072, 262144, 524288, 1048576];
+
+export const el = (id) => document.getElementById(id);
+
+/** Opens a native <dialog> without auto-focusing the top-right close button. */
+export function openDialogClean(dialog) {
+  if (!dialog) return;
+  if (!dialog.hasAttribute("tabindex")) dialog.setAttribute("tabindex", "-1");
+  if (!dialog.open) dialog.showModal();
+  dialog.focus({ preventScroll: true });
+}
+
+export function formatElapsed(seconds, { final = false } = {}) {
+  const clamped = Math.max(0, Number(seconds) || 0);
+  if (clamped >= 60) {
+    const total = Math.floor(clamped);
+    const mins = Math.floor(total / 60);
+    const secs = String(total % 60).padStart(2, "0");
+    return `${mins}m ${secs}s`;
+  }
+  if (final) {
+    return clamped >= 10 ? `${Math.round(clamped)}s` : `${clamped.toFixed(1)}s`;
+  }
+  return `${Math.floor(clamped)}s`;
+}
+
+export function formatClock(seconds) {
+  const total = Math.max(0, Math.floor(Number(seconds) || 0));
+  const mins = Math.floor(total / 60);
+  const secs = String(total % 60).padStart(2, "0");
+  return `${mins}:${secs}`;
+}
+
+export function formatTokenCount(count) {
+  const n = Math.max(0, Math.round(Number(count) || 0));
+  if (n >= 1000) {
+    const k = n / 1000;
+    return k >= 100 ? `${Math.round(k)}k tokens` : `${k.toFixed(1)}k tokens`;
+  }
+  return `${n} tokens`;
+}
+
+// --- State -----------------------------------------------------------------
+
+export function normalizeEditionKey(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "standard" || s === "desert ant") return "standard";
+  return "silver";
+}
+
+export function editionDisplayLabel(key) {
+  return key === "standard" ? "Standard" : "Silver";
+}
+
+export function modelWireSpec(id, editionKey) {
+  if (!id) return "";
+  return editionKey ? `${id}:${editionKey}` : id;
+}
+
+const initialEditionKey = normalizeEditionKey(BOOT.edition);
+
+export const state = {
+  models: [{ id: BOOT.model, displayName: BOOT.displayName, edition: editionDisplayLabel(initialEditionKey), editionKey: initialEditionKey }],
+  activeModel: BOOT.model,
+  activeEdition: initialEditionKey,
+  pickerEdition: initialEditionKey,
+  loadedModel: modelWireSpec(BOOT.model, initialEditionKey),  // The model:edition the server has in memory
+  loadingModel: null,       // The model:edition a preload is bringing in, if any
+  modelWeightBytes: 0,      // Active model weight size in bytes from /health
+  warmedModels: new Set(),  // Models that have completed at least one real turn since loading
+  contextWindow: 32768,
+  maxContextWindow: null,
+  contextNote: null,
+  contextMode: "auto",
+  supportsVision: Boolean(BOOT.supportsVision),
+  contextEngine: {
+    sweetSpotTokens: 12288,
+    modelTier: "small",
+    kvHitRate: 0,
+    kvCachedTokens: 0,
+    lastFoldMs: null,
+    lastFoldSaved: 0,
+  },
+  compaction: { summary: null, readFiles: [], modifiedFiles: [] },
+  catalogByEdition: { silver: [], standard: [] },
+  catalogLoaded: { silver: false, standard: false },
+  canDownload: false,       // False when the server is reachable from other machines
+  webEnabled: false,        // Opt-in per session; asks approval before each search or URL
+  webSearchAuth: null,      // Cached /v1/web/search/status response
+  permissions: {
+    canConfigure: false,
+    workspaceActive: false,
+    workspaceName: null,
+    workspaceWritable: false,
+    autoEdit: false,
+    alwaysAllowWeb: false,
+    rules: [],
+    protectedPaths: [],
+    builtInProtected: [],
+  },
+  sessionId: null,
+  sessionLoadSeq: 0,
+  sessionSystemPrompt: null,
+  sessionSaveChain: Promise.resolve(),
+  sessionsAvailable: null,
+  sessions: [],
+  chatTitleExplicit: false,
+  lastUserDisplayText: "",
+  tavilyOAuthPending: false,
+  tavilyOAuthStartedAt: 0,
+  allowedWebHosts: new Set(),
+  pulls: {},                // Downloads in progress: { ["id:edition"]: { completed, total, error } }
+  isDiffusion: Boolean(BOOT.isDiffusion),
+  runSeq: 0,
+  chatSessionSeq: 0,
+  chatTitle: null,
+  chatTitleUpgraded: false,
+  messages: [],        // OpenAI chat history sent to /v1/chat/completions
+  attachments: [],     // Pending composer uploads: [{ url, path, name, mime }]
+  queuedMessages: [],  // Follow-up messages queued while a reply is running: [{ id, text, attachments }]
+  queueSeq: 0,
+  allowedSessionCommands: new Set(), // Non-destructive command scopes approved for this chat only
+  tools: [],           // Loaded from /v1/tools + built-ins
+  slashOpen: false,
+  slashIndex: 0,
+  slashItems: [],
+  skills: [
+    { name: "proofread", description: "Fix grammar, typos, and awkward phrasing while preserving your voice", argumentsHint: "[@file or text]", category: "writing", preferredMode: null, source: "built-in" },
+    { name: "tighten", description: "Make a draft shorter, clearer, and easier to scan without losing detail", argumentsHint: "[@file or section]", category: "writing", preferredMode: null, source: "built-in" },
+    { name: "outline", description: "Draft a clear, structured heading outline before writing", argumentsHint: "<topic or @file>", category: "writing", preferredMode: "plan", source: "built-in" },
+    { name: "summarize", description: "Distill key points, decisions, and open questions from a file or note", argumentsHint: "[@file or topic]", category: "writing", preferredMode: null, source: "built-in" },
+    { name: "review", description: "Review recent Git changes or a file for bugs, edge cases, and clarity", argumentsHint: "[@file or diff]", category: "coding", preferredMode: "plan", source: "built-in" },
+    { name: "explain", description: "Explain how a file, function, or section works in plain English", argumentsHint: "[@file or symbol]", category: "coding", preferredMode: null, source: "built-in" },
+  ],
+  skillsCanManage: false,
+  mentionOpen: false,
+  mentionIndex: 0,
+  mentionItems: [],
+  mentionRange: null,
+  mentionReqSeq: 0,
+  mentionTimer: null,
+  mentionAbort: null,
+  mode: "ask", // "ask" | "plan" | "auto-edit"
+  modeUserSet: false,
+  workspace: {
+    active: Boolean(BOOT.workspace),
+    displayName: BOOT.workspace || null,
+    path: BOOT.workspacePath || null,
+    writable: Boolean(BOOT.workspaceWritable),
+    defaultPath: BOOT.defaultWorkspacePath || "~/DesertAnt",
+  },
+  settings: loadSettings(),
+  theme: loadTheme(),
+  busy: false,
+  abortController: null,
+  pinnedToBottom: true,
+  lightboxZoom: 1,
+  turns: [],           // Completed turns for Share Studio cards and 1.0x video replay
+  recordArmed: false,
+  studio: {
+    turn: null,
+    mode: "card",      // "card" | "video"
+    format: "card",    // "card" | "landscape" | "square" | "vertical"
+    theme: "light",    // "light" | "dark"
+    previewRAF: null,
+    recording: false,
+    abortRecorder: null,
+  },
+};
+
+export function loadSettings() {
+  // 0.6 is what Qwen 3.5 asks for when it thinks; at 0.2 it repeats itself on long code answers.
+  // maxTokens null means uncapped (server uses the remaining context window).
+  const defaults = {
+    systemPrompt: "",
+    temperature: 0.6,
+    maxTokens: null,
+    reasoningEffort: "auto",
+    tools: true,
+    disabledTools: [],
+    version: 4,
+  };
+  try {
+    const raw = JSON.parse(localStorage.getItem(STORAGE.settings) || "null");
+    if (!raw) return defaults;
+    const merged = { ...defaults, ...raw };
+    // Settings saved before version 4 carried the old 2048 or 16384 default caps; move them to uncapped.
+    if ((!raw.version || raw.version < 4) && (raw.maxTokens === 16384 || raw.maxTokens === "16384" || Number(raw.maxTokens) <= 2048)) {
+      merged.maxTokens = null;
+    }
+    // Settings saved before version 3 kept the old 0.2 default; move them to the new one.
+    if ((!raw.version || raw.version < 3) && Number(raw.temperature) === 0.2) {
+      merged.temperature = 0.6;
+    }
+    if (merged.maxTokens !== null && merged.maxTokens !== "" && merged.maxTokens !== undefined) {
+      const parsedMax = Math.floor(Number(merged.maxTokens));
+      merged.maxTokens = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.max(64, parsedMax) : null;
+    } else {
+      merged.maxTokens = null;
+    }
+    merged.tools = typeof merged.tools === "boolean" ? merged.tools : true;
+    merged.disabledTools = Array.isArray(merged.disabledTools)
+      ? merged.disabledTools.filter((name) => typeof name === "string" && name.length > 0)
+      : [];
+    const validEfforts = new Set(["auto", "none", "low", "medium", "high"]);
+    merged.reasoningEffort = validEfforts.has(merged.reasoningEffort) ? merged.reasoningEffort : "auto";
+    merged.version = 4;
+    return merged;
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveSettings() {
+  try {
+    localStorage.setItem(STORAGE.settings, JSON.stringify(state.settings));
+  } catch {}
+}
+
+export function loadTheme() {
+  try {
+    const saved = localStorage.getItem(STORAGE.theme);
+    if (saved === "light" || saved === "dark" || saved === "system") return saved;
+  } catch {}
+  return "system";
+}
+
+export function loadToolbarMinimized() {
+  try {
+    return localStorage.getItem(STORAGE.toolbarMinimized) === "1";
+  } catch {}
+  return false;
+}
+
+
+export function formatFileBytes(bytes) {
+  if (!bytes || !Number.isFinite(bytes)) return "";
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+export function scrollToBottom(force = false) {
+  if (!force && !state.pinnedToBottom) return;
+  const scrollEl = el("scroll");
+  if (!scrollEl) return;
+  scrollEl.scrollTop = scrollEl.scrollHeight;
+  if (force) el("jump-btn")?.classList.remove("is-visible");
+}
+
+export function flashCopiedBlock(block) {
+  if (!block) return;
+  block.dataset.copied = "true";
+  clearTimeout(block._copyTimer);
+  block._copyTimer = setTimeout(() => {
+    delete block.dataset.copied;
+  }, 1500);
+}
+
+export async function copyText(text, btn) {
+  let ok = false;
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    }
+  } catch {}
+  if (!ok) {
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = text;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.top = "0";
+      ta.style.left = "0";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.focus();
+      ta.select();
+      ta.setSelectionRange(0, ta.value.length);
+      ok = document.execCommand("copy");
+      ta.remove();
+    } catch {}
+  }
+  if (!ok) {
+    showToast("Could not access clipboard");
+    return false;
+  }
+  if (btn) {
+    const span = btn.querySelector("span");
+    const prev = span?.textContent;
+    btn.dataset.copied = "true";
+    if (span) span.textContent = "Copied";
+    setTimeout(() => {
+      delete btn.dataset.copied;
+      if (span && prev) span.textContent = prev;
+    }, 1500);
+  }
+  return true;
+}
+
+let toastTimer = null;
+export function showToast(message, tone = "") {
+  const wrap = el("toast-wrap");
+  const toast = wrap?.querySelector(".app-toast");
+  if (toast) {
+    toast.classList.remove("app-toast--success", "app-toast--warning", "app-toast--danger", "app-toast--info");
+    if (tone) toast.classList.add(`app-toast--${tone}`);
+  }
+  el("toast-text").textContent = message;
+  wrap.classList.add("is-visible");
+  clearTimeout(toastTimer);
+  const ms = message.length > 50 ? 4200 : 2200;
+  toastTimer = setTimeout(() => wrap.classList.remove("is-visible"), ms);
+}
+"""###,
+        "js/steps.js": ###"""
+/* ============================================================================
+ * Swarm-style StepsRow, ToolCard, and ScopedApproval UI builders.
+ * ============================================================================ */
+
+import { ICONS, loaderHTML } from "./icons.js";
+import { escapeHTML } from "./markdown.js";
+import { describeToolStep, buildCompactDiff, formatJSON } from "./tools.js";
+import { state, scrollToBottom } from "./state.js";
+
+let _getWorkspacePane = () => null;
+export function bindStepsWorkspacePane(getter) {
+  _getWorkspacePane = typeof getter === "function" ? getter : () => null;
+}
+function getWorkspacePane() {
+  return _getWorkspacePane();
+}
+
+export function stepIconForTool(name) {
+  const n = String(name || "").toLowerCase();
+  if (n === "workspace_run" || n.includes("command") || n.includes("shell")) return ICONS.terminal;
+  if (n.includes("edit") || n.includes("write") || n.includes("render")) return ICONS.pencil;
+  if (n.includes("search") || n.includes("grep") || n.includes("find")) return ICONS.search;
+  if (n.startsWith("web_") || n.includes("fetch")) return ICONS.globe;
+  if (n.includes("read") || n.includes("list") || n.includes("file") || n.includes("doc")) return ICONS.file;
+  return ICONS.wrench;
+}
+
+export function formatStepDuration(ms) {
+  const n = Number(ms);
+  if (!Number.isFinite(n) || n < 0) return "";
+  if (n < 1000) return `${Math.round(n)}ms`;
+  const secs = n / 1000;
+  if (secs < 60) return `${secs.toFixed(1)}s`;
+  const mins = Math.floor(secs / 60);
+  const rem = Math.round(secs % 60);
+  return `${mins}m ${String(rem).padStart(2, "0")}s`;
+}
+
+export function extractReadableToolResult(toolName, rawArgs, rawContent) {
+  let argsObj = null;
+  try { argsObj = typeof rawArgs === "string" ? JSON.parse(rawArgs) : rawArgs; } catch {}
+  let resObj = null;
+  try { resObj = typeof rawContent === "string" ? JSON.parse(rawContent) : rawContent; } catch {}
+
+  const cmd = (resObj && typeof resObj.command === "string" ? resObj.command : null)
+    || (argsObj && typeof argsObj.command === "string" ? argsObj.command : null);
+
+  if (toolName === "workspace_run" && cmd) {
+    const out = resObj && typeof resObj.output === "string"
+      ? resObj.output
+      : (resObj && typeof resObj.error === "string" ? resObj.error : String(rawContent || ""));
+    const cleanOut = String(out || "").replace(/\r\n/g, "\n").trimEnd();
+    const exitCode = resObj && typeof resObj.exitCode === "number" ? resObj.exitCode : null;
+    const lastLine = cleanOut
+      .split("\n")
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .slice(-1)[0] || "";
+    return {
+      command: cmd.trim(),
+      output: cleanOut,
+      exitCode,
+      tailPreview: lastLine.length > 140 ? `${lastLine.slice(0, 137)}...` : lastLine,
+    };
+  }
+
+  if (resObj && typeof resObj === "object") {
+    if (typeof resObj.error === "string" && resObj.error.trim()) {
+      return { command: null, output: resObj.error.trim(), exitCode: null, tailPreview: "" };
+    }
+    if (resObj.error && typeof resObj.error.message === "string" && resObj.error.message.trim()) {
+      return { command: null, output: resObj.error.message.trim(), exitCode: null, tailPreview: "" };
+    }
+    if (typeof resObj.content === "string") {
+      return { command: null, output: resObj.content.trimEnd(), exitCode: null, tailPreview: "" };
+    }
+    if (typeof resObj.text === "string") {
+      return { command: null, output: resObj.text.trimEnd(), exitCode: null, tailPreview: "" };
+    }
+    if (typeof resObj.output === "string") {
+      return { command: null, output: resObj.output.trimEnd(), exitCode: null, tailPreview: "" };
+    }
+  }
+  return { command: null, output: formatJSON(rawContent), exitCode: null, tailPreview: "" };
+}
+
+export function appendToolCard(container, call) {
+  const card = document.createElement("div");
+  card.className = "tool-card";
+  card.dataset.open = "false";
+  card.dataset.toolName = call.function?.name || "";
+  card.dataset.rawArgs = typeof call.function?.arguments === "string"
+    ? call.function.arguments
+    : JSON.stringify(call.function?.arguments || {});
+  const step = describeToolStep(call);
+  const doneTitle = step.target ? `${step.verb} ${step.target}` : step.verb;
+  card.dataset.doneTitle = doneTitle;
+  card.innerHTML =
+    `<button class="tool-head" type="button">` +
+      `<span class="tool-state">${loaderHTML("chase", "loader--sm")}</span>` +
+      `<span class="tool-name" title="${escapeHTML(call.function.name)}">${escapeHTML(step.activeLabel)}</span>` +
+      `<span class="tool-meta"><span class="tool-time">running</span>${ICONS.chevronRight}</span>` +
+    `</button>` +
+    `<div class="tool-tail-preview" hidden></div>` +
+    `<div class="tool-detail">` +
+      `<div class="tool-diff-wrap" hidden><pre class="tool-pre tool-diff"></pre></div>` +
+      `<div class="tool-cmd-wrap" hidden><pre class="tool-pre tool-cmd"></pre></div>` +
+      `<div class="tool-output-wrap" hidden><pre class="tool-pre tool-output"></pre></div>` +
+    `</div>`;
+  card.querySelector(".tool-head").addEventListener("click", () => {
+    card.dataset.open = card.dataset.open === "true" ? "false" : "true";
+  });
+  container.appendChild(card);
+  return card;
+}
+
+export function updateToolCard(card, result) {
+  const toolName = card.dataset.toolName || "";
+  const stateEl = card.querySelector(".tool-state");
+  stateEl.innerHTML = result.ok ? stepIconForTool(toolName) : ICONS.alertCircle;
+  card.classList.toggle("is-error", !result.ok && !result.declined);
+  const nameEl = card.querySelector(".tool-name");
+  if (nameEl && card.dataset.doneTitle && result.ok) {
+    nameEl.textContent = card.dataset.doneTitle;
+  }
+  const timeLabel = result.badgeText || formatStepDuration(result.elapsedMs);
+  card.querySelector(".tool-time").textContent = timeLabel;
+
+  const parsed = extractReadableToolResult(toolName, card.dataset.rawArgs, result.content);
+  if (result.diffText) {
+    const diffWrap = card.querySelector(".tool-diff-wrap");
+    const diffPre = card.querySelector(".tool-diff");
+    if (diffWrap && diffPre) {
+      diffWrap.hidden = false;
+      diffPre.innerHTML = renderDiffLinesHTML(result.diffText);
+    }
+  }
+  if (parsed.command) {
+    const cmdWrap = card.querySelector(".tool-cmd-wrap");
+    const cmdPre = card.querySelector(".tool-cmd");
+    if (cmdWrap && cmdPre) {
+      cmdWrap.hidden = false;
+      cmdPre.textContent = `$ ${parsed.command}`;
+    }
+  }
+  if (parsed.tailPreview) {
+    const prevEl = card.querySelector(".tool-tail-preview");
+    if (prevEl) {
+      prevEl.textContent = parsed.tailPreview;
+      prevEl.hidden = false;
+    }
+  }
+  const outWrap = card.querySelector(".tool-output-wrap");
+  const outPre = card.querySelector(".tool-output");
+  if (outWrap && outPre && parsed.output && !result.diffText) {
+    outWrap.hidden = false;
+    const suffix = parsed.exitCode && parsed.exitCode !== 0 ? `\n[exit ${parsed.exitCode}]` : "";
+    outPre.textContent = parsed.output + suffix;
+  }
+  if (result.viewPath) {
+    const meta = card.querySelector(".tool-meta");
+    if (meta && !meta.querySelector(".tool-view-btn")) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tool-view-btn";
+      btn.textContent = result.viewLabel || "Open";
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        getWorkspacePane()?.focusPath(result.viewPath, result.viewMode || null);
+      });
+      meta.insertBefore(btn, meta.firstChild);
+    }
+  }
+  if (!result.ok && !result.declined) card.dataset.open = "true";
+}
+
+export function renderDiffLinesHTML(diffText) {
+  return String(diffText || "")
+    .split("\n")
+    .map((line) => {
+      if (line.startsWith("+ ")) return `<span class="tool-diff-add">${escapeHTML(line)}</span>`;
+      if (line.startsWith("- ")) return `<span class="tool-diff-del">${escapeHTML(line)}</span>`;
+      return `<span class="tool-diff-ctx">${escapeHTML(line)}</span>`;
+    })
+    .join("\n");
+}
+
+export function mountInlineCommandApproval(slot, plan, onDecision) {
+  if (!slot) return () => {};
+  const isDanger = Boolean(plan.forcePrompt);
+  const canSession = Boolean(plan.allowSessionGrant);
+  const isHardForced = isDanger && !canSession;
+  const titleText = plan.summary || `Run ${plan.command}`;
+  const friendlyScope = String(plan.scope || "").replace(/^(?:run|shell):/i, "").trim();
+  const warningText = isDanger && Array.isArray(plan.warningLines) && plan.warningLines.length
+    ? plan.warningLines[0]
+    : "";
+
+  const scopeLinks = [];
+  if (isDanger && canSession && friendlyScope) {
+    scopeLinks.push(`<button class="approval-scope-link" type="button" data-cmd-act="allow-session" title="Run this command type without asking again in this chat">This chat</button>`);
+  }
+  if (!isDanger && plan.autoEditEligible && state.permissions.canConfigure && state.mode !== "auto-edit") {
+    scopeLinks.push(`<button class="approval-scope-link" type="button" data-cmd-act="auto-edit" title="Run unlocked edits and safe build/test commands without asking in this chat">Auto-edit</button>`);
+  }
+  if (!isDanger && state.permissions.canConfigure && friendlyScope) {
+    scopeLinks.push(`<button class="approval-scope-link" type="button" data-cmd-act="allow-project">This project</button>`);
+  }
+
+  const scopeRow = scopeLinks.length
+    ? `<div class="approval-scopes">` +
+        `<span class="approval-scopes-label">Always allow ${friendlyScope ? `"${escapeHTML(friendlyScope)}"` : ""}</span>` +
+        scopeLinks.join("") +
+      `</div>`
+    : "";
+
+  const box = document.createElement("div");
+  box.className = `inline-approval-card${isHardForced ? " is-locked-warning" : ""}`;
+  box.innerHTML =
+    (isHardForced ? `<span class="approval-forced-pill">${ICONS.lock}<span>Requires confirmation</span></span>` : "") +
+    `<div class="inline-approval-head">` +
+      `<div class="inline-approval-copy">` +
+        `<strong class="inline-approval-title">${escapeHTML(titleText)}</strong>` +
+        (warningText ? `<span class="inline-approval-warn">${escapeHTML(warningText)}</span>` : "") +
+      `</div>` +
+    `</div>` +
+    `<pre class="tool-pre inline-approval-diff"><code>$ ${escapeHTML(plan.command || "")}</code></pre>` +
+    `<div class="inline-approval-actions">` +
+      `<button class="app-btn ws-btn-apply" type="button" data-cmd-act="run"><span>${isHardForced ? "Run once" : "Allow"}</span></button>` +
+      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-cmd-act="decline">Decline</button>` +
+    `</div>` +
+    scopeRow;
+
+  box.addEventListener("click", (e) => {
+    const actBtn = e.target.closest("[data-cmd-act]");
+    if (!actBtn) return;
+    e.stopPropagation();
+    onDecision(actBtn.dataset.cmdAct);
+  });
+
+  slot.innerHTML = "";
+  slot.appendChild(box);
+  slot.hidden = false;
+  scrollToBottom();
+  return () => {
+    box.remove();
+    if (!slot.childElementCount) slot.hidden = true;
+  };
+}
+
+export function mountInlinePlanApproval(slot, plan, onDecision) {
+  if (!slot) return () => {};
+  const fileLabel = String(plan.path || "file").split("/").pop() || plan.path || "file";
+  const hasLockedLines = Boolean(plan.forcePrompt && Array.isArray(plan.touchedLocks) && plan.touchedLocks.length > 0);
+  const isProtected = Boolean(plan.forcePrompt && !hasLockedLines);
+  const isForced = hasLockedLines || isProtected;
+  const titleText = hasLockedLines
+    ? `Locked lines affected in ${fileLabel}`
+    : isProtected
+      ? `Protected file: ${fileLabel}`
+      : (plan.summary || `Edit ${fileLabel}`);
+  const subText = hasLockedLines
+    ? (Array.isArray(plan.warningLines) && plan.warningLines.length
+      ? plan.warningLines[0]
+      : "This edit changes text you locked. Confirm to override, or keep locked.")
+    : isProtected
+      ? (Array.isArray(plan.warningLines) && plan.warningLines.length
+        ? plan.warningLines[0]
+        : "This file is protected. Confirm to apply once, or decline.")
+      : "";
+  const diffPreview = buildCompactDiff(plan.beforeContent, plan.afterContent, 14);
+
+  const scopeLinks = [];
+  if (!isForced) {
+    scopeLinks.push(`<button class="approval-scope-link" type="button" data-inline-act="allow-file">${escapeHTML(fileLabel)}</button>`);
+    if (state.permissions.canConfigure && state.mode !== "auto-edit") {
+      scopeLinks.push(`<button class="approval-scope-link" type="button" data-inline-act="auto-edit">Auto-edit</button>`);
+    }
+    if (state.permissions.canConfigure) {
+      scopeLinks.push(`<button class="approval-scope-link" type="button" data-inline-act="allow-project">This project</button>`);
+    }
+  }
+  const scopeRow = scopeLinks.length
+    ? `<div class="approval-scopes"><span class="approval-scopes-label">Always allow</span>${scopeLinks.join("")}</div>`
+    : "";
+
+  const box = document.createElement("div");
+  box.className = `inline-approval-card${isForced ? " is-locked-warning" : ""}`;
+  box.innerHTML =
+    (isForced ? `<span class="approval-forced-pill">${ICONS.lock}<span>Requires confirmation</span></span>` : "") +
+    `<div class="inline-approval-head">` +
+      `<div class="inline-approval-copy">` +
+        `<strong class="inline-approval-title">${escapeHTML(titleText)}</strong>` +
+        (subText ? `<span class="inline-approval-warn">${escapeHTML(subText)}</span>` : "") +
+      `</div>` +
+      `<button class="approval-scope-link" type="button" data-inline-view>Full Diff</button>` +
+    `</div>` +
+    (diffPreview ? `<pre class="tool-pre tool-diff inline-approval-diff">${renderDiffLinesHTML(diffPreview)}</pre>` : "") +
+    `<div class="inline-approval-actions">` +
+      `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply"><span>${hasLockedLines ? "Override lock once" : (isProtected ? "Edit once" : "Allow")}</span></button>` +
+      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${hasLockedLines ? "Keep locked" : "Decline"}</button>` +
+    `</div>` +
+    scopeRow;
+
+  box.addEventListener("click", (e) => {
+    const viewBtn = e.target.closest("[data-inline-view]");
+    if (viewBtn) {
+      e.stopPropagation();
+      getWorkspacePane()?.focusPath(plan.path, "diff");
+      return;
+    }
+    const actBtn = e.target.closest("[data-inline-act]");
+    if (!actBtn) return;
+    e.stopPropagation();
+    onDecision(actBtn.getAttribute("data-inline-act"));
+  });
+
+  slot.innerHTML = "";
+  slot.appendChild(box);
+  slot.hidden = false;
+  scrollToBottom();
+
+  return () => {
+    box.remove();
+    if (!slot.childElementCount) slot.hidden = true;
+  };
+}
+
+export function askGitApprovalOnCard(card, title, detail, signal, approvalSlot = null) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve("decline");
+      return;
+    }
+    const bar = document.createElement("div");
+    bar.className = approvalSlot ? "inline-approval-card" : "tool-approval-bar";
+    bar.innerHTML =
+      `<div class="tool-approval-copy">` +
+        `<strong class="tool-approval-title">${escapeHTML(title)}</strong>` +
+        `<span class="tool-approval-sub">${escapeHTML(detail)}</span>` +
+      `</div>` +
+      `<div class="tool-approval-actions">` +
+        `<button class="app-btn ws-btn-apply" type="button" data-git-act="approve">${ICONS.check}<span>Approve</span></button>` +
+        `<button class="app-btn app-btn--outline" type="button" data-git-act="decline">Decline</button>` +
+      `</div>`;
+    if (approvalSlot) {
+      approvalSlot.innerHTML = "";
+      approvalSlot.appendChild(bar);
+      approvalSlot.hidden = false;
+    } else {
+      card.appendChild(bar);
+    }
+    card.classList.add("is-awaiting-approval");
+    card.querySelector(".tool-time").textContent = "awaiting approval";
+    scrollToBottom();
+
+    const finish = (decision) => {
+      signal?.removeEventListener("abort", onAbort);
+      bar.remove();
+      if (approvalSlot && !approvalSlot.childElementCount) approvalSlot.hidden = true;
+      card.classList.remove("is-awaiting-approval");
+      resolve(decision);
+    };
+    const onAbort = () => finish("decline");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    bar.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-git-act]");
+      if (!btn) return;
+      e.stopPropagation();
+      finish(btn.getAttribute("data-git-act"));
+    });
+  });
+}
+
+export function askWebApprovalOnCard(card, summary, host, signal, approvalSlot = null, opts = null) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve("decline");
+      return;
+    }
+    const subtitle = opts?.subtitle || "Sends no cookies and runs no JavaScript";
+    const allowHostLabel = opts?.allowHostLabel || (host ? `Allow ${host}` : "");
+    const bar = document.createElement("div");
+    bar.className = approvalSlot ? "inline-approval-card" : "tool-approval-bar";
+    bar.innerHTML =
+      `<div class="tool-approval-copy">` +
+        `<strong class="tool-approval-title">${escapeHTML(summary)}</strong>` +
+        `<span class="tool-approval-sub">${escapeHTML(subtitle)}</span>` +
+      `</div>` +
+      `<div class="tool-approval-actions">` +
+        `<button class="app-btn ws-btn-apply" type="button" data-web-act="once">Allow once</button>` +
+        (host ? `<button class="app-btn app-btn--outline" type="button" data-web-act="host">${escapeHTML(allowHostLabel)}</button>` : "") +
+        (state.permissions.canConfigure && !state.permissions.alwaysAllowWeb ? `<button class="app-btn app-btn--outline" type="button" data-web-act="always-web">Always allow web</button>` : "") +
+        `<button class="app-btn app-btn--outline" type="button" data-web-act="decline">Decline</button>` +
+      `</div>`;
+    if (approvalSlot) {
+      approvalSlot.innerHTML = "";
+      approvalSlot.appendChild(bar);
+      approvalSlot.hidden = false;
+    } else {
+      card.appendChild(bar);
+    }
+    card.classList.add("is-awaiting-approval");
+    card.querySelector(".tool-time").textContent = "awaiting approval";
+    scrollToBottom();
+
+    const finish = (decision) => {
+      signal?.removeEventListener("abort", onAbort);
+      bar.remove();
+      if (approvalSlot && !approvalSlot.childElementCount) approvalSlot.hidden = true;
+      card.classList.remove("is-awaiting-approval");
+      resolve(decision);
+    };
+    const onAbort = () => finish("decline");
+    signal?.addEventListener("abort", onAbort, { once: true });
+    bar.addEventListener("click", (e) => {
+      const btn = e.target.closest("[data-web-act]");
+      if (!btn) return;
+      e.stopPropagation();
+      finish(btn.getAttribute("data-web-act"));
+    });
+  });
 }
 """###,
         "js/studio.js": ###"""
@@ -27758,38 +29004,195 @@ export async function executeToolCall(call, signal, options = null) {
   }
 }
 """###,
-        "js/workspace-pane.js": ###"""
+        "js/workspace-browser.js": ###"""
 /* ============================================================================
- * Split-pane Document & Diff Canvas for Web Chat.
- *
- * Writing-first, universal across Markdown, prose, and code:
- * - Markdown Preview (default for .md/.txt): Swarm-inspired editorial reading
- *   layout, YAML frontmatter properties grid, word count and reading time,
- *   changed-block highlights, syntax-highlighted code cards, and one-click
- *   paragraph/heading locking.
- * - Inline Editor: direct Markdown/text editing with Cmd+S save, automatic
- *   on-disk backup, and instant AGENTS.md reload.
- * - Diff view: unified hunks, dual line numbers, intraline word highlights,
- *   collapsible unchanged folds, and hunk navigation.
- * - Source / File view: full line-numbered text with changed-line gutter bars
- *   and click / Shift-click line-range locking.
- * - History view: durable on-disk snapshots with one-click non-destructive Restore.
- * - Workspace AGENTS.md: one-click setup from starter templates and live editing.
+ * Swarm-style FileBrowser view for the Web Chat Files inspector.
  * ============================================================================ */
 
-import { renderMarkdown, escapeHTML } from "./markdown.js";
-import { hydrateAll, compileDocument } from "../vendor/ant-canvas.esm.js";
+import { escapeHTML } from "./markdown.js";
+import { FILE_ICONS, fileIconMeta, splitFilePath } from "./file-icons.js";
 
-function isHtmlFilename(path) {
+export function renderFilesBrowserView({ bodyEl, hunkNavEl, internal, onAttachFile, isFileAttached, onFilesChanged, openFile, icons }) {
+  const { CHECK_ICON, PLUS_ICON } = icons;
+  if (hunkNavEl) hunkNavEl.hidden = true;
+  const formatSize = (b) => (b < 1024 ? `${b} B` : `${Math.max(1, Math.round(b / 1024))} KB`);
+  const fuzzyMatch = (path, query) => {
+    const p = path.toLowerCase();
+    if (p.includes(query)) return true;
+    let qi = 0;
+    for (let i = 0; i < p.length && qi < query.length; i++) {
+      if (p[i] === query[qi]) qi++;
+    }
+    return qi === query.length;
+  };
+  const renderBrowserItems = () => {
+    const q = internal.fileFilter.trim().toLowerCase();
+    const onlyChanged = Boolean(internal.onlyChangedFiles);
+    const list = internal.files.filter((f) => {
+      if (onlyChanged && !f.gitStatus) return false;
+      return !q || fuzzyMatch(f.path, q);
+    });
+    return list.length
+      ? list.map((f) => {
+          const active = f.path === internal.activePath ? " is-active" : "";
+          const gitCls = f.gitStatus === "A" || f.gitStatus === "?"
+            ? " is-git-add"
+            : (f.gitStatus ? " is-git-mod" : "");
+          const gitTag = f.gitStatus
+            ? `<span class="ws-git-badge ws-git-badge--${f.gitStatus === "A" ? "add" : (f.gitStatus === "?" ? "untracked" : "mod")}" title="Git status: ${escapeHTML(f.gitStatus)}">${escapeHTML(f.gitStatus)}</span>`
+            : "";
+          const attached = Boolean(isFileAttached && isFileAttached(f.path));
+          const icon = fileIconMeta(f.path, f.kind);
+          const parts = splitFilePath(f.path);
+          const openAttr = (f.kind === "text" || f.kind === "file")
+            ? `data-ws-open-file="${escapeHTML(f.path)}"`
+            : `data-ws-attach-file="${escapeHTML(f.path)}"`;
+          const attachBtn = onAttachFile
+            ? `<button class="ws-browser-attach${attached ? " is-attached" : ""}" type="button" data-ws-attach-file="${escapeHTML(f.path)}" title="${attached ? "Remove from chat message" : "Attach to chat message"}" aria-label="${attached ? "Remove" : "Attach"} ${escapeHTML(f.path)}">${attached ? CHECK_ICON : PLUS_ICON}</button>`
+            : "";
+          return (
+            `<div class="ws-browser-row${active}">` +
+              `<button class="ws-browser-item${active}" type="button" ${openAttr} title="${escapeHTML(f.path)}">` +
+                `<span class="ws-browser-main">` +
+                  `<span class="ws-file-icon ${icon.cls}">${icon.svg}</span>` +
+                  `<span class="ws-browser-title-wrap">` +
+                    `<span class="ws-browser-filename${gitCls}">${escapeHTML(parts.name)}</span>` +
+                    (parts.dir ? `<span class="ws-browser-dir">${escapeHTML(parts.dir)}</span>` : "") +
+                  `</span>` +
+                `</span>` +
+                `<span class="ws-browser-right">${gitTag}<span class="ws-browser-meta">${escapeHTML(formatSize(f.bytes || 0))}</span></span>` +
+              `</button>` +
+              attachBtn +
+            `</div>`
+          );
+        }).join("")
+      : `<div class="ws-pane-empty">${!internal.filesLoaded && !q && !onlyChanged ? "Loading files..." : (onlyChanged ? "No uncommitted changes." : (q ? "No matching files." : "No files in this folder yet."))}</div>`;
+  };
+
+  const meta = internal.workspaceMeta || {};
+  const changedCount = internal.files.filter((f) => f.gitStatus).length;
+  const newToggleBtn = meta.writable
+    ? `<button class="ws-git-filter-btn" id="ws-newfile-toggle" type="button" aria-expanded="false">+ New</button>`
+    : "";
+  const countLabel = !internal.filesLoaded && internal.files.length === 0
+    ? "Loading..."
+    : `${internal.files.length} ${internal.files.length === 1 ? "file" : "files"}`;
+  const gitBar =
+    `<div class="ws-browser-gitbar">` +
+      `<span class="ws-git-branch" title="Git branch">${escapeHTML(meta.gitBranch ? `${meta.gitBranch}${meta.gitAhead ? ` ↑${meta.gitAhead}` : ""}${meta.gitBehind ? ` ↓${meta.gitBehind}` : ""}` : countLabel)}</span>` +
+      `<div class="ws-browser-top-actions">` +
+        (changedCount > 0
+          ? `<button class="ws-git-filter-btn${internal.onlyChangedFiles ? " is-active" : ""}" id="ws-git-changed-toggle" type="button" aria-pressed="${Boolean(internal.onlyChangedFiles)}">Changed (${changedCount})</button>`
+          : (meta.gitBranch ? `<span class="ws-git-clean">Clean</span>` : "")) +
+        newToggleBtn +
+      `</div>` +
+    `</div>`;
+
+  const newFileBar = meta.writable
+    ? `<form class="ws-newfile-form" id="ws-newfile-form" hidden>` +
+        `<input class="app-input ws-newfile-input" id="ws-newfile-input" type="text" placeholder="New file (e.g. draft.md)" aria-label="New file name">` +
+        `<button class="app-btn ws-btn-apply" type="submit">Create</button>` +
+      `</form>` +
+      `<div class="ws-newfile-err" id="ws-newfile-err" hidden></div>`
+    : "";
+
+  bodyEl.innerHTML =
+    `<div class="ws-browser-view">` +
+      `<div class="ws-browser-top">` +
+        gitBar +
+        `<div class="ws-search-capsule">` +
+          `<span class="ws-search-icon">${FILE_ICONS.search}</span>` +
+          `<input class="ws-browser-search" id="ws-browser-search" type="search" placeholder="Search files..." value="${escapeHTML(internal.fileFilter)}" aria-label="Search files">` +
+        `</div>` +
+        newFileBar +
+      `</div>` +
+      `<div class="ws-browser-list" id="ws-browser-list">${renderBrowserItems()}</div>` +
+    `</div>`;
+
+  const searchInput = bodyEl.querySelector("#ws-browser-search");
+  const listEl = bodyEl.querySelector("#ws-browser-list");
+  const changedToggle = bodyEl.querySelector("#ws-git-changed-toggle");
+  const newToggle = bodyEl.querySelector("#ws-newfile-toggle");
+  const newForm = bodyEl.querySelector("#ws-newfile-form");
+  newToggle?.addEventListener("click", () => {
+    if (!newForm) return;
+    const open = newForm.hidden;
+    newForm.hidden = !open;
+    newToggle.setAttribute("aria-expanded", String(open));
+    if (open) bodyEl.querySelector("#ws-newfile-input")?.focus();
+  });
+  changedToggle?.addEventListener("click", () => {
+    internal.onlyChangedFiles = !internal.onlyChangedFiles;
+    changedToggle.classList.toggle("is-active", internal.onlyChangedFiles);
+    changedToggle.setAttribute("aria-pressed", String(internal.onlyChangedFiles));
+    if (listEl) listEl.innerHTML = renderBrowserItems();
+  });
+  searchInput?.addEventListener("input", () => {
+    internal.fileFilter = searchInput.value;
+    if (listEl) listEl.innerHTML = renderBrowserItems();
+  });
+
+  const errEl = bodyEl.querySelector("#ws-newfile-err");
+  newForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
+    const inp = bodyEl.querySelector("#ws-newfile-input");
+    let name = (inp?.value || "").trim();
+    if (!name) return;
+    if (!name.includes(".")) name += ".md";
+    const exists = internal.files.some((f) => f.path.toLowerCase() === name.toLowerCase());
+    if (exists) {
+      if (errEl) {
+        errEl.textContent = `"${name}" already exists. Click it below to open it.`;
+        errEl.hidden = false;
+      }
+      return;
+    }
+    const isMd = /\.(md|markdown)$/i.test(name);
+    const starter = isMd ? `# ${name.replace(/\.(md|markdown)$/i, "").replace(/[-_]+/g, " ")}\n\n` : "";
+    try {
+      const resp = await fetch("/v1/workspace/save", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ path: name, content: starter }),
+      });
+      if (!resp.ok) {
+        const data = await resp.json().catch(() => ({}));
+        if (errEl) {
+          errEl.textContent = data?.error?.message || `Could not create "${name}".`;
+          errEl.hidden = false;
+        }
+        return;
+      }
+      if (onFilesChanged) await onFilesChanged();
+      await openFile(name, { preferredMode: "edit", focusLine: isMd ? 3 : 1 });
+    } catch (err) {
+      if (errEl) {
+        errEl.textContent = err?.message || `Could not create "${name}".`;
+        errEl.hidden = false;
+      }
+    }
+  });
+}
+"""###,
+        "js/workspace-doc.js": ###"""
+/* ============================================================================
+ * Pure document, diff, Markdown segmentation, lock, and glob helpers
+ * for the Web Chat Files inspector.
+ * ============================================================================ */
+
+import { escapeHTML } from "./markdown.js";
+
+export function isHtmlFilename(path) {
   return /\.html?$/i.test(String(path || "").trim());
 }
 
-function supportsPreview(doc) {
+export function supportsPreview(doc) {
   return Boolean(doc && (doc.isMarkdown || isHtmlFilename(doc.path)));
 }
 
 let cachedCanvasAssetsPromise = null;
-function loadCanvasAssets() {
+export function loadCanvasAssets() {
   if (!cachedCanvasAssetsPromise) {
     cachedCanvasAssetsPromise = Promise.all([
       fetch("/assets/vendor/ant-canvas.css").then((r) => (r.ok ? r.text() : "")).catch(() => ""),
@@ -27803,7 +29206,7 @@ function loadCanvasAssets() {
 const ARTIFACT_CSP =
   `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:;">`;
 
-function buildSandboxedArtifactHtml(rawHtml, bundleJs) {
+export function buildSandboxedArtifactHtml(rawHtml, bundleJs) {
   let html = String(rawHtml || "");
   // If the artifact references ant-canvas, inline the local bundle so it works inside a null-origin sandbox.
   if (bundleJs) {
@@ -27822,24 +29225,7 @@ function buildSandboxedArtifactHtml(rawHtml, bundleJs) {
   return `<!doctype html><html><head><meta charset="utf-8">${ARTIFACT_CSP}</head><body>${html}</body></html>`;
 }
 
-const LOCK_ICON_CLOSED = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
-const LOCK_ICON_OPEN = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.4-2"/></svg>`;
-const EDIT_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
-const FOLDER_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`;
-const AGENTS_ADD_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 12v6"/></svg>`;
-const OUTLINE_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>`;
-const EYE_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
-const EYE_OFF_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`;
-const COPY_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
-const CHECK_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
-const UNDO_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>`;
-const X_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
-const CHEVRON_UP_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>`;
-const CHEVRON_DOWN_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
-const ATTACH_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7.07-7.07l9.2-9.2a3.3 3.3 0 1 1 4.67 4.67l-9.2 9.2a1.65 1.65 0 0 1-2.34-2.34L16 7"/></svg>`;
-const PLUS_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
-
-function splitLines(text) {
+export function splitLines(text) {
   if (!text) return [];
   const norm = String(text).replace(/\r\n/g, "\n");
   const lines = norm.split("\n");
@@ -27988,7 +29374,7 @@ export function computeFullLineOps(beforeText, afterText) {
 }
 
 /** Intraline word-level highlight for a paired removed/added line. */
-function highlightIntralinePair(oldText, newText) {
+export function highlightIntralinePair(oldText, newText) {
   const tokenize = (s) => s.match(/[A-Za-z0-9_]+|\s+|[^\sA-Za-z0-9_]/g) || [];
   const a = tokenize(oldText);
   const b = tokenize(newText);
@@ -28170,16 +29556,16 @@ export function segmentMarkdownBlocks(text, startLineOffset = 1) {
   return { blocks, refLinks };
 }
 
-function findOverlappingLock(locks, startLine, endLine) {
+export function findOverlappingLock(locks, startLine, endLine) {
   if (!Array.isArray(locks) || !locks.length) return null;
   return locks.find((l) => l.startLine <= endLine && l.endLine >= startLine) || null;
 }
 
-function isAgentsFilename(path) {
+export function isAgentsFilename(path) {
   return path === "AGENTS.md" || path === "agents.md";
 }
 
-function formatRelativeTime(value) {
+export function formatRelativeTime(value) {
   if (value === null || value === undefined || value === "") return "";
   let ts = NaN;
   if (typeof value === "number") {
@@ -28200,7 +29586,7 @@ function formatRelativeTime(value) {
   return d.toLocaleDateString(undefined, { month: "short", day: "numeric" });
 }
 
-async function copyPlainText(text) {
+export async function copyPlainText(text) {
   try {
     if (navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(text);
@@ -28227,7 +29613,7 @@ async function copyPlainText(text) {
   }
 }
 
-function lineOffsetInText(text, lineNumber) {
+export function lineOffsetInText(text, lineNumber) {
   if (!text || lineNumber <= 1) return 0;
   const lines = String(text).split("\n");
   let pos = 0;
@@ -28237,6 +29623,459 @@ function lineOffsetInText(text, lineNumber) {
   }
   return pos;
 }
+
+export function normalizeProtectedPath(raw) {
+  let s = String(raw || "").trim().replace(/\\/g, "/");
+  while (s.startsWith("./")) s = s.slice(2);
+  while (s.startsWith("/")) s = s.slice(1);
+  return s;
+}
+
+export function normalizeProtectedPattern(raw) {
+  let s = normalizeProtectedPath(raw);
+  if (s.endsWith("/")) s = `${s}**`;
+  return s;
+}
+
+// Memoized O(P * T) glob matcher matching Swift PermissionStore.globMatch (no regex, zero ReDoS).
+export function globMatch(rawPattern, rawPath) {
+  const pat = normalizeProtectedPattern(rawPattern).toLowerCase();
+  const txt = normalizeProtectedPath(rawPath).toLowerCase();
+  if (!pat || !txt) return false;
+  const pLen = pat.length;
+  const tLen = txt.length;
+  const memo = new Int8Array((pLen + 1) * (tLen + 1)); // 0 = unknown, 1 = false, 2 = true
+
+  function dp(pi, ti) {
+    const idx = pi * (tLen + 1) + ti;
+    if (memo[idx] !== 0) return memo[idx] === 2;
+    let ok = false;
+    if (pi === pLen) {
+      ok = ti === tLen;
+    } else if (pat[pi] === "*") {
+      if (pi + 1 < pLen && pat[pi + 1] === "*") {
+        let nextPi = pi + 2;
+        if (nextPi < pLen && pat[nextPi] === "/") {
+          // `**/` matches zero or more directory segments.
+          if (dp(nextPi + 1, ti)) {
+            ok = true;
+          } else {
+            for (let k = ti; k < tLen; k++) {
+              if (txt[k] === "/" && dp(nextPi + 1, k + 1)) {
+                ok = true;
+                break;
+              }
+            }
+          }
+        } else {
+          for (let k = ti; k <= tLen; k++) {
+            if (dp(nextPi, k)) {
+              ok = true;
+              break;
+            }
+          }
+        }
+      } else {
+        // Single `*` matches anything except `/`.
+        for (let k = ti; k <= tLen; k++) {
+          if (dp(pi + 1, k)) {
+            ok = true;
+            break;
+          }
+          if (k < tLen && txt[k] === "/") break;
+        }
+      }
+    } else if (pat[pi] === "?") {
+      ok = ti < tLen && txt[ti] !== "/" && dp(pi + 1, ti + 1);
+    } else {
+      ok = ti < tLen && pat[pi] === txt[ti] && dp(pi + 1, ti + 1);
+    }
+    memo[idx] = ok ? 2 : 1;
+    return ok;
+  }
+
+  return dp(0, 0);
+}
+
+export function matchProtectedPattern(path, pattern) {
+  return globMatch(pattern, path);
+}
+"""###,
+        "js/workspace-modal.js": ###"""
+/* ============================================================================
+ * Working Folder modal and local directory browser controller.
+ * ============================================================================ */
+
+import { ICONS } from "./icons.js";
+import { escapeHTML } from "./markdown.js";
+import { BOOT, el, state, formatFileBytes, showToast, openDialogClean } from "./state.js";
+
+export function createWorkspaceModalController({
+  closeAttachPopover,
+  initTools,
+  isWorkspaceFileAttached,
+  refreshPermissions,
+  updateWorkspacePill,
+}) {
+  const workspaceModalState = {
+    data: null,
+    dirListing: null,
+    canConfigure: true,
+  };
+
+  function updateWorkspaceModalNoteForPath(rawPath) {
+    const note = el("workspace-note");
+    if (!note) return;
+    if (!workspaceModalState.canConfigure) {
+      note.textContent = "The working folder can only be changed on the machine running da serve. Pass --dir when you start it.";
+      note.hidden = false;
+      return;
+    }
+    const trimmed = String(rawPath || "").trim();
+    const isHomeOrRoot = trimmed === "~" || trimmed === "/" || trimmed === "\\";
+    if (isHomeOrRoot && el("workspace-writable-check")?.checked) {
+      note.textContent = "Writes are blocked on the whole home folder. Pick a subfolder, or uncheck read & write to connect read-only.";
+      note.hidden = false;
+    } else {
+      note.hidden = true;
+    }
+  }
+
+  function renderWorkspaceModalFiles() {
+    const data = workspaceModalState.data;
+    const filesBox = el("workspace-files-box");
+    const filesList = el("workspace-files-list");
+    const filesTitle = el("workspace-files-title");
+    const filesMode = el("workspace-files-mode");
+    if (!filesBox || !filesList) return;
+    if (data && data.active) {
+      filesBox.hidden = false;
+      const files = Array.isArray(data.files) ? data.files : [];
+      if (filesTitle) filesTitle.textContent = `${data.path || data.displayName} (${files.length} ${files.length === 1 ? "file" : "files"})`;
+      if (filesMode) filesMode.textContent = data.writable ? "read & write" : "read-only";
+      filesList.innerHTML = files.length
+        ? files.map((f) => {
+            const attached = isWorkspaceFileAttached(f.path);
+            return (
+              `<div class="ws-file-row" data-ws-modal-file="${escapeHTML(f.path)}" title="Click to open ${escapeHTML(f.path)}">` +
+                `<span class="ws-file-row-name">${escapeHTML(f.path)}</span>` +
+                `<span class="ws-file-row-right">` +
+                  `<span class="composer-file-meta">${escapeHTML(formatFileBytes(f.bytes))}</span>` +
+                  `<button class="ws-file-row-attach${attached ? " is-attached" : ""}" type="button" data-ws-modal-attach="${escapeHTML(f.path)}" title="${attached ? "Remove from chat" : "Attach to chat"}" aria-label="${attached ? "Remove" : "Attach"} ${escapeHTML(f.path)}">${attached ? ICONS.check : ICONS.plus}</button>` +
+                `</span>` +
+              `</div>`
+            );
+          }).join("")
+        : `<div class="ws-file-empty">Folder is empty. Ask the model to save a note or drop files here.</div>`;
+    } else {
+      filesBox.hidden = true;
+    }
+  }
+
+  function renderWorkspaceDirList() {
+    const listing = workspaceModalState.dirListing;
+    const listEl = el("workspace-dir-list");
+    const crumbsEl = el("workspace-dir-crumbs");
+    const upBtn = el("workspace-dir-up");
+    if (!listing || !listEl) return;
+    if (upBtn) {
+      upBtn.disabled = !listing.parentPath;
+      upBtn.dataset.parentPath = listing.parentPath || "";
+    }
+    if (crumbsEl) {
+      const crumbs = Array.isArray(listing.breadcrumbs) ? listing.breadcrumbs : [];
+      crumbsEl.innerHTML = crumbs.map((c, idx) => {
+        const isLast = idx === crumbs.length - 1;
+        const sep = idx > 0 ? `<span class="ws-dir-crumb-sep" aria-hidden="true">/</span>` : "";
+        return `${sep}<button class="ws-dir-crumb${isLast ? " is-last" : ""}" type="button" data-dir-crumb="${escapeHTML(c.path)}">${escapeHTML(c.name)}</button>`;
+      }).join("");
+      crumbsEl.scrollLeft = crumbsEl.scrollWidth;
+    }
+    const q = (el("workspace-dir-filter")?.value || "").trim().toLowerCase();
+    const dirs = (Array.isArray(listing.directories) ? listing.directories : []).filter((d) =>
+      !q || d.name.toLowerCase().includes(q)
+    );
+    listEl.innerHTML = dirs.length
+      ? dirs.map((d) => {
+          const badges = [
+            d.hasGit ? `<span class="ws-dir-badge">git</span>` : "",
+            d.isCurrent ? `<span class="ws-dir-badge ws-dir-badge--current">active</span>` : "",
+          ].join("");
+          return (
+            `<button class="ws-dir-row" type="button" data-dir-path="${escapeHTML(d.path)}">` +
+              `<span class="ws-dir-row-left">${ICONS.folder}<span class="ws-dir-row-name">${escapeHTML(d.name)}</span></span>` +
+              `<span class="ws-dir-row-badges">${badges}</span>` +
+            `</button>`
+          );
+        }).join("")
+      : `<div class="ws-file-empty">${q ? "No matching subfolders." : "No subfolders here."}</div>`;
+  }
+
+  async function loadWorkspaceDirBrowser(targetPath, { syncInput = false } = {}) {
+    const listEl = el("workspace-dir-list");
+    if (listEl && !workspaceModalState.dirListing) {
+      listEl.innerHTML = `<div class="ws-file-empty">Loading folders...</div>`;
+    }
+    try {
+      const qs = targetPath ? `?path=${encodeURIComponent(targetPath)}` : "";
+      const resp = await fetch(`/v1/workspace/directories${qs}`);
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        if (listEl) listEl.innerHTML = `<div class="ws-file-empty">${escapeHTML(data?.error?.message || "Could not list folders.")}</div>`;
+        return;
+      }
+      workspaceModalState.dirListing = data;
+      const filterEl = el("workspace-dir-filter");
+      if (filterEl) filterEl.value = "";
+      renderWorkspaceDirList();
+      if (syncInput && data.currentPath) {
+        const inp = el("workspace-path-input");
+        if (inp) inp.value = data.currentPath;
+        updateWorkspaceModalNoteForPath(data.currentPath);
+      }
+    } catch {
+      if (listEl) listEl.innerHTML = `<div class="ws-file-empty">Could not list folders.</div>`;
+    }
+  }
+
+  function toggleWorkspaceDirBrowser(forceOpen = null) {
+    const box = el("workspace-dir-browser");
+    const btn = el("workspace-tree-btn");
+    if (!box) return;
+    const open = forceOpen !== null ? Boolean(forceOpen) : box.hidden;
+    box.hidden = !open;
+    if (btn) btn.setAttribute("aria-expanded", String(open));
+    if (open) {
+      const startPath = (el("workspace-path-input")?.value || "").trim() || "~";
+      void loadWorkspaceDirBrowser(startPath, { syncInput: false });
+    }
+  }
+
+  async function openWorkspaceModal() {
+    closeAttachPopover();
+    const modal = el("workspace-modal");
+    if (!modal) return;
+    openDialogClean(modal);
+    try {
+      const resp = await fetch("/v1/workspace");
+      if (!resp.ok) throw new Error();
+      const data = await resp.json();
+      workspaceModalState.data = data;
+      workspaceModalState.canConfigure = data.canConfigure !== false;
+      updateWorkspacePill(data);
+      const input = el("workspace-path-input");
+      const check = el("workspace-writable-check");
+      const saveBtn = el("workspace-save-btn");
+      const discBtn = el("workspace-disconnect-btn");
+      const browseBtn = el("workspace-browse-btn");
+      const treeBtn = el("workspace-tree-btn");
+      const defBtn = el("workspace-default-btn");
+      const recentBox = el("workspace-recent-box");
+      const recentList = el("workspace-recent-list");
+      const defPath = data.defaultPath || BOOT.defaultWorkspacePath || "~/DesertAnt";
+      const nativeLabel = data.nativePickerLabel || "Browse";
+
+      if (input) {
+        input.placeholder = defPath;
+        input.value = data.path || defPath;
+        input.disabled = data.canConfigure === false;
+      }
+      if (check) {
+        check.checked = data.active ? Boolean(data.writable) : true;
+        check.disabled = data.canConfigure === false;
+        check.onchange = () => updateWorkspaceModalNoteForPath(input?.value || "");
+      }
+      if (saveBtn) {
+        saveBtn.textContent = data.active ? "Update Folder" : "Connect Folder";
+        saveBtn.disabled = data.canConfigure === false;
+      }
+      if (browseBtn) {
+        const showNative = data.canConfigure !== false && data.canBrowseNative !== false;
+        browseBtn.hidden = !showNative;
+        browseBtn.disabled = !showNative;
+        browseBtn.dataset.nativeLabel = nativeLabel;
+        browseBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(nativeLabel)}...</span>`;
+      }
+      if (treeBtn) {
+        const canTree = data.canConfigure !== false;
+        treeBtn.hidden = !canTree;
+        treeBtn.disabled = !canTree;
+      }
+      const recents = Array.isArray(data.recentFolders) ? data.recentFolders : [];
+      const defInRecents = recents.some((r) => (r.path || "").toLowerCase() === defPath.toLowerCase());
+      if (defBtn) {
+        defBtn.dataset.defaultPath = defPath;
+        defBtn.textContent = `Use ${defPath}`;
+        defBtn.hidden = defInRecents;
+        defBtn.disabled = data.canConfigure === false;
+      }
+      if (discBtn) discBtn.hidden = !data.active || data.canConfigure === false;
+      if (recentBox && recentList) {
+        if (recents.length > 0 && data.canConfigure !== false) {
+          recentBox.hidden = false;
+          recentList.innerHTML = recents.map((r) => {
+            const cur = r.isCurrent ? " is-current" : "";
+            const dot = r.isCurrent ? `<span class="ws-recent-chip-dot" aria-hidden="true"></span>` : "";
+            return (
+              `<button class="ws-recent-chip${cur}" type="button" data-recent-folder="${escapeHTML(r.path)}" title="${escapeHTML(r.path)}">` +
+                dot +
+                `<span class="ws-recent-chip-name">${escapeHTML(r.displayName)}</span>` +
+                `<span class="ws-recent-chip-path">${escapeHTML(r.path)}</span>` +
+              `</button>`
+            );
+          }).join("");
+        } else {
+          recentBox.hidden = true;
+        }
+      }
+      // Auto-open the inline folder browser on hosts without a native OS dialog (remote/Tailscale/Linux).
+      toggleWorkspaceDirBrowser(data.canConfigure !== false && data.canBrowseNative === false);
+      updateWorkspaceModalNoteForPath(input?.value || "");
+      renderWorkspaceModalFiles();
+    } catch {
+      // Servers without /v1/workspace keep the folder state from boot.
+    }
+  }
+
+  async function browseWorkspaceFolder() {
+    const browseBtn = el("workspace-browse-btn");
+    const input = el("workspace-path-input");
+    const nativeLabel = browseBtn?.dataset.nativeLabel || "Finder";
+    if (browseBtn) {
+      browseBtn.disabled = true;
+      browseBtn.textContent = "Choosing...";
+    }
+    try {
+      const resp = await fetch("/v1/workspace/browse", { method: "POST" });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok) {
+        showToast(data?.error?.message || "Folder picker unavailable on this host");
+        toggleWorkspaceDirBrowser(true);
+        return;
+      }
+      if (!data.cancelled && data.path && input) {
+        input.value = data.path;
+        updateWorkspaceModalNoteForPath(data.path);
+        if (!el("workspace-dir-browser")?.hidden) {
+          void loadWorkspaceDirBrowser(data.path, { syncInput: false });
+        }
+        input.focus();
+      }
+    } catch {
+      showToast("Could not open folder picker");
+    } finally {
+      if (browseBtn) {
+        browseBtn.disabled = false;
+        browseBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(nativeLabel)}...</span>`;
+      }
+    }
+  }
+
+  async function saveWorkspaceFromModal() {
+    const fallback = BOOT.defaultWorkspacePath || "~/DesertAnt";
+    const pathVal = (el("workspace-path-input")?.value || "").trim() || fallback;
+    const writable = Boolean(el("workspace-writable-check")?.checked);
+    try {
+      const resp = await fetch("/v1/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "set", path: pathVal, writable }),
+      });
+      const data = await resp.json();
+      if (!resp.ok) {
+        showToast(data?.error?.message || "Could not connect folder");
+        return;
+      }
+      updateWorkspacePill(data);
+      await initTools();
+      void refreshPermissions();
+      el("workspace-modal")?.close();
+      showToast(`Working folder ready: ${data.path} (${data.writable ? "read & write" : "read-only"})`);
+    } catch {
+      showToast("Could not connect folder");
+    }
+  }
+
+  async function clearWorkspaceFromModal() {
+    try {
+      const resp = await fetch("/v1/workspace", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ action: "clear" }),
+      });
+      if (resp.ok) {
+        updateWorkspacePill({ active: false });
+        await initTools();
+        void refreshPermissions();
+        el("workspace-modal")?.close();
+        showToast("Working folder disconnected");
+      }
+    } catch {
+      showToast("Could not disconnect folder");
+    }
+  }
+
+  return {
+    updateWorkspaceModalNoteForPath,
+    renderWorkspaceModalFiles,
+    renderWorkspaceDirList,
+    loadWorkspaceDirBrowser,
+    toggleWorkspaceDirBrowser,
+    openWorkspaceModal,
+    browseWorkspaceFolder,
+    saveWorkspaceFromModal,
+    clearWorkspaceFromModal,
+  };
+}
+"""###,
+        "js/workspace-pane.js": ###"""
+/* ============================================================================
+ * Split-pane Document & Diff Canvas controller for Web Chat.
+ *
+ * Pure diff/Markdown/glob helpers live in workspace-doc.js and the Swarm
+ * FileBrowser view lives in workspace-browser.js.
+ * ============================================================================ */
+
+import { renderMarkdown, escapeHTML } from "./markdown.js";
+import { hydrateAll, compileDocument } from "../vendor/ant-canvas.esm.js";
+import {
+  isHtmlFilename,
+  supportsPreview,
+  loadCanvasAssets,
+  buildSandboxedArtifactHtml,
+  splitLines,
+  parseFrontMatter,
+  computeFullLineOps,
+  highlightIntralinePair,
+  segmentMarkdownBlocks,
+  findOverlappingLock,
+  isAgentsFilename,
+  formatRelativeTime,
+  copyPlainText,
+  lineOffsetInText,
+  normalizeProtectedPath,
+  matchProtectedPattern,
+} from "./workspace-doc.js";
+import { renderFilesBrowserView as renderFilesBrowser } from "./workspace-browser.js";
+
+export { parseFrontMatter, computeFullLineOps, segmentMarkdownBlocks };
+
+const LOCK_ICON_CLOSED = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
+const LOCK_ICON_OPEN = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.4-2"/></svg>`;
+const EDIT_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+const FOLDER_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/></svg>`;
+const AGENTS_ADD_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M9 15h6"/><path d="M12 12v6"/></svg>`;
+const OUTLINE_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"/><line x1="8" y1="12" x2="21" y2="12"/><line x1="8" y1="18" x2="21" y2="18"/><line x1="3" y1="6" x2="3.01" y2="6"/><line x1="3" y1="12" x2="3.01" y2="12"/><line x1="3" y1="18" x2="3.01" y2="18"/></svg>`;
+const EYE_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg>`;
+const EYE_OFF_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c6.5 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3.5 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" y1="2" x2="22" y2="22"/></svg>`;
+const COPY_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>`;
+const CHECK_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`;
+const UNDO_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7v6h6"/><path d="M21 17a9 9 0 0 0-9-9 9 9 0 0 0-6 2.3L3 13"/></svg>`;
+const X_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>`;
+const CHEVRON_UP_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="18 15 12 9 6 15"/></svg>`;
+const CHEVRON_DOWN_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>`;
+const ATTACH_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7.07-7.07l9.2-9.2a3.3 3.3 0 1 1 4.67 4.67l-9.2 9.2a1.65 1.65 0 0 1-2.34-2.34L16 7"/></svg>`;
+const PLUS_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 
 export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachFile, isFileAttached } = {}) {
   const paneEl = document.getElementById("workspace-pane");
@@ -28283,6 +30122,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   const internal = {
     open: false,
     files: [],
+    filesLoaded: false,
     workspaceMeta: { writable: false, hasAgentsFile: false, agentsPath: null, agentsWords: 0 },
     recent: new Map(), // path -> docState
     activePath: null,
@@ -28306,83 +30146,6 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   };
 
   const SHIELD_ICON = `<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6l7-3z"/></svg>`;
-
-  function normalizeProtectedPath(raw) {
-    let s = String(raw || "").trim().replace(/\\/g, "/");
-    while (s.startsWith("./")) s = s.slice(2);
-    while (s.startsWith("/")) s = s.slice(1);
-    return s;
-  }
-
-  function normalizeProtectedPattern(raw) {
-    let s = normalizeProtectedPath(raw);
-    if (s.endsWith("/")) s = `${s}**`;
-    return s;
-  }
-
-  // Memoized O(P * T) glob matcher matching Swift PermissionStore.globMatch (no regex, zero ReDoS).
-  function globMatch(rawPattern, rawPath) {
-    const pat = normalizeProtectedPattern(rawPattern).toLowerCase();
-    const txt = normalizeProtectedPath(rawPath).toLowerCase();
-    if (!pat || !txt) return false;
-    const pLen = pat.length;
-    const tLen = txt.length;
-    const memo = new Int8Array((pLen + 1) * (tLen + 1)); // 0 = unknown, 1 = false, 2 = true
-
-    function dp(pi, ti) {
-      const idx = pi * (tLen + 1) + ti;
-      if (memo[idx] !== 0) return memo[idx] === 2;
-      let ok = false;
-      if (pi === pLen) {
-        ok = ti === tLen;
-      } else if (pat[pi] === "*") {
-        if (pi + 1 < pLen && pat[pi + 1] === "*") {
-          let nextPi = pi + 2;
-          if (nextPi < pLen && pat[nextPi] === "/") {
-            // `**/` matches zero or more directory segments.
-            if (dp(nextPi + 1, ti)) {
-              ok = true;
-            } else {
-              for (let k = ti; k < tLen; k++) {
-                if (txt[k] === "/" && dp(nextPi + 1, k + 1)) {
-                  ok = true;
-                  break;
-                }
-              }
-            }
-          } else {
-            for (let k = ti; k <= tLen; k++) {
-              if (dp(nextPi, k)) {
-                ok = true;
-                break;
-              }
-            }
-          }
-        } else {
-          // Single `*` matches anything except `/`.
-          for (let k = ti; k <= tLen; k++) {
-            if (dp(pi + 1, k)) {
-              ok = true;
-              break;
-            }
-            if (k < tLen && txt[k] === "/") break;
-          }
-        }
-      } else if (pat[pi] === "?") {
-        ok = ti < tLen && txt[ti] !== "/" && dp(pi + 1, ti + 1);
-      } else {
-        ok = ti < tLen && pat[pi] === txt[ti] && dp(pi + 1, ti + 1);
-      }
-      memo[idx] = ok ? 2 : 1;
-      return ok;
-    }
-
-    return dp(0, 0);
-  }
-
-  function matchProtectedPattern(path, pattern) {
-    return globMatch(pattern, path);
-  }
 
   function setProtectionState({ canConfigure = false, protectedPaths = [], builtInProtected = [] } = {}) {
     internal.canConfigureProtect = Boolean(canConfigure);
@@ -28441,7 +30204,24 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
 
   function setWorkspaceFiles(files) {
     internal.files = Array.isArray(files) ? files : [];
+    internal.filesLoaded = true;
     renderFileSelector();
+    if (internal.mode === "files") {
+      const searchEl = bodyEl?.querySelector("#ws-browser-search");
+      const wasFocused = Boolean(searchEl && document.activeElement === searchEl);
+      const selStart = wasFocused ? searchEl.selectionStart : null;
+      const selEnd = wasFocused ? searchEl.selectionEnd : null;
+      renderFilesBrowserView();
+      if (wasFocused) {
+        const nextSearch = bodyEl?.querySelector("#ws-browser-search");
+        if (nextSearch) {
+          nextSearch.focus();
+          if (selStart !== null && selEnd !== null) {
+            try { nextSearch.setSelectionRange(selStart, selEnd); } catch {}
+          }
+        }
+      }
+    }
   }
 
   function setWorkspaceMeta(meta) {
@@ -29492,137 +31272,15 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   }
 
   function renderFilesBrowserView() {
-    if (hunkNavEl) hunkNavEl.hidden = true;
-    const formatSize = (b) => (b < 1024 ? `${b} B` : `${Math.max(1, Math.round(b / 1024))} KB`);
-    const fuzzyMatch = (path, query) => {
-      const p = path.toLowerCase();
-      if (p.includes(query)) return true;
-      let qi = 0;
-      for (let i = 0; i < p.length && qi < query.length; i++) {
-        if (p[i] === query[qi]) qi++;
-      }
-      return qi === query.length;
-    };
-    const renderBrowserItems = () => {
-      const q = internal.fileFilter.trim().toLowerCase();
-      const onlyChanged = Boolean(internal.onlyChangedFiles);
-      const list = internal.files.filter((f) => {
-        if (onlyChanged && !f.gitStatus) return false;
-        return !q || fuzzyMatch(f.path, q);
-      });
-      return list.length
-        ? list.map((f) => {
-            const active = f.path === internal.activePath ? " is-active" : "";
-            const gitTag = f.gitStatus
-              ? `<span class="ws-git-badge ws-git-badge--${f.gitStatus === "A" ? "add" : (f.gitStatus === "?" ? "untracked" : "mod")}" title="Git status: ${escapeHTML(f.gitStatus)}">${escapeHTML(f.gitStatus)}</span>`
-              : "";
-            const attached = Boolean(isFileAttached && isFileAttached(f.path));
-            const kindTag = (f.kind === "image" || f.kind === "audio" || f.kind === "video")
-              ? `<span class="ws-git-badge">${escapeHTML(f.kind)}</span>`
-              : "";
-            const openAttr = (f.kind === "text" || f.kind === "file")
-              ? `data-ws-open-file="${escapeHTML(f.path)}"`
-              : `data-ws-attach-file="${escapeHTML(f.path)}"`;
-            const attachBtn = onAttachFile
-              ? `<button class="ws-browser-attach${attached ? " is-attached" : ""}" type="button" data-ws-attach-file="${escapeHTML(f.path)}" title="${attached ? "Remove from chat message" : "Attach to chat message"}" aria-label="${attached ? "Remove" : "Attach"} ${escapeHTML(f.path)}">${attached ? CHECK_ICON : PLUS_ICON}</button>`
-              : "";
-            return (
-              `<div class="ws-browser-row">` +
-                `<button class="ws-browser-item${active}" type="button" ${openAttr}>` +
-                  `<span class="ws-browser-name">${escapeHTML(f.path)}</span>` +
-                  `<span class="ws-browser-right">${kindTag}${gitTag}<span class="ws-browser-meta">${escapeHTML(formatSize(f.bytes || 0))}</span></span>` +
-                `</button>` +
-                attachBtn +
-              `</div>`
-            );
-          }).join("")
-        : `<div class="ws-pane-empty">${onlyChanged ? "No uncommitted changes." : (q ? "No matching files." : "No files in this folder yet.")}</div>`;
-    };
-
-    const meta = internal.workspaceMeta || {};
-    const changedCount = internal.files.filter((f) => f.gitStatus).length;
-    const gitBar = meta.gitBranch
-      ? `<div class="ws-browser-gitbar">` +
-          `<span class="ws-git-branch" title="Git branch">${escapeHTML(meta.gitBranch)}${meta.gitAhead ? ` ↑${meta.gitAhead}` : ""}${meta.gitBehind ? ` ↓${meta.gitBehind}` : ""}</span>` +
-          (changedCount > 0
-            ? `<button class="ws-git-filter-btn${internal.onlyChangedFiles ? " is-active" : ""}" id="ws-git-changed-toggle" type="button" aria-pressed="${Boolean(internal.onlyChangedFiles)}">Changed (${changedCount})</button>`
-            : `<span class="ws-git-clean">Clean</span>`) +
-        `</div>`
-      : "";
-
-    const newFileBar = meta.writable
-      ? `<form class="ws-newfile-form" id="ws-newfile-form">` +
-          `<input class="app-input ws-newfile-input" id="ws-newfile-input" type="text" placeholder="New file (e.g. draft.md)" aria-label="New file name">` +
-          `<button class="app-btn ws-btn-apply" type="submit">New file</button>` +
-        `</form>` +
-        `<div class="ws-newfile-err" id="ws-newfile-err" hidden></div>`
-      : "";
-
-    bodyEl.innerHTML =
-      `<div class="ws-browser-view">` +
-        `<div class="ws-browser-top">` +
-          gitBar +
-          `<input class="app-input ws-browser-search" id="ws-browser-search" type="search" placeholder="Fuzzy filter files..." value="${escapeHTML(internal.fileFilter)}" aria-label="Filter files">` +
-          newFileBar +
-        `</div>` +
-        `<div class="ws-browser-list" id="ws-browser-list">${renderBrowserItems()}</div>` +
-      `</div>`;
-
-    const searchInput = bodyEl.querySelector("#ws-browser-search");
-    const listEl = bodyEl.querySelector("#ws-browser-list");
-    const changedToggle = bodyEl.querySelector("#ws-git-changed-toggle");
-    changedToggle?.addEventListener("click", () => {
-      internal.onlyChangedFiles = !internal.onlyChangedFiles;
-      changedToggle.classList.toggle("is-active", internal.onlyChangedFiles);
-      changedToggle.setAttribute("aria-pressed", String(internal.onlyChangedFiles));
-      if (listEl) listEl.innerHTML = renderBrowserItems();
-    });
-    searchInput?.addEventListener("input", () => {
-      internal.fileFilter = searchInput.value;
-      if (listEl) listEl.innerHTML = renderBrowserItems();
-    });
-
-    const newForm = bodyEl.querySelector("#ws-newfile-form");
-    const errEl = bodyEl.querySelector("#ws-newfile-err");
-    newForm?.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
-      const inp = bodyEl.querySelector("#ws-newfile-input");
-      let name = (inp?.value || "").trim();
-      if (!name) return;
-      if (!name.includes(".")) name += ".md";
-      const exists = internal.files.some((f) => f.path.toLowerCase() === name.toLowerCase());
-      if (exists) {
-        if (errEl) {
-          errEl.textContent = `"${name}" already exists. Click it below to open it.`;
-          errEl.hidden = false;
-        }
-        return;
-      }
-      const isMd = /\.(md|markdown)$/i.test(name);
-      const starter = isMd ? `# ${name.replace(/\.(md|markdown)$/i, "").replace(/[-_]+/g, " ")}\n\n` : "";
-      try {
-        const resp = await fetch("/v1/workspace/save", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ path: name, content: starter }),
-        });
-        if (!resp.ok) {
-          const data = await resp.json().catch(() => ({}));
-          if (errEl) {
-            errEl.textContent = data?.error?.message || `Could not create "${name}".`;
-            errEl.hidden = false;
-          }
-          return;
-        }
-        if (onFilesChanged) await onFilesChanged();
-        await openFile(name, { preferredMode: "edit", focusLine: isMd ? 3 : 1 });
-      } catch (err) {
-        if (errEl) {
-          errEl.textContent = err?.message || `Could not create "${name}".`;
-          errEl.hidden = false;
-        }
-      }
+    renderFilesBrowser({
+      bodyEl,
+      hunkNavEl,
+      internal,
+      onAttachFile,
+      isFileAttached,
+      onFilesChanged,
+      openFile,
+      icons: { CHECK_ICON, PLUS_ICON },
     });
   }
 
@@ -30248,55 +31906,54 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   --chat-gutter: 1.25rem;             /* 20px side margin */
   --chat-turn-gap: 1.5rem;
 
-  /* Light palette */
+  /* Light palette (matched to Swarm Palette.swarm: warm paper, warm stone, crisp white) */
   --chat-canvas: #fbfaf4;
-  --chat-canvas-glow:
-    radial-gradient(ellipse 70% 42% at 18% -8%, rgba(28, 82, 93, 0.08), transparent 62%),
-    radial-gradient(ellipse 75% 46% at 84% -6%, rgba(173, 180, 156, 0.16), transparent 65%),
-    radial-gradient(ellipse 65% 36% at 50% 108%, rgba(173, 180, 156, 0.11), transparent 64%);
-  --chat-glass-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(251, 250, 244, 0.66) 100%);
-  --chat-glass-bg-strong: linear-gradient(180deg, rgba(255, 255, 255, 0.90) 0%, rgba(251, 250, 244, 0.80) 100%);
-  --chat-glass-blur: blur(28px) saturate(195%);
-  --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.6);
-  --chat-glass-shadow: 0 8px 28px -4px rgba(14, 17, 19, 0.085), 0 2px 6px -1px rgba(14, 17, 19, 0.045), 0 0 0 1px rgba(14, 17, 19, 0.065);
-  --chat-glass-shadow-hover: 0 12px 34px -4px rgba(14, 17, 19, 0.12), 0 3px 8px -1px rgba(14, 17, 19, 0.055), 0 0 0 1px rgba(14, 17, 19, 0.10);
-  --chat-pane-bg: #ffffff;
-  --chat-pane-head-bg: #ffffff;
-  --chat-pane-divider: rgba(14, 17, 19, 0.09);
-  --chat-pane-shadow: 0 8px 26px -6px rgba(14, 17, 19, 0.10), 0 2px 6px -1px rgba(14, 17, 19, 0.05), 0 0 0 1px rgba(14, 17, 19, 0.13);
+  --chat-canvas-glow: none;
+  --chat-glass-bg: rgba(251, 250, 244, 0.92);
+  --chat-glass-bg-strong: rgba(251, 250, 244, 0.98);
+  --chat-glass-blur: blur(22px) saturate(150%);
+  --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.92);
+  --chat-glass-shadow: 0 6px 20px rgba(48, 43, 30, 0.08), 0 1px 2px rgba(48, 43, 30, 0.04), 0 0 0 0.5px rgba(48, 43, 30, 0.09);
+  --chat-glass-shadow-hover: 0 10px 28px rgba(48, 43, 30, 0.11), 0 2px 6px rgba(48, 43, 30, 0.05), 0 0 0 0.5px rgba(48, 43, 30, 0.12);
+  --chat-pane-bg: #fefdfa;
+  --chat-pane-head-bg: #fefdfa;
+  --chat-pane-divider: rgba(48, 43, 30, 0.08);
+  --chat-pane-shadow: 0 8px 24px -6px rgba(48, 43, 30, 0.09), 0 2px 6px -1px rgba(48, 43, 30, 0.04), 0 0 0 0.5px rgba(48, 43, 30, 0.10);
 
   /* Surfaces */
-  --chat-surface: rgba(255, 255, 255, 0.76);
+  --chat-surface: #f2f1eb;
+  --chat-elevated: #ffffff;
   --chat-popover-bg: #ffffff;
   --chat-input-bg: #ffffff;
-  --chat-sunken: rgba(242, 241, 235, 0.72);
-  --chat-fill: rgba(14, 17, 19, 0.042);
-  --chat-fill-hover: rgba(14, 17, 19, 0.075);
-  --chat-user-bg: rgba(242, 241, 235, 0.88);
-  --chat-user-border: rgba(14, 17, 19, 0.055);
-  --chat-code-bg: rgba(242, 241, 235, 0.68);
-  --chat-code-head: rgba(242, 241, 235, 0.92);
-  --chat-tool-bg: rgba(255, 255, 255, 0.68);
-  --chat-tool-hover: rgba(14, 17, 19, 0.04);
-  --chat-composer-bg: linear-gradient(180deg, rgba(255, 255, 255, 0.84) 0%, rgba(251, 250, 244, 0.74) 100%);
-  --chat-composer-shadow: 0 4px 16px -2px rgba(14, 17, 19, 0.075), 0 1px 3px rgba(14, 17, 19, 0.045), 0 0 0 1px rgba(14, 17, 19, 0.08), inset 0 1px 0 rgba(255, 255, 255, 0.96), inset 0 0 0 0.5px rgba(255, 255, 255, 0.65);
-  --chat-composer-focus-shadow: 0 6px 20px -2px rgba(14, 17, 19, 0.10), 0 2px 5px rgba(14, 17, 19, 0.05), 0 0 0 1px rgba(14, 17, 19, 0.14), inset 0 1px 0 rgba(255, 255, 255, 1), inset 0 0 0 0.5px rgba(255, 255, 255, 0.82);
+  --chat-sunken: #f2f1eb;
+  --chat-fill: rgba(48, 43, 30, 0.055);
+  --chat-fill-hover: rgba(48, 43, 30, 0.09);
+  --chat-user-bg: #f2f1eb;
+  --chat-user-border: transparent;
+  --chat-code-bg: #f2f1eb;
+  --chat-code-head: rgba(48, 43, 30, 0.04);
+  --chat-tool-bg: transparent;
+  --chat-tool-hover: rgba(48, 43, 30, 0.045);
+  --chat-composer-bg: #ffffff;
+  --chat-composer-shadow: 0 6px 20px rgba(48, 43, 30, 0.08), 0 1px 2px rgba(48, 43, 30, 0.04), 0 0 0 0.5px rgba(48, 43, 30, 0.09);
+  --chat-composer-focus-shadow: 0 8px 24px rgba(48, 43, 30, 0.10), 0 2px 4px rgba(48, 43, 30, 0.05), 0 0 0 0.5px rgba(48, 43, 30, 0.15);
   --chat-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.82);
 
   /* Ink, accent, and borders */
   --chat-ink: #0e1113;
-  --chat-ink-secondary: rgba(14, 17, 19, 0.78);
-  --chat-ink-muted: rgba(14, 17, 19, 0.54);
+  --chat-ink-secondary: rgba(14, 17, 19, 0.72);
+  --chat-ink-muted: rgba(14, 17, 19, 0.55);
   --chat-ink-faint: rgba(14, 17, 19, 0.36);
-  --chat-border: rgba(14, 17, 19, 0.075);
-  --chat-border-strong: rgba(14, 17, 19, 0.13);
+  --chat-border: rgba(48, 43, 30, 0.085);
+  --chat-border-strong: rgba(48, 43, 30, 0.15);
   --chat-send-bg: #0e1113;
   --chat-send-fg: #fbfaf4;
   --chat-link: #1c525d;
 
   /* Status signals */
-  --chat-ok: #2d8a5b;
+  --chat-ok: #2f7a45;
   --chat-warn: #b86e00;
+  --chat-attention: #c4572f;
   --chat-err: #d93025;
   --chat-info: #1c525d;
 
@@ -30316,65 +31973,109 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   /* Radii */
   --chat-radius-bubble: 22px;
   --chat-radius-card: 18px;
-  --chat-radius-composer: 24px;
+  --chat-radius-composer: 28px;
   --chat-radius-media: 14px;
   --chat-radius-modal: 24px;
+
+  /* Motion (critically damped, zero bounce, matching Swarm Motion.quick / Motion.gentle) */
+  --chat-motion-quick: 180ms cubic-bezier(0.25, 0.1, 0.25, 1);
+  --chat-motion-gentle: 280ms cubic-bezier(0.25, 0.1, 0.25, 1);
+  --chat-float-shadow: 0 6px 20px rgba(0, 0, 0, 0.08), 0 1px 2px rgba(0, 0, 0, 0.04);
+
+  /* Syntax highlighting (Xcode Light / Swarm Palette.Code) */
+  --code-kw: #9b2393;
+  --code-str: #c41a16;
+  --code-com: #6c7986;
+  --code-num: #1c00cf;
+  --code-type: #0b4f79;
+  --code-key: #326d74;
+  --code-flag: #815f03;
+
+  /* Unified diff (Swarm Palette.Diff Light) */
+  --diff-added: #2f7a45;
+  --diff-removed: #b5402a;
+  --diff-added-line: #e4efe6;
+  --diff-removed-line: #f6e3db;
+  --diff-added-word: #bfddc6;
+  --diff-removed-word: #edc3b2;
+  --diff-added-gutter: #d6e8da;
+  --diff-removed-gutter: #f0d8ce;
 }
 
 html[data-theme="dark"] {
   color-scheme: dark;
-  /* Dark palette */
+  /* Dark palette (matched to Swarm Palette.swarm) */
   --chat-canvas: #101216;
-  --chat-canvas-glow:
-    radial-gradient(ellipse 72% 42% at 20% -10%, rgba(125, 180, 255, 0.075), transparent 62%),
-    radial-gradient(ellipse 78% 46% at 82% -8%, rgba(173, 180, 156, 0.085), transparent 64%),
-    radial-gradient(ellipse 68% 36% at 50% 110%, rgba(125, 180, 255, 0.055), transparent 62%);
-  --chat-glass-bg: linear-gradient(180deg, rgba(38, 43, 52, 0.72) 0%, rgba(22, 25, 31, 0.66) 100%);
-  --chat-glass-bg-strong: linear-gradient(180deg, rgba(42, 47, 56, 0.86) 0%, rgba(24, 27, 34, 0.82) 100%);
-  --chat-glass-blur: blur(30px) saturate(190%);
-  --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.16), inset 0 0 0 0.5px rgba(255, 255, 255, 0.07);
-  --chat-glass-shadow: 0 14px 36px -6px rgba(0, 0, 0, 0.52), 0 2px 8px rgba(0, 0, 0, 0.30), 0 0 0 1px rgba(255, 255, 255, 0.09);
-  --chat-glass-shadow-hover: 0 18px 42px -6px rgba(0, 0, 0, 0.60), 0 3px 10px rgba(0, 0, 0, 0.36), 0 0 0 1px rgba(255, 255, 255, 0.14);
-  --chat-pane-bg: #171a20;
-  --chat-pane-head-bg: #171a20;
-  --chat-pane-divider: rgba(255, 255, 255, 0.09);
-  --chat-pane-shadow: 0 10px 28px -6px rgba(0, 0, 0, 0.48), 0 2px 6px -1px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(255, 255, 255, 0.13);
+  --chat-canvas-glow: none;
+  --chat-glass-bg: rgba(31, 34, 39, 0.90);
+  --chat-glass-bg-strong: rgba(35, 38, 44, 0.96);
+  --chat-glass-blur: blur(22px) saturate(160%);
+  --chat-glass-rim: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --chat-glass-shadow: 0 6px 20px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.20), 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  --chat-glass-shadow-hover: 0 10px 28px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.26), 0 0 0 0.5px rgba(255, 255, 255, 0.14);
+  --chat-pane-bg: #101216;
+  --chat-pane-head-bg: #16181c;
+  --chat-pane-divider: rgba(255, 255, 255, 0.08);
+  --chat-pane-shadow: 0 10px 28px -6px rgba(0, 0, 0, 0.48), 0 2px 6px -1px rgba(0, 0, 0, 0.28), 0 0 0 0.5px rgba(255, 255, 255, 0.10);
 
-  --chat-surface: rgba(27, 30, 35, 0.78);
-  --chat-popover-bg: #1b1e23;
-  --chat-input-bg: rgba(16, 18, 22, 0.72);
-  --chat-sunken: rgba(20, 22, 27, 0.80);
+  --chat-surface: #1b1e23;
+  --chat-elevated: #1f2227;
+  --chat-popover-bg: #23262c;
+  --chat-input-bg: #1b1e23;
+  --chat-sunken: #16181c;
   --chat-fill: rgba(255, 255, 255, 0.06);
-  --chat-fill-hover: rgba(255, 255, 255, 0.105);
-  --chat-user-bg: rgba(31, 35, 42, 0.90);
-  --chat-user-border: rgba(255, 255, 255, 0.075);
-  --chat-code-bg: rgba(22, 25, 30, 0.82);
-  --chat-code-head: rgba(30, 34, 40, 0.86);
-  --chat-tool-bg: rgba(27, 30, 35, 0.76);
-  --chat-tool-hover: rgba(255, 255, 255, 0.055);
-  --chat-composer-bg: linear-gradient(180deg, rgba(36, 41, 50, 0.78) 0%, rgba(24, 27, 33, 0.70) 100%);
-  --chat-composer-shadow: 0 6px 18px -2px rgba(0, 0, 0, 0.36), 0 1px 4px rgba(0, 0, 0, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.10), inset 0 1px 0 rgba(255, 255, 255, 0.14), inset 0 0 0 0.5px rgba(255, 255, 255, 0.06);
-  --chat-composer-focus-shadow: 0 8px 22px -2px rgba(0, 0, 0, 0.44), 0 2px 6px rgba(0, 0, 0, 0.28), 0 0 0 1px rgba(173, 180, 156, 0.28), inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 0 0 0.5px rgba(255, 255, 255, 0.09);
-  --chat-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  --chat-fill-hover: rgba(255, 255, 255, 0.10);
+  --chat-user-bg: #1b1e23;
+  --chat-user-border: transparent;
+  --chat-code-bg: #1b1e23;
+  --chat-code-head: rgba(255, 255, 255, 0.04);
+  --chat-tool-bg: transparent;
+  --chat-tool-hover: rgba(255, 255, 255, 0.04);
+  --chat-composer-bg: #1f2227;
+  --chat-composer-shadow: 0 6px 20px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.20), 0 0 0 0.5px rgba(255, 255, 255, 0.09);
+  --chat-composer-focus-shadow: 0 8px 24px rgba(0, 0, 0, 0.42), 0 2px 4px rgba(0, 0, 0, 0.24), 0 0 0 0.5px rgba(173, 180, 156, 0.28);
+  --chat-card-rim: inset 0 1px 0 rgba(255, 255, 255, 0.06);
 
   --chat-ink: #f5f4ee;
-  --chat-ink-secondary: rgba(245, 244, 238, 0.80);
-  --chat-ink-muted: rgba(245, 244, 238, 0.54);
-  --chat-ink-faint: rgba(245, 244, 238, 0.34);
-  --chat-border: rgba(255, 255, 255, 0.075);
-  --chat-border-strong: rgba(255, 255, 255, 0.13);
+  --chat-ink-secondary: rgba(245, 244, 238, 0.76);
+  --chat-ink-muted: rgba(245, 244, 238, 0.55);
+  --chat-ink-faint: rgba(245, 244, 238, 0.35);
+  --chat-border: rgba(255, 255, 255, 0.08);
+  --chat-border-strong: rgba(255, 255, 255, 0.14);
   --chat-send-bg: #fbfaf4;
   --chat-send-fg: #0e1113;
-  --chat-link: #7db4ff;
+  --chat-link: #6ca4f8;
 
-  --chat-ok: #7ec89b;
+  --chat-ok: #7cc48d;
   --chat-warn: #f2a33a;
+  --chat-attention: #e07a52;
   --chat-err: #ff6b60;
   --chat-info: #adb49c;
 
   --chat-diff-fresh-bg: rgba(173, 180, 156, 0.24);
   --chat-diff-fresh-ink: #fbfaf4;
   --chat-diff-draft-ink: rgba(245, 244, 238, 0.34);
+
+  --chat-float-shadow: 0 6px 20px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.20);
+
+  /* Syntax highlighting (Xcode Dark / Swarm Palette.Code) */
+  --code-kw: #fc5fa3;
+  --code-str: #fc6a5d;
+  --code-com: #7f8c98;
+  --code-num: #d0bf69;
+  --code-type: #5dd8ff;
+  --code-key: #67b7a4;
+  --code-flag: #d0a8ff;
+
+  /* Unified diff (Swarm Palette.Diff Dark) */
+  --diff-added: #7cc48d;
+  --diff-removed: #f08f78;
+  --diff-added-line: #1f3326;
+  --diff-removed-line: #3a2420;
+  --diff-added-word: #2f5a3b;
+  --diff-removed-word: #6b3529;
+  --diff-added-gutter: #1a2c20;
+  --diff-removed-gutter: #33201c;
 }
 """###,
         "vendor/ant-canvas.bundle.js": ###"""

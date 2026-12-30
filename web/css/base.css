@@ -1,0 +1,247 @@
+/* Base shell, shared buttons, toggles, scrollbars, and toast. */
+
+html, body {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  overscroll-behavior: none;
+  background: var(--chat-canvas);
+  color: var(--chat-ink);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+body.app.chat-shell {
+  position: fixed;
+  top: var(--vvt, 0px);
+  left: 0;
+  right: 0;
+  display: flex;
+  flex-direction: column;
+  height: var(--vvh, 100dvh);
+  overflow: hidden;
+  overscroll-behavior: none;
+  font-family: var(--chat-font-ui);
+  background-color: var(--chat-canvas);
+  background-image: var(--chat-canvas-glow);
+}
+
+/* Unified button, close-button, and toggle-switch tokens across all Web Chat views */
+:where(body.chat-shell) .app-btn {
+  border-radius: 999px;
+  corner-shape: round;
+  font-family: var(--chat-font-ui);
+  font-weight: 500;
+  background: var(--chat-send-bg);
+  color: var(--chat-send-fg);
+  border: 1px solid var(--chat-send-bg);
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+:where(body.chat-shell) .app-btn:hover:not(:disabled) {
+  opacity: 0.88;
+  background: var(--chat-send-bg);
+  border-color: var(--chat-send-bg);
+  color: var(--chat-send-fg);
+}
+
+:where(body.chat-shell) .app-btn--outline {
+  background: var(--chat-surface);
+  color: var(--chat-ink);
+  border: 1px solid var(--chat-border-strong);
+}
+
+:where(body.chat-shell) .app-btn--outline:hover:not(:disabled) {
+  opacity: 1;
+  background: var(--chat-fill-hover);
+  border-color: var(--chat-border-strong);
+  color: var(--chat-ink);
+}
+
+:where(body.chat-shell) .app-modal-close {
+  border-radius: 999px;
+  corner-shape: round;
+  color: var(--chat-ink-muted);
+  border-color: var(--chat-border-strong);
+  background: var(--chat-fill);
+}
+
+:where(body.chat-shell) .app-modal-close:hover {
+  color: var(--chat-ink);
+  background: var(--chat-fill-hover);
+}
+
+:where(body.chat-shell) .app-input,
+:where(body.chat-shell) .app-textarea {
+  background: var(--chat-input-bg);
+  color: var(--chat-ink);
+  border-color: var(--chat-border-strong);
+  border-radius: 10px;
+}
+
+:where(body.chat-shell) .app-input::placeholder,
+:where(body.chat-shell) .app-textarea::placeholder {
+  color: var(--chat-ink-faint);
+}
+
+:where(body.chat-shell) .app-input:hover,
+:where(body.chat-shell) .app-textarea:hover {
+  border-color: color-mix(in srgb, var(--chat-ink) 24%, transparent);
+}
+
+:where(body.chat-shell) .app-input:focus-visible,
+:where(body.chat-shell) .app-textarea:focus-visible {
+  border-color: color-mix(in srgb, var(--chat-ink) 36%, transparent);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--chat-ink) 10%, transparent);
+}
+
+:where(body.chat-shell) .app-select .app-icon {
+  stroke: var(--chat-ink-muted);
+}
+
+:where(body.chat-shell) .app-help {
+  display: block;
+  color: var(--chat-ink-muted);
+}
+
+:where(body.chat-shell) .app-help--error {
+  display: flex;
+}
+
+:where(body.chat-shell) .app-help code {
+  display: inline;
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: var(--chat-fill);
+  font-size: 0.92em;
+  color: var(--chat-ink);
+}
+
+:where(body.chat-shell) .app-check input:not(:checked) {
+  background: var(--chat-fill);
+  border-color: var(--chat-border-strong);
+}
+
+:where(body.chat-shell) .app-check input:checked {
+  background: var(--chat-send-bg);
+  border-color: var(--chat-send-bg);
+}
+
+:where(body.chat-shell) .app-check input:checked::after {
+  border-color: var(--chat-send-fg);
+}
+
+/* Fade the thread out under the toolbar as it scrolls */
+
+body.chat-shell.has-diff-bar {
+  --chat-top-clearance: 7.75rem;
+}
+
+/* --- 1. Native Rendering, Selection & Subtle Scrollbars ------------------ */
+
+body.chat-shell {
+  --chat-top-clearance: 5.25rem;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+body.chat-shell ::selection {
+  background: rgba(47, 111, 214, 0.22);
+}
+
+html[data-theme="dark"] body.chat-shell ::selection {
+  background: rgba(91, 156, 242, 0.30);
+}
+
+body.chat-shell code,
+body.chat-shell pre {
+  font-variant-ligatures: none;
+  font-feature-settings: "calt" 0, "liga" 0;
+}
+
+/* Thin macOS-style scrollbars */
+.chat-scroll,
+.ws-pane-body,
+.settings-modal-body,
+.md-code pre,
+.md-table-wrap {
+  scrollbar-width: thin;
+  scrollbar-color: transparent transparent;
+}
+
+.chat-scroll:hover,
+.ws-pane-body:hover,
+.settings-modal-body:hover,
+.md-code pre:hover,
+.md-table-wrap:hover {
+  scrollbar-color: var(--chat-border-strong) transparent;
+}
+
+.chat-scroll::-webkit-scrollbar,
+.ws-pane-body::-webkit-scrollbar,
+.settings-modal-body::-webkit-scrollbar {
+  width: 7px;
+  height: 7px;
+}
+
+.chat-scroll::-webkit-scrollbar-track,
+.ws-pane-body::-webkit-scrollbar-track,
+.settings-modal-body::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.chat-scroll::-webkit-scrollbar-thumb,
+.ws-pane-body::-webkit-scrollbar-thumb,
+.settings-modal-body::-webkit-scrollbar-thumb {
+  background: transparent;
+  border-radius: 999px;
+}
+
+.chat-scroll:hover::-webkit-scrollbar-thumb,
+.ws-pane-body:hover::-webkit-scrollbar-thumb,
+.settings-modal-body:hover::-webkit-scrollbar-thumb {
+  background: var(--chat-border-strong);
+}
+
+/* --- Toast --------------------------------------------------------------- */
+
+.chat-toast-wrap {
+  position: absolute;
+  top: calc(var(--chat-top-clearance, 5.25rem) + 4px);
+  bottom: auto;
+  left: 50%;
+  width: max-content;
+  max-width: calc(100vw - 24px);
+  z-index: 30;
+  pointer-events: none;
+  opacity: 0;
+  transform: translate(-50%, -8px);
+  transition: opacity 180ms ease, transform 180ms cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.chat-toast-wrap .app-toast {
+  background: var(--chat-popover-bg);
+  border: 0;
+  border-radius: 999px;
+  corner-shape: round;
+  box-shadow: var(--chat-glass-shadow), 0 0 0 1px var(--chat-border-strong);
+  padding: 8px 15px;
+  max-width: min(32rem, calc(100vw - 24px));
+  width: max-content;
+}
+
+.chat-toast-wrap .app-toast-text {
+  overflow-wrap: break-word;
+}
+
+.chat-toast-wrap.is-visible {
+  opacity: 1;
+  transform: translate(-50%, 0);
+}

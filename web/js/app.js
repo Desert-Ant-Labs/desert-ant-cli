@@ -1,6 +1,18 @@
-/* Web Chat application controller: streams chat over SSE, renders reasoning,
- * inline links, and images with a lightbox, runs the tool calling loop, and
- * draws the DiffusionGemma canvas. */
+/* ============================================================================
+ * Desert Ant Web Chat core controller: initialization, model picker, composer
+ * and queue, SSE streaming loop, tool dispatch, and slash commands.
+ *
+ * Modular subsystems live in:
+ * - state.js            Shared state, settings storage, and UI utilities
+ * - steps.js            Swarm StepsRow, ToolCard, and ScopedApproval UI
+ * - compaction.js       Token estimation and Pi-style context compaction
+ * - settings-modal.js   Unified 4-tab Chat settings, Tavily, permissions, skills
+ * - workspace-modal.js  Working folder picker and directory browser
+ * - workspace-pane.js   Split-pane Files inspector (with workspace-doc/browser)
+ * - share-studio.js     Share Studio PNG card and WebM replay modal
+ * - schedule.js         Scheduled local tasks (Schedule) modal
+ * - sessions.js         Unified CLI & Web Chat history modal
+ * ============================================================================ */
 
 import { MARK_SVG, ICONS, loaderHTML } from "./icons.js";
 import { CHART_PALETTES, resolveTheme, themeToCssVars } from "../vendor/ant-canvas.esm.js";
@@ -16,262 +28,74 @@ import {
 import {
   loadAvailableTools,
   executeToolCall,
-  summarizeToolArgs,
-  formatJSON,
-  describeToolStep,
   describeActiveToolStep,
   summarizeToolSteps,
   buildCompactDiff,
 } from "./tools.js";
-import {
-  buildTimeline,
-  canvasToPNGBlob,
-  recordRealTimeVideo,
-  renderStudioFrame,
-  slugify,
-} from "./studio.js";
 import { createBenchmarkController } from "./benchmark.js";
 import { createWorkspacePane } from "./workspace-pane.js";
-
-const BOOT = window.__DA_SERVE__ || {
-  model: "local-model",
-  displayName: "Desert Ant",
-  edition: "Local",
-  hardware: "On-device",
-  isDiffusion: false,
-};
-
-const STORAGE = {
-  theme: "da.webchat.theme",
-  canvasPalette: "da.webchat.canvasPalette",
-  settings: "da.webchat.settings",
-  toolbarMinimized: "da.webchat.toolbarMinimized",
-};
+import {
+  BOOT,
+  STORAGE,
+  CONTEXT_PRESETS,
+  el,
+  state,
+  formatElapsed,
+  formatClock,
+  formatTokenCount,
+  normalizeEditionKey,
+  editionDisplayLabel,
+  modelWireSpec,
+  saveSettings,
+  loadToolbarMinimized,
+  formatFileBytes,
+  scrollToBottom,
+  flashCopiedBlock,
+  copyText,
+  showToast,
+  openDialogClean,
+} from "./state.js";
+import {
+  formatCompactTokens,
+  estimateMessageTokens,
+  computeWebReadByteBudget,
+  computeWebToolByteBudget,
+  safeSliceHead,
+  trimWebToolPayload,
+  microCompactWebMessages,
+  trimWebOversizedToolMessages,
+  estimateMessagesTokens,
+  extractWebFileOps,
+  extractMessageText,
+  serializeMessagesForCompaction,
+  stripFileOpsXML,
+  appendCompactionCard,
+} from "./compaction.js";
+import {
+  bindStepsWorkspacePane,
+  stepIconForTool,
+  appendToolCard,
+  updateToolCard,
+  mountInlineCommandApproval,
+  mountInlinePlanApproval,
+  askGitApprovalOnCard,
+  askWebApprovalOnCard,
+} from "./steps.js";
+import {
+  setRecordArmed,
+  openStudioModal,
+  bindStudioEvents,
+} from "./share-studio.js";
+import { createScheduleController } from "./schedule.js";
+import { createSessionsController } from "./sessions.js";
+import { createWorkspaceModalController } from "./workspace-modal.js";
+import { createSettingsModalController } from "./settings-modal.js";
 
 let workspacePane = null;
 let benchmark = null;
+bindStepsWorkspacePane(() => workspacePane);
 
 const MAX_TOOL_ROUNDS = 0; // 0 = unlimited; user Stop/Esc, auto-compaction, and loop detection bound runs.
-
-function formatElapsed(seconds, { final = false } = {}) {
-  const clamped = Math.max(0, Number(seconds) || 0);
-  if (clamped >= 60) {
-    const total = Math.floor(clamped);
-    const mins = Math.floor(total / 60);
-    const secs = String(total % 60).padStart(2, "0");
-    return `${mins}m ${secs}s`;
-  }
-  if (final) {
-    return clamped >= 10 ? `${Math.round(clamped)}s` : `${clamped.toFixed(1)}s`;
-  }
-  return `${Math.floor(clamped)}s`;
-}
-
-function formatClock(seconds) {
-  const total = Math.max(0, Math.floor(Number(seconds) || 0));
-  const mins = Math.floor(total / 60);
-  const secs = String(total % 60).padStart(2, "0");
-  return `${mins}:${secs}`;
-}
-
-function formatTokenCount(count) {
-  const n = Math.max(0, Math.round(Number(count) || 0));
-  if (n >= 1000) {
-    const k = n / 1000;
-    return k >= 100 ? `${Math.round(k)}k tokens` : `${k.toFixed(1)}k tokens`;
-  }
-  return `${n} tokens`;
-}
-
-// --- State -----------------------------------------------------------------
-
-function normalizeEditionKey(raw) {
-  const s = String(raw || "").trim().toLowerCase();
-  if (s === "standard" || s === "desert ant") return "standard";
-  return "silver";
-}
-
-function editionDisplayLabel(key) {
-  return key === "standard" ? "Standard" : "Silver";
-}
-
-function modelWireSpec(id, editionKey) {
-  if (!id) return "";
-  return editionKey ? `${id}:${editionKey}` : id;
-}
-
-const initialEditionKey = normalizeEditionKey(BOOT.edition);
-
-const state = {
-  models: [{ id: BOOT.model, displayName: BOOT.displayName, edition: editionDisplayLabel(initialEditionKey), editionKey: initialEditionKey }],
-  activeModel: BOOT.model,
-  activeEdition: initialEditionKey,
-  pickerEdition: initialEditionKey,
-  loadedModel: modelWireSpec(BOOT.model, initialEditionKey),  // The model:edition the server has in memory
-  loadingModel: null,       // The model:edition a preload is bringing in, if any
-  modelWeightBytes: 0,      // Active model weight size in bytes from /health
-  warmedModels: new Set(),  // Models that have completed at least one real turn since loading
-  contextWindow: 32768,
-  maxContextWindow: null,
-  contextNote: null,
-  contextMode: "auto",
-  supportsVision: Boolean(BOOT.supportsVision),
-  contextEngine: {
-    sweetSpotTokens: 12288,
-    modelTier: "small",
-    kvHitRate: 0,
-    kvCachedTokens: 0,
-    lastFoldMs: null,
-    lastFoldSaved: 0,
-  },
-  compaction: { summary: null, readFiles: [], modifiedFiles: [] },
-  catalogByEdition: { silver: [], standard: [] },
-  catalogLoaded: { silver: false, standard: false },
-  canDownload: false,       // False when the server is reachable from other machines
-  webEnabled: false,        // Opt-in per session; asks approval before each search or URL
-  webSearchAuth: null,      // Cached /v1/web/search/status response
-  permissions: {
-    canConfigure: false,
-    workspaceActive: false,
-    workspaceName: null,
-    workspaceWritable: false,
-    autoEdit: false,
-    alwaysAllowWeb: false,
-    rules: [],
-    protectedPaths: [],
-    builtInProtected: [],
-  },
-  sessionId: null,
-  sessionLoadSeq: 0,
-  sessionSystemPrompt: null,
-  sessionSaveChain: Promise.resolve(),
-  sessionsAvailable: null,
-  sessions: [],
-  chatTitleExplicit: false,
-  lastUserDisplayText: "",
-  tavilyOAuthPending: false,
-  tavilyOAuthStartedAt: 0,
-  allowedWebHosts: new Set(),
-  pulls: {},                // Downloads in progress: { ["id:edition"]: { completed, total, error } }
-  isDiffusion: Boolean(BOOT.isDiffusion),
-  runSeq: 0,
-  chatSessionSeq: 0,
-  chatTitle: null,
-  chatTitleUpgraded: false,
-  messages: [],        // OpenAI chat history sent to /v1/chat/completions
-  attachments: [],     // Pending composer uploads: [{ url, path, name, mime }]
-  tools: [],           // Loaded from /v1/tools + built-ins
-  toolsPopoverOpen: false,
-  slashOpen: false,
-  slashIndex: 0,
-  slashItems: [],
-  skills: [
-    { name: "proofread", description: "Fix grammar, typos, and awkward phrasing while preserving your voice", argumentsHint: "[@file or text]", category: "writing", preferredMode: null, source: "built-in" },
-    { name: "tighten", description: "Make a draft shorter, clearer, and easier to scan without losing detail", argumentsHint: "[@file or section]", category: "writing", preferredMode: null, source: "built-in" },
-    { name: "outline", description: "Draft a clear, structured heading outline before writing", argumentsHint: "<topic or @file>", category: "writing", preferredMode: "plan", source: "built-in" },
-    { name: "summarize", description: "Distill key points, decisions, and open questions from a file or note", argumentsHint: "[@file or topic]", category: "writing", preferredMode: null, source: "built-in" },
-    { name: "review", description: "Review recent Git changes or a file for bugs, edge cases, and clarity", argumentsHint: "[@file or diff]", category: "coding", preferredMode: "plan", source: "built-in" },
-    { name: "explain", description: "Explain how a file, function, or section works in plain English", argumentsHint: "[@file or symbol]", category: "coding", preferredMode: null, source: "built-in" },
-  ],
-  skillsCanManage: false,
-  mentionOpen: false,
-  mentionIndex: 0,
-  mentionItems: [],
-  mentionRange: null,
-  mentionReqSeq: 0,
-  mentionTimer: null,
-  mentionAbort: null,
-  mode: "ask", // "ask" | "plan" | "auto-edit"
-  modeUserSet: false,
-  workspace: {
-    active: Boolean(BOOT.workspace),
-    displayName: BOOT.workspace || null,
-    path: BOOT.workspacePath || null,
-    writable: Boolean(BOOT.workspaceWritable),
-    defaultPath: BOOT.defaultWorkspacePath || "~/DesertAnt",
-  },
-  settings: loadSettings(),
-  theme: loadTheme(),
-  busy: false,
-  abortController: null,
-  pinnedToBottom: true,
-  lightboxZoom: 1,
-  turns: [],           // Completed turns for Share Studio cards and 1.0x video replay
-  recordArmed: false,
-  studio: {
-    turn: null,
-    mode: "card",      // "card" | "video"
-    format: "card",    // "card" | "landscape" | "square" | "vertical"
-    theme: "light",    // "light" | "dark"
-    previewRAF: null,
-    recording: false,
-    abortRecorder: null,
-  },
-};
-
-function loadSettings() {
-  // 0.6 is what Qwen 3.5 asks for when it thinks; at 0.2 it repeats itself on long code answers.
-  // maxTokens null means uncapped (server uses the remaining context window).
-  const defaults = {
-    systemPrompt: "",
-    temperature: 0.6,
-    maxTokens: null,
-    reasoningEffort: "auto",
-    tools: true,
-    disabledTools: [],
-    version: 4,
-  };
-  try {
-    const raw = JSON.parse(localStorage.getItem(STORAGE.settings) || "null");
-    if (!raw) return defaults;
-    const merged = { ...defaults, ...raw };
-    // Settings saved before version 4 carried the old 2048 or 16384 default caps; move them to uncapped.
-    if ((!raw.version || raw.version < 4) && (raw.maxTokens === 16384 || raw.maxTokens === "16384" || Number(raw.maxTokens) <= 2048)) {
-      merged.maxTokens = null;
-    }
-    // Settings saved before version 3 kept the old 0.2 default; move them to the new one.
-    if ((!raw.version || raw.version < 3) && Number(raw.temperature) === 0.2) {
-      merged.temperature = 0.6;
-    }
-    if (merged.maxTokens !== null && merged.maxTokens !== "" && merged.maxTokens !== undefined) {
-      const parsedMax = Math.floor(Number(merged.maxTokens));
-      merged.maxTokens = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.max(64, parsedMax) : null;
-    } else {
-      merged.maxTokens = null;
-    }
-    merged.tools = typeof merged.tools === "boolean" ? merged.tools : true;
-    merged.disabledTools = Array.isArray(merged.disabledTools)
-      ? merged.disabledTools.filter((name) => typeof name === "string" && name.length > 0)
-      : [];
-    const validEfforts = new Set(["auto", "none", "low", "medium", "high"]);
-    merged.reasoningEffort = validEfforts.has(merged.reasoningEffort) ? merged.reasoningEffort : "auto";
-    merged.version = 4;
-    return merged;
-  } catch {
-    return defaults;
-  }
-}
-
-function saveSettings() {
-  try {
-    localStorage.setItem(STORAGE.settings, JSON.stringify(state.settings));
-  } catch {}
-}
-
-function loadTheme() {
-  try {
-    const saved = localStorage.getItem(STORAGE.theme);
-    if (saved === "light" || saved === "dark" || saved === "system") return saved;
-  } catch {}
-  return "system";
-}
-
-function loadToolbarMinimized() {
-  try {
-    return localStorage.getItem(STORAGE.toolbarMinimized) === "1";
-  } catch {}
-  return false;
-}
 
 function applyToolbarMinimized(minimized) {
   state.toolbarMinimized = Boolean(minimized);
@@ -334,6 +158,44 @@ function renderCanvasPaletteSettings() {
   });
 }
 
+function syncThemeSettingsUI() {
+  const seg = el("set-theme-segmented");
+  if (!seg) return;
+  for (const btn of seg.querySelectorAll("[data-set-theme]")) {
+    btn.setAttribute("aria-checked", String(btn.dataset.setTheme === state.theme));
+  }
+}
+
+function selectSettingsTab(tabName) {
+  const valid = ["general", "permissions", "web", "tools"];
+  const next = valid.includes(tabName) ? tabName : "general";
+  state.settingsTab = next;
+  for (const tab of document.querySelectorAll("#settings-tabs [data-settings-tab]")) {
+    const active = tab.dataset.settingsTab === next;
+    tab.classList.toggle("is-active", active);
+    tab.setAttribute("aria-selected", String(active));
+  }
+  for (const panel of document.querySelectorAll("#settings-modal [data-settings-panel]")) {
+    panel.hidden = panel.dataset.settingsPanel !== next;
+  }
+  const body = el("settings-modal-body");
+  if (body) body.scrollTop = 0;
+}
+
+function updateSettingsToolsCount() {
+  const badge = el("settings-tools-count");
+  const list = el("settings-tools");
+  const toggleBtn = el("settings-tools-toggle-all");
+  if (!badge || !list) return;
+  const total = list.querySelectorAll("input[type=checkbox]").length;
+  const enabled = list.querySelectorAll("input[type=checkbox]:checked").length;
+  badge.textContent = total > 0 ? `${enabled} of ${total} active` : "None";
+  if (toggleBtn) {
+    toggleBtn.hidden = total === 0;
+    toggleBtn.textContent = enabled > 0 ? "Turn off all" : "Enable all";
+  }
+}
+
 function applyTheme(mode) {
   state.theme = mode;
   try { localStorage.setItem(STORAGE.theme, mode); } catch {}
@@ -355,9 +217,9 @@ function applyTheme(mode) {
     btn.title = label;
     btn.setAttribute("aria-label", label);
   }
+  syncThemeSettingsUI();
+  renderCanvasPaletteSettings();
 }
-
-const el = (id) => document.getElementById(id);
 
 // --- Initialization --------------------------------------------------------
 
@@ -374,7 +236,7 @@ function init() {
   el("files-pane-btn").innerHTML = `${ICONS.folder}<span class="bench-btn-label">Files</span>`;
   el("ws-pane-close").innerHTML = ICONS.x;
   el("record-btn").innerHTML = ICONS.record;
-  el("settings-btn").innerHTML = ICONS.sliders;
+  el("settings-btn").innerHTML = ICONS.tune;
   const docsMark = el("settings-docs-mark");
   if (docsMark) docsMark.innerHTML = MARK_SVG;
   const docsExt = el("settings-docs-ext");
@@ -382,15 +244,17 @@ function init() {
   el("new-chat-btn").innerHTML = `${ICONS.plus}<span>New</span>`;
   el("attach-btn").innerHTML = ICONS.paperclip;
   el("tools-toggle-icon").innerHTML = ICONS.tune;
-  el("opt-folder-icon").innerHTML = ICONS.folder;
-  el("opt-folder-chev").innerHTML = ICONS.chevronRight;
-  el("opt-mode-icon").innerHTML = ICONS.shield;
-  el("opt-web-icon").innerHTML = ICONS.globe;
   el("tools-off-chip-icon").innerHTML = ICONS.wrench;
-  el("workspace-btn-icon").innerHTML = ICONS.folder;
+  if (el("ws-folder-manage-btn")) el("ws-folder-manage-btn").innerHTML = `${ICONS.folder}<span>Folder</span>`;
   el("workspace-close").innerHTML = ICONS.x;
+  if (el("stop-btn")) el("stop-btn").innerHTML = ICONS.stop;
   el("send-btn").innerHTML = ICONS.send;
-  el("jump-btn").innerHTML = `${ICONS.arrowDown}<span>Jump to latest</span>`;
+  const jumpBtn = el("jump-btn");
+  if (jumpBtn) {
+    jumpBtn.innerHTML = ICONS.arrowDown;
+    jumpBtn.title = "Jump to latest";
+    jumpBtn.setAttribute("aria-label", "Jump to latest");
+  }
   el("lightbox-zoom-out").innerHTML = ICONS.zoomOut;
   el("lightbox-zoom-in").innerHTML = ICONS.zoomIn;
   el("lightbox-close").innerHTML = ICONS.x;
@@ -406,7 +270,6 @@ function init() {
 
   el("model-label").textContent = BOOT.displayName;
   el("edition-badge").textContent = BOOT.edition;
-  el("hw-badge").textContent = BOOT.hardware;
   updateWorkspacePill({
     active: Boolean(BOOT.workspace),
     displayName: BOOT.workspace || null,
@@ -450,11 +313,9 @@ function init() {
   });
   el("bench-btn")?.addEventListener("click", () => {
     workspacePane?.setOpen(false);
-    closeToolsPopover();
     benchmark.toggle();
   });
   el("empty-bench-btn")?.addEventListener("click", () => {
-    closeToolsPopover();
     benchmark.open();
   });
 
@@ -534,7 +395,6 @@ function bindEvents() {
   const modelList = el("model-options");
   const toggleModelMenu = (e) => {
     e.stopPropagation();
-    closeToolsPopover();
     closeAttachPopover();
     const ctxPop = el("ctx-popover");
     if (ctxPop) ctxPop.hidden = true;
@@ -553,9 +413,6 @@ function bindEvents() {
       modelList.hidden = true;
       modelBtn.setAttribute("aria-expanded", "false");
     }
-    if (state.toolsPopoverOpen && !e.target.closest("#tools-wrap")) {
-      closeToolsPopover();
-    }
     if (state.slashOpen && !e.target.closest("#composer")) {
       closeSlashPopover();
     }
@@ -570,7 +427,14 @@ function bindEvents() {
   });
   el("files-pane-btn")?.addEventListener("click", () => {
     benchmark?.close();
-    workspacePane.toggle();
+    if (state.workspace.active) {
+      workspacePane.toggle();
+    } else {
+      openWorkspaceModal();
+    }
+  });
+  el("ws-folder-manage-btn")?.addEventListener("click", () => {
+    openWorkspaceModal();
   });
   el("empty-files-btn")?.addEventListener("click", () => {
     benchmark?.close();
@@ -582,7 +446,6 @@ function bindEvents() {
   const wsPathInput = el("workspace-path-input");
   if (wsDefBtn) wsDefBtn.textContent = `Use ${defaultWorkspacePath}`;
   if (wsPathInput) wsPathInput.placeholder = defaultWorkspacePath;
-  el("workspace-btn")?.addEventListener("click", () => openWorkspaceModal());
   el("workspace-close")?.addEventListener("click", () => el("workspace-modal")?.close());
   el("workspace-cancel-btn")?.addEventListener("click", () => el("workspace-modal")?.close());
   wsDefBtn?.addEventListener("click", () => {
@@ -659,22 +522,26 @@ function bindEvents() {
     );
   };
   webBtn?.addEventListener("click", toggleWebSearch);
-  el("opt-web-row")?.addEventListener("click", toggleWebSearch);
-  el("opt-folder-row")?.addEventListener("click", () => {
-    closeToolsPopover();
-    openWorkspaceModal();
+  el("set-web-enabled")?.addEventListener("change", (e) => {
+    setWebEnabled(Boolean(e.target.checked));
+    showToast(
+      state.webEnabled
+        ? (state.permissions.alwaysAllowWeb ? "Web on (always allow)." : "Web on. You approve each request.")
+        : "Web off",
+      state.webEnabled ? "success" : ""
+    );
   });
-  el("opt-mode-segmented")?.addEventListener("click", (e) => {
-    const seg = e.target.closest("[data-opt-mode]");
+  el("set-mode-segmented")?.addEventListener("click", (e) => {
+    const seg = e.target.closest("[data-set-mode]");
     if (!seg) return;
-    const next = seg.dataset.optMode;
+    const next = seg.dataset.setMode;
     if (next && next !== state.mode) {
       void setWebMode(next);
     }
   });
   el("tools-off-chip")?.addEventListener("click", (e) => {
     e.stopPropagation();
-    openToolsPopover();
+    openSettingsModal("tools");
   });
 
   el("set-web-always")?.addEventListener("change", (e) => {
@@ -717,9 +584,65 @@ function bindEvents() {
   void refreshSkills();
   initSessionsUI();
 
-  el("settings-btn").addEventListener("click", openSettingsModal);
+  const persistSettingsToolsNow = () => {
+    const list = el("settings-tools");
+    if (!list) return;
+    const checked = new Set();
+    for (const cb of list.querySelectorAll("input[type=checkbox]:checked")) {
+      checked.add(cb.value);
+    }
+    const allNames = state.tools.map((t) => t.function?.name || t.name).filter(Boolean);
+    if (checked.size === 0 && allNames.length > 0) {
+      state.settings.tools = false;
+      state.settings.disabledTools = allNames;
+    } else {
+      state.settings.tools = true;
+      state.settings.disabledTools = allNames.filter((n) => !checked.has(n));
+    }
+    saveSettings();
+    syncToolsPill();
+    updateSettingsToolsCount();
+  };
+
+  el("settings-btn").addEventListener("click", () => openSettingsModal("general"));
+  el("composer-mode-badge")?.addEventListener("click", () => openSettingsModal("general"));
   el("settings-close").addEventListener("click", () => el("settings-modal").close());
   el("settings-save").addEventListener("click", saveSettingsModal);
+  el("settings-tools-toggle-all")?.addEventListener("click", () => {
+    const list = el("settings-tools");
+    if (!list) return;
+    const boxes = [...list.querySelectorAll("input[type=checkbox]")];
+    const anyChecked = boxes.some((cb) => cb.checked);
+    for (const cb of boxes) cb.checked = !anyChecked;
+    persistSettingsToolsNow();
+  });
+  el("settings-modal")?.addEventListener("click", (e) => {
+    if (e.target === el("settings-modal")) el("settings-modal").close();
+  });
+  el("settings-tabs")?.addEventListener("click", (e) => {
+    const tab = e.target.closest("[data-settings-tab]");
+    if (!tab) return;
+    selectSettingsTab(tab.dataset.settingsTab);
+  });
+  el("settings-tabs")?.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    const tabs = Array.from(document.querySelectorAll("#settings-tabs [data-settings-tab]"));
+    const idx = tabs.indexOf(document.activeElement);
+    if (idx < 0) return;
+    e.preventDefault();
+    const nextTab = tabs[(idx + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length];
+    selectSettingsTab(nextTab.dataset.settingsTab);
+    nextTab.focus();
+  });
+  el("set-theme-segmented")?.addEventListener("click", (e) => {
+    const seg = e.target.closest("[data-set-theme]");
+    if (!seg) return;
+    const next = seg.dataset.setTheme;
+    if (next && next !== state.theme) {
+      applyTheme(next);
+    }
+  });
+  el("settings-tools")?.addEventListener("change", () => persistSettingsToolsNow());
   el("set-web-oauth-btn")?.addEventListener("click", () => void startTavilyOAuth());
   el("set-web-logout-btn")?.addEventListener("click", () => void clearTavilyCredentials());
   el("set-web-key-save")?.addEventListener("click", () => void saveTavilyKeyFromSettings());
@@ -762,40 +685,7 @@ function bindEvents() {
       modelList.hidden = true;
       modelBtn.setAttribute("aria-expanded", "false");
     }
-    toggleToolsPopover();
-  });
-  el("tools-enable-all")?.addEventListener("click", () => {
-    state.settings.tools = true;
-    state.settings.disabledTools = [];
-    saveSettings();
-    syncToolsPill();
-  });
-  el("tools-master-toggle")?.addEventListener("click", () => {
-    const enabledCount = activeLocalToolCount();
-    if (state.settings.tools && enabledCount > 0) {
-      state.settings.tools = false;
-    } else {
-      state.settings.tools = true;
-      state.settings.disabledTools = [];
-    }
-    saveSettings();
-    syncToolsPill();
-  });
-  el("tools-popover-list")?.addEventListener("click", (e) => {
-    const item = e.target.closest("[data-tool-name]");
-    if (!item) return;
-    toggleSingleTool(item.dataset.toolName);
-  });
-  el("tools-popover")?.addEventListener("keydown", (e) => {
-    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
-    const rows = [...(el("tools-popover")?.querySelectorAll(".tools-popover-item") || [])];
-    if (!rows.length) return;
-    e.preventDefault();
-    const cur = rows.indexOf(document.activeElement);
-    const next = e.key === "ArrowDown"
-      ? (cur + 1) % rows.length
-      : (cur <= 0 ? rows.length - 1 : cur - 1);
-    rows[next]?.focus();
+    openSettingsModal("general");
   });
 
   el("diff-entropy").addEventListener("input", (e) => {
@@ -818,9 +708,6 @@ function bindEvents() {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight" || e.key === "Home" || e.key === "End") {
       if (state.mentionOpen && !getActiveMentionAtCursor()) closeMentionPopover();
     }
-  });
-  el("mode-toggle-btn")?.addEventListener("click", () => {
-    void cycleWebMode();
   });
   input.addEventListener("keydown", (e) => {
     if (e.key === "Tab" && e.shiftKey && !e.isComposing) {
@@ -898,9 +785,20 @@ function bindEvents() {
         return;
       }
     }
+    if (e.key === "ArrowUp" && !e.shiftKey && !e.metaKey && !e.ctrlKey && !e.altKey && !e.isComposing) {
+      if (input.value === "" && state.queuedMessages.length > 0) {
+        e.preventDefault();
+        recallQueuedMessage(-1);
+        return;
+      }
+    }
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
-      if (!state.busy) submitPrompt();
+      if (state.busy) {
+        enqueueComposerMessage();
+      } else {
+        submitPrompt();
+      }
     }
   });
   el("slash-popover")?.addEventListener("mousedown", (e) => {
@@ -1071,8 +969,7 @@ function bindEvents() {
       e.stopPropagation();
       const willOpen = ctxPop.hidden;
       if (willOpen) {
-        closeToolsPopover();
-        closeAttachPopover();
+            closeAttachPopover();
         const ml = el("model-options");
         if (ml) ml.hidden = true;
         el("model-btn")?.setAttribute("aria-expanded", "false");
@@ -1112,21 +1009,51 @@ function bindEvents() {
   }
   updateContextMeter();
 
+  el("stop-btn")?.addEventListener("click", () => {
+    stopGeneration();
+  });
+  el("queue-tray")?.addEventListener("click", (e) => {
+    const rmBtn = e.target.closest("[data-queue-remove]");
+    if (rmBtn) {
+      removeQueuedMessage(Number(rmBtn.dataset.queueRemove));
+      return;
+    }
+    const editBtn = e.target.closest("[data-queue-edit]");
+    if (editBtn) {
+      recallQueuedMessage(Number(editBtn.dataset.queueEdit));
+      return;
+    }
+    if (e.target.closest("[data-queue-clear]")) {
+      state.queuedMessages = [];
+      renderQueueTray();
+      return;
+    }
+    if (e.target.closest("[data-queue-send-next]")) {
+      drainNextQueuedMessage();
+    }
+  });
   el("composer-form").addEventListener("submit", (e) => {
     e.preventDefault();
     if (state.busy) {
-      stopGeneration();
+      const hasDraft = Boolean((el("input")?.value || "").trim() || state.attachments.length > 0);
+      if (hasDraft) {
+        enqueueComposerMessage();
+      } else {
+        stopGeneration();
+      }
     } else {
       submitPrompt();
     }
   });
 
   const scrollEl = el("scroll");
+  const stageEl = scrollEl?.closest(".chat-stage");
   scrollEl.addEventListener("scroll", () => {
     const gap = scrollEl.scrollHeight - scrollEl.scrollTop - scrollEl.clientHeight;
-    state.pinnedToBottom = gap < 48;
+    state.pinnedToBottom = gap < 80;
     el("jump-btn").classList.toggle("is-visible", !state.pinnedToBottom && state.messages.length > 0);
-  });
+    if (stageEl) stageEl.classList.toggle("is-scrolled", scrollEl.scrollTop > 2);
+  }, { passive: true });
   el("jump-btn").addEventListener("click", () => {
     state.pinnedToBottom = true;
     scrollToBottom(true);
@@ -1228,9 +1155,6 @@ function bindEvents() {
       } else if (state.slashOpen) {
         e.preventDefault();
         closeSlashPopover();
-      } else if (state.toolsPopoverOpen) {
-        e.preventDefault();
-        closeToolsPopover({ restoreFocus: true });
       } else if (attachPop && !attachPop.hidden) {
         e.preventDefault();
         closeAttachPopover();
@@ -2014,7 +1938,27 @@ function updateWorkspacePill(ws) {
   });
   const filesBtn = el("files-pane-btn");
   if (filesBtn) {
-    filesBtn.hidden = !state.workspace.active;
+    filesBtn.hidden = false;
+    filesBtn.classList.toggle("has-workspace", Boolean(state.workspace.active));
+    if (state.workspace.active && state.workspace.displayName) {
+      const gitTag = state.workspace.gitBranch
+        ? ` · ${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
+        : "";
+      filesBtn.title = `Files in ${state.workspace.displayName}${gitTag}`;
+    } else {
+      filesBtn.title = "Connect a local working folder";
+    }
+  }
+  const wsFolderBtn = el("ws-folder-manage-btn");
+  if (wsFolderBtn) {
+    if (state.workspace.active && state.workspace.displayName) {
+      wsFolderBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(state.workspace.displayName)}</span>`;
+      const rw = state.workspace.writable ? "read & write" : "read-only";
+      wsFolderBtn.title = `${state.workspace.path || state.workspace.displayName} (${rw}) · Click to change or disconnect`;
+    } else {
+      wsFolderBtn.innerHTML = `${ICONS.folder}<span>Folder</span>`;
+      wsFolderBtn.title = "Connect a working folder";
+    }
   }
   const emptyFilesBtn = el("empty-files-btn");
   if (emptyFilesBtn) {
@@ -2025,31 +1969,6 @@ function updateWorkspacePill(ws) {
   }
   if (!state.workspace.active) {
     workspacePane?.close();
-  }
-  const btn = el("workspace-btn");
-  const label = el("workspace-btn-label");
-  if (btn && label) {
-    if (state.workspace.active && state.workspace.displayName) {
-      btn.hidden = false;
-      btn.setAttribute("aria-pressed", "true");
-      const gitTag = state.workspace.gitBranch
-        ? `${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
-        : "";
-      label.textContent = gitTag
-        ? `${state.workspace.displayName} · ${gitTag}`
-        : (state.workspace.hasAgentsFile ? `${state.workspace.displayName} · AGENTS.md` : state.workspace.displayName);
-      const agentsNote = state.workspace.hasAgentsFile
-        ? ` · AGENTS.md active (${state.workspace.agentsWords} words)`
-        : "";
-      const gitNote = gitTag ? ` · git ${gitTag}` : "";
-      btn.title = `${state.workspace.path || state.workspace.displayName} (${state.workspace.writable ? "read & write" : "read-only"})${gitNote}${agentsNote} · click to manage`;
-    } else {
-      btn.hidden = true;
-      btn.setAttribute("aria-pressed", "false");
-      label.textContent = "Add folder";
-      const defPath = state.workspace.defaultPath;
-      btn.title = `Connect a local working folder (for example ${defPath})`;
-    }
   }
   syncOptionsPopover();
 }
@@ -2063,503 +1982,34 @@ async function fetchWorkspace() {
   } catch {}
 }
 
-const workspaceModalState = {
-  data: null,
-  dirListing: null,
-  canConfigure: true,
-};
-
-function updateWorkspaceModalNoteForPath(rawPath) {
-  const note = el("workspace-note");
-  if (!note) return;
-  if (!workspaceModalState.canConfigure) {
-    note.textContent = "The working folder can only be changed on the machine running da serve. Pass --dir when you start it.";
-    note.hidden = false;
-    return;
-  }
-  const trimmed = String(rawPath || "").trim();
-  const isHomeOrRoot = trimmed === "~" || trimmed === "/" || trimmed === "\\";
-  if (isHomeOrRoot && el("workspace-writable-check")?.checked) {
-    note.textContent = "Writes are blocked on the whole home folder. Pick a subfolder, or uncheck read & write to connect read-only.";
-    note.hidden = false;
-  } else {
-    note.hidden = true;
-  }
-}
-
-function renderWorkspaceModalFiles() {
-  const data = workspaceModalState.data;
-  const filesBox = el("workspace-files-box");
-  const filesList = el("workspace-files-list");
-  const filesTitle = el("workspace-files-title");
-  const filesMode = el("workspace-files-mode");
-  if (!filesBox || !filesList) return;
-  if (data && data.active) {
-    filesBox.hidden = false;
-    const files = Array.isArray(data.files) ? data.files : [];
-    if (filesTitle) filesTitle.textContent = `${data.path || data.displayName} (${files.length} ${files.length === 1 ? "file" : "files"})`;
-    if (filesMode) filesMode.textContent = data.writable ? "read & write" : "read-only";
-    filesList.innerHTML = files.length
-      ? files.map((f) => {
-          const attached = isWorkspaceFileAttached(f.path);
-          return (
-            `<div class="ws-file-row" data-ws-modal-file="${escapeHTML(f.path)}" title="Click to open ${escapeHTML(f.path)}">` +
-              `<span class="ws-file-row-name">${escapeHTML(f.path)}</span>` +
-              `<span class="ws-file-row-right">` +
-                `<span class="composer-file-meta">${escapeHTML(formatFileBytes(f.bytes))}</span>` +
-                `<button class="ws-file-row-attach${attached ? " is-attached" : ""}" type="button" data-ws-modal-attach="${escapeHTML(f.path)}" title="${attached ? "Remove from chat" : "Attach to chat"}" aria-label="${attached ? "Remove" : "Attach"} ${escapeHTML(f.path)}">${attached ? ICONS.check : ICONS.plus}</button>` +
-              `</span>` +
-            `</div>`
-          );
-        }).join("")
-      : `<div class="ws-file-empty">Folder is empty. Ask the model to save a note or drop files here.</div>`;
-  } else {
-    filesBox.hidden = true;
-  }
-}
-
-function renderWorkspaceDirList() {
-  const listing = workspaceModalState.dirListing;
-  const listEl = el("workspace-dir-list");
-  const crumbsEl = el("workspace-dir-crumbs");
-  const upBtn = el("workspace-dir-up");
-  if (!listing || !listEl) return;
-  if (upBtn) {
-    upBtn.disabled = !listing.parentPath;
-    upBtn.dataset.parentPath = listing.parentPath || "";
-  }
-  if (crumbsEl) {
-    const crumbs = Array.isArray(listing.breadcrumbs) ? listing.breadcrumbs : [];
-    crumbsEl.innerHTML = crumbs.map((c, idx) => {
-      const isLast = idx === crumbs.length - 1;
-      const sep = idx > 0 ? `<span class="ws-dir-crumb-sep" aria-hidden="true">/</span>` : "";
-      return `${sep}<button class="ws-dir-crumb${isLast ? " is-last" : ""}" type="button" data-dir-crumb="${escapeHTML(c.path)}">${escapeHTML(c.name)}</button>`;
-    }).join("");
-    crumbsEl.scrollLeft = crumbsEl.scrollWidth;
-  }
-  const q = (el("workspace-dir-filter")?.value || "").trim().toLowerCase();
-  const dirs = (Array.isArray(listing.directories) ? listing.directories : []).filter((d) =>
-    !q || d.name.toLowerCase().includes(q)
-  );
-  listEl.innerHTML = dirs.length
-    ? dirs.map((d) => {
-        const badges = [
-          d.hasGit ? `<span class="ws-dir-badge">git</span>` : "",
-          d.isCurrent ? `<span class="ws-dir-badge ws-dir-badge--current">active</span>` : "",
-        ].join("");
-        return (
-          `<button class="ws-dir-row" type="button" data-dir-path="${escapeHTML(d.path)}">` +
-            `<span class="ws-dir-row-left">${ICONS.folder}<span class="ws-dir-row-name">${escapeHTML(d.name)}</span></span>` +
-            `<span class="ws-dir-row-badges">${badges}</span>` +
-          `</button>`
-        );
-      }).join("")
-    : `<div class="ws-file-empty">${q ? "No matching subfolders." : "No subfolders here."}</div>`;
-}
-
-async function loadWorkspaceDirBrowser(targetPath, { syncInput = false } = {}) {
-  const listEl = el("workspace-dir-list");
-  if (listEl && !workspaceModalState.dirListing) {
-    listEl.innerHTML = `<div class="ws-file-empty">Loading folders...</div>`;
-  }
-  try {
-    const qs = targetPath ? `?path=${encodeURIComponent(targetPath)}` : "";
-    const resp = await fetch(`/v1/workspace/directories${qs}`);
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      if (listEl) listEl.innerHTML = `<div class="ws-file-empty">${escapeHTML(data?.error?.message || "Could not list folders.")}</div>`;
-      return;
-    }
-    workspaceModalState.dirListing = data;
-    const filterEl = el("workspace-dir-filter");
-    if (filterEl) filterEl.value = "";
-    renderWorkspaceDirList();
-    if (syncInput && data.currentPath) {
-      const inp = el("workspace-path-input");
-      if (inp) inp.value = data.currentPath;
-      updateWorkspaceModalNoteForPath(data.currentPath);
-    }
-  } catch {
-    if (listEl) listEl.innerHTML = `<div class="ws-file-empty">Could not list folders.</div>`;
-  }
-}
-
-function toggleWorkspaceDirBrowser(forceOpen = null) {
-  const box = el("workspace-dir-browser");
-  const btn = el("workspace-tree-btn");
-  if (!box) return;
-  const open = forceOpen !== null ? Boolean(forceOpen) : box.hidden;
-  box.hidden = !open;
-  if (btn) btn.setAttribute("aria-expanded", String(open));
-  if (open) {
-    const startPath = (el("workspace-path-input")?.value || "").trim() || "~";
-    void loadWorkspaceDirBrowser(startPath, { syncInput: false });
-  }
-}
-
-async function openWorkspaceModal() {
-  closeToolsPopover();
-  closeAttachPopover();
-  const modal = el("workspace-modal");
-  if (!modal) return;
-  modal.showModal();
-  try {
-    const resp = await fetch("/v1/workspace");
-    if (!resp.ok) throw new Error();
-    const data = await resp.json();
-    workspaceModalState.data = data;
-    workspaceModalState.canConfigure = data.canConfigure !== false;
-    updateWorkspacePill(data);
-    const input = el("workspace-path-input");
-    const check = el("workspace-writable-check");
-    const saveBtn = el("workspace-save-btn");
-    const discBtn = el("workspace-disconnect-btn");
-    const browseBtn = el("workspace-browse-btn");
-    const treeBtn = el("workspace-tree-btn");
-    const defBtn = el("workspace-default-btn");
-    const recentBox = el("workspace-recent-box");
-    const recentList = el("workspace-recent-list");
-    const defPath = data.defaultPath || BOOT.defaultWorkspacePath || "~/DesertAnt";
-    const nativeLabel = data.nativePickerLabel || "Browse";
-
-    if (input) {
-      input.placeholder = defPath;
-      input.value = data.path || defPath;
-      input.disabled = data.canConfigure === false;
-    }
-    if (check) {
-      check.checked = data.active ? Boolean(data.writable) : true;
-      check.disabled = data.canConfigure === false;
-      check.onchange = () => updateWorkspaceModalNoteForPath(input?.value || "");
-    }
-    if (saveBtn) {
-      saveBtn.textContent = data.active ? "Update Folder" : "Connect Folder";
-      saveBtn.disabled = data.canConfigure === false;
-    }
-    if (browseBtn) {
-      const showNative = data.canConfigure !== false && data.canBrowseNative !== false;
-      browseBtn.hidden = !showNative;
-      browseBtn.disabled = !showNative;
-      browseBtn.dataset.nativeLabel = nativeLabel;
-      browseBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(nativeLabel)}...</span>`;
-    }
-    if (treeBtn) {
-      const canTree = data.canConfigure !== false;
-      treeBtn.hidden = !canTree;
-      treeBtn.disabled = !canTree;
-    }
-    const recents = Array.isArray(data.recentFolders) ? data.recentFolders : [];
-    const defInRecents = recents.some((r) => (r.path || "").toLowerCase() === defPath.toLowerCase());
-    if (defBtn) {
-      defBtn.dataset.defaultPath = defPath;
-      defBtn.textContent = `Use ${defPath}`;
-      defBtn.hidden = defInRecents;
-      defBtn.disabled = data.canConfigure === false;
-    }
-    if (discBtn) discBtn.hidden = !data.active || data.canConfigure === false;
-    if (recentBox && recentList) {
-      if (recents.length > 0 && data.canConfigure !== false) {
-        recentBox.hidden = false;
-        recentList.innerHTML = recents.map((r) => {
-          const cur = r.isCurrent ? " is-current" : "";
-          const dot = r.isCurrent ? `<span class="ws-recent-chip-dot" aria-hidden="true"></span>` : "";
-          return (
-            `<button class="ws-recent-chip${cur}" type="button" data-recent-folder="${escapeHTML(r.path)}" title="${escapeHTML(r.path)}">` +
-              dot +
-              `<span class="ws-recent-chip-name">${escapeHTML(r.displayName)}</span>` +
-              `<span class="ws-recent-chip-path">${escapeHTML(r.path)}</span>` +
-            `</button>`
-          );
-        }).join("");
-      } else {
-        recentBox.hidden = true;
-      }
-    }
-    // Auto-open the inline folder browser on hosts without a native OS dialog (remote/Tailscale/Linux).
-    toggleWorkspaceDirBrowser(data.canConfigure !== false && data.canBrowseNative === false);
-    updateWorkspaceModalNoteForPath(input?.value || "");
-    renderWorkspaceModalFiles();
-  } catch {
-    // Servers without /v1/workspace keep the folder state from boot.
-  }
-}
-
-async function browseWorkspaceFolder() {
-  const browseBtn = el("workspace-browse-btn");
-  const input = el("workspace-path-input");
-  const nativeLabel = browseBtn?.dataset.nativeLabel || "Finder";
-  if (browseBtn) {
-    browseBtn.disabled = true;
-    browseBtn.textContent = "Choosing...";
-  }
-  try {
-    const resp = await fetch("/v1/workspace/browse", { method: "POST" });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      showToast(data?.error?.message || "Folder picker unavailable on this host");
-      toggleWorkspaceDirBrowser(true);
-      return;
-    }
-    if (!data.cancelled && data.path && input) {
-      input.value = data.path;
-      updateWorkspaceModalNoteForPath(data.path);
-      if (!el("workspace-dir-browser")?.hidden) {
-        void loadWorkspaceDirBrowser(data.path, { syncInput: false });
-      }
-      input.focus();
-    }
-  } catch {
-    showToast("Could not open folder picker");
-  } finally {
-    if (browseBtn) {
-      browseBtn.disabled = false;
-      browseBtn.innerHTML = `${ICONS.folder}<span>${escapeHTML(nativeLabel)}...</span>`;
-    }
-  }
-}
-
-async function saveWorkspaceFromModal() {
-  const fallback = BOOT.defaultWorkspacePath || "~/DesertAnt";
-  const pathVal = (el("workspace-path-input")?.value || "").trim() || fallback;
-  const writable = Boolean(el("workspace-writable-check")?.checked);
-  try {
-    const resp = await fetch("/v1/workspace", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "set", path: pathVal, writable }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      showToast(data?.error?.message || "Could not connect folder");
-      return;
-    }
-    updateWorkspacePill(data);
-    await initTools();
-    void refreshPermissions();
-    el("workspace-modal")?.close();
-    showToast(`Working folder ready: ${data.path} (${data.writable ? "read & write" : "read-only"})`);
-  } catch {
-    showToast("Could not connect folder");
-  }
-}
-
-async function clearWorkspaceFromModal() {
-  try {
-    const resp = await fetch("/v1/workspace", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "clear" }),
-    });
-    if (resp.ok) {
-      updateWorkspacePill({ active: false });
-      await initTools();
-      void refreshPermissions();
-      el("workspace-modal")?.close();
-      showToast("Working folder disconnected");
-    }
-  } catch {
-    showToast("Could not disconnect folder");
-  }
-}
-
-const TOOL_SHORT_DESCRIPTIONS = {
-  desertant_redact: "Redact personal data (names, emails, numbers)",
-  desertant_emo: "Match text to the best-fitting emoji",
-  desertant_tongue: "Detect language (84 languages)",
-  desertant_toxic: "Flag toxic or harmful messages",
-  desertant_eye: "Caption and inspect images on device",
-  desertant_voz: "Transcribe speech audio on device",
-  desertant_clear: "Clean up and level speech audio",
-  desertant_uhm: "Find filler words in speech",
-  desertant_groove: "Find the beats, tempo, and sections of a song",
-  desertant_clips: "Pick the highest-scoring clips",
-  desertant_title: "Suggest a title and short description for text",
-  desertant_who: "Diarize speakers in audio",
-  desertant_moderator: "Flag nudity or sexual content in images",
-  workspace_list_files: "List files in the connected folder",
-  workspace_read_file: "Read a file from the connected folder",
-  workspace_search_files: "Search text across files in folder",
-  workspace_edit_file: "Edit a file in folder",
-  workspace_write_file: "Save or update a file in folder",
-  workspace_edit_document: "Edit or create a document in folder",
-  render_report: "Compile an offline interactive HTML report with charts",
-  workspace_git: "Inspect status, diff, log, blame, and local commits",
-  workspace_run: "Run build, test, or lint commands inside the folder",
-  run_specialist: "Run any local Desert Ant specialist model on device",
-  get_current_time: "Current local date, time, and timezone",
-  calculate: "Evaluate math expressions locally",
-};
-
-function describeToolForPopover(tool) {
-  const name = tool?.function?.name || tool?.name || "";
-  let group = "Built-in";
-  let tagClass = "";
-  let rank = 2;
-  if (name.startsWith("desertant_") || name === "run_specialist") {
-    group = "Specialist";
-    tagClass = "tools-popover-item-tag--specialist";
-    rank = 0;
-  } else if (name.startsWith("workspace_")) {
-    group = "Folder";
-    tagClass = "tools-popover-item-tag--folder";
-    rank = 1;
-  }
-  let desc = TOOL_SHORT_DESCRIPTIONS[name] || "";
-  if (!desc) {
-    const raw = String(tool?.function?.description || "").trim();
-    const firstSentence = raw.split(/(?<=[.?!])\s+/)[0] || raw;
-    desc = firstSentence.replace(/\.$/, "");
-    if (desc.length > 68) desc = desc.slice(0, 65).trimEnd() + "...";
-  }
-  return { name, group, tagClass, rank, desc };
-}
-
-function renderToolsPopover() {
-  const listEl = el("tools-popover-list");
-  const summaryEl = el("tools-popover-summary");
-  const enableAllBtn = el("tools-enable-all");
-  const masterBtn = el("tools-master-toggle");
-  if (!listEl) return;
-
-  const totalCount = state.tools.length;
-  const enabledCount = activeLocalToolCount();
-  const disabledSet = getDisabledToolsSet();
-  const masterOn = Boolean(state.settings.tools) && enabledCount > 0;
-
-  if (summaryEl) {
-    summaryEl.textContent = totalCount > 0
-      ? (masterOn ? `${enabledCount} of ${totalCount} on` : "All off")
-      : "";
-  }
-  if (enableAllBtn) {
-    enableAllBtn.hidden = !(masterOn && enabledCount < totalCount);
-  }
-  if (masterBtn) {
-    masterBtn.hidden = totalCount === 0;
-    if (masterOn) {
-      masterBtn.textContent = "Turn off all";
-      masterBtn.classList.remove("is-accent");
-    } else {
-      masterBtn.textContent = "Enable all";
-      masterBtn.classList.add("is-accent");
-    }
-  }
-
-  if (!totalCount) {
-    listEl.innerHTML = `<div class="tools-popover-empty">No local tools available.</div>`;
-    return;
-  }
-
-  const decorated = state.tools
-    .map((t, idx) => ({ ...describeToolForPopover(t), idx }))
-    .filter((item) => item.name)
-    .sort((a, b) => (a.rank - b.rank) || (a.idx - b.idx));
-
-  listEl.innerHTML = decorated.map((item) => {
-    const checked = Boolean(state.settings.tools) && !disabledSet.has(item.name);
-    const tagCls = item.tagClass ? ` ${item.tagClass}` : "";
-    return (
-      `<button class="tools-popover-item" type="button" role="menuitemcheckbox" aria-checked="${checked}" data-tool-name="${escapeHTML(item.name)}">` +
-        `<span class="tools-popover-item-main">` +
-          `<span class="tools-popover-item-top">` +
-            `<span class="tools-popover-item-name">${escapeHTML(item.name)}</span>` +
-            `<span class="tools-popover-item-tag${tagCls}">${escapeHTML(item.group)}</span>` +
-          `</span>` +
-          (item.desc ? `<span class="tools-popover-item-desc">${escapeHTML(item.desc)}</span>` : "") +
-        `</span>` +
-        `<span class="tools-popover-switch" aria-hidden="true"><span class="tools-popover-switch-thumb"></span></span>` +
-      `</button>`
-    );
-  }).join("");
-}
-
-function toggleSingleTool(toolName) {
-  if (!toolName) return;
-  const allNames = state.tools.map((t) => t.function?.name || t.name).filter(Boolean);
-  const disabledSet = getDisabledToolsSet();
-  const currentlyActive = Boolean(state.settings.tools) && !disabledSet.has(toolName);
-  if (!state.settings.tools) {
-    state.settings.tools = true;
-    state.settings.disabledTools = allNames.filter((n) => n !== toolName);
-  } else if (currentlyActive) {
-    disabledSet.add(toolName);
-    state.settings.disabledTools = [...disabledSet];
-  } else {
-    disabledSet.delete(toolName);
-    state.settings.disabledTools = [...disabledSet];
-  }
-  saveSettings();
-  syncToolsPill();
-}
-
 function syncOptionsPopover() {
-  const folderSub = el("opt-folder-sub");
-  const folderAction = el("opt-folder-action");
-  if (folderSub && folderAction) {
-    if (state.workspace.active && state.workspace.displayName) {
-      const gitTag = state.workspace.gitBranch
-        ? ` · ${state.workspace.gitBranch}${state.workspace.gitDirtyCount > 0 ? `*${state.workspace.gitDirtyCount}` : ""}`
-        : "";
-      const rwTag = state.workspace.writable ? "" : " · read-only";
-      folderSub.textContent = `${state.workspace.displayName}${gitTag}${rwTag}`;
-      folderAction.textContent = "Manage";
-      folderAction.classList.add("is-active");
-    } else {
-      folderSub.textContent = "Not connected";
-      folderAction.textContent = "Add";
-      folderAction.classList.remove("is-active");
-    }
-  }
-
-  const modeSub = el("opt-mode-sub");
-  if (modeSub) {
-    modeSub.textContent = state.mode === "plan"
-      ? "Plan first (read-only)"
-      : (state.mode === "auto-edit" ? "Auto-edit unlocked files" : "Ask before editing");
-  }
+  const modeText = state.mode === "plan"
+    ? "Plan first (read-only)"
+    : (state.mode === "auto-edit" ? "Auto-edit unlocked files" : "Ask before editing");
+  const modeSub = el("set-mode-sub");
+  if (modeSub) modeSub.textContent = modeText;
   const canAuto = Boolean(state.workspace.active && state.workspace.writable && state.permissions.canConfigure);
-  for (const seg of document.querySelectorAll("#opt-mode-segmented [data-opt-mode]")) {
-    const mode = seg.dataset.optMode;
+  for (const seg of document.querySelectorAll("#set-mode-segmented [data-set-mode]")) {
+    const mode = seg.dataset.setMode;
     if (mode === "auto-edit") seg.hidden = !canAuto;
     seg.setAttribute("aria-checked", String(state.mode === mode));
   }
 
-  const webRow = el("opt-web-row");
-  const webSub = el("opt-web-sub");
-  if (webRow) webRow.setAttribute("aria-checked", String(Boolean(state.webEnabled)));
-  if (webSub) {
-    webSub.textContent = state.permissions.alwaysAllowWeb
+  const webEnabledCb = el("set-web-enabled");
+  const webEnabledSub = el("set-web-enabled-sub");
+  if (webEnabledCb) webEnabledCb.checked = Boolean(state.webEnabled);
+  if (webEnabledSub) {
+    webEnabledSub.textContent = state.permissions.alwaysAllowWeb
       ? "Always allowed"
       : "Ask before each request";
   }
-}
 
-function openToolsPopover() {
-  const pop = el("tools-popover");
-  const pill = el("tools-toggle");
-  if (!pop || !pill) return;
-  state.toolsPopoverOpen = true;
-  syncOptionsPopover();
-  renderToolsPopover();
-  pop.hidden = false;
-  pill.setAttribute("aria-expanded", "true");
-}
-
-function closeToolsPopover({ restoreFocus = false } = {}) {
-  const pop = el("tools-popover");
-  const pill = el("tools-toggle");
-  if (!pop) return;
-  state.toolsPopoverOpen = false;
-  pop.hidden = true;
-  pill?.setAttribute("aria-expanded", "false");
-  if (restoreFocus) pill?.focus();
-}
-
-function toggleToolsPopover() {
-  if (state.toolsPopoverOpen) {
-    closeToolsPopover();
-  } else {
-    openToolsPopover();
+  const toolsBtn = el("tools-toggle");
+  if (toolsBtn) {
+    const totalCount = state.tools.length;
+    const enabledCount = activeLocalToolCount();
+    const toolsOff = totalCount > 0 && (!state.settings.tools || enabledCount === 0);
+    toolsBtn.classList.toggle("has-active-options", Boolean(state.webEnabled || state.mode !== "ask" || toolsOff));
   }
 }
 
@@ -2613,35 +2063,28 @@ function buildSessionSystemPrompt(activeTools, effectiveMode = state.mode) {
 }
 
 function syncModePill() {
-  const btn = el("mode-toggle-btn");
-  const lbl = el("mode-toggle-label");
-  if (btn && lbl) {
-    btn.classList.remove("is-plan", "is-auto");
+  const badge = el("composer-mode-badge");
+  if (badge) {
+    badge.classList.remove("is-plan", "is-auto");
     if (state.mode === "plan") {
-      lbl.textContent = "Plan";
-      btn.classList.add("is-plan");
-      btn.hidden = false;
+      badge.textContent = "Plan";
+      badge.classList.add("is-plan");
+      badge.hidden = false;
     } else if (state.mode === "auto-edit") {
-      lbl.textContent = "Auto-edit";
-      btn.classList.add("is-auto");
-      btn.hidden = false;
+      badge.textContent = "Auto-edit";
+      badge.classList.add("is-auto");
+      badge.hidden = false;
     } else {
-      lbl.textContent = "Ask";
-      btn.hidden = true;
+      badge.textContent = "";
+      badge.hidden = true;
     }
   }
   syncOptionsPopover();
 }
 
-function setWebMode(nextMode, { skipConfirm = false } = {}) {
+function setWebMode(nextMode) {
   if (nextMode === "auto-edit" && (!state.workspace.active || !state.workspace.writable || !state.permissions.canConfigure)) {
     nextMode = "plan";
-  }
-  if (nextMode === "auto-edit" && state.mode !== "auto-edit" && !skipConfirm) {
-    const ok = window.confirm(
-      `Turn on Auto-edit for ${state.workspace.displayName || "this folder"}? Unlocked files and safe build or test commands run without asking in this chat. Protected paths, locked lines, destructive Git actions, and shell commands still ask, and every edit saves a backup.`
-    );
-    if (!ok) return;
   }
   state.mode = nextMode;
   state.modeUserSet = true;
@@ -2770,7 +2213,6 @@ function updateMentionPopover() {
 }
 
 function syncToolsPill() {
-  const pill = el("tools-toggle");
   const offChip = el("tools-off-chip");
   const totalCount = state.tools.length;
   const enabledCount = activeLocalToolCount();
@@ -2778,22 +2220,9 @@ function syncToolsPill() {
   if (offChip) {
     offChip.hidden = !toolsOff;
   }
-  if (pill) {
-    pill.classList.toggle("has-active-options", Boolean(state.workspace.active || state.webEnabled || state.mode !== "ask" || toolsOff));
-  }
   syncOptionsPopover();
-  if (state.toolsPopoverOpen) {
-    renderToolsPopover();
-  }
 }
 
-// --- Attachments -----------------------------------------------------------
-
-function formatFileBytes(bytes) {
-  if (!bytes || !Number.isFinite(bytes)) return "";
-  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
-  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
-}
 
 async function uploadAttachment(file) {
   try {
@@ -3008,7 +2437,6 @@ function toggleAttachPopover() {
   if (!pop || !btn) return;
   const willOpen = pop.hidden;
   if (willOpen) {
-    closeToolsPopover();
     const ml = el("model-options");
     if (ml) ml.hidden = true;
     el("model-btn")?.setAttribute("aria-expanded", "false");
@@ -3138,6 +2566,7 @@ function renderComposerAttachments() {
   };
   renderAttachPopover();
   workspacePane?.refreshAttachments?.();
+  syncComposerActionButtons();
 }
 
 // --- Chat flow and tool calling loop ---------------------------------------
@@ -3146,15 +2575,162 @@ function autoGrowInput() {
   const input = el("input");
   input.style.height = "auto";
   input.style.height = Math.min(input.scrollHeight, 240) + "px";
+  syncComposerActionButtons();
+}
+
+function syncComposerActionButtons() {
+  const input = el("input");
+  const hasDraft = Boolean((input?.value || "").trim() || state.attachments.length > 0);
+  const sendBtn = el("send-btn");
+  const stopBtn = el("stop-btn");
+  const hint = el("composer-hint-text");
+  if (state.busy) {
+    if (hasDraft) {
+      if (stopBtn) stopBtn.hidden = false;
+      if (sendBtn) {
+        sendBtn.innerHTML = ICONS.send;
+        sendBtn.classList.add("is-queue");
+        sendBtn.title = "Queue follow-up (Enter)";
+        sendBtn.setAttribute("aria-label", "Queue follow-up");
+      }
+    } else {
+      if (stopBtn) stopBtn.hidden = true;
+      if (sendBtn) {
+        sendBtn.innerHTML = ICONS.stop;
+        sendBtn.classList.remove("is-queue");
+        sendBtn.title = "Stop generating (Esc)";
+        sendBtn.setAttribute("aria-label", "Stop generating");
+      }
+    }
+    if (hint) {
+      hint.textContent = state.queuedMessages.length > 0
+        ? "Enter to queue another, Up arrow to edit last queued, Esc to stop"
+        : "Enter to queue follow-up, Shift+Enter for newline, Esc to stop";
+    }
+  } else {
+    if (stopBtn) stopBtn.hidden = true;
+    if (sendBtn) {
+      sendBtn.innerHTML = ICONS.send;
+      sendBtn.classList.remove("is-queue");
+      sendBtn.title = "Send message";
+      sendBtn.setAttribute("aria-label", "Send message");
+    }
+    if (hint) {
+      hint.textContent = "Enter to send, Shift+Enter for newline, paste or drop files";
+    }
+  }
+}
+
+function renderQueueTray() {
+  const tray = el("queue-tray");
+  if (!tray) return;
+  const items = state.queuedMessages;
+  if (!items.length) {
+    tray.hidden = true;
+    tray.innerHTML = "";
+    syncComposerActionButtons();
+    return;
+  }
+  const sendNextBtn = !state.busy
+    ? `<button class="queue-tray-action is-primary" type="button" data-queue-send-next>Send next</button>`
+    : "";
+  const clearBtn = items.length > 1
+    ? `<button class="queue-tray-action" type="button" data-queue-clear>Clear</button>`
+    : "";
+  const rows = items.map((item, idx) => {
+    const preview = (item.text || "").replace(/\s+/g, " ").trim();
+    const attCount = Array.isArray(item.attachments) ? item.attachments.length : 0;
+    const attLabel = attCount > 0 ? `${attCount} ${attCount === 1 ? "attachment" : "attachments"}` : "";
+    const label = preview || attLabel || "Follow-up";
+    const attPill = preview && attLabel
+      ? `<span class="queue-item-att">+${escapeHTML(attLabel)}</span>`
+      : "";
+    return (
+      `<div class="queue-item">` +
+        `<span class="queue-item-arrow" aria-hidden="true">&#8627;</span>` +
+        `<span class="queue-item-text" title="${escapeHTML(item.text || attLabel)}">${escapeHTML(label)}</span>` +
+        `${attPill}` +
+        `<span class="queue-item-actions">` +
+          `<button class="queue-item-btn" type="button" data-queue-edit="${idx}" title="Move back to input to edit">Edit</button>` +
+          `<button class="queue-item-btn queue-item-rm" type="button" data-queue-remove="${idx}" aria-label="Remove queued message">&times;</button>` +
+        `</span>` +
+      `</div>`
+    );
+  }).join("");
+  tray.innerHTML =
+    `<div class="queue-tray-head">` +
+      `<span class="queue-tray-title">Queued <span class="queue-tray-count">${items.length}</span></span>` +
+      `<span class="queue-tray-actions">${sendNextBtn}${clearBtn}</span>` +
+    `</div>` +
+    `<div class="queue-tray-list">${rows}</div>`;
+  tray.hidden = false;
+  syncComposerActionButtons();
+}
+
+function enqueueComposerMessage() {
+  const input = el("input");
+  const text = (input?.value || "").trim();
+  const atts = state.attachments.slice();
+  if (!text && !atts.length) return false;
+  closeSlashPopover();
+  closeMentionPopover();
+  if (input) input.value = "";
+  state.attachments = [];
+  state.queuedMessages.push({
+    id: ++state.queueSeq,
+    text,
+    attachments: atts,
+  });
+  renderComposerAttachments();
+  autoGrowInput();
+  renderQueueTray();
+  focusComposerInput();
+  return true;
+}
+
+function recallQueuedMessage(index = -1) {
+  if (!state.queuedMessages.length) return;
+  const idx = index < 0 ? state.queuedMessages.length - 1 : index;
+  if (idx < 0 || idx >= state.queuedMessages.length) return;
+  const [item] = state.queuedMessages.splice(idx, 1);
+  const input = el("input");
+  if (input && item.text) {
+    const existing = input.value.trim();
+    input.value = existing ? `${item.text}\n${existing}` : item.text;
+  }
+  if (Array.isArray(item.attachments) && item.attachments.length > 0) {
+    state.attachments.push(...item.attachments);
+    renderComposerAttachments();
+  }
+  renderQueueTray();
+  autoGrowInput();
+  if (input) {
+    input.focus();
+    const end = input.value.length;
+    input.setSelectionRange(end, end);
+  }
+}
+
+function removeQueuedMessage(index) {
+  if (index < 0 || index >= state.queuedMessages.length) return;
+  state.queuedMessages.splice(index, 1);
+  renderQueueTray();
+}
+
+function drainNextQueuedMessage() {
+  if (state.busy || !state.queuedMessages.length) return;
+  const next = state.queuedMessages.shift();
+  renderQueueTray();
+  if (next) {
+    void submitPrompt(next.text, next.attachments);
+  }
 }
 
 function setBusy(on) {
   state.busy = on;
   el("composer-form")?.setAttribute("data-busy", String(on));
-  const btn = el("send-btn");
-  btn.innerHTML = on ? ICONS.stop : ICONS.send;
-  btn.title = on ? "Stop generating (Esc)" : "Send message";
-  btn.setAttribute("aria-label", on ? "Stop generating" : "Send message");
+  renderQueueTray();
+  syncComposerActionButtons();
 }
 
 function stopGeneration() {
@@ -3180,13 +2756,16 @@ function clearChat() {
   benchmark?.close();
   workspacePane?.resetSession();
   state.allowedWebHosts.clear();
+  state.allowedSessionCommands.clear();
   state.messages = [];
   state.turns = [];
   state.compaction = { summary: null, readFiles: [], modifiedFiles: [] };
   state.contextEngine.lastFoldMs = null;
   state.contextEngine.lastFoldSaved = 0;
   state.attachments = [];
+  state.queuedMessages = [];
   renderComposerAttachments();
+  renderQueueTray();
   updateContextMeter();
   const thread = el("thread");
   const empty = el("empty");
@@ -3197,13 +2776,6 @@ function clearChat() {
   }
   el("jump-btn").classList.remove("is-visible");
   focusComposerInput();
-}
-
-function scrollToBottom(force = false) {
-  if (!force && !state.pinnedToBottom) return;
-  const scrollEl = el("scroll");
-  scrollEl.scrollTop = scrollEl.scrollHeight;
-  if (force) el("jump-btn").classList.remove("is-visible");
 }
 
 async function submitPrompt(overrideText = null, overrideAttachments = null, options = {}) {
@@ -3464,13 +3036,13 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         `<span class="turn-status-label">${initialAntLabel}</span>` +
         `<span class="turn-status-dots" aria-hidden="true"><span>.</span><span>.</span><span>.</span></span>` +
       `</span>` +
-    `</div>` +
-    `<div class="turn-status-meta">` +
-      `<span class="turn-status-clock">0:00</span>` +
-      `<span class="turn-status-note" hidden></span>` +
-      `<span class="turn-status-tokens" hidden></span>` +
-      `<span class="turn-status-steps" hidden></span>` +
-      `<span class="turn-status-speed" hidden></span>` +
+      `<span class="turn-status-meta">` +
+        `<span class="turn-status-clock">0:00</span>` +
+        `<span class="turn-status-note" hidden></span>` +
+        `<span class="turn-status-tokens" hidden></span>` +
+        `<span class="turn-status-steps" hidden></span>` +
+        `<span class="turn-status-speed" hidden></span>` +
+      `</span>` +
     `</div>` +
     `<div class="turn-status-thought" hidden></div>`;
   stack.appendChild(statusRow);
@@ -3491,6 +3063,8 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
   let currentPhase = "Reading prompt";
   let currentPhaseNote = "";
   let latestThoughtLine = "";
+  let displayedThoughtLine = "";
+  let displayedThoughtAt = 0;
   let awaitingUserApproval = false;
   let runningTools = false;
   let completedRoundsTokens = 0;
@@ -3518,11 +3092,25 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
     stepsGroup.hidden = stepEntries.length === 0;
     if (stepEntries.length === 0) return;
     stepsGroup.dataset.running = String(isRunning);
+    stepsGroup.dataset.single = String(stepEntries.length === 1);
     const hasErr = stepEntries.some((entry) => entry.ok === false && !entry.declined);
+    stepsGroup.classList.toggle("has-error", hasErr);
     if (isRunning) {
       stepsStateEl.innerHTML = loaderHTML("chase", "loader--sm");
+    } else if (stepEntries.length === 1) {
+      stepsStateEl.innerHTML = stepIconForTool(stepEntries[0].call.function?.name);
     } else {
-      stepsStateEl.innerHTML = `<span class="tool-dot ${hasErr ? "tool-dot--err" : "tool-dot--ok"}"></span>`;
+      stepsStateEl.innerHTML = ICONS.list;
+    }
+    let errIcon = stepsSummaryBtn.querySelector(".steps-err-icon");
+    if (hasErr && !errIcon) {
+      errIcon = document.createElement("span");
+      errIcon.className = "steps-err-icon";
+      errIcon.setAttribute("aria-label", "A step failed");
+      errIcon.innerHTML = ICONS.alertCircle;
+      stepsSummaryBtn.insertBefore(errIcon, stepsSummaryBtn.querySelector(".steps-chevron"));
+    } else if (!hasErr && errIcon) {
+      errIcon.remove();
     }
     stepsSummaryTextEl.textContent = summarizeToolSteps(stepEntries.map((entry) => entry.call));
   };
@@ -3605,7 +3193,13 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         thinkEl.dataset.streaming === "true" &&
         thinkEl.dataset.open !== "true";
       if (showThoughtLine) {
-        statusThoughtEl.textContent = latestThoughtLine;
+        // ReadingPace smoothing: grow-in-place immediately, hold new sentences 1.8s so fast models stay readable.
+        const isPrefixGrowth = displayedThoughtLine && latestThoughtLine.startsWith(displayedThoughtLine);
+        if (!displayedThoughtLine || isPrefixGrowth || (now - displayedThoughtAt >= 1800)) {
+          displayedThoughtLine = latestThoughtLine;
+          if (!isPrefixGrowth) displayedThoughtAt = now;
+        }
+        statusThoughtEl.textContent = displayedThoughtLine;
         statusThoughtEl.hidden = false;
       } else {
         statusThoughtEl.hidden = true;
@@ -4541,303 +4135,23 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       }
     }
     renderTurnFooter(footEl, finalMarkdown, lastTimings, lastUsage, turnSnapshot, lastUserMsg, Boolean(forcePlanMode));
+    const wasAborted = Boolean(signal.aborted);
     setBusy(false);
     state.abortController = null;
     scrollToBottom();
     if (state.recordArmed && turnSnapshot) {
       setRecordArmed(false);
       openStudioModal(turnSnapshot, "video");
+    } else if (!wasAborted && runId === state.runSeq && state.queuedMessages.length > 0) {
+      setTimeout(() => {
+        if (runId === state.runSeq) drainNextQueuedMessage();
+      }, 0);
     } else {
       focusComposerInput();
     }
   }
 }
 
-function appendToolCard(container, call) {
-  const card = document.createElement("div");
-  card.className = "tool-card";
-  card.dataset.open = "false";
-  const step = describeToolStep(call);
-  const doneTitle = step.target ? `${step.verb} ${step.target}` : step.verb;
-  card.dataset.doneTitle = doneTitle;
-  const preview = summarizeToolArgs(call.function.arguments);
-  card.innerHTML =
-    `<button class="tool-head" type="button">` +
-      `<span class="tool-state">${loaderHTML("chase", "loader--sm")}</span>` +
-      `<span class="tool-name" title="${escapeHTML(call.function.name)}">${escapeHTML(step.activeLabel)}</span>` +
-      `<span class="tool-arg-preview">${escapeHTML(preview)}</span>` +
-      `<span class="tool-meta"><span class="tool-time">running</span>${ICONS.chevronRight}</span>` +
-    `</button>` +
-    `<div class="tool-detail">` +
-      `<div class="tool-diff-wrap" hidden><div class="tool-section-label">Diff</div><pre class="tool-pre tool-diff"></pre></div>` +
-      `<div><div class="tool-section-label">Arguments</div><pre class="tool-pre">${escapeHTML(formatJSON(call.function.arguments))}</pre></div>` +
-      `<div class="tool-output-wrap" hidden><div class="tool-section-label">Result</div><pre class="tool-pre tool-output"></pre></div>` +
-    `</div>`;
-  card.querySelector(".tool-head").addEventListener("click", () => {
-    card.dataset.open = card.dataset.open === "true" ? "false" : "true";
-  });
-  container.appendChild(card);
-  return card;
-}
-
-function updateToolCard(card, result) {
-  const stateEl = card.querySelector(".tool-state");
-  stateEl.innerHTML = `<span class="tool-dot ${result.ok ? "tool-dot--ok" : "tool-dot--err"}"></span>`;
-  const nameEl = card.querySelector(".tool-name");
-  if (nameEl && card.dataset.doneTitle && result.ok) {
-    nameEl.textContent = card.dataset.doneTitle;
-  }
-  card.querySelector(".tool-time").textContent = result.badgeText || `${result.elapsedMs}ms`;
-  if (result.diffText) {
-    const diffWrap = card.querySelector(".tool-diff-wrap");
-    const diffPre = card.querySelector(".tool-diff");
-    if (diffWrap && diffPre) {
-      diffWrap.hidden = false;
-      diffPre.innerHTML = renderDiffLinesHTML(result.diffText);
-    }
-  }
-  const outWrap = card.querySelector(".tool-output-wrap");
-  outWrap.hidden = false;
-  card.querySelector(".tool-output").textContent = formatJSON(result.content);
-  if (result.viewPath) {
-    const meta = card.querySelector(".tool-meta");
-    if (meta && !meta.querySelector(".tool-view-btn")) {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "tool-view-btn";
-      btn.textContent = result.viewLabel || "View";
-      btn.addEventListener("click", (e) => {
-        e.stopPropagation();
-        workspacePane.focusPath(result.viewPath, result.viewMode || null);
-      });
-      meta.insertBefore(btn, meta.firstChild);
-    }
-  }
-  if (!result.ok && !result.declined) card.dataset.open = "true";
-}
-
-function renderDiffLinesHTML(diffText) {
-  return String(diffText || "")
-    .split("\n")
-    .map((line) => {
-      if (line.startsWith("+ ")) return `<span class="tool-diff-add">${escapeHTML(line)}</span>`;
-      if (line.startsWith("- ")) return `<span class="tool-diff-del">${escapeHTML(line)}</span>`;
-      return `<span class="tool-diff-ctx">${escapeHTML(line)}</span>`;
-    })
-    .join("\n");
-}
-
-function mountInlineCommandApproval(slot, plan, onDecision) {
-  if (!slot) return () => {};
-  const isDanger = Boolean(plan.forcePrompt);
-  const titleText = plan.summary || `Run ${plan.command}`;
-  const friendlyScope = String(plan.scope || "").replace(/^run:/i, "").trim();
-  const subText = isDanger
-    ? (Array.isArray(plan.warningLines) && plan.warningLines.length
-      ? plan.warningLines[0]
-      : "Requires one-time confirmation before running.")
-    : `Timeout ${plan.timeoutSeconds || 45}s`;
-
-  const box = document.createElement("div");
-  box.className = `inline-approval-card${isDanger ? " is-locked-warning" : ""}`;
-  box.innerHTML =
-    `<div class="inline-approval-head">` +
-      `<div class="inline-approval-copy">` +
-        `<strong class="inline-approval-title">${escapeHTML(titleText)}</strong>` +
-        `<span class="inline-approval-sub">${escapeHTML(subText)}</span>` +
-      `</div>` +
-    `</div>` +
-    `<pre class="tool-pre inline-approval-diff"><code>$ ${escapeHTML(plan.command || "")}</code></pre>` +
-    `<div class="inline-approval-actions">` +
-      `<button class="app-btn ws-btn-apply" type="button" data-cmd-act="run">${ICONS.check}<span>${isDanger ? "Run once" : "Run"}</span></button>` +
-      (!isDanger && plan.autoEditEligible && state.permissions.canConfigure && state.mode !== "auto-edit"
-        ? `<button class="app-btn app-btn--outline" type="button" data-cmd-act="auto-edit" title="Run unlocked edits and safe build/test commands without asking in this chat">Auto-edit</button>`
-        : "") +
-      (!isDanger && state.permissions.canConfigure && friendlyScope
-        ? `<button class="app-btn app-btn--outline" type="button" data-cmd-act="allow-project">Always allow "${escapeHTML(friendlyScope)}"</button>`
-        : "") +
-      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-cmd-act="decline">Decline</button>` +
-    `</div>`;
-
-  box.addEventListener("click", (e) => {
-    const actBtn = e.target.closest("[data-cmd-act]");
-    if (!actBtn) return;
-    e.stopPropagation();
-    onDecision(actBtn.dataset.cmdAct);
-  });
-
-  slot.innerHTML = "";
-  slot.appendChild(box);
-  slot.hidden = false;
-  scrollToBottom();
-  return () => {
-    box.remove();
-    if (!slot.childElementCount) slot.hidden = true;
-  };
-}
-
-function mountInlinePlanApproval(slot, plan, onDecision) {
-  if (!slot) return () => {};
-  const fileLabel = String(plan.path || "file").split("/").pop() || plan.path || "file";
-  const hasLockedLines = Boolean(plan.forcePrompt && Array.isArray(plan.touchedLocks) && plan.touchedLocks.length > 0);
-  const isProtected = Boolean(plan.forcePrompt && !hasLockedLines);
-  const isForced = hasLockedLines || isProtected;
-  const titleText = hasLockedLines
-    ? `Locked lines affected in ${fileLabel}`
-    : isProtected
-      ? `Protected file: ${fileLabel}`
-      : (plan.summary || `Edit ${fileLabel}`);
-  const subText = hasLockedLines
-    ? (Array.isArray(plan.warningLines) && plan.warningLines.length
-      ? plan.warningLines[0]
-      : "This edit changes text you locked. Confirm to override, or keep locked.")
-    : isProtected
-      ? (Array.isArray(plan.warningLines) && plan.warningLines.length
-        ? plan.warningLines[0]
-        : "This file is on your protected warn list. Confirm to apply once, or decline.")
-      : "Auto-backup saved before writing";
-  const diffPreview = buildCompactDiff(plan.beforeContent, plan.afterContent, 14);
-
-  const box = document.createElement("div");
-  box.className = `inline-approval-card${isForced ? " is-locked-warning" : ""}`;
-  box.innerHTML =
-    `<div class="inline-approval-head">` +
-      `<div class="inline-approval-copy">` +
-        `<strong class="inline-approval-title">${escapeHTML(titleText)}</strong>` +
-        `<span class="inline-approval-sub">${escapeHTML(subText)}</span>` +
-      `</div>` +
-      `<button class="tool-view-btn" type="button" data-inline-view>Full diff</button>` +
-    `</div>` +
-    (diffPreview ? `<pre class="tool-pre tool-diff inline-approval-diff">${renderDiffLinesHTML(diffPreview)}</pre>` : "") +
-    `<div class="inline-approval-actions">` +
-      `<button class="app-btn ws-btn-apply" type="button" data-inline-act="apply">${ICONS.check}<span>${hasLockedLines ? "Override lock and apply" : (isProtected ? "Apply once" : "Apply")}</span></button>` +
-      (!isForced && state.permissions.canConfigure && state.mode !== "auto-edit"
-        ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="auto-edit" title="Apply unlocked edits and run safe build/test commands without asking in this chat">Auto-edit</button>`
-        : "") +
-      (!isForced ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-file">Allow ${escapeHTML(fileLabel)}</button>` : "") +
-      (!isForced && state.permissions.canConfigure ? `<button class="app-btn app-btn--outline" type="button" data-inline-act="allow-project">Allow in project</button>` : "") +
-      `<button class="app-btn app-btn--outline ws-btn-decline" type="button" data-inline-act="decline">${hasLockedLines ? "Keep locked" : "Decline"}</button>` +
-    `</div>`;
-
-  box.addEventListener("click", (e) => {
-    const viewBtn = e.target.closest("[data-inline-view]");
-    if (viewBtn) {
-      e.stopPropagation();
-      workspacePane.focusPath(plan.path, "diff");
-      return;
-    }
-    const actBtn = e.target.closest("[data-inline-act]");
-    if (!actBtn) return;
-    e.stopPropagation();
-    onDecision(actBtn.getAttribute("data-inline-act"));
-  });
-
-  slot.innerHTML = "";
-  slot.appendChild(box);
-  slot.hidden = false;
-  scrollToBottom();
-
-  return () => {
-    box.remove();
-    if (!slot.childElementCount) slot.hidden = true;
-  };
-}
-
-function askGitApprovalOnCard(card, title, detail, signal, approvalSlot = null) {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve("decline");
-      return;
-    }
-    const bar = document.createElement("div");
-    bar.className = approvalSlot ? "inline-approval-card" : "tool-approval-bar";
-    bar.innerHTML =
-      `<div class="tool-approval-copy">` +
-        `<strong class="tool-approval-title">${escapeHTML(title)}</strong>` +
-        `<span class="tool-approval-sub">${escapeHTML(detail)}</span>` +
-      `</div>` +
-      `<div class="tool-approval-actions">` +
-        `<button class="app-btn ws-btn-apply" type="button" data-git-act="approve">${ICONS.check}<span>Approve</span></button>` +
-        `<button class="app-btn app-btn--outline" type="button" data-git-act="decline">Decline</button>` +
-      `</div>`;
-    if (approvalSlot) {
-      approvalSlot.innerHTML = "";
-      approvalSlot.appendChild(bar);
-      approvalSlot.hidden = false;
-    } else {
-      card.appendChild(bar);
-    }
-    card.classList.add("is-awaiting-approval");
-    card.querySelector(".tool-time").textContent = "awaiting approval";
-    scrollToBottom();
-
-    const finish = (decision) => {
-      signal?.removeEventListener("abort", onAbort);
-      bar.remove();
-      if (approvalSlot && !approvalSlot.childElementCount) approvalSlot.hidden = true;
-      card.classList.remove("is-awaiting-approval");
-      resolve(decision);
-    };
-    const onAbort = () => finish("decline");
-    signal?.addEventListener("abort", onAbort, { once: true });
-    bar.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-git-act]");
-      if (!btn) return;
-      e.stopPropagation();
-      finish(btn.getAttribute("data-git-act"));
-    });
-  });
-}
-
-function askWebApprovalOnCard(card, summary, host, signal, approvalSlot = null, opts = null) {
-  return new Promise((resolve) => {
-    if (signal?.aborted) {
-      resolve("decline");
-      return;
-    }
-    const subtitle = opts?.subtitle || "Sends no cookies and runs no JavaScript";
-    const allowHostLabel = opts?.allowHostLabel || (host ? `Allow ${host}` : "");
-    const bar = document.createElement("div");
-    bar.className = approvalSlot ? "inline-approval-card" : "tool-approval-bar";
-    bar.innerHTML =
-      `<div class="tool-approval-copy">` +
-        `<strong class="tool-approval-title">${escapeHTML(summary)}</strong>` +
-        `<span class="tool-approval-sub">${escapeHTML(subtitle)}</span>` +
-      `</div>` +
-      `<div class="tool-approval-actions">` +
-        `<button class="app-btn ws-btn-apply" type="button" data-web-act="once">Allow once</button>` +
-        (host ? `<button class="app-btn app-btn--outline" type="button" data-web-act="host">${escapeHTML(allowHostLabel)}</button>` : "") +
-        (state.permissions.canConfigure && !state.permissions.alwaysAllowWeb ? `<button class="app-btn app-btn--outline" type="button" data-web-act="always-web">Always allow web</button>` : "") +
-        `<button class="app-btn app-btn--outline" type="button" data-web-act="decline">Decline</button>` +
-      `</div>`;
-    if (approvalSlot) {
-      approvalSlot.innerHTML = "";
-      approvalSlot.appendChild(bar);
-      approvalSlot.hidden = false;
-    } else {
-      card.appendChild(bar);
-    }
-    card.classList.add("is-awaiting-approval");
-    card.querySelector(".tool-time").textContent = "awaiting approval";
-    scrollToBottom();
-
-    const finish = (decision) => {
-      signal?.removeEventListener("abort", onAbort);
-      bar.remove();
-      if (approvalSlot && !approvalSlot.childElementCount) approvalSlot.hidden = true;
-      card.classList.remove("is-awaiting-approval");
-      resolve(decision);
-    };
-    const onAbort = () => finish("decline");
-    signal?.addEventListener("abort", onAbort, { once: true });
-    bar.addEventListener("click", (e) => {
-      const btn = e.target.closest("[data-web-act]");
-      if (!btn) return;
-      e.stopPropagation();
-      finish(btn.getAttribute("data-web-act"));
-    });
-  });
-}
 
 async function runToolCallWithApproval(call, card, signal, hooks = null) {
   const name = call?.function?.name || "";
@@ -5167,7 +4481,8 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
         return { ok: false, content: planText, elapsedMs: Math.round(performance.now() - t0) };
       }
       const plan = JSON.parse(planText);
-      let decision = (!plan.forcePrompt && plan.autoApproved) ? "run" : null;
+      const sessionAllowed = Boolean(plan.allowSessionGrant && plan.scope && state.allowedSessionCommands.has(plan.scope));
+      let decision = ((!plan.forcePrompt && plan.autoApproved) || sessionAllowed) ? "run" : null;
       if (!decision) {
         card.querySelector(".tool-time").textContent = plan.forcePrompt ? "confirmation required" : "awaiting approval";
         card.classList.add("is-awaiting-approval");
@@ -5210,6 +4525,12 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
           content: JSON.stringify({ error: `Not run: the user declined "${plan.summary}". Do not retry unless asked.` }),
           elapsedMs: Math.round(performance.now() - t0),
         };
+      }
+
+      if (decision === "allow-session" && plan.allowSessionGrant && plan.scope) {
+        state.allowedSessionCommands.add(plan.scope);
+        const scopeName = String(plan.scope).replace(/^(?:run|shell):/i, "").trim() || plan.scope;
+        showToast(`Allowed "${scopeName}" for this chat`);
       }
 
       if (decision === "auto-edit" && !plan.forcePrompt && plan.autoEditEligible) {
@@ -5424,1049 +4745,7 @@ function renderTurnFooter(footEl, markdown, timings, usage, turnSnapshot = null,
   });
 }
 
-// --- Share Studio ----------------------------------------------------------
-
-function setRecordArmed(on) {
-  state.recordArmed = on;
-  el("record-banner").hidden = !on;
-  el("record-btn").setAttribute("aria-pressed", String(on));
-  if (on) {
-    showToast("Send any prompt to record a 1.0x speed video");
-    el("input").focus();
-  }
-}
-
-function stopStudioPreview() {
-  if (state.studio.previewRAF) {
-    cancelAnimationFrame(state.studio.previewRAF);
-    state.studio.previewRAF = null;
-  }
-  if (state.studio.abortRecorder) {
-    state.studio.abortRecorder.abort();
-    state.studio.abortRecorder = null;
-  }
-  state.studio.recording = false;
-}
-
-function openStudioModal(turn, initialMode = "card") {
-  closeToolsPopover();
-  stopStudioPreview();
-  state.studio.turn = turn;
-  state.studio.theme = document.documentElement.dataset.theme === "dark" ? "dark" : "light";
-  state.studio.mode = initialMode;
-  state.studio.format = initialMode === "video" ? "landscape" : "card";
-  syncStudioControls();
-  renderStudioPreview();
-  el("studio-modal").showModal();
-  if (initialMode === "video") {
-    playStudioPreview();
-  }
-}
-
-function syncStudioControls() {
-  const isVideo = state.studio.mode === "video";
-  el("studio-tab-card").classList.toggle("is-active", !isVideo);
-  el("studio-tab-card").setAttribute("aria-selected", String(!isVideo));
-  el("studio-tab-video").classList.toggle("is-active", isVideo);
-  el("studio-tab-video").setAttribute("aria-selected", String(isVideo));
-  el("studio-actions-card").hidden = isVideo;
-  el("studio-actions-video").hidden = !isVideo;
-
-  for (const btn of el("studio-formats").querySelectorAll("[data-studio-format]")) {
-    btn.setAttribute("aria-pressed", String(btn.dataset.studioFormat === state.studio.format));
-  }
-  for (const btn of el("studio-themes").querySelectorAll("[data-studio-theme]")) {
-    btn.setAttribute("aria-pressed", String(btn.dataset.studioTheme === state.studio.theme));
-  }
-}
-
-function renderStudioPreview(elapsedMs = null) {
-  if (!state.studio.turn) return;
-  const isVideo = state.studio.mode === "video";
-  const canvas = el("studio-canvas");
-  renderStudioFrame(canvas, state.studio.turn, {
-    format: state.studio.format,
-    theme: state.studio.theme,
-    isVideo,
-    elapsedMs,
-    dpr: 2,
-  });
-  if (elapsedMs === null) {
-    const tl = buildTimeline(state.studio.turn);
-    const dur = (tl.totalMs / 1000).toFixed(1);
-    el("studio-status").textContent = isVideo
-      ? `1.0x real-time video (${dur}s) · ready to preview or record`
-      : `High-DPI PNG share card · 100% rendered locally`;
-  }
-}
-
-function playStudioPreview() {
-  if (!state.studio.turn || state.studio.recording) return;
-  stopStudioPreview();
-  const canvas = el("studio-canvas");
-  const timeline = buildTimeline(state.studio.turn);
-  const start = performance.now();
-  const tick = () => {
-    const elapsed = performance.now() - start;
-    renderStudioFrame(canvas, state.studio.turn, {
-      format: state.studio.format,
-      theme: state.studio.theme,
-      isVideo: true,
-      elapsedMs: elapsed,
-      timeline,
-      dpr: 2,
-    });
-    const cur = Math.min(elapsed, timeline.totalMs) / 1000;
-    const tot = timeline.totalMs / 1000;
-    el("studio-status").textContent = `Playing 1.0x real-time · ${cur.toFixed(1)}s / ${tot.toFixed(1)}s`;
-    if (elapsed < timeline.totalMs) {
-      state.studio.previewRAF = requestAnimationFrame(tick);
-    } else {
-      state.studio.previewRAF = null;
-      el("studio-status").textContent = `1.0x real-time replay finished (${tot.toFixed(1)}s)`;
-    }
-  };
-  state.studio.previewRAF = requestAnimationFrame(tick);
-}
-
-function triggerDownload(blob, filename) {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  a.remove();
-  setTimeout(() => URL.revokeObjectURL(url), 4000);
-}
-
-function bindStudioEvents() {
-  const modal = el("studio-modal");
-  el("studio-close").addEventListener("click", () => {
-    stopStudioPreview();
-    modal.close();
-  });
-  modal.addEventListener("close", () => stopStudioPreview());
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) modal.close();
-  });
-
-  for (const tab of modal.querySelectorAll("[data-studio-mode]")) {
-    tab.addEventListener("click", () => {
-      if (state.studio.recording) return;
-      stopStudioPreview();
-      state.studio.mode = tab.dataset.studioMode;
-      if (state.studio.mode === "video" && state.studio.format === "card") {
-        state.studio.format = "landscape";
-      } else if (state.studio.mode === "card" && state.studio.format === "landscape") {
-        state.studio.format = "card";
-      }
-      syncStudioControls();
-      renderStudioPreview();
-      if (state.studio.mode === "video") playStudioPreview();
-    });
-  }
-
-  el("studio-formats").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-studio-format]");
-    if (!btn || state.studio.recording) return;
-    stopStudioPreview();
-    state.studio.format = btn.dataset.studioFormat;
-    syncStudioControls();
-    renderStudioPreview();
-  });
-
-  el("studio-themes").addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-studio-theme]");
-    if (!btn || state.studio.recording) return;
-    stopStudioPreview();
-    state.studio.theme = btn.dataset.studioTheme;
-    syncStudioControls();
-    renderStudioPreview();
-  });
-
-  el("studio-arm-next").addEventListener("click", () => {
-    stopStudioPreview();
-    modal.close();
-    setRecordArmed(true);
-  });
-
-  el("studio-copy-png").addEventListener("click", async () => {
-    if (!state.studio.turn) return;
-    try {
-      renderStudioPreview();
-      if (typeof ClipboardItem !== "undefined" && navigator.clipboard?.write) {
-        await navigator.clipboard.write([new ClipboardItem({ "image/png": canvasToPNGBlob(el("studio-canvas")) })]);
-        showToast("Share card copied to clipboard");
-      } else if (!window.isSecureContext) {
-        showToast("Image copy needs HTTPS on Tailscale (da serve --tailscale-https), or use Download PNG");
-      } else {
-        const blob = await canvasToPNGBlob(el("studio-canvas"));
-        const name = `desert-ant-${slugify(state.studio.turn.model)}-card.png`;
-        triggerDownload(blob, name);
-        showToast("Downloaded PNG share card");
-      }
-    } catch {
-      showToast("Clipboard image copy unavailable; use Download PNG");
-    }
-  });
-
-  el("studio-download-png").addEventListener("click", async () => {
-    if (!state.studio.turn) return;
-    renderStudioPreview();
-    const blob = await canvasToPNGBlob(el("studio-canvas"));
-    const name = `desert-ant-${slugify(state.studio.turn.model)}-${state.studio.format}.png`;
-    triggerDownload(blob, name);
-    showToast(`Saved ${name}`);
-  });
-
-  el("studio-preview-video").addEventListener("click", () => playStudioPreview());
-
-  el("studio-record-video").addEventListener("click", async () => {
-    if (!state.studio.turn || state.studio.recording) return;
-    stopStudioPreview();
-    state.studio.recording = true;
-    const ctrl = new AbortController();
-    state.studio.abortRecorder = ctrl;
-    const btn = el("studio-record-video");
-    btn.disabled = true;
-    try {
-      const result = await recordRealTimeVideo(el("studio-canvas"), state.studio.turn, {
-        format: state.studio.format,
-        theme: state.studio.theme,
-        dpr: 1.5,
-        signal: ctrl.signal,
-        onProgress: (cur, tot) => {
-          el("studio-status").textContent = `Recording 1.0x video · ${(cur / 1000).toFixed(1)}s / ${(tot / 1000).toFixed(1)}s`;
-        },
-      });
-      if (!ctrl.signal.aborted) {
-        const name = `desert-ant-${slugify(state.studio.turn.model)}-realtime.${result.ext}`;
-        triggerDownload(result.blob, name);
-        el("studio-status").textContent = `Saved ${name} (${Math.round(result.blob.size / 1024)} KB)`;
-        showToast(`Saved ${name}`);
-      }
-    } catch (err) {
-      el("studio-status").textContent = err?.message || "Recording failed";
-      showToast(err?.message || "Could not record video");
-    } finally {
-      state.studio.recording = false;
-      state.studio.abortRecorder = null;
-      btn.disabled = false;
-    }
-  });
-}
-
-// --- Settings and lightbox -------------------------------------------------
-
-function formatContextTokens(n) {
-  if (!Number.isFinite(n) || n <= 0) return "";
-  if (n >= 1048576 && n % 1048576 === 0) return `${n / 1048576}M`;
-  if (n >= 1024) return `${Math.round(n / 1024)}K`;
-  return String(n);
-}
-
-const CONTEXT_PRESETS = [16384, 32768, 65536, 131072, 262144, 524288, 1048576];
-
-function renderSettingsContextSelect() {
-  const selectEl = el("set-context");
-  if (!selectEl) return;
-  const maxPos = Number(state.maxContextWindow) || 0;
-  const active = Number(state.contextWindow) || 0;
-  const currentMode = (state.contextMode || "auto").toLowerCase();
-  const prevValue = selectEl.dataset.dirty === "true" ? selectEl.value : currentMode;
-
-  const opts = [{ value: "auto", label: "Auto (recommended)" }];
-  const cap = maxPos > 0 ? maxPos : Math.max(active, 131072);
-  let includedMax = false;
-  for (const tokens of CONTEXT_PRESETS) {
-    if (tokens > cap) continue;
-    const isModelMax = maxPos > 0 && tokens === maxPos;
-    if (isModelMax) includedMax = true;
-    const tag = isModelMax ? `${formatContextTokens(tokens)} (model max)` : formatContextTokens(tokens);
-    opts.push({ value: String(tokens), label: tag });
-  }
-  if (maxPos > 0 && !includedMax) {
-    opts.push({ value: "max", label: `${formatContextTokens(maxPos)} (model max)` });
-  } else if (maxPos === 0) {
-    opts.push({ value: "max", label: "Max (model limit)" });
-  }
-
-  const desired = prevValue || currentMode || "auto";
-  if (desired !== "auto" && desired !== "max" && !opts.some((o) => o.value === desired)) {
-    const n = Number(desired);
-    const label = Number.isFinite(n) && n > 0 ? `${formatContextTokens(n)} (custom)` : desired;
-    opts.push({ value: desired, label });
-  }
-
-  selectEl.innerHTML = opts
-    .map((o) => `<option value="${escapeHTML(o.value)}">${escapeHTML(o.label)}</option>`)
-    .join("");
-  selectEl.value = opts.some((o) => o.value === desired) ? desired : "auto";
-}
-
-function renderSettingsContextInfo() {
-  const summaryEl = el("set-context-summary");
-  const noteEl = el("set-context-note");
-  renderSettingsContextSelect();
-  if (!summaryEl || !noteEl) return;
-  const active = Number(state.contextWindow) || 0;
-  const maxPos = Number(state.maxContextWindow) || 0;
-  if (maxPos > active && active > 0) {
-    summaryEl.textContent = `Active: ${formatContextTokens(active)} of ${formatContextTokens(maxPos)} tokens`;
-  } else if (active > 0) {
-    summaryEl.textContent = `Active: ${formatContextTokens(active)} tokens`;
-  } else {
-    summaryEl.textContent = "Active: Auto";
-  }
-  if (state.contextNote) {
-    noteEl.textContent = state.contextNote;
-    noteEl.hidden = false;
-  } else {
-    noteEl.textContent = "";
-    noteEl.hidden = true;
-  }
-}
-
-async function applyServerContext(nextMode) {
-  const resp = await fetch("/v1/context", {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Accept: "application/json" },
-    body: JSON.stringify({ context: nextMode }),
-  });
-  let data = null;
-  try {
-    data = await resp.json();
-  } catch {}
-  if (!resp.ok) {
-    const msg = data?.error?.message || `Could not change context window (HTTP ${resp.status})`;
-    throw new Error(msg);
-  }
-  if (Number(data?.context_window) > 0) {
-    state.contextWindow = Number(data.context_window);
-  }
-  state.maxContextWindow = Number(data?.max_context_window) > 0 ? Number(data.max_context_window) : state.maxContextWindow;
-  state.contextNote = typeof data?.context_note === "string" && data.context_note.trim() ? data.context_note.trim() : null;
-  if (typeof data?.context_mode === "string" && data.context_mode.trim()) {
-    state.contextMode = data.context_mode.trim().toLowerCase();
-  } else {
-    state.contextMode = String(nextMode || "auto").toLowerCase();
-  }
-  const selectEl = el("set-context");
-  if (selectEl) selectEl.dataset.dirty = "false";
-  renderSettingsContextInfo();
-  return data;
-}
-
-function attachWebSearchAuthCTA(card, isRateLimit) {
-  if (!card || card.querySelector(".tool-web-auth-cta")) return;
-  const bar = document.createElement("div");
-  bar.className = "tool-web-auth-cta";
-
-  const copy = document.createElement("span");
-  copy.className = "tool-web-auth-copy";
-  if (state.webSearchAuth && state.webSearchAuth.canConfigure === false) {
-    copy.textContent = isRateLimit
-      ? "Free search limit reached. Sign in to Tavily on the host machine to continue."
-      : "Tavily rejected the saved sign-in. Update Tavily on the host machine.";
-    bar.appendChild(copy);
-    card.appendChild(bar);
-    return;
-  }
-  copy.textContent = isRateLimit
-    ? "Free search limit reached. Sign in to Tavily for 1,000 free searches a month."
-    : "Tavily rejected the saved sign-in. Sign in again or update your key.";
-  bar.appendChild(copy);
-
-  const actions = document.createElement("div");
-  actions.className = "tool-web-auth-actions";
-
-  const signInBtn = document.createElement("button");
-  signInBtn.type = "button";
-  signInBtn.className = "app-btn ws-btn-apply";
-  signInBtn.textContent = "Sign in with Tavily";
-  signInBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    void startTavilyOAuth();
-  });
-  actions.appendChild(signInBtn);
-
-  const keyBtn = document.createElement("button");
-  keyBtn.type = "button";
-  keyBtn.className = "app-btn app-btn--outline";
-  keyBtn.textContent = "Use API key";
-  keyBtn.addEventListener("click", (e) => {
-    e.stopPropagation();
-    openSettingsModal();
-    const details = el("set-web-key-details");
-    if (details) details.open = true;
-    setTimeout(() => el("set-web-key")?.focus(), 80);
-  });
-  actions.appendChild(keyBtn);
-
-  bar.appendChild(actions);
-  card.appendChild(bar);
-}
-
-async function refreshWebSearchStatus() {
-  try {
-    const resp = await fetch("/v1/web/search/status");
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    state.webSearchAuth = data;
-    renderWebSearchSettings();
-    return data;
-  } catch {
-    return null;
-  }
-}
-
-function renderWebSearchSettings() {
-  const statusEl = el("set-web-status");
-  const subEl = el("set-web-sub");
-  const oauthBtn = el("set-web-oauth-btn");
-  const logoutBtn = el("set-web-logout-btn");
-  const keyDetails = el("set-web-key-details");
-  const helpEl = el("set-web-help");
-  const st = state.webSearchAuth;
-  if (!statusEl || !st) return;
-
-  let text = "Free Tavily search";
-  let sub = "No account needed. Sign in to Tavily for 1,000 free searches a month.";
-  if (st.mode === "oauth") {
-    text = "Signed in to Tavily";
-    sub = "1,000 free searches a month, saved on this machine.";
-  } else if (st.mode === "saved_key") {
-    text = `Connected with Tavily key (${st.maskedKey || "tvly-..."})`;
-    sub = "Saved on this machine.";
-  } else if (st.mode === "env_key") {
-    text = `Connected via TAVILY_API_KEY (${st.maskedKey || "tvly-..."})`;
-    sub = "Set in this machine's environment.";
-  }
-  statusEl.textContent = text;
-  statusEl.classList.toggle("is-connected", Boolean(st.configured));
-  if (subEl) subEl.textContent = sub;
-
-  const canConfigure = Boolean(st.canConfigure);
-  if (oauthBtn) {
-    oauthBtn.hidden = !canConfigure;
-    oauthBtn.textContent = st.mode === "oauth" ? "Reconnect" : "Sign in with Tavily";
-  }
-  if (logoutBtn) {
-    logoutBtn.hidden = !canConfigure || !(st.mode === "oauth" || st.mode === "saved_key");
-  }
-  if (keyDetails) {
-    keyDetails.hidden = !canConfigure;
-  }
-  if (helpEl && !canConfigure) {
-    helpEl.textContent = "Tavily sign-in can only be changed on the host machine or your own Tailscale account.";
-  }
-}
-
-function setWebEnabled(next) {
-  state.webEnabled = Boolean(next);
-  if (!state.webEnabled) state.allowedWebHosts.clear();
-  const webBtn = el("web-toggle-btn");
-  if (webBtn) {
-    webBtn.hidden = !state.webEnabled;
-    webBtn.setAttribute("aria-pressed", String(state.webEnabled));
-  }
-  syncToolsPill();
-}
-
-function setWebSearchFeedback(message, kind = "", linkUrl = null) {
-  const fb = el("set-web-feedback");
-  if (!fb) return;
-  if (!message && !linkUrl) {
-    fb.hidden = true;
-    fb.textContent = "";
-    fb.className = "web-search-feedback";
-    return;
-  }
-  fb.className = `web-search-feedback${kind ? ` is-${kind}` : ""}`;
-  fb.textContent = "";
-  if (message) {
-    fb.appendChild(document.createTextNode(message));
-  }
-  if (linkUrl) {
-    if (message) fb.appendChild(document.createTextNode(" "));
-    const a = document.createElement("a");
-    a.href = linkUrl;
-    a.target = "_blank";
-    a.rel = "noopener noreferrer";
-    a.textContent = "Open Tavily sign-in";
-    fb.appendChild(a);
-  }
-  fb.hidden = false;
-}
-
-async function startTavilyOAuth() {
-  const oauthBtn = el("set-web-oauth-btn");
-  if (oauthBtn) {
-    oauthBtn.disabled = true;
-    oauthBtn.textContent = "Opening Tavily...";
-  }
-  setWebSearchFeedback("Starting Tavily sign-in...");
-  // Open synchronously inside the click gesture so Safari/Firefox do not block the popup.
-  const popup = window.open("", "da-tavily-oauth", "width=560,height=720");
-  try {
-    const resp = await fetch("/v1/web/search/oauth/start", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: "{}",
-    });
-    const data = await resp.json();
-    if (!resp.ok || !data.authUrl) {
-      throw new Error(data?.error?.message || data?.error || "Could not start Tavily sign-in.");
-    }
-    state.tavilyOAuthPending = true;
-    state.tavilyOAuthStartedAt = Date.now();
-    if (popup && !popup.closed) {
-      popup.location.href = data.authUrl;
-      setWebSearchFeedback("Finish signing in to Tavily in the opened window.");
-      showToast("Finish signing in to Tavily in the opened window");
-    } else {
-      setWebSearchFeedback("Popup blocked by browser.", "", data.authUrl);
-      showToast("Open Tavily sign-in from Settings");
-    }
-  } catch (err) {
-    if (popup && !popup.closed) popup.close();
-    const msg = err?.message || "Could not start Tavily sign-in.";
-    setWebSearchFeedback(msg, "error");
-    showToast(msg);
-  } finally {
-    if (oauthBtn) {
-      oauthBtn.disabled = false;
-      renderWebSearchSettings();
-    }
-  }
-}
-
-async function saveTavilyKeyFromSettings(explicitKey = null) {
-  const input = el("set-web-key");
-  const saveBtn = el("set-web-key-save");
-  const rawKey = (explicitKey != null ? String(explicitKey) : (input?.value || "")).trim();
-  if (!rawKey) {
-    setWebSearchFeedback("Paste a Tavily API key starting with tvly-.", "error");
-    showToast("Paste a Tavily API key starting with tvly-");
-    input?.focus();
-    return false;
-  }
-  if (saveBtn) saveBtn.disabled = true;
-  try {
-    const resp = await fetch("/v1/web/search/key", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "save", key: rawKey }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      throw new Error(data?.error?.message || data?.error || "Could not save Tavily key.");
-    }
-    if (input) input.value = "";
-    state.webSearchAuth = data;
-    setWebEnabled(true);
-    renderWebSearchSettings();
-    setWebSearchFeedback("Saved Tavily API key.", "ok");
-    showToast("Saved Tavily API key");
-    return true;
-  } catch (err) {
-    const msg = err?.message || "Could not save Tavily key.";
-    setWebSearchFeedback(msg, "error");
-    showToast(msg);
-    return false;
-  } finally {
-    if (saveBtn) saveBtn.disabled = false;
-  }
-}
-
-async function clearTavilyCredentials() {
-  try {
-    const resp = await fetch("/v1/web/search/key", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "clear" }),
-    });
-    const data = await resp.json();
-    if (!resp.ok) {
-      throw new Error(data?.error?.message || data?.error || "Could not remove saved Tavily credentials.");
-    }
-    state.webSearchAuth = data;
-    renderWebSearchSettings();
-    setWebSearchFeedback("Removed saved Tavily credentials. Using free search without an account.", "ok");
-    showToast("Removed saved Tavily credentials");
-  } catch (err) {
-    const msg = err?.message || "Could not remove saved Tavily credentials.";
-    setWebSearchFeedback(msg, "error");
-    showToast(msg);
-  }
-}
-
-function simpleGlobMatch(pat, txt) {
-  if (!pat || pat.length > 256) return false;
-  const pLen = pat.length;
-  const tLen = txt.length;
-  const memo = new Int8Array((pLen + 1) * (tLen + 1));
-  function dp(pi, ti) {
-    const idx = pi * (tLen + 1) + ti;
-    if (memo[idx] !== 0) return memo[idx] === 2;
-    let ok = false;
-    if (pi === pLen) {
-      ok = ti === tLen;
-    } else if (pat[pi] === "*") {
-      for (let k = ti; k <= tLen; k++) {
-        if (dp(pi + 1, k)) { ok = true; break; }
-      }
-    } else if (pat[pi] === "?") {
-      ok = ti < tLen && dp(pi + 1, ti + 1);
-    } else {
-      ok = ti < tLen && pat[pi] === txt[ti] && dp(pi + 1, ti + 1);
-    }
-    memo[idx] = ok ? 2 : 1;
-    return ok;
-  }
-  return dp(0, 0);
-}
-
-function matchesProjectWebRule(host) {
-  const cleanHost = String(host || "").trim().toLowerCase();
-  if (!cleanHost) return false;
-  const rules = Array.isArray(state.permissions?.rules) ? state.permissions.rules : [];
-  for (const r of rules) {
-    if (r.kind !== "network") continue;
-    const p = String(r.pattern || "").trim().toLowerCase();
-    if (!p) continue;
-    if (p === "*" || p === "**" || p === cleanHost) return true;
-    if (p.startsWith("*.")) {
-      const dom = p.slice(2);
-      if (cleanHost === dom || cleanHost.endsWith("." + dom)) return true;
-    }
-    if (p.includes("*") || p.includes("?")) {
-      if (simpleGlobMatch(p, cleanHost)) return true;
-    }
-  }
-  return false;
-}
-
-function setPermissionsFeedback(message, kind = "") {
-  const fb = el("set-perms-feedback");
-  if (!fb) return;
-  fb.className = "web-search-feedback" + (kind ? ` is-${kind}` : "");
-  fb.textContent = message || "";
-  fb.hidden = !message;
-}
-
-function renderPermissionsUI() {
-  const p = state.permissions || {};
-  const isAuto = Boolean(p.workspaceActive && p.workspaceWritable && p.autoEdit);
-  if (!state.modeUserSet) {
-    state.mode = isAuto ? "auto-edit" : "ask";
-  } else if (!p.workspaceWritable && state.mode === "auto-edit") {
-    state.mode = "ask";
-  }
-  syncModePill();
-  const webAlwaysCb = el("set-web-always");
-  if (webAlwaysCb) {
-    webAlwaysCb.checked = Boolean(p.alwaysAllowWeb);
-    webAlwaysCb.disabled = !p.canConfigure;
-  }
-  const webHelp = el("set-web-help");
-  if (webHelp) {
-    webHelp.textContent = p.alwaysAllowWeb
-      ? "Web stays off until you turn it on in the chat bar. Public searches and page reads run without asking; local addresses stay blocked."
-      : "Web stays off until you turn it on in the chat bar. You approve each search and page before it runs.";
-  }
-  const autoEditCb = el("set-auto-edit");
-  const autoEditDesc = el("set-auto-edit-desc");
-  const autoEditWarn = el("set-auto-edit-warning");
-  const canEdit = Boolean(p.canConfigure && p.workspaceActive && p.workspaceWritable);
-  if (autoEditCb) {
-    autoEditCb.checked = Boolean(p.autoEdit && canEdit);
-    autoEditCb.disabled = !canEdit;
-  }
-  if (autoEditDesc) {
-    if (!p.workspaceActive) {
-      autoEditDesc.textContent = "Connect a writable working folder to enable auto-edit or project allowlist rules.";
-    } else if (!p.workspaceWritable) {
-      autoEditDesc.textContent = `Working folder ${p.workspaceName || ""} is read-only.`;
-    } else {
-      autoEditDesc.textContent = `Apply edits to unlocked files in ${p.workspaceName || "the working folder"} without asking.`;
-    }
-  }
-  if (autoEditWarn) {
-    autoEditWarn.textContent = `Auto-edit is on for ${p.workspaceName || "the working folder"}. Unlocked files edit without asking. Locked lines still ask, and every edit saves a backup in History.`;
-    autoEditWarn.hidden = !(p.autoEdit && canEdit);
-  }
-  const allowInput = el("set-allow-rule-input");
-  const allowAdd = el("set-allow-rule-add");
-  const canRules = Boolean(p.canConfigure && p.workspaceActive);
-  if (allowInput) allowInput.disabled = !canRules;
-  if (allowAdd) allowAdd.disabled = !canRules;
-
-  const listEl = el("set-allow-rules-list");
-  if (listEl) {
-    const rules = Array.isArray(p.rules) ? p.rules : [];
-    if (!rules.length) {
-      listEl.innerHTML = `<span class="app-help">${p.workspaceActive ? "No project allowlist rules yet." : "Connect a working folder to add rules."}</span>`;
-    } else {
-      listEl.innerHTML = rules.map((r) => (
-        `<span class="perms-rule-chip">` +
-          `<span>${escapeHTML(r.display || r.pattern)}</span>` +
-          (canRules ? `<button class="perms-rule-remove" type="button" data-remove-rule="${escapeHTML(r.display || r.pattern)}" aria-label="Remove rule">&times;</button>` : "") +
-        `</span>`
-      )).join("");
-    }
-  }
-
-  const protInput = el("set-protected-input");
-  const protAdd = el("set-protected-add");
-  if (protInput) protInput.disabled = !canRules;
-  if (protAdd) protAdd.disabled = !canRules;
-  const protListEl = el("set-protected-list");
-  const protectedPaths = Array.isArray(p.protectedPaths) ? p.protectedPaths : [];
-  if (protListEl) {
-    if (!protectedPaths.length) {
-      protListEl.innerHTML = `<span class="app-help">${p.workspaceActive ? "No custom protected paths yet." : "Connect a working folder to protect specific files or folders."}</span>`;
-    } else {
-      protListEl.innerHTML = protectedPaths.map((pat) => (
-        `<span class="perms-rule-chip is-protected">` +
-          `<span>${escapeHTML(pat)}</span>` +
-          (canRules ? `<button class="perms-rule-remove" type="button" data-remove-protected="${escapeHTML(pat)}" aria-label="Remove protected path">&times;</button>` : "") +
-        `</span>`
-      )).join("");
-    }
-  }
-  workspacePane?.setProtectionState?.({
-    canConfigure: canRules,
-    protectedPaths,
-    builtInProtected: Array.isArray(p.builtInProtected) ? p.builtInProtected : [],
-  });
-}
-
-async function refreshPermissions() {
-  try {
-    const resp = await fetch("/v1/permissions");
-    if (!resp.ok) return null;
-    const data = await resp.json();
-    state.permissions = {
-      canConfigure: Boolean(data.canConfigure),
-      workspaceActive: Boolean(data.workspaceActive),
-      workspaceName: data.workspaceName || null,
-      workspaceWritable: Boolean(data.workspaceWritable),
-      autoEdit: Boolean(data.autoEdit),
-      alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
-      rules: Array.isArray(data.rules) ? data.rules : [],
-      protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
-      builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
-    };
-    if (!state.modeUserSet) {
-      if (state.permissions.autoEdit && state.workspace?.writable) {
-        state.mode = "auto-edit";
-      } else if (state.mode === "auto-edit") {
-        state.mode = "ask";
-      }
-      syncModePill();
-    }
-    renderPermissionsUI();
-    return state.permissions;
-  } catch {
-    return null;
-  }
-}
-
-async function updatePermissions(patch) {
-  setPermissionsFeedback("");
-  try {
-    const resp = await fetch("/v1/permissions", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      const msg = data?.error?.message || `HTTP ${resp.status}`;
-      setPermissionsFeedback(msg, "error");
-      showToast(msg);
-      renderPermissionsUI();
-      return false;
-    }
-    state.permissions = {
-      canConfigure: Boolean(data.canConfigure),
-      workspaceActive: Boolean(data.workspaceActive),
-      workspaceName: data.workspaceName || null,
-      workspaceWritable: Boolean(data.workspaceWritable),
-      autoEdit: Boolean(data.autoEdit),
-      alwaysAllowWeb: Boolean(data.alwaysAllowWeb),
-      rules: Array.isArray(data.rules) ? data.rules : [],
-      protectedPaths: Array.isArray(data.protectedPaths) ? data.protectedPaths : [],
-      builtInProtected: Array.isArray(data.builtInProtected) ? data.builtInProtected : [],
-    };
-    if (!state.modeUserSet) {
-      if (state.permissions.autoEdit && state.workspace?.writable) {
-        state.mode = "auto-edit";
-      } else if (state.mode === "auto-edit") {
-        state.mode = "ask";
-      }
-      syncModePill();
-    }
-    renderPermissionsUI();
-    if (patch.autoEdit === true) {
-      showToast("Auto-edit is on. Locked lines still ask.");
-    } else if (patch.autoEdit === false) {
-      showToast("Auto-edit is off.");
-    } else if (patch.alwaysAllowWeb === true) {
-      showToast("Web browsing set to always allow.");
-    } else if (patch.alwaysAllowWeb === false) {
-      showToast("Web browsing set to ask each time.");
-    }
-    return true;
-  } catch (err) {
-    const msg = err?.message || "Could not update permissions.";
-    setPermissionsFeedback(msg, "error");
-    renderPermissionsUI();
-    return false;
-  }
-}
-
-async function addPermissionRuleFromInput() {
-  const input = el("set-allow-rule-input");
-  const raw = (input?.value || "").trim();
-  if (!raw) return;
-  const ok = await updatePermissions({ addRule: raw });
-  if (ok && input) {
-    input.value = "";
-    setPermissionsFeedback(`Added ${raw} to project allowlist.`, "ok");
-  }
-}
-
-async function addProtectedPathFromInput() {
-  const input = el("set-protected-input");
-  const raw = (input?.value || "").trim();
-  if (!raw) return;
-  const ok = await updatePermissions({ addProtected: raw });
-  if (ok && input) {
-    input.value = "";
-    setPermissionsFeedback(`Protected ${raw}. Edits will always ask first.`, "ok");
-  }
-}
-
-function setSkillsFeedback(message, kind = "") {
-  const fb = el("set-skills-feedback");
-  if (!fb) return;
-  fb.className = "web-search-feedback" + (kind ? ` is-${kind}` : "");
-  fb.textContent = message || "";
-  fb.hidden = !message;
-}
-
-function renderSkillsSettingsUI() {
-  const listEl = el("set-skills-list");
-  const detailsEl = el("set-skill-details");
-  if (detailsEl) detailsEl.hidden = !state.skillsCanManage;
-  if (!listEl) return;
-  const skills = Array.isArray(state.skills) ? state.skills : [];
-  if (!skills.length) {
-    listEl.innerHTML = `<span class="app-help">No slash skills loaded.</span>`;
-    return;
-  }
-  listEl.innerHTML = skills.map((s) => {
-    const isCustom = s.source && s.source !== "built-in";
-    const planBadge = s.preferredMode === "plan" ? `<span class="skills-settings-badge is-plan">Plan</span>` : "";
-    const catBadge = s.category ? `<span class="skills-settings-badge">${escapeHTML(s.category)}</span>` : "";
-    const srcBadge = s.source ? `<span class="skills-settings-badge">${escapeHTML(s.source)}</span>` : "";
-    const delBtn = isCustom && state.skillsCanManage
-      ? `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-delete-skill="${escapeHTML(s.name)}">Remove</button>`
-      : "";
-    return (
-      `<div class="skills-settings-item">` +
-        `<div class="skills-settings-main">` +
-          `<div class="skills-settings-head">` +
-            `<span class="skills-settings-name">/${escapeHTML(s.name)}</span>` +
-            `${catBadge}${srcBadge}${planBadge}` +
-          `</div>` +
-          `<span class="skills-settings-desc">${escapeHTML(s.description || "")}</span>` +
-        `</div>` +
-        `${delBtn}` +
-      `</div>`
-    );
-  }).join("");
-}
-
-async function saveCustomSkillFromSettings() {
-  setSkillsFeedback("");
-  const nameEl = el("set-skill-name");
-  const descEl = el("set-skill-desc");
-  const promptEl = el("set-skill-prompt");
-  const planEl = el("set-skill-plan");
-  const name = (nameEl?.value || "").trim().replace(/^\/+/, "");
-  const description = (descEl?.value || "").trim();
-  const prompt = (promptEl?.value || "").trim();
-  if (!name || !prompt) {
-    setSkillsFeedback("Enter both a skill name and instructions.", "error");
-    return;
-  }
-  try {
-    const resp = await fetch("/v1/skills", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        name,
-        description,
-        prompt,
-        preferredMode: planEl?.checked ? "plan" : null,
-      }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      setSkillsFeedback(data?.error?.message || `HTTP ${resp.status}`, "error");
-      return;
-    }
-    state.skills = Array.isArray(data.skills) ? data.skills : state.skills;
-    state.skillsCanManage = Boolean(data.canManage);
-    renderSkillsSettingsUI();
-  renderCanvasPaletteSettings();
-    const savedName = name.toLowerCase();
-    if (nameEl) nameEl.value = "";
-    if (descEl) descEl.value = "";
-    if (promptEl) promptEl.value = "";
-    if (planEl) planEl.checked = false;
-    setSkillsFeedback(`Saved /${savedName}. Type /${savedName} in chat to run it.`, "ok");
-    showToast(`Saved skill /${savedName}`);
-  } catch (err) {
-    setSkillsFeedback(err?.message || "Could not save skill.", "error");
-  }
-}
-
-async function deleteCustomSkillFromSettings(name) {
-  if (!name) return;
-  setSkillsFeedback("");
-  try {
-    const resp = await fetch("/v1/skills", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ action: "delete", name }),
-    });
-    const data = await resp.json().catch(() => ({}));
-    if (!resp.ok) {
-      setSkillsFeedback(data?.error?.message || `HTTP ${resp.status}`, "error");
-      return;
-    }
-    state.skills = Array.isArray(data.skills) ? data.skills : state.skills;
-    state.skillsCanManage = Boolean(data.canManage);
-    renderSkillsSettingsUI();
-  renderCanvasPaletteSettings();
-    setSkillsFeedback(`Removed /${name}.`, "ok");
-    showToast(`Removed skill /${name}`);
-  } catch (err) {
-    setSkillsFeedback(err?.message || "Could not remove skill.", "error");
-  }
-}
-
-function openSettingsModal() {
-  closeToolsPopover();
-  el("set-system").value = state.sessionSystemPrompt !== null ? state.sessionSystemPrompt : state.settings.systemPrompt;
-  el("set-temp").value = String(state.settings.temperature);
-  el("set-max-tokens").value = state.settings.maxTokens ? String(state.settings.maxTokens) : "";
-  const webKeyInput = el("set-web-key");
-  if (webKeyInput) webKeyInput.value = "";
-  setWebSearchFeedback("");
-  setPermissionsFeedback("");
-  setSkillsFeedback("");
-  renderSkillsSettingsUI();
-  renderCanvasPaletteSettings();
-  const ctxSelect = el("set-context");
-  if (ctxSelect) {
-    ctxSelect.dataset.dirty = "false";
-    ctxSelect.onchange = () => { ctxSelect.dataset.dirty = "true"; };
-  }
-  renderSettingsContextInfo();
-  void pollModelHealthOnce();
-  void refreshWebSearchStatus();
-  void refreshPermissions();
-  void refreshSkills();
-
-  const disabledSet = getDisabledToolsSet();
-  const list = el("settings-tools");
-  list.innerHTML = state.tools.map((t) => {
-    const name = t.function.name;
-    const isEnabled = Boolean(state.settings.tools) && !disabledSet.has(name);
-    const checked = isEnabled ? " checked" : "";
-    const desc = t.function.description || "";
-    return `<label class="app-check tools-item">` +
-      `<input type="checkbox" value="${escapeHTML(name)}"${checked}>` +
-      `<span class="tools-item-text">` +
-        `<span class="tools-item-name">${escapeHTML(name)}</span>` +
-        `<span class="tools-item-desc">${escapeHTML(desc)}</span>` +
-      `</span>` +
-    `</label>`;
-  }).join("");
-
-  el("settings-modal").showModal();
-}
-
-async function saveSettingsModal() {
-  const saveBtn = el("settings-save");
-  const ctxSelect = el("set-context");
-  const nextContextMode = ctxSelect ? ctxSelect.value : state.contextMode;
-  const contextChanged = Boolean(ctxSelect) && nextContextMode !== (state.contextMode || "auto");
-  const pendingWebKey = (el("set-web-key")?.value || "").trim();
-  if (pendingWebKey) {
-    const ok = await saveTavilyKeyFromSettings(pendingWebKey);
-    if (!ok) return;
-  }
-
-  state.settings.systemPrompt = el("set-system").value;
-  state.sessionSystemPrompt = null;
-  state.settings.temperature = Math.max(0, Math.min(2, Number(el("set-temp").value) || 0));
-  const rawMax = el("set-max-tokens").value.trim();
-  if (!rawMax) {
-    state.settings.maxTokens = null;
-  } else {
-    const parsedMax = Math.floor(Number(rawMax));
-    state.settings.maxTokens = Number.isFinite(parsedMax) && parsedMax > 0 ? Math.max(64, parsedMax) : null;
-  }
-  state.settings.version = 4;
-
-  const checked = new Set();
-  for (const cb of el("settings-tools").querySelectorAll("input[type=checkbox]:checked")) {
-    checked.add(cb.value);
-  }
-  const allNames = state.tools.map((t) => t.function?.name || t.name).filter(Boolean);
-  if (checked.size === 0 && allNames.length > 0) {
-    state.settings.tools = false;
-    state.settings.disabledTools = allNames;
-  } else {
-    state.settings.tools = true;
-    state.settings.disabledTools = allNames.filter((n) => !checked.has(n));
-  }
-  saveSettings();
-  syncToolsPill();
-
-  if (contextChanged) {
-    if (saveBtn) {
-      saveBtn.disabled = true;
-      saveBtn.textContent = "Applying...";
-    }
-    try {
-      await applyServerContext(nextContextMode);
-      el("settings-modal").close();
-      showToast(`Context set to ${formatContextTokens(state.contextWindow)}`);
-    } catch (err) {
-      showToast(err?.message || "Could not update context window");
-    } finally {
-      if (saveBtn) {
-        saveBtn.disabled = false;
-        saveBtn.textContent = "Save";
-      }
-    }
-    return;
-  }
-
-  el("settings-modal").close();
-  showToast("Settings saved");
-}
-
 function openLightbox(src, alt) {
-  closeToolsPopover();
   state.lightboxZoom = 1;
   const img = el("lightbox-img");
   img.src = src;
@@ -6474,7 +4753,7 @@ function openLightbox(src, alt) {
   img.style.transform = "scale(1)";
   el("lightbox-title").textContent = alt || src;
   el("lightbox-open").href = src;
-  el("lightbox").showModal();
+  openDialogClean(el("lightbox"));
 }
 
 function setLightboxZoom(next) {
@@ -6482,431 +4761,6 @@ function setLightboxZoom(next) {
   el("lightbox-img").style.transform = `scale(${state.lightboxZoom})`;
 }
 
-// --- Utilities -------------------------------------------------------------
-
-function flashCopiedBlock(block) {
-  if (!block) return;
-  block.dataset.copied = "true";
-  clearTimeout(block._copyTimer);
-  block._copyTimer = setTimeout(() => {
-    delete block.dataset.copied;
-  }, 1500);
-}
-
-async function copyText(text, btn) {
-  let ok = false;
-  try {
-    if (navigator.clipboard?.writeText) {
-      await navigator.clipboard.writeText(text);
-      ok = true;
-    }
-  } catch {}
-  if (!ok) {
-    try {
-      const ta = document.createElement("textarea");
-      ta.value = text;
-      ta.setAttribute("readonly", "");
-      ta.style.position = "fixed";
-      ta.style.top = "0";
-      ta.style.left = "0";
-      ta.style.opacity = "0";
-      document.body.appendChild(ta);
-      ta.focus();
-      ta.select();
-      ta.setSelectionRange(0, ta.value.length);
-      ok = document.execCommand("copy");
-      ta.remove();
-    } catch {}
-  }
-  if (!ok) {
-    showToast("Could not access clipboard");
-    return false;
-  }
-  if (btn) {
-    const span = btn.querySelector("span");
-    const prev = span?.textContent;
-    btn.dataset.copied = "true";
-    if (span) span.textContent = "Copied";
-    setTimeout(() => {
-      delete btn.dataset.copied;
-      if (span && prev) span.textContent = prev;
-    }, 1500);
-  }
-  return true;
-}
-
-let toastTimer = null;
-function showToast(message, tone = "") {
-  const wrap = el("toast-wrap");
-  const toast = wrap?.querySelector(".app-toast");
-  if (toast) {
-    toast.classList.remove("app-toast--success", "app-toast--warning", "app-toast--danger", "app-toast--info");
-    if (tone) toast.classList.add(`app-toast--${tone}`);
-  }
-  el("toast-text").textContent = message;
-  wrap.classList.add("is-visible");
-  clearTimeout(toastTimer);
-  const ms = message.length > 50 ? 4200 : 2200;
-  toastTimer = setTimeout(() => wrap.classList.remove("is-visible"), ms);
-}
-
-// --- Context compaction (Pi-style) -----------------------------------------
-
-const COMPACT_TOOL_MAX_CHARS = 2000;
-
-function formatCompactTokens(n) {
-  const v = Math.max(0, Math.round(Number(n) || 0));
-  if (v >= 1000) return `${(v / 1000).toFixed(1)}K`;
-  return String(v);
-}
-
-function estimateMessageTokens(msg) {
-  if (!msg) return 0;
-  let chars = 0;
-  if (typeof msg.content === "string") {
-    chars += msg.content.length;
-  } else if (Array.isArray(msg.content)) {
-    for (const part of msg.content) {
-      if (part?.type === "text" && part.text) chars += part.text.length;
-      else if (part?.type === "image_url") chars += 4800;
-    }
-  }
-  if (Array.isArray(msg.tool_calls)) {
-    for (const tc of msg.tool_calls) {
-      chars += String(tc?.function?.name || "").length + String(tc?.function?.arguments || "").length;
-    }
-  }
-  const divisor = msg.role === "tool" ? 2 : 4;
-  return Math.max(1, Math.ceil(chars / divisor)) + 4;
-}
-
-function computeWebReadByteBudget(usedTokens, toolCount = 1) {
-  const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
-  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
-  const usable = Math.max(0, ctxWin - reserve - Math.max(0, usedTokens));
-  const share = Math.max(512, Math.floor(usable / Math.max(4, Math.max(1, toolCount) * 2)));
-  const respCap = computeWebToolByteBudget(usedTokens, toolCount);
-  const rawBudget = Math.min(share * 2, Math.floor(respCap * 0.62));
-  return Math.max(1024, Math.min(50 * 1024, rawBudget));
-}
-
-function computeWebToolByteBudget(usedTokens, toolCount = 1) {
-  const ctxWin = Math.max(4096, Number(state.contextWindow) || 32768);
-  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
-  const usable = Math.max(0, ctxWin - reserve - Math.max(0, usedTokens));
-  const share = Math.max(768, Math.floor(usable / Math.max(3, Math.max(1, toolCount) * 2)));
-  return Math.max(1536, Math.min(80 * 1024, share * 2));
-}
-
-function safeSliceHead(str, maxLen) {
-  let out = str.slice(0, maxLen);
-  if (out.length > 0) {
-    const code = out.charCodeAt(out.length - 1);
-    if (code >= 0xD800 && code <= 0xDBFF) out = out.slice(0, -1);
-  }
-  return out;
-}
-
-function safeSliceTail(str, startIdx) {
-  let idx = Math.max(0, startIdx);
-  if (idx < str.length) {
-    const code = str.charCodeAt(idx);
-    if (code >= 0xDC00 && code <= 0xDFFF) idx += 1;
-  }
-  return str.slice(idx);
-}
-
-function trimWebToolPayload(text, toolName, maxChars) {
-  const str = String(text || "");
-  const cap = Math.max(512, maxChars);
-  if (str.length <= cap) return str;
-  let hint = "\n... [tool output trimmed to fit remaining context]";
-  if (toolName === "workspace_read_file") {
-    hint = "\n... [output trimmed to fit remaining context; call workspace_read_file with offset and limit, or outline: true / workspace_search_files]";
-  } else if (toolName === "workspace_search_files") {
-    hint = "\n... [search output trimmed to fit remaining context; narrow with path, glob, or files_only: true]";
-  } else if (toolName === "workspace_git") {
-    hint = "\n... [git output trimmed to fit remaining context; narrow with path, stat: true, or limit]";
-  }
-  if (toolName === "workspace_read_file") {
-    const approxSuffix = `\n[... ${str.length} chars omitted]${hint}`;
-    const keep = Math.max(256, cap - approxSuffix.length);
-    let cut = safeSliceHead(str, keep);
-    const nl = cut.lastIndexOf("\n");
-    if (nl > cut.length / 2) cut = cut.slice(0, nl);
-    const omitted = Math.max(1, str.length - cut.length);
-    return `${cut}\n[... ${omitted} chars omitted]${hint}`;
-  }
-  // 60/40 head-and-tail truncation for diffs, searches, logs, and web pages.
-  const approxMarker = `\n\n[... ${str.length} chars omitted ...]${hint}\n\n`;
-  const keepTotal = Math.max(256, cap - approxMarker.length);
-  const headBudget = Math.max(128, Math.floor(keepTotal * 0.6));
-  const tailBudget = Math.max(96, keepTotal - headBudget);
-  let head = safeSliceHead(str, headBudget);
-  const hnl = head.lastIndexOf("\n");
-  if (hnl > head.length / 2) head = head.slice(0, hnl);
-  let tail = safeSliceTail(str, Math.max(head.length, str.length - tailBudget));
-  const tnl = tail.indexOf("\n");
-  if (tnl >= 0 && tnl < tail.length / 2) tail = tail.slice(tnl + 1);
-  const omitted = Math.max(1, str.length - head.length - tail.length);
-  return `${head}\n\n[... ${omitted} chars omitted ...]${hint}\n\n${tail}`;
-}
-
-function webToolResponseSucceeded(body) {
-  const trimmed = String(body || "").trim();
-  if (!trimmed) return false;
-  try {
-    const parsed = JSON.parse(trimmed);
-    if (parsed && typeof parsed === "object") {
-      if (typeof parsed.error === "string" && parsed.error.length > 0) return false;
-      if (parsed.ok === false || parsed.declined === true) return false;
-    }
-  } catch {}
-  return true;
-}
-
-function microCompactWebMessages(ctxWin, overheadTokens = 0, { keepRecentToolRounds = 2, force = false } = {}) {
-  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
-  const targetMax = Math.max(1024, ctxWin - reserve);
-  const extra = Math.max(0, Number(overheadTokens) || 0);
-  if (!force && estimateMessagesTokens(state.messages) + extra <= targetMax) return false;
-
-  const responseByCallId = new Map();
-  for (let i = 0; i < state.messages.length; i++) {
-    const m = state.messages[i];
-    if (m?.role === "tool" && m.tool_call_id) {
-      responseByCallId.set(m.tool_call_id, m.content);
-    }
-  }
-
-  const callsById = new Map();
-  const latestMutatedByPath = new Map();
-  const latestReadByKey = new Map();
-  for (let i = 0; i < state.messages.length; i++) {
-    const m = state.messages[i];
-    if (m?.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
-    for (const tc of m.tool_calls) {
-      const name = tc?.function?.name || "";
-      let args = {};
-      try {
-        args = typeof tc?.function?.arguments === "string" ? JSON.parse(tc.function.arguments) : (tc?.function?.arguments || {});
-      } catch {}
-      const path = typeof args?.path === "string" ? args.path.trim() : "";
-      const normPath = path.replace(/\\/g, "/").replace(/^(\.\/)+/, "").toLowerCase();
-      const readKey = name === "workspace_read_file" && normPath
-        ? `${normPath}#${Number(args.offset) || 1}#${Number(args.limit) || 0}#${args.outline ? 1 : 0}`
-        : null;
-      const succeeded = tc?.id ? webToolResponseSucceeded(responseByCallId.get(tc.id)) : false;
-      if (succeeded) {
-        if ((name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "render_report") && normPath) {
-          latestMutatedByPath.set(normPath, i);
-        }
-        if (readKey) latestReadByKey.set(readKey, i);
-      }
-      if (tc?.id) callsById.set(tc.id, { name, path, normPath, readKey });
-    }
-  }
-
-  // Group contiguous `role === "tool"` messages into tool rounds so parallel tool calls
-  // in the newest rounds stay protected together.
-  const rounds = [];
-  let curRound = null;
-  for (let i = 0; i < state.messages.length; i++) {
-    if (state.messages[i]?.role === "tool") {
-      if (!curRound) {
-        curRound = [];
-        rounds.push(curRound);
-      }
-      curRound.push(i);
-    } else {
-      curRound = null;
-    }
-  }
-  const protectedRoundStart = Math.max(0, rounds.length - Math.max(0, keepRecentToolRounds));
-  let changed = false;
-  for (let r = 0; r < rounds.length; r++) {
-    const isStale = r < protectedRoundStart;
-    for (const idx of rounds[r]) {
-      const msg = state.messages[idx];
-      const body = String(msg?.content || "");
-      if (body.length <= 300) continue;
-      const meta = callsById.get(msg.tool_call_id);
-      const isSuperseded = Boolean(
-        meta?.name === "workspace_read_file" && (
-          (meta.normPath && (latestMutatedByPath.get(meta.normPath) ?? -1) > idx) ||
-          (meta.readKey && (latestReadByKey.get(meta.readKey) ?? -1) > idx)
-        )
-      );
-      const stillOver = force || (estimateMessagesTokens(state.messages) + extra > targetMax);
-      if (!isSuperseded && !(isStale && stillOver)) continue;
-
-      const kb = Math.max(1, Math.round(body.length / 1024));
-      let stub;
-      if (isSuperseded && meta?.path) {
-        stub = `[Superseded: ${meta.path} was edited or re-read later in this session]`;
-      } else if (msg.name === "workspace_read_file") {
-        try {
-          const j = JSON.parse(body);
-          const fp = j.path || meta?.path || "file";
-          stub = (j.startLine && j.endLine && j.totalLines)
-            ? `[Cleared earlier read of ${fp} (lines ${j.startLine}-${j.endLine} of ${j.totalLines}, ${kb}KB) to free context; pass offset=${j.startLine} to re-read]`
-            : `[Cleared earlier read of ${fp} (${kb}KB) to free context; re-read if needed]`;
-        } catch {
-          stub = `[Cleared earlier workspace_read_file output (${kb}KB) to free context; re-read if needed]`;
-        }
-      } else {
-        stub = `[Cleared earlier ${msg.name || "tool"} output (${kb}KB) to free context; re-run if needed]`;
-      }
-      if (stub.length < body.length) {
-        state.messages[idx] = { ...msg, content: stub };
-        changed = true;
-      }
-    }
-  }
-  return changed;
-}
-
-function trimWebOversizedToolMessages(ctxWin, overheadTokens = 0, targetMaxOverride = null) {
-  const reserve = Math.min(16384, Math.max(2048, Math.floor(ctxWin * 0.20)));
-  const defaultTarget = Math.max(1024, ctxWin - reserve);
-  const targetMax = targetMaxOverride != null ? Math.max(1024, Math.min(targetMaxOverride, defaultTarget)) : defaultTarget;
-  const extra = Math.max(0, Number(overheadTokens) || 0);
-  const toolIndices = [];
-  for (let i = 0; i < state.messages.length; i++) {
-    if (state.messages[i]?.role === "tool") toolIndices.push(i);
-  }
-  if (!toolIndices.length) return false;
-  // Identify the newest contiguous tool round so parallel calls in the latest round are treated evenly.
-  let newestRoundStart = toolIndices[toolIndices.length - 1];
-  for (let p = toolIndices.length - 2; p >= 0; p--) {
-    if (toolIndices[p] === toolIndices[p + 1] - 1) newestRoundStart = toolIndices[p];
-    else break;
-  }
-  let didTrimAny = false;
-  for (let p = 0; p < toolIndices.length; p++) {
-    const total = estimateMessagesTokens(state.messages) + extra;
-    if (total <= targetMax) break;
-    const idx = toolIndices[p];
-    const msg = state.messages[idx];
-    const isNewest = idx >= newestRoundStart;
-    const curToks = estimateMessageTokens(msg);
-    const excess = total - targetMax;
-    const desiredToks = isNewest ? Math.max(512, curToks - excess - 256) : Math.min(curToks, 320);
-    if (desiredToks >= curToks) continue;
-    const trimmed = trimWebToolPayload(msg.content, msg.name || "", Math.max(512, desiredToks * 2));
-    if (trimmed.length < String(msg.content || "").length) {
-      state.messages[idx] = { ...msg, content: trimmed };
-      didTrimAny = true;
-    }
-  }
-  return didTrimAny;
-}
-
-function estimateMessagesTokens(list) {
-  return (list || []).reduce((acc, m) => acc + estimateMessageTokens(m), 0);
-}
-
-function extractWebFileOps(messages, prevRead = [], prevModified = []) {
-  const read = new Set(prevRead);
-  const modified = new Set(prevModified);
-  for (const m of messages || []) {
-    if (m.role !== "assistant" || !Array.isArray(m.tool_calls)) continue;
-    for (const tc of m.tool_calls) {
-      const name = tc?.function?.name || "";
-      let args = {};
-      try {
-        args = typeof tc?.function?.arguments === "string" ? JSON.parse(tc.function.arguments) : (tc?.function?.arguments || {});
-      } catch {}
-      const path = typeof args?.path === "string" ? args.path.trim() : "";
-      if (!path) continue;
-      if (name === "workspace_read_file" || name === "workspace_list_files") read.add(path);
-      else if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "render_report") modified.add(path);
-    }
-  }
-  const readFiles = [...read].filter((f) => !modified.has(f)).sort();
-  const modifiedFiles = [...modified].sort();
-  return { readFiles, modifiedFiles };
-}
-
-function extractMessageText(content) {
-  if (typeof content === "string") return content;
-  if (Array.isArray(content)) {
-    return content
-      .map((part) => (part && typeof part === "object" && part.type === "text" && typeof part.text === "string") ? part.text : "")
-      .filter(Boolean)
-      .join("\n");
-  }
-  return "";
-}
-
-function serializeMessagesForCompaction(messages, maxChars = 48000) {
-  const parts = [];
-  for (const m of messages || []) {
-    if (m.role === "system") continue;
-    if (m.role === "user") {
-      const text = extractMessageText(m.content).trim();
-      if (text) parts.push(`[User]: ${text}`);
-    } else if (m.role === "assistant") {
-      const text = extractMessageText(m.content).trim();
-      if (text) parts.push(`[Assistant]: ${text}`);
-      if (Array.isArray(m.tool_calls) && m.tool_calls.length) {
-        const calls = m.tool_calls.map((tc) => `${tc.function?.name || "tool"}(${summarizeToolArgs(tc.function?.arguments)})`).join("; ");
-        parts.push(`[Assistant tool calls]: ${calls}`);
-      }
-    } else if (m.role === "tool") {
-      const raw = String(m.content || "").trim();
-      let body = raw;
-      if (raw.length > COMPACT_TOOL_MAX_CHARS) {
-        const headChars = Math.max(128, Math.floor((COMPACT_TOOL_MAX_CHARS - 48) * 0.6));
-        const tailChars = Math.max(64, (COMPACT_TOOL_MAX_CHARS - 48) - headChars);
-        const omitted = Math.max(1, raw.length - headChars - tailChars);
-        body = `${safeSliceHead(raw, headChars)}\n\n[... ${omitted} more characters truncated]\n\n${safeSliceTail(raw, raw.length - tailChars)}`;
-      }
-      const label = m.name ? `[Tool result (${m.name})]` : "[Tool result]";
-      parts.push(`${label}: ${body}`);
-    }
-  }
-  const joined = parts.join("\n\n");
-  if (joined.length <= maxChars) return joined;
-  return `[... ${joined.length - maxChars} earlier characters omitted ...]\n\n${safeSliceTail(joined, joined.length - maxChars)}`;
-}
-
-function stripFileOpsXML(text) {
-  return String(text || "")
-    .replace(/\s*<read-files>[\s\S]*?<\/read-files>/g, "")
-    .replace(/\s*<modified-files>[\s\S]*?<\/modified-files>/g, "")
-    .trim();
-}
-
-function appendCompactionCard(info, insertBeforeEl = null) {
-  const thread = el("thread");
-  if (!thread) return;
-  const card = document.createElement("div");
-  card.className = "compaction-card";
-  card.dataset.open = "false";
-  const msPart = typeof info.elapsedMs === "number" && info.elapsedMs > 0
-    ? ` · ${info.elapsedMs < 1000 ? `${Math.max(1, Math.round(info.elapsedMs))}ms` : `${(info.elapsedMs / 1000).toFixed(1)}s`}`
-    : "";
-  const label = `Compacted context · ${formatCompactTokens(info.tokensBefore)} -> ${formatCompactTokens(info.tokensAfter)} tokens${msPart}`;
-  card.innerHTML =
-    `<button class="compaction-toggle" type="button" aria-expanded="false">` +
-      `<span class="compaction-label">${escapeHTML(label)}</span>` +
-      `<span class="compaction-chevron">${ICONS.chevronRight}</span>` +
-    `</button>` +
-    `<div class="compaction-body md">${renderMarkdown(info.summary)}</div>`;
-  const btn = card.querySelector(".compaction-toggle");
-  btn.addEventListener("click", () => {
-    const next = card.dataset.open !== "true";
-    card.dataset.open = String(next);
-    btn.setAttribute("aria-expanded", String(next));
-  });
-  if (insertBeforeEl && insertBeforeEl.parentNode === thread) {
-    thread.insertBefore(card, insertBeforeEl);
-  } else {
-    thread.appendChild(card);
-  }
-  scrollToBottom();
-}
 
 async function compactWebConversation({ reason = "threshold", customInstructions = "", activeUserRequest = "", signal = null, insertBeforeEl = null } = {}) {
   const msgs = state.messages;
@@ -7499,7 +5353,6 @@ function openModelPickerMenu() {
   const modelBtn = el("model-btn");
   const modelList = el("model-options");
   if (!modelList || !modelBtn) return;
-  closeToolsPopover();
   closeAttachPopover();
   const ctxPop = el("ctx-popover");
   if (ctxPop) ctxPop.hidden = true;
@@ -7691,7 +5544,7 @@ function runSlashCommand(cmd, arg) {
 
     case "/tools": {
       if (!arg) {
-        openToolsPopover();
+        openSettingsModal("tools");
         return;
       }
       if (/^(on|all|enable)$/i.test(arg)) {
@@ -7706,7 +5559,7 @@ function runSlashCommand(cmd, arg) {
         syncToolsPill();
         showToast("Local tools turned off");
       } else {
-        openToolsPopover();
+        openSettingsModal("tools");
       }
       return;
     }
@@ -7878,517 +5731,78 @@ function runSlashCommand(cmd, arg) {
   }
 }
 
-// --- Scheduled Local Tasks (Cron UI) ---
+// --- Modular controller wiring ---------------------------------------------
 
-let cronPollTimer = null;
-let cronCanManage = true;
+const {
+  updateWorkspaceModalNoteForPath,
+  renderWorkspaceModalFiles,
+  renderWorkspaceDirList,
+  loadWorkspaceDirBrowser,
+  toggleWorkspaceDirBrowser,
+  openWorkspaceModal,
+  browseWorkspaceFolder,
+  saveWorkspaceFromModal,
+  clearWorkspaceFromModal,
+} = createWorkspaceModalController({
+  closeAttachPopover,
+  initTools,
+  isWorkspaceFileAttached,
+  refreshPermissions: () => refreshPermissions(),
+  updateWorkspacePill,
+});
 
-function initCronUI() {
-  const modal = el("cron-modal");
-  const btn = el("cron-btn");
-  if (!modal || !btn) return;
+const {
+  formatContextTokens,
+  renderSettingsContextInfo,
+  applyServerContext,
+  attachWebSearchAuthCTA,
+  refreshWebSearchStatus,
+  setWebEnabled,
+  setWebSearchFeedback,
+  startTavilyOAuth,
+  saveTavilyKeyFromSettings,
+  clearTavilyCredentials,
+  matchesProjectWebRule,
+  refreshPermissions,
+  updatePermissions,
+  addPermissionRuleFromInput,
+  addProtectedPathFromInput,
+  renderSkillsSettingsUI,
+  saveCustomSkillFromSettings,
+  deleteCustomSkillFromSettings,
+  openSettingsModal,
+  saveSettingsModal,
+} = createSettingsModalController({
+  getDisabledToolsSet,
+  pollModelHealthOnce,
+  refreshSkills,
+  renderCanvasPaletteSettings,
+  selectSettingsTab,
+  syncModePill,
+  syncOptionsPopover,
+  syncThemeSettingsUI,
+  syncToolsPill,
+  updateSettingsToolsCount,
+  getWorkspacePane: () => workspacePane,
+});
 
-  btn.addEventListener("click", openCronModal);
-  el("cron-close")?.addEventListener("click", closeCronModal);
-  modal.addEventListener("close", () => {
-    if (cronPollTimer) {
-      clearInterval(cronPollTimer);
-      cronPollTimer = null;
-    }
-  });
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) closeCronModal();
-  });
+const {
+  initCronUI,
+  openCronModal,
+} = createScheduleController({
+  modelDisplayName,
+});
 
-  el("cron-presets")?.addEventListener("click", (e) => {
-    const pill = e.target.closest("[data-cron-preset]");
-    if (!pill) return;
-    const val = pill.dataset.cronPreset || "";
-    const inp = el("cron-schedule-input");
-    if (inp) inp.value = val;
-    for (const p of el("cron-presets").querySelectorAll("[data-cron-preset]")) {
-      p.setAttribute("aria-pressed", String(p === pill));
-    }
-  });
-
-  el("cron-schedule-input")?.addEventListener("input", () => {
-    const val = (el("cron-schedule-input")?.value || "").trim().toLowerCase();
-    for (const p of el("cron-presets")?.querySelectorAll("[data-cron-preset]") || []) {
-      p.setAttribute("aria-pressed", String((p.dataset.cronPreset || "").toLowerCase() === val));
-    }
-  });
-
-  el("cron-create-form")?.addEventListener("submit", async (e) => {
-    e.preventDefault();
-    const errEl = el("cron-form-err");
-    if (errEl) { errEl.hidden = true; errEl.textContent = ""; }
-    const schedule = (el("cron-schedule-input")?.value || "").trim();
-    const prompt = (el("cron-prompt-input")?.value || "").trim();
-    const name = (el("cron-name-input")?.value || "").trim();
-    if (!schedule || !prompt) return;
-    const submitBtn = el("cron-submit-btn");
-    if (submitBtn) submitBtn.disabled = true;
-    try {
-      const resp = await fetch("/v1/cron", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          schedule,
-          prompt,
-          name: name || null,
-          model: state.activeModel,
-          edition: state.activeEdition,
-          dir: state.workspace?.active ? state.workspace.path : null,
-          readOnly: true,
-          tools: true,
-        }),
-      });
-      const data = await resp.json().catch(() => ({}));
-      if (!resp.ok) {
-        if (errEl) {
-          errEl.textContent = data?.error?.message || "Could not create schedule.";
-          errEl.hidden = false;
-        }
-        return;
-      }
-      if (el("cron-prompt-input")) el("cron-prompt-input").value = "";
-      if (el("cron-name-input")) el("cron-name-input").value = "";
-      showToast(`Scheduled "${data.name || schedule}"`);
-      await refreshCronList();
-    } catch (err) {
-      if (errEl) {
-        errEl.textContent = err?.message || "Failed to save schedule.";
-        errEl.hidden = false;
-      }
-    } finally {
-      if (submitBtn) submitBtn.disabled = false;
-    }
-  });
-
-  el("cron-list")?.addEventListener("click", async (e) => {
-    const actBtn = e.target.closest("[data-cron-act]");
-    if (!actBtn) return;
-    const id = actBtn.dataset.cronId;
-    const act = actBtn.dataset.cronAct;
-    if (!id || !act) return;
-    actBtn.disabled = true;
-    try {
-      if (act === "run") {
-        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/run`, { method: "POST" });
-        if (resp.ok) showToast("Started scheduled task");
-        else {
-          const d = await resp.json().catch(() => ({}));
-          showToast(d?.error?.message || "Could not start task");
-        }
-      } else if (act === "cancel") {
-        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/cancel`, { method: "POST" });
-        if (resp.ok) showToast("Cancelled running task");
-      } else if (act === "pause" || act === "resume") {
-        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/toggle`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ enabled: act === "resume" }),
-        });
-        if (resp.ok) showToast(act === "resume" ? "Resumed schedule" : "Paused schedule");
-      } else if (act === "delete") {
-        const resp = await fetch(`/v1/cron/${encodeURIComponent(id)}/delete`, { method: "POST" });
-        if (resp.ok) showToast("Removed schedule");
-      }
-      await refreshCronList();
-    } finally {
-      actBtn.disabled = false;
-    }
-  });
-
-  // Initial lightweight fetch to show count badge on toolbar.
-  void refreshCronList();
-}
-
-function openCronModal() {
-  const modal = el("cron-modal");
-  if (!modal) return;
-  const hint = el("cron-context-hint");
-  if (hint) {
-    const model = modelDisplayName(state.activeModel);
-    const folder = state.workspace?.active ? ` in ${state.workspace.displayName} (read-only)` : "";
-    hint.textContent = `Uses ${model}${folder}. Runs locally, even when closed.`;
-  }
-  if (!modal.open) modal.showModal();
-  void refreshCronList();
-  if (cronPollTimer) clearInterval(cronPollTimer);
-  cronPollTimer = setInterval(() => {
-    if (modal.open) void refreshCronList();
-  }, 2500);
-}
-
-function closeCronModal() {
-  const modal = el("cron-modal");
-  if (modal?.open) modal.close();
-}
-
-async function refreshCronList() {
-  try {
-    const resp = await fetch("/v1/cron");
-    if (!resp.ok) return;
-    const data = await resp.json();
-    cronCanManage = Boolean(data.canManage);
-    const items = Array.isArray(data.jobs) ? data.jobs : [];
-    const activeCount = items.filter((it) => it.job?.enabled || it.running).length;
-    const anyRunning = items.some((it) => it.running);
-
-    const badge = el("cron-btn-count");
-    const btn = el("cron-btn");
-    if (badge) {
-      badge.textContent = String(activeCount);
-      badge.hidden = activeCount === 0;
-    }
-    if (btn) {
-      btn.classList.toggle("is-cron-running", anyRunning);
-    }
-
-    const createForm = el("cron-create-form");
-    if (createForm) createForm.hidden = !cronCanManage;
-
-    const listEl = el("cron-list");
-    if (!listEl) return;
-    if (!items.length) {
-      const emptyHTML = `<div class="cron-empty">No scheduled tasks yet. Tip: use <code>da cron</code> to schedule from your terminal.</div>`;
-      if (listEl.dataset.lastHtml !== emptyHTML) {
-        listEl.innerHTML = emptyHTML;
-        listEl.dataset.lastHtml = emptyHTML;
-      }
-      return;
-    }
-
-    const openDetailsIds = new Set();
-    for (const det of listEl.querySelectorAll("details.cron-last-run[open]")) {
-      if (det.dataset.cronDetailsId) openDetailsIds.add(det.dataset.cronDetailsId);
-    }
-
-    const rendered = items.map((item) => {
-      const j = item.job;
-      const running = Boolean(item.running);
-      const statusClass = running
-        ? "is-running"
-        : (!j.enabled ? "is-paused" : (j.lastStatus === "error" ? "is-error" : "is-ok"));
-      const statusLabel = running
-        ? "Running now"
-        : (!j.enabled ? "Paused" : (item.nextIn ? `Next ${item.nextIn}` : "Scheduled"));
-      const actions = cronCanManage
-        ? (running
-            ? `<button class="app-btn ws-btn-decline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="cancel">Cancel</button>`
-            : `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="run">Run now</button>` +
-              `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="${j.enabled ? "pause" : "resume"}">${j.enabled ? "Pause" : "Resume"}</button>` +
-              `<button class="app-btn app-btn--outline cron-act-btn" type="button" data-cron-id="${escapeHTML(j.id)}" data-cron-act="delete">Delete</button>`)
-        : "";
-      const isOpenAttr = openDetailsIds.has(j.id) ? " open" : "";
-      const lastSummary = j.lastSummary
-        ? `<details class="cron-last-run" data-cron-details-id="${escapeHTML(j.id)}"${isOpenAttr}><summary>Last run (${escapeHTML(j.lastStatus || "done")}) · ${escapeHTML(j.lastSummary.slice(0, 90))}${j.lastSummary.length > 90 ? "..." : ""}</summary><pre class="tool-pre">${escapeHTML((item.recentRuns?.[0]?.output || j.lastSummary || "").trim())}</pre></details>`
-        : "";
-      return (
-        `<div class="cron-item ${statusClass}">` +
-          `<div class="cron-item-head">` +
-            `<div class="cron-item-title-row">` +
-              `<span class="cron-status-dot ${statusClass}" aria-hidden="true"></span>` +
-              `<strong class="cron-item-name">${escapeHTML(j.name)}</strong>` +
-              `<code class="cron-item-id">${escapeHTML(j.id)}</code>` +
-            `</div>` +
-            `<div class="cron-item-actions">${actions}</div>` +
-          `</div>` +
-          `<div class="cron-item-meta">` +
-            `<span>${escapeHTML(j.scheduleSummary || j.schedule)}</span>` +
-            `<span>·</span>` +
-            `<span>${escapeHTML(statusLabel)}</span>` +
-            (j.model ? `<span>·</span><span>${escapeHTML(j.model)}</span>` : "") +
-          `</div>` +
-          `<p class="cron-item-prompt">${escapeHTML(j.prompt)}</p>` +
-          lastSummary +
-        `</div>`
-      );
-    }).join("");
-
-    // Skip DOM replacement when nothing changed so open details, text selection, and focus stay stable.
-    if (listEl.dataset.lastHtml !== rendered) {
-      listEl.innerHTML = rendered;
-      listEl.dataset.lastHtml = rendered;
-    }
-  } catch {}
-}
-
-// --- Unified CLI & Web Chat Sessions ---
-
-function formatRelativeTime(unixSeconds) {
-  const diff = Math.max(0, Math.round(Date.now() / 1000 - Number(unixSeconds || 0)));
-  if (diff < 60) return "just now";
-  if (diff < 3600) return `${Math.floor(diff / 60)}m ago`;
-  if (diff < 86400) return `${Math.floor(diff / 3600)}h ago`;
-  if (diff < 86400 * 7) return `${Math.floor(diff / 86400)}d ago`;
-  try {
-    return new Date(unixSeconds * 1000).toLocaleDateString();
-  } catch {
-    return "";
-  }
-}
-
-function initSessionsUI() {
-  const btn = el("sessions-btn");
-  const modal = el("sessions-modal");
-  if (!btn || !modal) return;
-
-  btn.addEventListener("click", () => void openSessionsModal());
-  el("sessions-close")?.addEventListener("click", () => modal.close());
-  modal.addEventListener("click", (e) => {
-    if (e.target === modal) modal.close();
-  });
-  el("sessions-new-btn")?.addEventListener("click", () => {
-    clearChat();
-    modal.close();
-    showToast("Started a new chat");
-  });
-  el("sessions-search")?.addEventListener("input", () => renderSessionsList());
-  el("sessions-list")?.addEventListener("click", (e) => {
-    const row = e.target.closest("[data-session-id]");
-    if (!row) return;
-    const id = row.getAttribute("data-session-id");
-    if (id) void loadUnifiedSession(id);
-  });
-
-  void refreshSessions(true);
-}
-
-async function refreshSessions(quiet = false) {
-  try {
-    const resp = await fetch("/v1/sessions?limit=30");
-    if (resp.status === 403) {
-      state.sessionsAvailable = false;
-      const btn = el("sessions-btn");
-      if (btn) btn.hidden = true;
-      return false;
-    }
-    if (!resp.ok) return false;
-    const data = await resp.json();
-    state.sessionsAvailable = true;
-    state.sessions = Array.isArray(data.sessions) ? data.sessions : [];
-    const btn = el("sessions-btn");
-    if (btn) btn.hidden = false;
-    if (!quiet) renderSessionsList();
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-async function openSessionsModal() {
-  closeToolsPopover();
-  const modal = el("sessions-modal");
-  if (!modal) return;
-  const search = el("sessions-search");
-  if (search) search.value = "";
-  const listEl = el("sessions-list");
-  if (listEl && !state.sessions.length) {
-    listEl.innerHTML = `<div class="app-help">Loading chat history...</div>`;
-  }
-  const ok = await refreshSessions(true);
-  if (!ok && !state.sessionsAvailable) {
-    showToast("Chat history is only available on the host machine or your own Tailscale account.");
-    return;
-  }
-  renderSessionsList();
-  modal.showModal();
-  setTimeout(() => el("sessions-search")?.focus(), 40);
-}
-
-function renderSessionsList() {
-  const listEl = el("sessions-list");
-  if (!listEl) return;
-  const q = (el("sessions-search")?.value || "").trim().toLowerCase();
-  const filtered = (state.sessions || []).filter((s) => {
-    if (!q) return true;
-    return (
-      String(s.title || "").toLowerCase().includes(q) ||
-      String(s.preview || "").toLowerCase().includes(q) ||
-      String(s.model || "").toLowerCase().includes(q) ||
-      String(s.workspaceName || "").toLowerCase().includes(q)
-    );
-  });
-  if (!filtered.length) {
-    listEl.innerHTML = `<div class="app-help">${q ? "No matching chats." : "No saved CLI or Web Chat sessions yet."}</div>`;
-    return;
-  }
-  listEl.innerHTML = filtered.map((s) => {
-    const isCurrent = state.sessionId && state.sessionId === s.id;
-    const modelLabel = s.displayName || s.model || "Local model";
-    const turnsLabel = `${s.turnCount} turn${s.turnCount === 1 ? "" : "s"}`;
-    const wsBadge = s.workspaceName ? `<span class="skills-settings-badge">${escapeHTML(s.workspaceName)}</span>` : "";
-    const curBadge = isCurrent ? `<span class="skills-settings-badge is-plan">Current</span>` : "";
-    return (
-      `<button class="session-row${isCurrent ? " is-current" : ""}" type="button" data-session-id="${escapeHTML(s.id)}">` +
-        `<div class="session-row-top">` +
-          `<span class="session-row-title">${escapeHTML(s.title || "(untitled chat)")}</span>` +
-          `<span class="session-row-time">${escapeHTML(formatRelativeTime(s.updatedAt))}</span>` +
-        `</div>` +
-        `<div class="session-row-meta">` +
-          `<span>${escapeHTML(modelLabel)}</span>` +
-          `<span>·</span>` +
-          `<span>${escapeHTML(turnsLabel)}</span>` +
-          `${wsBadge}${curBadge}` +
-        `</div>` +
-        (s.preview ? `<div class="session-row-preview">${escapeHTML(s.preview)}</div>` : "") +
-      `</button>`
-    );
-  }).join("");
-}
-
-function appendRestoredAssistantTurn(markdownText) {
-  const turn = document.createElement("div");
-  turn.className = "turn turn--assistant";
-  const stack = document.createElement("div");
-  stack.className = "assistant-stack";
-  const prose = document.createElement("div");
-  prose.className = "md";
-  prose.innerHTML = renderMarkdown(markdownText || "");
-  hydrateMarkdown(prose);
-  stack.appendChild(prose);
-  if (markdownText) {
-    const foot = document.createElement("div");
-    foot.className = "turn-foot";
-    foot.innerHTML =
-      `<span class="turn-metrics"></span>` +
-      `<span class="turn-actions">` +
-        `<button class="turn-action" type="button" data-copy-turn>${ICONS.copy}<span>Copy</span></button>` +
-      `</span>`;
-    foot.querySelector("[data-copy-turn]")?.addEventListener("click", (e) => {
-      copyText(markdownText, e.currentTarget);
-    });
-    stack.appendChild(foot);
-  }
-  turn.appendChild(stack);
-  el("thread").appendChild(turn);
-}
-
-async function loadUnifiedSession(id) {
-  if (state.busy) {
-    showToast("Wait for the current reply to finish before switching sessions");
-    return;
-  }
-  const loadSeq = ++state.sessionLoadSeq;
-  try {
-    const resp = await fetch(`/v1/sessions/${encodeURIComponent(id)}`);
-    if (loadSeq !== state.sessionLoadSeq || state.busy) return;
-    if (!resp.ok) {
-      const err = await resp.json().catch(() => ({}));
-      showToast(err?.error?.message || "Could not load session");
-      return;
-    }
-    const detail = await resp.json();
-    if (loadSeq !== state.sessionLoadSeq || state.busy) return;
-
-    clearChat();
-    state.sessionId = detail.id;
-    state.chatTitle = detail.title || null;
-    state.chatTitleUpgraded = true;
-    state.chatTitleExplicit = Boolean(detail.nameIsExplicit);
-    state.sessionSystemPrompt = typeof detail.systemPrompt === "string" && detail.systemPrompt.trim()
-      ? detail.systemPrompt
-      : null;
-    applyPageTitle();
-
-    const empty = el("empty");
-    if (empty) empty.hidden = true;
-
-    if (detail.compactionSummary) {
-      state.compaction.summary = detail.compactionSummary;
-      state.messages.push(
-        { role: "user", content: `[Earlier conversation compacted]\n\n${detail.compactionSummary}` },
-        { role: "assistant", content: "Understood. I have the compacted context and will continue from here." }
-      );
-      const notice = document.createElement("div");
-      notice.className = "turn turn--assistant";
-      notice.innerHTML = `<div class="assistant-stack"><p class="app-help">Loaded compacted earlier context from this session.</p></div>`;
-      el("thread").appendChild(notice);
-    }
-
-    for (const t of (detail.turns || [])) {
-      if (t.user) {
-        state.messages.push({ role: "user", content: t.user });
-        state.lastUserDisplayText = t.user;
-        appendUserTurn(t.user, []);
-        const assistantBody = t.assistant || "(Tool actions completed in CLI session.)";
-        state.messages.push({ role: "assistant", content: assistantBody });
-        appendRestoredAssistantTurn(assistantBody);
-      } else if (t.assistant) {
-        state.messages.push({ role: "assistant", content: t.assistant });
-        appendRestoredAssistantTurn(t.assistant);
-      }
-    }
-
-    el("sessions-modal")?.close();
-    updateContextMeter();
-    state.pinnedToBottom = true;
-    scrollToBottom(true);
-    focusComposerInput();
-
-    const notes = [];
-    if (detail.workspaceName && (!state.workspace?.active || state.workspace.path !== detail.workspace)) {
-      notes.push(`folder: ${detail.workspaceName}`);
-    }
-    if (detail.model && detail.model !== state.activeModel) {
-      notes.push(`model: ${detail.displayName || detail.model}`);
-    }
-    const suffix = notes.length ? ` (${notes.join(", ")})` : "";
-    showToast(`Resumed "${detail.title || detail.id}"${suffix}`);
-  } catch {
-    if (loadSeq === state.sessionLoadSeq) {
-      showToast("Could not load session");
-    }
-  }
-}
-
-function persistUnifiedSessionTurn({ sessionSeq, userText, assistantText, modelMeta, usage, replaceLastTurn = false }) {
-  if (state.sessionsAvailable === false) return;
-  if (!userText || !assistantText) return;
-  state.sessionSaveChain = state.sessionSaveChain.then(async () => {
-    if (sessionSeq !== state.chatSessionSeq || state.sessionsAvailable === false) return;
-    try {
-      const effectiveSys = state.sessionSystemPrompt !== null
-        ? state.sessionSystemPrompt
-        : (state.settings?.systemPrompt || null);
-      const resp = await fetch("/v1/sessions/turn", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          sessionId: state.sessionId,
-          title: state.chatTitleExplicit ? (state.chatTitle || null) : null,
-          userText,
-          assistantText,
-          model: modelMeta?.id || state.activeModel,
-          displayName: modelMeta?.displayName || null,
-          edition: state.activeEdition,
-          contextWindow: state.contextWindow || 32768,
-          systemPrompt: effectiveSys,
-          toolsEnabled: Boolean(state.settings?.tools),
-          webEnabled: Boolean(state.webEnabled),
-          promptTokens: usage?.prompt_tokens || 0,
-          completionTokens: usage?.completion_tokens || 0,
-          replaceLastTurn: Boolean(replaceLastTurn),
-        }),
-      });
-      if (resp.status === 403) {
-        state.sessionsAvailable = false;
-        const btn = el("sessions-btn");
-        if (btn) btn.hidden = true;
-        return;
-      }
-      if (!resp.ok) return;
-      const saved = await resp.json();
-      state.sessionsAvailable = true;
-      const btn = el("sessions-btn");
-      if (btn) btn.hidden = false;
-      if (sessionSeq === state.chatSessionSeq && saved?.sessionId) {
-        state.sessionId = saved.sessionId;
-      }
-    } catch {}
-  });
-}
+const {
+  initSessionsUI,
+  openSessionsModal,
+  persistUnifiedSessionTurn,
+} = createSessionsController({
+  clearChat,
+  appendUserTurn,
+  applyPageTitle,
+  focusComposerInput,
+  updateContextMeter,
+});
 
 init();

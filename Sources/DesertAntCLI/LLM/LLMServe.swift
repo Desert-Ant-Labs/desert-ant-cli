@@ -4265,7 +4265,26 @@ struct Serve: AsyncParsableCommand {
         if req.method == "GET", path.hasPrefix("/assets/"), uiEnabled {
             let rel = String(path.dropFirst("/assets/".count))
             if let asset = ServeUI.asset(at: rel) {
-                sendResponse(fd: fd, status: "200 OK", contentType: asset.contentType, body: asset.data, cacheControl: asset.cacheControl)
+                let inm = req.headers["if-none-match"]?.trimmingCharacters(in: .whitespaces)
+                if let inm, inm == asset.etag || inm == "W/\(asset.etag)" {
+                    sendResponse(
+                        fd: fd,
+                        status: "304 Not Modified",
+                        contentType: asset.contentType,
+                        body: Data(),
+                        cacheControl: asset.cacheControl,
+                        extraHeaders: ["ETag: \(asset.etag)"]
+                    )
+                } else {
+                    sendResponse(
+                        fd: fd,
+                        status: "200 OK",
+                        contentType: asset.contentType,
+                        body: asset.data,
+                        cacheControl: asset.cacheControl,
+                        extraHeaders: ["ETag: \(asset.etag)"]
+                    )
+                }
             } else {
                 let body = OpenAIFormat.encodeError(message: "Asset not found: \(path)", type: "not_found_error")
                 sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
@@ -6287,6 +6306,7 @@ struct Serve: AsyncParsableCommand {
                     let scope: String
                     let timeoutSeconds: Int
                     let forcePrompt: Bool
+                    let allowSessionGrant: Bool
                     let autoApproved: Bool
                     let autoEditEligible: Bool
                     let warningLines: [String]
@@ -6299,6 +6319,7 @@ struct Serve: AsyncParsableCommand {
                     scope: plan.scopePrefix,
                     timeoutSeconds: plan.timeoutSeconds,
                     forcePrompt: plan.forcePrompt,
+                    allowSessionGrant: plan.allowSessionGrant,
                     autoApproved: autoApproved,
                     autoEditEligible: autoEditEligible,
                     warningLines: plan.warningLines

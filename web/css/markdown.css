@@ -1,0 +1,461 @@
+/* Editorial Markdown prose, code blocks, syntax tokens, and tables. */
+
+/* --- Markdown ------------------------------------------------------------ */
+
+.md > :first-child { margin-top: 0; }
+.md > :last-child { margin-bottom: 0; }
+
+.md strong {
+  font-weight: 600;
+  color: var(--chat-ink);
+}
+
+.md ul > li::marker {
+  color: var(--chat-ink-faint);
+}
+
+.md li.md-task-item {
+  list-style: none;
+  margin-left: -1.35em;
+}
+
+.md li > ul, .md li > ol { margin: 0.32em 0; }
+
+.md blockquote[data-tap-copy="quote"] {
+  cursor: pointer;
+  padding-right: 54px;
+  transition: background-color 140ms ease, border-color 140ms ease;
+}
+
+.md blockquote[data-tap-copy="quote"]:hover {
+  background: color-mix(in srgb, var(--chat-fill) 72%, transparent);
+}
+
+.md blockquote[data-tap-copy="quote"]::after {
+  content: "Copy";
+  position: absolute;
+  top: 7px;
+  right: 8px;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: var(--chat-surface);
+  box-shadow: 0 0 0 1px var(--chat-border);
+  font-family: var(--chat-font-ui);
+  font-size: 0.68rem;
+  font-weight: 500;
+  line-height: 1.3;
+  color: var(--chat-ink-muted);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 140ms ease, color 140ms ease, box-shadow 140ms ease;
+}
+
+.md blockquote[data-tap-copy="quote"]:hover::after {
+  opacity: 1;
+}
+
+.md blockquote[data-tap-copy="quote"][data-copied="true"] {
+  border-left-color: var(--chat-ok);
+}
+
+.md blockquote[data-tap-copy="quote"][data-copied="true"]::after {
+  content: "Copied";
+  opacity: 1;
+  color: var(--chat-ok);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--chat-ok) 45%, transparent);
+}
+
+.md-callout {
+  margin: 0.9em 0;
+  padding: 11px 15px;
+  border-radius: 13px;
+  border-left: 3px solid var(--chat-info);
+  background: color-mix(in srgb, var(--chat-info) 8%, var(--chat-surface));
+  box-shadow: 0 0 0 1px var(--chat-border);
+}
+
+.md-callout--warning,
+.md-callout--caution {
+  border-left-color: #c67a28;
+  background: color-mix(in srgb, #c67a28 9%, var(--chat-surface));
+}
+
+.md-callout--tip {
+  border-left-color: var(--chat-ok);
+  background: color-mix(in srgb, var(--chat-ok) 8%, var(--chat-surface));
+}
+
+.md-callout-title {
+  font-family: var(--chat-font-mono);
+  font-size: 0.72rem;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--chat-ink);
+  margin-bottom: 4px;
+}
+
+.md-callout-body > :last-child {
+  margin-bottom: 0;
+}
+
+.md hr {
+  margin: 1.15em 0;
+  border: 0;
+  border-top: 1px solid var(--chat-border);
+}
+
+.md a {
+  color: var(--chat-link);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  text-decoration-color: color-mix(in srgb, var(--chat-link) 38%, transparent);
+  transition: text-decoration-color 140ms ease;
+}
+
+.md a:hover {
+  text-decoration-color: var(--chat-link);
+}
+
+.md a .link-ext {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  margin-left: 2px;
+  vertical-align: -1px;
+  opacity: 0.6;
+}
+
+.md a.md-code-link {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  max-width: 100%;
+}
+
+.md a.md-code-link code {
+  color: var(--chat-link);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 0.2em;
+  text-decoration-color: color-mix(in srgb, var(--chat-link) 38%, transparent);
+  transition: text-decoration-color 140ms ease, background-color 140ms ease;
+  overflow-wrap: anywhere;
+}
+
+.md a.md-code-link:hover code {
+  text-decoration-color: var(--chat-link);
+  background: color-mix(in srgb, var(--chat-link) 10%, var(--chat-fill));
+}
+
+.md ul.md-url-list {
+  list-style: none;
+  margin: 0.85em 0;
+  padding: 9px 12px;
+  background: var(--chat-code-bg);
+  border-radius: 14px;
+  box-shadow: 0 0 0 1px var(--chat-border);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.md ul.md-url-list li {
+  margin: 0;
+  padding: 0;
+}
+
+/* Code blocks */
+
+.md-code[data-tap-copy="code"] pre {
+  cursor: pointer;
+}
+
+.md-code[data-copied="true"] {
+  box-shadow: 0 2px 12px -3px rgba(0, 0, 0, 0.05), 0 0 0 1px color-mix(in srgb, var(--chat-ok) 55%, transparent), var(--chat-card-rim);
+}
+
+.md-code pre code {
+  background: none;
+  padding: 0;
+  font-size: inherit;
+}
+
+/* Tables */
+
+/* Images */
+.md-figure {
+  margin: 0.9em 0;
+  display: inline-flex;
+  flex-direction: column;
+  gap: 6px;
+  max-width: min(35rem, 100%);
+}
+
+.md-img-wrap {
+  position: relative;
+  overflow: hidden;
+  border-radius: 16px;
+  border: 0;
+  box-shadow: 0 6px 22px -6px rgba(0, 0, 0, 0.12), 0 0 0 1px var(--chat-border);
+  background: var(--chat-sunken);
+  min-height: 48px;
+}
+
+.md-img {
+  display: block;
+  max-width: 100%;
+  max-height: 24rem;
+  width: auto;
+  height: auto;
+  object-fit: contain;
+  cursor: zoom-in;
+  transition: opacity 220ms ease;
+}
+
+.md-img.is-loading { opacity: 0; }
+
+.md-figcaption {
+  font-size: 0.76rem;
+  color: var(--chat-ink-muted);
+}
+
+.md-img-fallback {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  font-family: var(--chat-font-mono);
+  font-size: 0.75rem;
+  color: var(--chat-ink-muted);
+  background: var(--chat-sunken);
+  border-radius: 12px;
+  box-shadow: 0 0 0 1px var(--chat-border);
+}
+
+/* Streaming caret */
+.md.is-streaming > :last-child::after {
+  content: "";
+  display: inline-block;
+  width: 6px;
+  height: 1.05em;
+  margin-left: 3px;
+  vertical-align: -0.18em;
+  background: var(--chat-ink);
+  border-radius: 2px;
+  animation: caret-blink 900ms steps(2, end) infinite;
+}
+
+@keyframes caret-blink {
+  0%, 100% { opacity: 0.85; }
+  50% { opacity: 0.15; }
+}
+
+@keyframes live-pulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.4; transform: scale(0.85); }
+}
+
+/* --- 4. Swarm Markdown Prose, Code Blocks, Tables & Blockquotes ---------- */
+
+.md {
+  font-family: var(--chat-font-prose);
+  font-size: 0.875rem;
+  line-height: 1.58;
+  color: var(--chat-ink);
+  word-break: break-word;
+  text-wrap: pretty;
+}
+
+.md p {
+  margin: 0 0 1.05em;
+}
+
+.md h1, .md h2, .md h3, .md h4 {
+  font-family: var(--chat-font-ui);
+  font-weight: 600;
+  letter-spacing: -0.022em;
+  line-height: 1.3;
+  margin: 1.35em 0 0.5em;
+  color: var(--chat-ink);
+  text-wrap: balance;
+}
+
+.md h1 {
+  font-size: 1.33em;
+  letter-spacing: -0.018em;
+  line-height: 1.24;
+  margin: 1.75em 0 0.65em;
+}
+
+.md h2 {
+  font-size: 1.165em;
+  padding-bottom: 0;
+  border-bottom: 0;
+  letter-spacing: -0.01em;
+  line-height: 1.28;
+  margin: 1.85em 0 0.58em;
+}
+
+.md h3 {
+  font-size: 1.055em;
+  letter-spacing: -0.004em;
+  line-height: 1.32;
+  margin: 1.6em 0 0.5em;
+}
+
+.md h4 {
+  font-size: 1em;
+  margin: 1.4em 0 0.42em;
+}
+
+.md ul, .md ol {
+  margin: 0.35em 0 1.25em;
+  padding-left: 1.45em;
+}
+
+.md li {
+  margin: 0.52em 0;
+  padding-left: 0.15em;
+  line-height: 1.52;
+}
+
+.md ol > li::marker {
+  font-family: var(--chat-font-ui);
+  font-size: 0.82em;
+  font-weight: 500;
+  color: var(--chat-ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.md :not(pre) > code {
+  font-family: var(--chat-font-mono);
+  font-size: 0.88em;
+  padding: 0.12em 0.38em;
+  background: var(--chat-surface);
+  border-radius: 5px;
+  color: var(--chat-ink);
+}
+
+/* Swarm Blockquote: 3% primary tint, 3px left bar, right corners 12px */
+.md blockquote {
+  position: relative;
+  margin: 1.25em 0 1.6em;
+  padding: 11px 16px;
+  border-left: 3px solid color-mix(in srgb, var(--chat-ink) 18%, transparent);
+  border-radius: 0 12px 12px 0;
+  background: color-mix(in srgb, var(--chat-ink) 3%, transparent);
+  color: var(--chat-ink-secondary);
+}
+
+/* Swarm Code Block: unified surface, 12px radius, 0.5px hairline, NO separate top bar */
+.md-code {
+  margin: 1.15em 0 1.35em;
+  background: var(--chat-surface);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  border: 0;
+  border-radius: 12px;
+  box-shadow: 0 0 0 0.5px var(--chat-border);
+  overflow: hidden;
+  transition: box-shadow 160ms ease;
+  position: relative;
+}
+
+.md-code-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 10px 2px 15px;
+  background: transparent;
+  border-bottom: 0;
+}
+
+.md-code-lang {
+  font-family: var(--chat-font-ui);
+  font-size: 0.625rem;
+  color: var(--chat-ink-muted);
+  text-transform: uppercase;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+}
+
+.md-code .md-copy-btn {
+  opacity: 0;
+  transition: opacity var(--chat-motion-quick), background-color var(--chat-motion-quick), color var(--chat-motion-quick);
+}
+
+.md-code:hover .md-copy-btn,
+.md-code:focus-within .md-copy-btn,
+.md-code[data-copied="true"] .md-copy-btn {
+  opacity: 1;
+}
+
+.md-code pre {
+  margin: 0;
+  padding: 6px 15px 13px;
+  overflow-x: auto;
+  font-family: var(--chat-font-mono);
+  font-size: 0.75rem;
+  line-height: 1.54;
+  color: var(--chat-ink);
+}
+
+/* Swarm Palette.Code syntax token colors */
+.tok-kw   { color: var(--code-kw); font-weight: 500; }
+.tok-str  { color: var(--code-str); }
+.tok-com  { color: var(--code-com); }
+.tok-num  { color: var(--code-num); }
+.tok-type { color: var(--code-type); }
+.tok-key  { color: var(--code-key); }
+.tok-flag { color: var(--code-flag); }
+
+/* Swarm Table: horizontal borders only, tinted header row, zero outer card shadow */
+.md-table-wrap {
+  margin: 1.2em 0 1.6em;
+  overflow-x: auto;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow: none;
+}
+
+.md-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.84rem;
+  line-height: 1.46;
+  font-variant-numeric: tabular-nums;
+}
+
+.md-table th,
+.md-table td {
+  padding: 8px 12px;
+  text-align: left;
+  border-bottom: 1px solid var(--chat-border);
+}
+
+.md-table th {
+  font-weight: 600;
+  font-size: 0.78rem;
+  color: var(--chat-ink);
+  background: var(--chat-surface);
+  white-space: nowrap;
+}
+
+.md-table th:first-child {
+  border-radius: 8px 0 0 0;
+}
+
+.md-table th:last-child {
+  border-radius: 0 8px 0 0;
+}
+
+.md-table tr:last-child td {
+  border-bottom: 1px solid var(--chat-border);
+}

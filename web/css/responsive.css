@@ -1,0 +1,212 @@
+/* Responsive breakpoints, mobile pane overlay, touch fallbacks, and reduced motion. */
+
+@media (max-width: 640px) {
+  .chat-header {
+    padding: 10px 10px;
+    gap: 6px;
+  }
+  .chat-header-left {
+    min-width: 0;
+    flex: 0 1 auto;
+  }
+  .chat-header-right-group {
+    gap: 5px;
+    flex: none;
+  }
+  .chat-header-left,
+  .chat-header-right,
+  .chat-header-pill {
+    padding: 3px 5px;
+    gap: 2px;
+  }
+  .chat-header-new,
+  html[data-toolbar-minimized="1"] .chat-toolbar-tray,
+  .chat-toolbar-tray.is-minimized {
+    padding: 3px;
+  }
+  .chat-toolbar-extra {
+    gap: 2px;
+  }
+  #new-chat-btn {
+    width: 30px;
+    padding: 0;
+  }
+  #new-chat-btn span,
+  .chat-record-btn {
+    display: none;
+  }
+  body.chat-shell {
+    --chat-top-clearance: 5.5rem;
+  }
+  body.chat-shell.has-diff-bar {
+    --chat-top-clearance: 9.25rem;
+  }
+  .chat-scroll {
+    padding: var(--chat-top-clearance) 14px 9.5rem;
+  }
+  .chat-diff-bar {
+    top: 56px;
+    left: 12px;
+    right: 12px;
+    transform: none;
+    max-width: none;
+    justify-content: space-between;
+    border-radius: 18px;
+    corner-shape: round;
+    padding: 7px 12px;
+    gap: 6px 10px;
+    font-size: 0.7rem;
+  }
+  .chat-diff-bar input[type="range"] {
+    width: 58px;
+  }
+  #edition-badge:not(.is-loading),
+  .composer-model-edition-sep:not(.is-loading),
+  .bench-btn-label,
+  .composer-hint-text {
+    display: none;
+  }
+  .chat-header .chat-bench-btn,
+  .chat-header .chat-files-btn,
+  .chat-header .chat-sessions-btn,
+  .chat-header .chat-cron-btn {
+    width: 30px;
+    padding: 0;
+  }
+  .bench-hero {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .settings-grid {
+    grid-template-columns: 1fr;
+  }
+  .user-bubble {
+    max-width: 92%;
+  }
+  .chat-composer-wrap {
+    padding: 12px 12px max(10px, env(safe-area-inset-bottom));
+  }
+  .chat-composer {
+    border-radius: 22px;
+  }
+  .composer-input {
+    min-height: 2.85rem;
+    padding: 12px 14px 6px;
+    font-size: 0.9375rem;
+    line-height: 1.45;
+  }
+  .composer-bar {
+    padding: 4px 8px 8px;
+    gap: 6px;
+  }
+  .composer-bar-left {
+    flex-wrap: nowrap;
+    gap: 5px;
+    overflow-x: auto;
+    overflow-y: hidden;
+    scrollbar-width: none;
+    -webkit-overflow-scrolling: touch;
+  }
+  .composer-bar-left::-webkit-scrollbar {
+    display: none;
+  }
+  .composer-bar .chat-icon-btn {
+    width: 30px;
+    height: 30px;
+    flex: none;
+  }
+  .composer-pill {
+    height: 28px;
+    padding: 0 9px;
+    gap: 4px;
+    font-size: 0.73rem;
+  }
+  .composer-send,
+  .composer-stop {
+    width: 30px;
+    height: 30px;
+  }
+  .composer-hint {
+    margin-top: 5px;
+    padding: 0 6px;
+  }
+  .chat-toast-wrap {
+    top: 58px;
+  }
+  .chat-toast-wrap .app-toast {
+    padding: 7px 13px;
+    font-size: 0.78rem;
+  }
+  .composer-attach-wrap,
+  .composer-tools-wrap {
+    position: static;
+  }
+  .attach-popover {
+    left: 0;
+    right: 0;
+    width: auto;
+    max-width: none;
+    bottom: calc(100% + 8px);
+    max-height: min(26rem, calc(100dvh - 9.5rem));
+  }
+}
+
+@media (max-width: 440px) {
+  .chat-brand-name {
+    display: none;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .turn {
+    animation: none;
+    transition: none;
+  }
+  .chat-model-status-dot,
+  .md.is-streaming > :last-child::after {
+    animation: none;
+  }
+}
+
+@media (max-width: 960px) {
+  body.chat-shell.has-workspace-pane {
+    --ws-pane-width: 0px;
+  }
+  body.chat-shell.has-workspace-pane .chat-stage,
+  body.chat-shell.has-workspace-pane .chat-composer-wrap {
+    margin-right: 0;
+    right: 0;
+  }
+  .workspace-pane {
+    left: 10px;
+    right: 10px;
+    width: auto;
+    z-index: 20;
+    background: var(--chat-popover-bg);
+  }
+  body.chat-shell.has-workspace-pane .chat-toast-wrap,
+  body.chat-shell.has-workspace-pane .chat-record-banner,
+  body.chat-shell.has-workspace-pane .chat-diff-bar {
+    left: 50%;
+  }
+  .ws-pane-resize {
+    display: none;
+  }
+}
+
+@supports not (backdrop-filter: blur(1px)) {
+  .workspace-pane {
+    background: var(--chat-popover-bg);
+  }
+}
+
+@media (hover: none) {
+  .ws-block-lock-btn,
+  .ws-block-edit-btn {
+    opacity: 0.65;
+  }
+  .turn-actions,
+  .md-code .md-copy-btn,
+  .ws-browser-attach {
+    opacity: 0.85;
+  }
+}
