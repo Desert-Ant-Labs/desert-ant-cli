@@ -595,14 +595,30 @@ public enum PurePDFEditor {
         return (finalData, totalRedactions)
     }
 
-    private static func resolvePageContentStreamNums(pageStr: String) -> [Int] {
+    static func resolvePageContentStreamNums(pageStr: String, store: ObjectStore? = nil) -> [Int] {
         if let arr = parseRefArray(afterKey: "/Contents", in: pageStr) as [Int]?, !arr.isEmpty {
             return arr
         }
         if let single = firstCapture(#"/Contents\s+(\d+)\s+\d+\s+R"#, in: pageStr), let n = Int(single) {
+            if let store, let objData = store.objects[n],
+               let objStr = String(bytes: objData, encoding: .isoLatin1)?.trimmingCharacters(in: .whitespacesAndNewlines),
+               objStr.hasPrefix("[") {
+                let indirectRefs = parseRefArray(in: objStr)
+                if !indirectRefs.isEmpty {
+                    return indirectRefs
+                }
+            }
             return [n]
         }
         return []
+    }
+
+    private static func parseRefArray(in arrayText: String) -> [Int] {
+        guard let regex = try? NSRegularExpression(pattern: #"(\d+)\s+\d+\s+R"#) else { return [] }
+        let ns = arrayText as NSString
+        return regex.matches(in: arrayText, range: NSRange(location: 0, length: ns.length)).compactMap {
+            Int(ns.substring(with: $0.range(at: 1)))
+        }
     }
 
     private static func extractCMaps(from store: ObjectStore) -> ([Int: PurePDFParser.CMapTable], PurePDFParser.CMapTable) {

@@ -138,7 +138,45 @@ public enum PurePDFParser {
         let fontObjToCMap = buildFontObjectToCMapMap(chunks: metadataChunks, cmapsByObj: cmapsByObj)
         let fontNameToCMap = buildFontResourceNameToCMapMap(chunks: metadataChunks, fontObjToCMap: fontObjToCMap)
 
-        // Pass 3: Extract text from content streams.
+        // Pass 3: Walk the active /Pages tree when available so incremental updates
+        // (extract_pages, delete_pages, merge) exclude orphaned/deleted page streams.
+        var streamByObj: [Int: RawStreamObj] = [:]
+        for s in rawStreams {
+            if let objNum = s.objNum {
+                streamByObj[objNum] = s
+            }
+        }
+        let store = PurePDFEditor.unpackObjects(from: data)
+        if let (_, activePageObjs) = PurePDFEditor.orderedPageObjNums(in: store), !activePageObjs.isEmpty {
+            var treePages: [String] = []
+            treePages.reserveCapacity(activePageObjs.count)
+            var matchedAnyStream = false
+            for pageNum in activePageObjs {
+                guard let pageData = store.objects[pageNum],
+                      let pageStr = String(bytes: pageData, encoding: .isoLatin1) else {
+                    treePages.append("")
+                    continue
+                }
+                let contentNums = PurePDFEditor.resolvePageContentStreamNums(pageStr: pageStr, store: store)
+                var parts: [String] = []
+                for cnum in contentNums {
+                    guard let s = streamByObj[cnum] else { continue }
+                    matchedAnyStream = true
+                    let content = String(bytes: s.decoded, encoding: .isoLatin1) ?? String(decoding: s.decoded, as: UTF8.self)
+                    if content.contains("beginbfchar") || content.contains("beginbfrange") { continue }
+                    let extracted = extractTextOperators(from: content, fontCMaps: fontNameToCMap, fallbackCMap: mergedCMap)
+                    if !extracted.isEmpty {
+                        parts.append(extracted)
+                    }
+                }
+                treePages.append(parts.joined(separator: "\n"))
+            }
+            if matchedAnyStream || rawStreams.isEmpty {
+                return treePages
+            }
+        }
+
+        // Fallback: Extract text from all content streams when no /Pages tree is resolvable.
         var pages: [String] = []
         for s in rawStreams {
             if s.header.contains("/Type /ObjStm") || s.header.contains("/Type/ObjStm")

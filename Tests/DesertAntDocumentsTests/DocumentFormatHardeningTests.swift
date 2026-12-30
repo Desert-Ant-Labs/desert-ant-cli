@@ -773,6 +773,11 @@ final class DocumentFormatHardeningTests: XCTestCase {
         let extRead = try ext.read(at: extractedURL, request: DocumentReadRequest())
         XCTAssertEqual(extRead.totalUnits, 1)
         XCTAssertTrue(extRead.text.contains("136.20"))
+        // Verify cross-platform PurePDFParser also respects the rewritten /Pages tree (excluding orphaned page streams).
+        let pureExtractedPages = PurePDFParser.extractPages(from: extractedPlan.proposedBytes)
+        XCTAssertEqual(pureExtractedPages.count, 1)
+        XCTAssertTrue(pureExtractedPages[0].contains("136.20"))
+        XCTAssertFalse(pureExtractedPages[0].contains("172.40"))
 
         // extract_pages with create: true and NO source must fail loudly rather than writing a blank stub.
         XCTAssertThrowsError(try ext.create(at: dir.appendingPathComponent("bad.pdf"), spec: DocumentCreateSpec(
