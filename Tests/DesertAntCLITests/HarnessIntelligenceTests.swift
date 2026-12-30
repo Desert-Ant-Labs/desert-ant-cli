@@ -164,7 +164,24 @@ final class HarnessIntelligenceTests: XCTestCase {
             userText: "Anonymize all customer tickets in tickets/ and save to redacted/"
         )
         XCTAssertTrue(piiExec.definitions().map(\.name).contains("redact_pii"))
+        XCTAssertTrue(piiExec.definitions().map(\.name).contains(SpecialistDispatcher.toolName))
         XCTAssertNotNil(SpecialistDispatcher.promptBlock(for: "Anonymize customer tickets", workspace: ws))
+        XCTAssertNotNil(SpecialistDispatcher.promptBlock(for: "Replace the personal details in the text below with the Redact tool", workspace: ws))
+
+        // Regression: a folder containing an image must NOT hide run_specialist or redact_pii.
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: wsTmp.appendingPathComponent("photo.png"))
+        let mixedExec = ToolExecutor(
+            specialists: true,
+            compactSpecialists: true,
+            workspace: ws,
+            web: false,
+            permissions: perms,
+            userText: "Replace the personal details in the text below with the Redact tool"
+        )
+        let mixedNames = Set(mixedExec.definitions().map(\.name))
+        XCTAssertTrue(mixedNames.contains("redact_pii"))
+        XCTAssertTrue(mixedNames.contains(SpecialistDispatcher.toolName))
+        XCTAssertTrue(mixedNames.contains("analyze_photos"))
 
         // Unwrapping clean_audio maps output_path -> output + force: true cleanly.
         let cleanCall = ParsedToolCall(

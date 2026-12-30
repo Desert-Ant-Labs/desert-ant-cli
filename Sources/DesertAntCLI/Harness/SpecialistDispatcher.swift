@@ -60,7 +60,10 @@ enum SpecialistDispatcher {
         }
         if let userText, !userText.isEmpty {
             let low = userText.lowercased()
-            let piiTerms = ["anonymiz", "redact", "pii", "iban", "personal data", "strip personal", "mask personal"]
+            let piiTerms = [
+                "anonymiz", "redact", "pii", "iban", "personal data", "personal details",
+                "personal info", "hide personal", "strip personal", "mask personal", "sensitive details",
+            ]
             if piiTerms.contains(where: { low.contains($0) }) {
                 found.insert(.textPII)
             }
@@ -253,7 +256,7 @@ enum SpecialistDispatcher {
             lines.append("- Images: use match_faces(folder, reference_image), analyze_photos(path), and check_image_safety(path) directly on workspace images or folders.")
         }
         if modalities.contains(.textPII) {
-            lines.append("- PII redaction: call redact_pii(path, output_path) directly on a file or folder (for example path=\"tickets\", output_path=\"redacted\") to anonymize on device and get exact per-file counts.")
+            lines.append("- PII redaction: call redact_pii(text: \"...\") on pasted text, or redact_pii(path: \"tickets\", output_path: \"redacted\") on a file or folder, to anonymize on device and get exact counts.")
         }
         if modalities.contains(.textTriage) {
             lines.append("- Multilingual text triage: call classify_text(inputs=[...], tasks=[...]) to detect language, topic, toxicity, or titles across all rows in one batch call.")

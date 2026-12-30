@@ -82,9 +82,8 @@ struct ToolExecutor {
                 let modalities = SpecialistDispatcher.detectModalities(workspace: workspace, userText: userText)
                 if !modalities.isEmpty {
                     defs += SpecialistDispatcher.typedDefinitions(for: modalities)
-                } else {
-                    defs.append(SpecialistDispatcher.definition())
                 }
+                defs.append(SpecialistDispatcher.definition())
             } else {
                 defs += SpecialistToolRegistry.definitions()
             }
