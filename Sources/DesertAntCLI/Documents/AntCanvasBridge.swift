@@ -170,7 +170,7 @@ enum AntCanvasBridge {
         }
         return problems
         #else
-        return []
+        return (try? validateViaNode(blocks: blocks, iife: iife)) ?? []
         #endif
     }
 
@@ -229,40 +229,81 @@ enum AntCanvasBridge {
         #endif
     }
 
-    #if !canImport(JavaScriptCore)
-    private static func compileViaNode(markdown: String, iife: String, optsDict: [String: Any]) throws -> String {
+    /// Executes a Node.js helper script using temp files for both script and JSON payload
+    /// (avoiding Windows' 32KB command-line limit and stdout/stdin pipe deadlocks).
+    private static func runNodeBridge(script: String, payload: [String: Any]) throws -> Data {
         guard let nodePath = SearchPath.find("node") else {
             throw BridgeError.runtimeUnavailable
         }
-        let payload: [String: Any] = ["markdown": markdown, "opts": optsDict]
+        let fm = FileManager.default
+        let tmpDir = fm.temporaryDirectory.appendingPathComponent("da-canvas-node-\(UUID().uuidString)", isDirectory: true)
+        try fm.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        defer { try? fm.removeItem(at: tmpDir) }
+
+        let scriptURL = tmpDir.appendingPathComponent("run.cjs")
+        let inputURL = tmpDir.appendingPathComponent("input.json")
+        let outputURL = tmpDir.appendingPathComponent("output.bin")
+
         let payloadData = try JSONSerialization.data(withJSONObject: payload)
-        let script = """
-        const fs = require("fs");
-        \(iife)
-        const input = JSON.parse(fs.readFileSync(0, "utf8"));
-        process.stdout.write(globalThis.AntCanvas.compileDocument(input.markdown, input.opts));
-        """
+        try Data(script.utf8).write(to: scriptURL, options: .atomic)
+        try payloadData.write(to: inputURL, options: .atomic)
+
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: nodePath)
-        proc.arguments = ["-e", script]
-        let inPipe = Pipe()
-        let outPipe = Pipe()
+        proc.arguments = [scriptURL.path, inputURL.path, outputURL.path]
         let errPipe = Pipe()
-        proc.standardInput = inPipe
-        proc.standardOutput = outPipe
         proc.standardError = errPipe
         try proc.run()
-        inPipe.fileHandleForWriting.write(payloadData)
-        try? inPipe.fileHandleForWriting.close()
-        let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
         let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
         proc.waitUntilExit()
         guard proc.terminationStatus == 0 else {
             throw BridgeError.compileFailed(String(decoding: errData, as: UTF8.self))
         }
-        return String(decoding: outData, as: UTF8.self)
+        return try Data(contentsOf: outputURL)
     }
-    #endif
+
+    static func validateViaNode(blocks: [(startLine: Int, source: String)], iife: String) throws -> [String] {
+        let blockPayload: [[String: Any]] = blocks.map { ["startLine": $0.startLine, "source": $0.source] }
+        let script = """
+        const fs = require("fs");
+        \(iife)
+        const input = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+        const problems = [];
+        for (const blk of input.blocks) {
+          const res = globalThis.AntCanvas.validateViz(blk.source);
+          if (res && res.valid === false) {
+            if (Array.isArray(res.issues) && res.issues.length > 0) {
+              for (const issue of res.issues) {
+                const relLine = typeof issue.line === "number" ? issue.line : 1;
+                const msg = typeof issue.message === "string" ? issue.message : "Invalid visualization block.";
+                problems.push(`Canvas block at line ${blk.startLine + Math.max(0, relLine - 1)}: ${msg}`);
+              }
+            } else {
+              problems.push(`Invalid canvas block starting at line ${blk.startLine}.`);
+            }
+          }
+        }
+        fs.writeFileSync(process.argv[3], JSON.stringify(problems), "utf8");
+        """
+        let outData = try runNodeBridge(script: script, payload: ["blocks": blockPayload])
+        return (try? JSONSerialization.jsonObject(with: outData) as? [String]) ?? []
+    }
+
+    static func compileViaNode(markdown: String, iife: String, optsDict: [String: Any]) throws -> String {
+        let script = """
+        const fs = require("fs");
+        \(iife)
+        const input = JSON.parse(fs.readFileSync(process.argv[2], "utf8"));
+        const html = globalThis.AntCanvas.compileDocument(input.markdown, input.opts);
+        fs.writeFileSync(process.argv[3], html, "utf8");
+        """
+        let outData = try runNodeBridge(script: script, payload: ["markdown": markdown, "opts": optsDict])
+        let html = String(decoding: outData, as: UTF8.self)
+        guard html.hasPrefix("<!doctype html>") else {
+            throw BridgeError.compileFailed("Empty HTML output")
+        }
+        return html
+    }
 
     /// Returns true when raw uncompiled ```canvas / ```viz / ```chart fences appear inside
     /// hand-written HTML, which would display literal backticks in a browser instead of charts.

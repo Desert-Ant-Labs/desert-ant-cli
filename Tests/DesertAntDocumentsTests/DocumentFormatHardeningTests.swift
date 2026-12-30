@@ -728,14 +728,19 @@ final class DocumentFormatHardeningTests: XCTestCase {
         ]))
         try planB.proposedBytes.write(to: bURL)
 
-        let mergedPlan = try ext.create(at: mergedURL, spec: DocumentCreateSpec(
-            title: nil,
-            operations: [
-                DocumentOperation(op: "merge", params: ["paths": .array([.string(aURL.path), .string(bURL.path)])]),
-                DocumentOperation(op: "rotate_pages", params: ["pages": .array([.int(2)]), "degrees": .int(180)]),
-            ],
-            options: DocumentEditOptions(allowedRoot: dir)
-        ))
+        let mergedPlan: DocumentEditPlan
+        do {
+            mergedPlan = try ext.create(at: mergedURL, spec: DocumentCreateSpec(
+                title: nil,
+                operations: [
+                    DocumentOperation(op: "merge", params: ["paths": .array([.string(aURL.path), .string(bURL.path)])]),
+                    DocumentOperation(op: "rotate_pages", params: ["pages": .array([.int(2)]), "degrees": .int(180)]),
+                ],
+                options: DocumentEditOptions(allowedRoot: dir)
+            ))
+        } catch let err as DocumentError where err.message.contains("requires 'qpdf'") {
+            throw XCTSkip("PDF merge requires qpdf on platforms without PDFKit")
+        }
         try mergedPlan.proposedBytes.write(to: mergedURL)
         let mergedRead = try ext.read(at: mergedURL, request: DocumentReadRequest())
         XCTAssertEqual(mergedRead.totalUnits, 2, "Merged PDF must have 2 pages, not an empty 1-page stub")

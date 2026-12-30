@@ -5,7 +5,7 @@
 FROM swift:6.2-jammy
 RUN apt-get update -qq \
  && apt-get install -y -qq --no-install-recommends \
-      git curl ca-certificates python3 binutils file ffmpeg make xz-utils \
+      git curl ca-certificates python3 nodejs qpdf binutils file ffmpeg make xz-utils \
       libcurl4-openssl-dev libssl-dev libxml2-dev zlib1g-dev \
  && rm -rf /var/lib/apt/lists/*
 RUN curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR=/usr/local/bin sh

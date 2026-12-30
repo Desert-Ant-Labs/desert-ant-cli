@@ -28,7 +28,9 @@ final class AntCanvasTests: XCTestCase {
         """
         let problems = AntCanvasBridge.validateMarkdownBlocks(brokenMd)
         XCTAssertEqual(problems.count, 1)
-        XCTAssertTrue(problems[0].contains("Unknown chart type"), "Unexpected error: \(problems[0])")
+        if let first = problems.first {
+            XCTAssertTrue(first.contains("Unknown chart type"), "Unexpected error: \(first)")
+        }
 
         // WorkspaceFileValidators surfaces canvas block errors on .md files automatically.
         let wsProblems = WorkspaceFileValidators.problems(in: brokenMd, path: "report.md")
@@ -65,6 +67,43 @@ final class AntCanvasTests: XCTestCase {
         XCTAssertTrue(html.contains("Sales Summary"))
         XCTAssertFalse(html.contains("fonts.googleapis.com"))
         XCTAssertFalse(html.contains("cdn.jsdelivr.net"))
+    }
+
+    func testNodeFallbackValidateAndCompileWorkViaTempFiles() throws {
+        try XCTSkipIf(SearchPath.find("node") == nil, "node is not on PATH")
+        let iife = try XCTUnwrap(Embedded.webTextAssets["vendor/ant-canvas.iife.js"])
+        let cssText = try XCTUnwrap(Embedded.webTextAssets["vendor/ant-canvas.css"])
+        let runtimeJs = try XCTUnwrap(Embedded.webTextAssets["vendor/ant-canvas.runtime.iife.js"])
+
+        let brokenMd = """
+        ```canvas
+        type: bogus_chart
+        | A | B |
+        | 1 | 2 |
+        ```
+        """
+        let blocks = AntCanvasBridge.extractCanvasBlocks(from: brokenMd)
+        let problems = try AntCanvasBridge.validateViaNode(blocks: blocks, iife: iife)
+        XCTAssertEqual(problems.count, 1)
+        XCTAssertTrue(problems.first?.contains("Unknown chart type") == true)
+
+        let validMd = """
+        # Node Compile Test
+
+        ```canvas
+        type: kpi
+        | Metric | Value |
+        | Revenue | $14.8M |
+        ```
+        """
+        let html = try AntCanvasBridge.compileViaNode(
+            markdown: validMd,
+            iife: iife,
+            optsDict: ["cssText": cssText, "runtimeJs": runtimeJs, "themeCascade": [], "standalone": true]
+        )
+        XCTAssertTrue(html.hasPrefix("<!doctype html>"))
+        XCTAssertTrue(html.contains("Node Compile Test"))
+        XCTAssertTrue(html.contains("$14.8M"))
     }
 
     func testConditionalPromptBlockIsZeroOverheadForCodingPrompts() {
