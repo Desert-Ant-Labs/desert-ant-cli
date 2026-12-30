@@ -21,6 +21,7 @@ enum ModelPicker {
     /// Display order within the same hardware-fit tier.
     static let catalogOrder: [String] = [
         "qwen4-35b-a3b",
+        "muse-glimmer-1.5",
         "inkling-2-mini",
         "diffusion-gemma-26b",
         "qwen3.5-9b",
