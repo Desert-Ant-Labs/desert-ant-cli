@@ -189,6 +189,10 @@ export function describeToolStep(call) {
     const file = shortPathLabel(args.path) || "document";
     return { verb: "Edited document", target: file, activeLabel: `Editing ${file}` };
   }
+  if (name === "render_report") {
+    const file = shortPathLabel(args.path || args.output_path) || "report.html";
+    return { verb: "Rendered report", target: file, activeLabel: `Rendering ${file}` };
+  }
   if (name === "workspace_write_file") {
     const file = shortPathLabel(args.path) || "file";
     const isAppend = Boolean(args.append) || String(args.mode || "").toLowerCase() === "append";

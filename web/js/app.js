@@ -3,11 +3,13 @@
  * draws the DiffusionGemma canvas. */
 
 import { MARK_SVG, ICONS, loaderHTML } from "./icons.js";
+import { CHART_PALETTES, resolveTheme, themeToCssVars } from "../vendor/ant-canvas.esm.js";
 import {
   escapeHTML,
   extractLatestThoughtLine,
   extractThinkingStatus,
   renderMarkdown,
+  hydrateMarkdown,
   renderUserText,
   splitReasoning,
 } from "./markdown.js";
@@ -41,6 +43,7 @@ const BOOT = window.__DA_SERVE__ || {
 
 const STORAGE = {
   theme: "da.webchat.theme",
+  canvasPalette: "da.webchat.canvasPalette",
   settings: "da.webchat.settings",
   toolbarMinimized: "da.webchat.toolbarMinimized",
 };
@@ -288,12 +291,63 @@ function applyToolbarMinimized(minimized) {
   }
 }
 
+function getCanvasPalette() {
+  try {
+    const saved = localStorage.getItem(STORAGE.canvasPalette);
+    if (saved && saved in CHART_PALETTES) return saved;
+  } catch {}
+  return "editorial";
+}
+
+function applyCanvasPalette(name) {
+  const palette = name && name in CHART_PALETTES ? name : "editorial";
+  state.canvasPalette = palette;
+  document.documentElement.dataset.canvasPalette = palette;
+  try { localStorage.setItem(STORAGE.canvasPalette, palette); } catch {}
+  const dark = document.documentElement.dataset.theme === "dark";
+  const avVars = themeToCssVars(resolveTheme([{ preset: dark ? "dark" : "paper", palette }], dark));
+  document.querySelectorAll("[data-av-root]").forEach((card) => {
+    card.dataset.avTheme = dark ? "dark" : "light";
+    card.setAttribute("style", avVars);
+  });
+}
+
+function renderCanvasPaletteSettings() {
+  const host = el("set-canvas-palette");
+  if (!host) return;
+  const active = state.canvasPalette || getCanvasPalette();
+  const dark = document.documentElement.dataset.theme === "dark";
+  host.innerHTML = Object.entries(CHART_PALETTES).map(([key, def]) => {
+    const swatches = (dark ? def.dark : def.light).slice(0, 4);
+    const dots = swatches.map((hex) => `<span class="canvas-palette-dot" style="background:${hex}"></span>`).join("");
+    const pressed = key === active ? "true" : "false";
+    return `<button class="canvas-palette-pill" type="button" role="radio" aria-checked="${pressed}" data-palette="${key}">` +
+      `<span class="canvas-palette-dots" aria-hidden="true">${dots}</span>` +
+      `<span>${escapeHTML(def.label)}</span>` +
+    `</button>`;
+  }).join("");
+  host.querySelectorAll("[data-palette]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      applyCanvasPalette(btn.dataset.palette);
+      renderCanvasPaletteSettings();
+    });
+  });
+}
+
 function applyTheme(mode) {
   state.theme = mode;
   try { localStorage.setItem(STORAGE.theme, mode); } catch {}
   const prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
   const dark = mode === "dark" || (mode === "system" && prefersDark);
   document.documentElement.dataset.theme = dark ? "dark" : "light";
+  const palette = state.canvasPalette || getCanvasPalette();
+  state.canvasPalette = palette;
+  document.documentElement.dataset.canvasPalette = palette;
+  const avVars = themeToCssVars(resolveTheme([{ preset: dark ? "dark" : "paper", palette }], dark));
+  document.querySelectorAll("[data-av-root]").forEach((card) => {
+    card.dataset.avTheme = dark ? "dark" : "light";
+    card.setAttribute("style", avVars);
+  });
   const btn = el("theme-btn");
   if (btn) {
     btn.innerHTML = mode === "dark" ? ICONS.moon : (mode === "light" ? ICONS.sun : ICONS.monitor);
@@ -1903,7 +1957,7 @@ function activeLocalToolCount() {
 
 function activeToolDefinitions(effectiveMode = state.mode) {
   const defs = [];
-  const mutatingInPlan = new Set(["workspace_edit_file", "workspace_write_file", "workspace_edit_document", "workspace_run"]);
+  const mutatingInPlan = new Set(["workspace_edit_file", "workspace_write_file", "workspace_edit_document", "render_report", "workspace_run"]);
   if (state.settings.tools) {
     const disabledSet = getDisabledToolsSet();
     for (const t of state.tools) {
@@ -2328,6 +2382,7 @@ const TOOL_SHORT_DESCRIPTIONS = {
   workspace_edit_file: "Edit a file in folder",
   workspace_write_file: "Save or update a file in folder",
   workspace_edit_document: "Edit or create a document in folder",
+  render_report: "Compile an offline interactive HTML report with charts",
   workspace_git: "Inspect status, diff, log, blame, and local commits",
   workspace_run: "Run build, test, or lint commands inside the folder",
   run_specialist: "Run any local Desert Ant specialist model on device",
@@ -3742,7 +3797,22 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       let roundUsage = null;
       partialAnswer = "";
       const apiMessages = [];
-      const systemContent = buildSessionSystemPrompt(isFinalSynthesisRound ? [] : tools, effectiveMode);
+      let systemContent = buildSessionSystemPrompt(isFinalSynthesisRound ? [] : tools, effectiveMode);
+      if (/\b(chart|graph|plot|dashboard|visuali|kpi|pareto|scatter|donut|bar chart|line chart|html report|interactive table|interactive report|infographic|ant-canvas|compare|comparison|breakdown|trend|metrics|csv|spreadsheet|board pack|summary report)\b/i.test(latestUserPrompt || "")) {
+        const canvasHint =
+          "To show charts, KPI tiles, or interactive tables inline in your reply, emit a fenced ```canvas block. Never put ```canvas blocks inside raw HTML via workspace_write_file. To save a standalone offline HTML report file, always call `render_report` with `path` and Markdown (`markdown`) containing ```canvas blocks:\n" +
+          "```canvas\n" +
+          "type: bar\n" +
+          "title: Q4 Revenue\n" +
+          "unit: K\n" +
+          "| Region | Q4 |\n" +
+          "| --- | --- |\n" +
+          "| EMEA | 340 |\n" +
+          "| US | 265 |\n" +
+          "```\n" +
+          "Types: `kpi` (`| Metric | Value | Delta | Note |`; add `Spark` only for real sequential time series, never for categorical comparisons), `bar`, `column`, `line`, `area`, `scatter` (`| Label | X | Y | Group |`, `x:`, `y:`, `frontier: up-left`; include `Group` column to color-code categories), `donut`, `stack`, `table` (`databars: true`, `heatmap: true`), `callout`, `grid` (panels separated by `---`). Color hierarchy follows column order (col 1 = Teal primary, col 2 = Terracotta secondary, col 3 = Warm Sand tertiary, cols 4+ = grayscale): put the primary subject in column 1, and use `palette: focus` for hero-vs-rivals benchmarks so rivals stay grayscale. Only chart real numbers from the user or workspace files.";
+        systemContent = systemContent ? `${systemContent}\n\n${canvasHint}` : canvasHint;
+      }
       if (systemContent) {
         apiMessages.push({ role: "system", content: systemContent });
       }
@@ -4251,7 +4321,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
             }
             syncStepsSummary(true);
             toolRuns.push({ name: call.function.name, elapsedMs: result.elapsedMs, ok: result.ok });
-            if (result.ok && (call.function.name === "workspace_edit_file" || call.function.name === "workspace_write_file" || call.function.name === "workspace_edit_document" || call.function.name === "workspace_git")) {
+            if (result.ok && (call.function.name === "workspace_edit_file" || call.function.name === "workspace_write_file" || call.function.name === "workspace_edit_document" || call.function.name === "render_report" || call.function.name === "workspace_git")) {
               toolRepeatCounts.clear();
             } else {
               const callKey = `${call.function.name}:${String(call.function.arguments || "").trim()}`;
@@ -4334,6 +4404,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         if (hasCodeFence || finalMarkdown !== lastRenderedAnswer) {
           proseEl.innerHTML = renderMarkdown(finalMarkdown);
         }
+        hydrateMarkdown(proseEl);
         state.messages.push({ role: "assistant", content: finalMarkdown });
     updateContextMeter();
         if (lastFinishReason === "length") {
@@ -4372,6 +4443,7 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       } else if (!finalMarkdown && partial) {
         finalMarkdown = partial;
         proseEl.innerHTML = renderMarkdown(finalMarkdown);
+        hydrateMarkdown(proseEl);
         state.messages.push({ role: "assistant", content: finalMarkdown });
     updateContextMeter();
       } else if (!finalMarkdown) {
@@ -4772,7 +4844,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
       }
       return false;
     })();
-    if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "workspace_run" || isBlockedGit || hasSpecialistWrite) {
+    if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "render_report" || name === "workspace_run" || isBlockedGit || hasSpecialistWrite) {
       return {
         ok: false,
         declined: true,
@@ -5154,7 +5226,7 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
 
   // Mutating workspace tools always plan first, show a live diff in the split pane,
   // and ask for approval before writing to disk.
-  if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document") {
+  if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "render_report") {
     try {
       const planResp = await fetch("/v1/workspace/plan", {
         method: "POST",
@@ -6227,6 +6299,7 @@ async function saveCustomSkillFromSettings() {
     state.skills = Array.isArray(data.skills) ? data.skills : state.skills;
     state.skillsCanManage = Boolean(data.canManage);
     renderSkillsSettingsUI();
+  renderCanvasPaletteSettings();
     const savedName = name.toLowerCase();
     if (nameEl) nameEl.value = "";
     if (descEl) descEl.value = "";
@@ -6256,6 +6329,7 @@ async function deleteCustomSkillFromSettings(name) {
     state.skills = Array.isArray(data.skills) ? data.skills : state.skills;
     state.skillsCanManage = Boolean(data.canManage);
     renderSkillsSettingsUI();
+  renderCanvasPaletteSettings();
     setSkillsFeedback(`Removed /${name}.`, "ok");
     showToast(`Removed skill /${name}`);
   } catch (err) {
@@ -6274,6 +6348,7 @@ function openSettingsModal() {
   setPermissionsFeedback("");
   setSkillsFeedback("");
   renderSkillsSettingsUI();
+  renderCanvasPaletteSettings();
   const ctxSelect = el("set-context");
   if (ctxSelect) {
     ctxSelect.dataset.dirty = "false";
@@ -6599,7 +6674,7 @@ function microCompactWebMessages(ctxWin, overheadTokens = 0, { keepRecentToolRou
         : null;
       const succeeded = tc?.id ? webToolResponseSucceeded(responseByCallId.get(tc.id)) : false;
       if (succeeded) {
-        if ((name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document") && normPath) {
+        if ((name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "render_report") && normPath) {
           latestMutatedByPath.set(normPath, i);
         }
         if (readKey) latestReadByKey.set(readKey, i);
@@ -6721,7 +6796,7 @@ function extractWebFileOps(messages, prevRead = [], prevModified = []) {
       const path = typeof args?.path === "string" ? args.path.trim() : "";
       if (!path) continue;
       if (name === "workspace_read_file" || name === "workspace_list_files") read.add(path);
-      else if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document") modified.add(path);
+      else if (name === "workspace_edit_file" || name === "workspace_write_file" || name === "workspace_edit_document" || name === "render_report") modified.add(path);
     }
   }
   const readFiles = [...read].filter((f) => !modified.has(f)).sort();
@@ -7276,6 +7351,7 @@ async function refreshSkills() {
     state.skills = Array.isArray(data.skills) ? data.skills : [];
     state.skillsCanManage = Boolean(data.canManage);
     renderSkillsSettingsUI();
+  renderCanvasPaletteSettings();
   } catch {}
 }
 
@@ -8146,6 +8222,7 @@ function appendRestoredAssistantTurn(markdownText) {
   const prose = document.createElement("div");
   prose.className = "md";
   prose.innerHTML = renderMarkdown(markdownText || "");
+  hydrateMarkdown(prose);
   stack.appendChild(prose);
   if (markdownText) {
     const foot = document.createElement("div");

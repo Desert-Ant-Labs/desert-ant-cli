@@ -393,6 +393,10 @@ struct MCPServerConfiguration: Sendable {
             includeLLMTool: true,
             allowDownload: allowDownload
         )
+        let canvasProvider = MCPCanvasToolsProvider(
+            workspace: workspace,
+            readOnly: readOnly
+        )
         let catalogProvider = MCPCatalogResourcesProvider(modelDir: modelDir)
         var effectiveExclude = excludeTools
         if !includeLLMTool {
@@ -403,7 +407,7 @@ struct MCPServerConfiguration: Sendable {
             exclude: effectiveExclude
         )
         let registry = MCPRegistry(
-            toolProviders: [specialistProvider, llmProvider],
+            toolProviders: [specialistProvider, llmProvider, canvasProvider],
             resourceProviders: [catalogProvider],
             promptProviders: [catalogProvider],
             toolFilter: filter

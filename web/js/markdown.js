@@ -2,6 +2,9 @@
  * and reasoning blocks. No external dependencies. */
 
 import { ICONS } from "./icons.js";
+import { renderCanvas, renderStreamingSkeleton, hydrateAll } from "../vendor/ant-canvas.esm.js";
+
+export { hydrateAll as hydrateMarkdown };
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|svg|avif)(\?[^#\s]*)?(#[^\s]*)?$/i;
 const BARE_URL_RE = /(?:https?:\/\/[^\s<>()]+|www\.[^\s<>()]+)/g;
@@ -624,7 +627,20 @@ export function renderMarkdown(source, inheritedRefs = null, options = {}) {
         codeLines.push(l.slice(Math.min(fenceIndent, leadingSpaces(l))));
         i++;
       }
-      if (i < lines.length) i++;
+      const fenceClosed = i < lines.length;
+      if (fenceClosed) i++;
+      const lowerLang = lang.toLowerCase();
+      if (lowerLang === "canvas" || lowerLang === "viz" || lowerLang === "chart") {
+        const rawBlock = codeLines.join("\n");
+        if (isStreaming && !fenceClosed) {
+          out.push(renderStreamingSkeleton(rawBlock));
+        } else {
+          const isDark = typeof document !== "undefined" && document.documentElement.dataset.theme === "dark";
+          const palette = (typeof document !== "undefined" && document.documentElement.dataset.canvasPalette) || "editorial";
+          out.push(renderCanvas(rawBlock, { theme: { preset: isDark ? "dark" : "paper", palette } }));
+        }
+        continue;
+      }
       const nonEmptyLines = codeLines.map((l) => l.trim()).filter(Boolean);
       const soleURLs = nonEmptyLines.length > 0 ? nonEmptyLines.map((l) => extractSoleWebURL(l)) : [];
       if (soleURLs.length > 0 && soleURLs.every(Boolean)) {

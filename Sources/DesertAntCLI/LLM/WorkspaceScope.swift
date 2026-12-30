@@ -709,6 +709,9 @@ struct WorkspaceScope: Sendable, Equatable {
                 )
             )
         }
+        if workspace.writable {
+            defs.append(AntCanvasBridge.renderReportToolDefinition(for: workspace))
+        }
         if workspace.writable && DocumentWorkspaceBridge.workspaceHasRichDocuments(workspace) {
             defs.append(DocumentWorkspaceBridge.editToolDefinition(for: workspace))
         }
@@ -724,6 +727,7 @@ struct WorkspaceScope: Sendable, Equatable {
             || name == "workspace_search_files"
             || name == "workspace_edit_file"
             || name == "workspace_write_file"
+            || name == AntCanvasBridge.renderReportToolName
             || name == DocumentWorkspaceBridge.editToolName
             || name == WorkspaceGit.toolName
     }
@@ -731,6 +735,7 @@ struct WorkspaceScope: Sendable, Equatable {
     static func isMutatingWorkspaceTool(_ name: String) -> Bool {
         name == "workspace_edit_file"
             || name == "workspace_write_file"
+            || name == AntCanvasBridge.renderReportToolName
             || name == DocumentWorkspaceBridge.editToolName
     }
 
@@ -742,7 +747,11 @@ struct WorkspaceScope: Sendable, Equatable {
         do {
             switch call.name {
             case "workspace_list_files":
-                let subdir = stringArg("subdir", in: call.arguments) ?? ""
+                let subdir = stringArg("subdir", in: call.arguments)
+                    ?? stringArg("path", in: call.arguments)
+                    ?? stringArg("dir", in: call.arguments)
+                    ?? stringArg("directory", in: call.arguments)
+                    ?? ""
                 let filter = stringArg("filter", in: call.arguments)
                 let glob = stringArg("glob", in: call.arguments)
                 let limit = max(1, min(1000, intArg("limit", in: call.arguments) ?? Self.maxListEntries))
@@ -1086,6 +1095,10 @@ struct WorkspaceScope: Sendable, Equatable {
                 let plan = try planWrite(call: call, locks: activeLocks)
                 return executePlannedMutation(.write(plan), toolName: call.name, locks: activeLocks, start: start)
 
+            case AntCanvasBridge.renderReportToolName:
+                let plan = try planRenderReport(call: call, locks: activeLocks)
+                return executePlannedMutation(.write(plan), toolName: call.name, locks: activeLocks, start: start)
+
             case DocumentWorkspaceBridge.editToolName:
                 let plan = try DocumentWorkspaceBridge.planDocumentMutation(call: call, in: self, locks: activeLocks)
                 return executePlannedMutation(.write(plan), toolName: call.name, locks: activeLocks, start: start)
@@ -1319,6 +1332,8 @@ struct WorkspaceScope: Sendable, Equatable {
             return .edit(try planEdit(call: call, locks: locks))
         case "workspace_write_file":
             return .write(try planWrite(call: call, locks: locks))
+        case AntCanvasBridge.renderReportToolName:
+            return .write(try planRenderReport(call: call, locks: locks))
         case DocumentWorkspaceBridge.editToolName:
             return .write(try DocumentWorkspaceBridge.planDocumentMutation(call: call, in: self, locks: locks))
         default:
@@ -1772,12 +1787,53 @@ struct WorkspaceScope: Sendable, Equatable {
         )
     }
 
+    func planRenderReport(call: ParsedToolCall, locks: WorkspaceLockStore? = nil) throws -> PlannedWrite {
+        guard let relPath = stringArg("path", in: call.arguments) ?? stringArg("output_path", in: call.arguments),
+              !relPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            throw RunError("Missing required 'path' argument (relative output .html file path).")
+        }
+        let markdown: String
+        if let rawMd = stringArg("markdown", in: call.arguments), !rawMd.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            markdown = rawMd
+        } else if let inputPath = stringArg("input_path", in: call.arguments), !inputPath.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let inURL = try resolve(inputPath)
+            let data = try Self.readBounded(from: inURL, maxBytes: Self.maxWriteBytes, limitLabel: "2MB read")
+            guard let text = String(data: data, encoding: .utf8) else {
+                throw RunError("Input file '\(inputPath)' is not valid UTF-8 text.")
+            }
+            markdown = text
+        } else {
+            throw RunError("Provide either 'markdown' content or an 'input_path' to an existing Markdown file.")
+        }
+
+        let problems = AntCanvasBridge.validateMarkdownBlocks(markdown)
+        if !problems.isEmpty {
+            throw RunError("Invalid ```canvas block(s): " + problems.joined(separator: " | "))
+        }
+
+        let overrides = AntCanvasBridge.ThemeOverrides(
+            preset: stringArg("preset", in: call.arguments),
+            palette: stringArg("palette", in: call.arguments),
+            accent: stringArg("accent", in: call.arguments)
+        )
+        let html = try AntCanvasBridge.compileDocument(
+            markdown: markdown,
+            workspaceRoot: rootURL,
+            overrides: overrides
+        )
+        return try planWrite(path: relPath, content: html, append: false, locks: locks)
+    }
+
     func planWrite(call: ParsedToolCall, locks: WorkspaceLockStore? = nil) throws -> PlannedWrite {
         guard let relPath = stringArg("path", in: call.arguments), !relPath.isEmpty else {
             throw RunError("Missing required 'path' argument.")
         }
         guard let content = stringArg("content", in: call.arguments) else {
             throw RunError("Missing required 'content' argument.")
+        }
+        let ext = URL(fileURLWithPath: relPath).pathExtension.lowercased()
+        if (ext == "html" || ext == "htm") && AntCanvasBridge.containsRawCanvasFence(content) {
+            throw RunError("Raw ```canvas blocks inside .html files will not render in a browser. Call `\(AntCanvasBridge.renderReportToolName)` with `path` and Markdown (`markdown`) containing ```canvas blocks instead; it compiles the standalone offline HTML file automatically.")
         }
         let append = boolArg("append", in: call.arguments) ?? false
         return try planWrite(path: relPath, content: content, append: append, locks: locks)

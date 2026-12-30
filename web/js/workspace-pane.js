@@ -17,6 +17,49 @@
  * ============================================================================ */
 
 import { renderMarkdown, escapeHTML } from "./markdown.js";
+import { hydrateAll, compileDocument } from "../vendor/ant-canvas.esm.js";
+
+function isHtmlFilename(path) {
+  return /\.html?$/i.test(String(path || "").trim());
+}
+
+function supportsPreview(doc) {
+  return Boolean(doc && (doc.isMarkdown || isHtmlFilename(doc.path)));
+}
+
+let cachedCanvasAssetsPromise = null;
+function loadCanvasAssets() {
+  if (!cachedCanvasAssetsPromise) {
+    cachedCanvasAssetsPromise = Promise.all([
+      fetch("/assets/vendor/ant-canvas.css").then((r) => (r.ok ? r.text() : "")).catch(() => ""),
+      fetch("/assets/vendor/ant-canvas.runtime.iife.js").then((r) => (r.ok ? r.text() : "")).catch(() => ""),
+      fetch("/assets/vendor/ant-canvas.bundle.js").then((r) => (r.ok ? r.text() : "")).catch(() => ""),
+    ]).then(([cssText, runtimeJs, bundleJs]) => ({ cssText, runtimeJs, bundleJs }));
+  }
+  return cachedCanvasAssetsPromise;
+}
+
+const ARTIFACT_CSP =
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:;">`;
+
+function buildSandboxedArtifactHtml(rawHtml, bundleJs) {
+  let html = String(rawHtml || "");
+  // If the artifact references ant-canvas, inline the local bundle so it works inside a null-origin sandbox.
+  if (bundleJs) {
+    const inlineTag = `<script>${bundleJs.replace(/<\/script>/gi, "<\\/script>")}<\/script>`;
+    html = html.replace(
+      /<script\b[^>]*\bsrc=["'][^"']*ant-canvas(?:\.bundle|\.iife)?\.js["'][^>]*>\s*<\/script>/gi,
+      inlineTag
+    );
+  }
+  if (/<head\b[^>]*>/i.test(html)) {
+    return html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${ARTIFACT_CSP}`);
+  }
+  if (/<html\b[^>]*>/i.test(html)) {
+    return html.replace(/<html\b[^>]*>/i, (m) => `${m}<head>${ARTIFACT_CSP}</head>`);
+  }
+  return `<!doctype html><html><head><meta charset="utf-8">${ARTIFACT_CSP}</head><body>${html}</body></html>`;
+}
 
 const LOCK_ICON_CLOSED = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>`;
 const LOCK_ICON_OPEN = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.4-2"/></svg>`;
@@ -744,7 +787,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       } else if (doc.status === "applied" && doc.beforeContent !== null) {
         internal.mode = "diff";
       } else {
-        internal.mode = doc.isMarkdown ? "preview" : "file";
+        internal.mode = supportsPreview(doc) ? "preview" : "file";
       }
       render();
     } catch (e) {
@@ -802,7 +845,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       doc.removed = 0;
       internal.editorDraft = doc.content;
       internal.editorDirty = false;
-      internal.mode = doc.isMarkdown ? "preview" : "file";
+      internal.mode = supportsPreview(doc) ? "preview" : "file";
       render();
       if (onFilesChanged) onFilesChanged();
     } catch (e) {
@@ -1079,7 +1122,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       doc.readingMinutes = data.readingMinutes || 0;
       doc.added = 0;
       doc.removed = 0;
-      internal.mode = doc.isMarkdown ? "preview" : "file";
+      internal.mode = supportsPreview(doc) ? "preview" : "file";
       render();
       if (onFilesChanged) onFilesChanged();
     } catch (e) {
@@ -1154,8 +1197,8 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     const hasDiff = (doc.status === "pending" || doc.status === "applied") && doc.beforeContent !== null;
     const modes = [];
     if (hasDiff) modes.push({ id: "diff", label: "Diff" });
-    if (doc.isMarkdown) modes.push({ id: "preview", label: "Preview" });
-    modes.push({ id: "file", label: doc.isMarkdown ? "Source" : "File" });
+    if (supportsPreview(doc)) modes.push({ id: "preview", label: "Preview" });
+    modes.push({ id: "file", label: supportsPreview(doc) ? "Source" : "File" });
     if (internal.workspaceMeta.writable && doc.status !== "pending") {
       modes.push({ id: "edit", label: internal.editorDirty ? "Edit *" : "Edit" });
     }
@@ -1516,6 +1559,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
           (hasDiff
             ? `<button class="ws-doc-action" type="button" data-ws-toggle-highlights title="Toggle change highlights in preview">${internal.showDiffHighlights ? `${EYE_OFF_ICON}<span>Hide changes</span>` : `${EYE_ICON}<span>Show changes</span>`}</button>`
             : "") +
+          `<button class="ws-doc-action" type="button" data-ws-export-html title="Export standalone offline HTML report"><span>Export HTML</span></button>` +
           `<button class="ws-doc-action" type="button" data-ws-copy-doc title="Copy Markdown">${COPY_ICON}<span>Copy</span></button>` +
         `</div>` +
       `</div>`;
@@ -1588,6 +1632,34 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
         agentsNoticeHTML +
         `<article class="ws-md-preview md">${frontMatterHTML}${renderedBlocks}${emptyNotice}</article>` +
       `</div>`;
+    hydrateAll(bodyEl);
+  }
+
+  function renderHtmlArtifactPreview(doc) {
+    if (hunkNavEl) hunkNavEl.hidden = true;
+    syncSubbarVisibility();
+    const rawHtml = doc.afterContent ?? doc.content ?? "";
+    const fileName = String(doc.path || "artifact.html").split("/").pop();
+    bodyEl.innerHTML =
+      `<div class="ws-html-preview-shell">` +
+        `<div class="ws-html-bar">` +
+          `<div class="ws-html-bar-left">` +
+            `<strong class="ws-html-name">${escapeHTML(fileName)}</strong>` +
+            `<span class="ws-html-badge" title="Runs in an isolated null-origin iframe with network blocked">Sandboxed</span>` +
+          `</div>` +
+          `<div class="ws-html-bar-actions">` +
+            `<button class="ws-doc-action" type="button" data-ws-html-reload title="Reload preview"><span>Reload</span></button>` +
+            `<button class="ws-doc-action" type="button" data-ws-html-download title="Download standalone HTML"><span>Download</span></button>` +
+          `</div>` +
+        `</div>` +
+        `<iframe class="ws-html-iframe" sandbox="allow-scripts allow-downloads allow-modals" referrerpolicy="no-referrer" title="${escapeHTML(fileName)}"></iframe>` +
+      `</div>`;
+    const frame = bodyEl.querySelector(".ws-html-iframe");
+    loadCanvasAssets().then(({ bundleJs }) => {
+      if (frame && frame.isConnected) {
+        frame.srcdoc = buildSandboxedArtifactHtml(rawHtml, bundleJs);
+      }
+    });
   }
 
   function renderEditView(doc) {
@@ -1632,7 +1704,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
         e.stopPropagation();
         if (internal.editorDirty && !window.confirm("Discard unsaved edits?")) return;
         internal.editorDirty = false;
-        internal.mode = doc.isMarkdown ? "preview" : "file";
+        internal.mode = supportsPreview(doc) ? "preview" : "file";
         render();
       }
     });
@@ -1640,7 +1712,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     cancelBtn?.addEventListener("click", () => {
       if (internal.editorDirty && !window.confirm("Discard unsaved edits?")) return;
       internal.editorDirty = false;
-      internal.mode = doc.isMarkdown ? "preview" : "file";
+      internal.mode = supportsPreview(doc) ? "preview" : "file";
       render();
     });
 
@@ -1955,6 +2027,8 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       renderDiffView(doc);
     } else if (internal.mode === "preview" && doc.isMarkdown) {
       renderMarkdownPreview(doc);
+    } else if (internal.mode === "preview" && isHtmlFilename(doc.path)) {
+      renderHtmlArtifactPreview(doc);
     } else {
       renderFileView(doc);
     }
@@ -1986,7 +2060,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     if (!doc) return;
     if (internal.mode === "diff" || internal.mode === "history" || internal.mode === "edit") {
-      internal.mode = doc.isMarkdown ? "preview" : "file";
+      internal.mode = supportsPreview(doc) ? "preview" : "file";
       render();
     }
     requestAnimationFrame(() => {
@@ -2046,7 +2120,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       doc.readingMinutes = data.readingMinutes || 0;
       doc.added = 0;
       doc.removed = 0;
-      internal.mode = doc.isMarkdown ? "preview" : "file";
+      internal.mode = supportsPreview(doc) ? "preview" : "file";
       render();
       if (onFilesChanged) onFilesChanged();
     } catch (e) {
@@ -2094,7 +2168,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     doc.added = 0;
     doc.removed = 0;
     if (internal.mode === "diff") {
-      internal.mode = doc.isMarkdown ? "preview" : "file";
+      internal.mode = supportsPreview(doc) ? "preview" : "file";
     }
     render();
   });
@@ -2211,6 +2285,62 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
             span.textContent = "Copied";
             setTimeout(() => { span.textContent = "Copy"; }, 1400);
           }
+        });
+      }
+      return;
+    }
+
+    const exportHtmlBtn = e.target.closest("[data-ws-export-html]");
+    if (exportHtmlBtn && internal.activePath) {
+      const doc = internal.docs.get(internal.activePath);
+      if (doc) {
+        const md = doc.afterContent ?? doc.content ?? "";
+        const stem = String(doc.path || "report").split("/").pop().replace(/\.[^.]+$/, "") || "report";
+        const isDark = document.documentElement.dataset.theme === "dark";
+        loadCanvasAssets().then(({ cssText, runtimeJs }) => {
+          const html = compileDocument(md, {
+            cssText,
+            runtimeJs,
+            theme: { preset: isDark ? "dark" : "paper" },
+          });
+          const blob = new Blob([html], { type: "text/html;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = `${stem}.html`;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
+        });
+      }
+      return;
+    }
+
+    const reloadHtmlBtn = e.target.closest("[data-ws-html-reload]");
+    if (reloadHtmlBtn && internal.activePath) {
+      const doc = internal.docs.get(internal.activePath);
+      if (doc) renderHtmlArtifactPreview(doc);
+      return;
+    }
+
+    const dlHtmlBtn = e.target.closest("[data-ws-html-download]");
+    if (dlHtmlBtn && internal.activePath) {
+      const doc = internal.docs.get(internal.activePath);
+      if (doc) {
+        const rawHtml = doc.afterContent ?? doc.content ?? "";
+        const fileName = String(doc.path || "artifact.html").split("/").pop() || "artifact.html";
+        loadCanvasAssets().then(({ bundleJs }) => {
+          const standalone = buildSandboxedArtifactHtml(rawHtml, bundleJs);
+          const blob = new Blob([standalone], { type: "text/html;charset=utf-8" });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement("a");
+          a.href = url;
+          a.download = fileName;
+          document.body.appendChild(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1000);
         });
       }
       return;

@@ -493,6 +493,9 @@ enum ChatStatusFile {
         case "workspace_edit_file":
             if let p = stringArg("path", "file") { return "Editing \(displayPath(p))" }
             return "Editing file"
+        case AntCanvasBridge.renderReportToolName:
+            if let p = stringArg("path", "output_path") { return "Rendering report \(displayPath(p))" }
+            return "Rendering HTML report"
         case DocumentWorkspaceBridge.editToolName:
             if let p = stringArg("path", "file") { return "Editing document \(displayPath(p))" }
             return "Editing document"

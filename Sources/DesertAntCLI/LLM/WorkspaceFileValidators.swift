@@ -508,6 +508,10 @@ enum WorkspaceFileValidators {
         case "sh", "bash": return shellProblems(text)
         case "toml": return tomlProblems(text)
         case "yml", "yaml": return yamlProblems(text)
+        case "md", "markdown":
+            var list = HarnessEngine.checkFile(path: path, before: "", after: text).problems
+            list.append(contentsOf: AntCanvasBridge.validateMarkdownBlocks(text))
+            return Array(list.prefix(maxProblems))
         default: return HarnessEngine.checkFile(path: path, before: "", after: text).problems
         }
     }
@@ -515,7 +519,7 @@ enum WorkspaceFileValidators {
     static func newProblems(before: String, after: String, path: String, workspaceRoot: URL? = nil) -> [String] {
         let ext = (path as NSString).pathExtension.lowercased()
         switch ext {
-        case "py", "sh", "bash", "toml", "yml", "yaml":
+        case "py", "sh", "bash", "toml", "yml", "yaml", "md", "markdown":
             let known = Set(problems(in: before, path: path, workspaceRoot: workspaceRoot))
             return Array(problems(in: after, path: path, workspaceRoot: workspaceRoot).filter { !known.contains($0) }.prefix(maxProblems))
         default:
