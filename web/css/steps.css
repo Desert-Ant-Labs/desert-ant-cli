@@ -353,6 +353,7 @@
 }
 
 /* Single-step headless mode (matches Swarm StepDetail(headless: calls.count == 1)) */
+.steps-group[data-single="true"] .tool-card > .tool-head-row,
 .steps-group[data-single="true"] .tool-card > .tool-head,
 .steps-group[data-single="true"] .tool-card > .tool-tail-preview {
   display: none;
@@ -447,11 +448,19 @@
   box-shadow: none;
 }
 
-.tool-head {
+.tool-head-row {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
+}
+
+.tool-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 1 1 auto;
+  min-width: 0;
   padding: 2px 0;
   background: transparent;
   border: 0;

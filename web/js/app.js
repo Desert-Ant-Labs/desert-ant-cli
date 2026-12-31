@@ -76,6 +76,7 @@ import {
   stepIconForTool,
   appendToolCard,
   updateToolCard,
+  upsertSketchCard,
   mountInlineCommandApproval,
   mountInlinePlanApproval,
   askGitApprovalOnCard,
@@ -134,6 +135,7 @@ function applyCanvasPalette(name) {
     card.dataset.avTheme = dark ? "dark" : "light";
     card.setAttribute("style", avVars);
   });
+  workspacePane?.syncScratchpadTheme?.();
 }
 
 function renderCanvasPaletteSettings() {
@@ -219,6 +221,7 @@ function applyTheme(mode) {
   }
   syncThemeSettingsUI();
   renderCanvasPaletteSettings();
+  workspacePane?.syncScratchpadTheme?.();
 }
 
 // --- Initialization --------------------------------------------------------
@@ -233,6 +236,7 @@ function init() {
   el("sessions-close").innerHTML = ICONS.x;
   el("cron-btn").innerHTML = `${ICONS.clock}<span class="bench-btn-label">Schedule</span><span class="cron-btn-count" id="cron-btn-count" hidden>0</span>`;
   el("cron-close").innerHTML = ICONS.x;
+  el("scratchpad-btn").innerHTML = `${ICONS.spark}<span class="bench-btn-label">Scratchpad</span><span class="sp-btn-count" id="sp-btn-count" hidden>0</span>`;
   el("files-pane-btn").innerHTML = `${ICONS.folder}<span class="bench-btn-label">Files</span>`;
   el("ws-pane-close").innerHTML = ICONS.x;
   el("record-btn").innerHTML = ICONS.record;
@@ -292,6 +296,36 @@ function init() {
     onFilesChanged: () => fetchWorkspace(),
     onAttachFile: (path) => toggleWorkspaceFileAttachment(path),
     isFileAttached: (path) => isWorkspaceFileAttached(path),
+    showToast,
+    onScratchpadCountChange: (count, activeId) => {
+      const btn = el("scratchpad-btn");
+      const badge = el("sp-btn-count");
+      if (btn) btn.hidden = count <= 0;
+      if (badge) {
+        badge.textContent = String(count);
+        badge.hidden = count <= 0;
+      }
+      document.querySelectorAll(".sp-thread-card").forEach((c) => {
+        const isCur = Boolean(activeId && c.dataset.spCardId === activeId);
+        c.classList.toggle("is-active", isCur);
+      });
+    },
+    onAskScratchpadFix: (sketch, err) => {
+      if (!sketch?.id) return;
+      const cleanMsg = String(err?.message || "Script error")
+        .replace(/[\r\n\t\x00-\x1f]+/g, " ")
+        .trim()
+        .slice(0, 180);
+      const lineInfo = Number(err?.line) > 0 ? ` on line ${Math.trunc(Number(err.line))}` : "";
+      const fixPrompt = `Fix the runtime error in scratchpad "${sketch.id}": "${cleanMsg}"${lineInfo}. Patch incrementally with id + old_string + new_string.`;
+      const input = el("input");
+      if (!input) return;
+      // Prefill for user confirmation instead of blind auto-submit from untrusted iframe error events.
+      input.value = fixPrompt;
+      autoGrowInput();
+      input.focus();
+      showToast("Ready to send fix (press Enter to confirm)");
+    },
     onToggleProtect: async (path, { exactMatch, globMatch }) => {
       if (exactMatch) {
         const ok = await updatePermissions({ removeProtected: exactMatch });
@@ -326,6 +360,7 @@ function init() {
   fetchModels();
   fetchWorkspace();
   initTools();
+  workspacePane?.refreshScratchpad?.();
 
   const viewParam = new URLSearchParams(window.location.search).get("view");
   if (viewParam === "benchmark") {
@@ -424,6 +459,10 @@ function bindEvents() {
   el("new-chat-btn").addEventListener("click", clearChat);
   el("toolbar-toggle-btn")?.addEventListener("click", () => {
     applyToolbarMinimized(!state.toolbarMinimized);
+  });
+  el("scratchpad-btn")?.addEventListener("click", () => {
+    benchmark?.close();
+    workspacePane?.toggleScratchpad();
   });
   el("files-pane-btn")?.addEventListener("click", () => {
     benchmark?.close();
@@ -1927,6 +1966,7 @@ function updateWorkspacePill(ws) {
   workspacePane?.setWorkspaceFiles(state.workspace.files);
   void refreshSkills();
   workspacePane?.setWorkspaceMeta?.({
+    active: Boolean(state.workspace.active),
     writable: state.workspace.writable,
     hasAgentsFile: state.workspace.hasAgentsFile,
     agentsPath: state.workspace.agentsPath,
@@ -1967,7 +2007,7 @@ function updateWorkspacePill(ws) {
       emptyFilesBtn.innerHTML = `${ICONS.folder}<span>Open ${escapeHTML(state.workspace.displayName)}</span>`;
     }
   }
-  if (!state.workspace.active) {
+  if (!state.workspace.active && !workspacePane?.isScratchpadOpen?.()) {
     workspacePane?.close();
   }
   syncOptionsPopover();
@@ -3369,8 +3409,10 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
   };
 
   try {
-    const tools = activeToolDefinitions(effectiveMode);
+    const allTurnTools = activeToolDefinitions(effectiveMode);
     let retriedOverflowThisTurn = false;
+    let retriedScratchpadNudge = false;
+    let pendingScratchpadNudge = null;
     const latestUserPrompt = (() => {
       for (let i = state.messages.length - 1; i >= 0; i--) {
         if (state.messages[i]?.role === "user") {
@@ -3384,6 +3426,15 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       }
       return "";
     })();
+
+    const wantsScratchpad =
+      /\b(scratchpad|sketch|interactive|simulator|calculator|widget|sliders?|wireframe|mockup|prototype|svg|animat(?:e|ion)|playground|explainer|mini app|web app)\b/i.test(latestUserPrompt || "") ||
+      Boolean(workspacePane?.isScratchpadOpen?.()) ||
+      state.messages.some((m) => m?.role === "tool" && m?.name === "scratchpad");
+    const tools = wantsScratchpad
+      ? allTurnTools
+      : allTurnTools.filter((t) => t?.function?.name !== "scratchpad");
+    const hasScratchpadTool = tools.some((t) => t?.function?.name === "scratchpad");
 
     let forceSynthesisNext = false;
     let toolLoopReason = null;
@@ -3400,26 +3451,50 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
       let roundUsage = null;
       partialAnswer = "";
       const apiMessages = [];
+      const activeScratchpadNudge = pendingScratchpadNudge;
+      pendingScratchpadNudge = null;
       let systemContent = buildSessionSystemPrompt(isFinalSynthesisRound ? [] : tools, effectiveMode);
-      if (/\b(chart|graph|plot|dashboard|visuali|kpi|pareto|scatter|donut|bar chart|line chart|html report|interactive table|interactive report|infographic|ant-canvas|compare|comparison|breakdown|trend|metrics|csv|spreadsheet|board pack|summary report)\b/i.test(latestUserPrompt || "")) {
+      if (/\b(chart|graph|plot|dashboard|visuali|kpi|pareto|scatter|donut|bar chart|line chart|html report|interactive table|interactive report|infographic|ant-canvas|compare|comparison|breakdown|trend|metrics|csv|spreadsheet|board pack|summary report|diagram|flowchart|architecture|pipeline|workflow|state machine|sketch|scratchpad|widget|interactive|simulator|calculator|wireframe|mockup|draw|svg|explainer)\b/i.test(latestUserPrompt || "")) {
+        const scratchpadGuide = hasScratchpadTool
+          ? "2. `scratchpad` tool ONLY for interactive calculators, simulators, sliders, estimators, or freeform custom SVG drawings (opens live in the side pane without touching git files; NEVER use for plain charts or flow diagrams):\n" +
+            "- DEFAULT for interactive tools (`kind: \"app\"`): pass structured `title`, optional `subtitle`, `controls`, optional `presets`, and `compute` (pure JS body returning `{ kpis, chart, charts, table, note }`). Desert Ant renders the full UI, teal sliders, segmented pills, switches, preset chips, Reset button, dark mode, and live charts automatically.\n" +
+            "- Control objects: slider `{ id, label, min, max, step, value, prefix, unit }`, segmented pills `{ id, label, options: [2, 4, 8, 16], value, unit }`, or switch `{ id, label, type: \"toggle\", value: true }`. Every control `id` is available directly as a typed JS variable inside `compute` (do not call `document.getElementById`) along with `state`, `fmt(n, d)` (for numbers/GB/ms), and `usd(n, d)` (for dollars only).\n" +
+            "- Example `scratchpad` call: `{\"title\":\"Savings Growth\",\"controls\":[{\"id\":\"principal\",\"label\":\"Principal\",\"min\":1000,\"max\":100000,\"step\":1000,\"value\":10000,\"prefix\":\"$\"},{\"id\":\"rate\",\"label\":\"Rate\",\"options\":[3,5,7,10],\"value\":7,\"unit\":\"%\"}],\"compute\":\"const labels=[],values=[]; for(let y=0;y<=10;y++){labels.push('Yr '+y);values.push(Math.round(principal*Math.pow(1+rate/100,y)));} const t=values[values.length-1]; return {kpis:[{label:'Total',value:usd(t),hero:true},{label:'Gain',value:usd(t-principal)}],chart:{type:'line',title:'Growth',unit:'$',labels,values}};\"}`\n" +
+            "- For custom vector illustrations use `kind: \"svg\"` with `content` using `var(--av-bg)`, `var(--av-surface)`, `var(--av-border)`, `var(--av-ink)`, `var(--av-muted)`, `var(--av-s1)`. Only use `kind: \"html\"` with `content` for freeform custom canvas animations or games (no external URLs).\n" +
+            "- On follow-up tweaks to an interactive app, pass `id` with just the updated `controls`, `presets`, and/or `compute` fields (untouched sections are preserved automatically). For `svg` or `html` sketches, patch incrementally with `id` + `old_string` + `new_string`.\n"
+          : "";
         const canvasHint =
-          "To show charts, KPI tiles, or interactive tables inline in your reply, emit a fenced ```canvas block. Never put ```canvas blocks inside raw HTML via workspace_write_file. To save a standalone offline HTML report file, always call `render_report` with `path` and Markdown (`markdown`) containing ```canvas blocks:\n" +
+          "Visual output (choose the lightest option that fits):\n" +
+          "1. Inline ```canvas block for charts, KPIs, tables, and architecture/flow diagrams (rendered live in chat; never put ```canvas inside raw HTML):\n" +
           "```canvas\n" +
           "type: bar\n" +
-          "title: Q4 Revenue\n" +
-          "unit: K\n" +
-          "| Region | Q4 |\n" +
+          "title: Q4 Latency\n" +
+          "unit: ms\n" +
+          "palette: focus\n" +
+          "| Engine | Latency |\n" +
           "| --- | --- |\n" +
-          "| EMEA | 340 |\n" +
-          "| US | 265 |\n" +
+          "| Desert Ant | 18 |\n" +
+          "| Rival A | 42 |\n" +
           "```\n" +
-          "Types: `kpi` (`| Metric | Value | Delta | Note |`; add `Spark` only for real sequential time series, never for categorical comparisons), `bar`, `column`, `line`, `area`, `scatter` (`| Label | X | Y | Group |`, `x:`, `y:`, `frontier: up-left`; include `Group` column to color-code categories), `donut`, `stack`, `table` (`databars: true`, `heatmap: true`), `callout`, `grid` (panels separated by `---`). Color hierarchy follows column order (col 1 = Teal primary, col 2 = Terracotta secondary, col 3 = Warm Sand tertiary, cols 4+ = grayscale): put the primary subject in column 1, and use `palette: focus` for hero-vs-rivals benchmarks so rivals stay grayscale. Only chart real numbers from the user or workspace files.";
+          "```canvas\n" +
+          "type: flow\n" +
+          "title: Request Pipeline\n" +
+          "direction: lr\n" +
+          "---\n" +
+          "((Client)) -> [API Gateway | accent]: HTTPS -> [(Database)]\n" +
+          "```\n" +
+          "Types: `kpi` (`| Metric | Value | Delta | Note |`; add `Spark` only for sequential time series), `bar`, `column`, `line`, `area`, `scatter` (`| Label | X | Y | Group |`, `frontier: up-left`), `donut`, `stack`, `table` (`databars: true`, `heatmap: true`), `flow` (shapes `[Box]`, `(Pill)`, `((Circle))`, `{Diamond}`, `[(DB)]`; tones `| accent`, `| positive`, `| warning`, `| negative`, `| muted`; `group Name { ... }`; `-->` dashed), `callout`, `grid` (panels separated by `---`). Put the primary/hero row or column first; use `palette: focus` for hero-vs-rivals benchmarks. Only chart real numbers.\n" +
+          scratchpadGuide +
+          "3. `render_report` tool to compile a multi-section Markdown report with ```canvas blocks into a standalone offline `.html` file in the workspace.";
         systemContent = systemContent ? `${systemContent}\n\n${canvasHint}` : canvasHint;
       }
       if (systemContent) {
         apiMessages.push({ role: "system", content: systemContent });
       }
       apiMessages.push(...state.messages);
+      if (activeScratchpadNudge) {
+        apiMessages.push(...activeScratchpadNudge);
+      }
       if (isFinalSynthesisRound) {
         apiMessages.push({
           role: "user",
@@ -3459,6 +3534,9 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
           apiMessages.length = 0;
           if (systemContent) apiMessages.push({ role: "system", content: systemContent });
           apiMessages.push(...state.messages);
+          if (activeScratchpadNudge) {
+            apiMessages.push(...activeScratchpadNudge);
+          }
           if (isFinalSynthesisRound) {
             apiMessages.push({
               role: "user",
@@ -3889,6 +3967,34 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
         finalizeThinkDisplay(finalThinking, false);
       }
 
+      // Small-model tool-call rescue: if the user asked for an interactive scratchpad/calculator/simulator
+      // and the model dumped raw code in chat prose instead of invoking the scratchpad tool, issue one
+      // lightweight transient nudge so it calls the tool cleanly without polluting conversation history.
+      if (
+        hasScratchpadTool &&
+        round === 0 &&
+        !retriedScratchpadNudge &&
+        !isFinalSynthesisRound &&
+        !loopDetectedInfo &&
+        roundToolCalls.length === 0 &&
+        parts.answer &&
+        /\b(scratchpad|interactive|calculator|simulator|sliders?|widget|custom svg)\b/i.test(latestUserPrompt || "") &&
+        /(?:```(?:scratchpad|html|svg|app|javascript|js|python|jsx|tsx)|<scratchpad\b|<svg\b)/i.test(parts.answer)
+      ) {
+        retriedScratchpadNudge = true;
+        pendingScratchpadNudge = [
+          { role: "assistant", content: parts.answer.slice(0, 1200) },
+          {
+            role: "user",
+            content:
+              "Call the `scratchpad` tool now instead of printing code in chat. For interactive apps pass structured `title`, `controls`, and `compute` (pure JS returning `{ kpis, chart }`); for SVG pass `kind: \"svg\"` and `content`.",
+          },
+        ];
+        proseEl.innerHTML = "";
+        setPhase("Opening Scratchpad...");
+        continue;
+      }
+
       if (roundToolCalls.length > 0 && !isFinalSynthesisRound && !loopDetectedInfo) {
         state.messages.push({
           role: "assistant",
@@ -3934,12 +4040,15 @@ async function runAssistantResponse({ forcePlanMode = false, transcriptUserText 
             entry.ok = result.ok;
             entry.declined = Boolean(result.declined);
             updateToolCard(card, result);
+            if (result.ok && result.scratchpad) {
+              upsertSketchCard(stack, proseEl, result.scratchpad);
+            }
             if (!result.ok && !result.declined) {
               setStepsOpen(true);
             }
             syncStepsSummary(true);
             toolRuns.push({ name: call.function.name, elapsedMs: result.elapsedMs, ok: result.ok });
-            if (result.ok && (call.function.name === "workspace_edit_file" || call.function.name === "workspace_write_file" || call.function.name === "workspace_edit_document" || call.function.name === "render_report" || call.function.name === "workspace_git")) {
+            if (result.ok && (call.function.name === "workspace_edit_file" || call.function.name === "workspace_write_file" || call.function.name === "workspace_edit_document" || call.function.name === "render_report" || call.function.name === "scratchpad" || call.function.name === "workspace_git")) {
               toolRepeatCounts.clear();
             } else {
               const callKey = `${call.function.name}:${String(call.function.arguments || "").trim()}`;
@@ -4163,6 +4272,49 @@ async function runToolCallWithApproval(call, card, signal, hooks = null) {
       : (call?.function?.arguments || {});
   } catch {
     args = {};
+  }
+
+  // Ephemeral interactive Scratchpad (HTML/SVG/AntCanvas). Never touches git/workspace files,
+  // so it runs immediately in every mode (including Plan mode and with no folder connected).
+  if (name === "scratchpad") {
+    try {
+      const resp = await fetch("/v1/scratchpad", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(args),
+        signal,
+      });
+      const text = await resp.text();
+      let data = null;
+      try { data = JSON.parse(text); } catch {}
+      if (!resp.ok || !data?.ok) {
+        return {
+          ok: false,
+          content: data?.result ? JSON.stringify(data.result) : text,
+          elapsedMs: Math.round(performance.now() - t0),
+        };
+      }
+      const sketch = data.sketch || null;
+      if (sketch) {
+        workspacePane?.openScratchpad(sketch, { autoFromTool: true });
+      }
+      return {
+        ok: true,
+        badgeText: sketch ? `v${sketch.version}` : `${Math.round(performance.now() - t0)}ms`,
+        content: JSON.stringify(data.result || { ok: true, id: sketch?.id }),
+        elapsedMs: Math.round(performance.now() - t0),
+        scratchpadId: sketch?.id || null,
+        scratchpad: sketch,
+        viewLabel: "Open",
+      };
+    } catch (err) {
+      if (signal?.aborted || err?.name === "AbortError") throw err;
+      return {
+        ok: false,
+        content: JSON.stringify({ error: err?.message || String(err) }),
+        elapsedMs: Math.round(performance.now() - t0),
+      };
+    }
   }
 
   // Fail-closed Plan mode enforcement in Web Chat (uses per-turn effectiveMode without mutating state.mode).
@@ -5009,6 +5161,7 @@ const SLASH_COMMANDS = [
   { name: "/clear", args: "", desc: "Clear conversation" },
   { name: "/mode", args: "[plan|ask|auto-edit]", desc: "Switch between Plan first, Ask, and Auto-edit (Shift+Tab)" },
   { name: "/skills", args: "", desc: "Show reusable writing and coding slash skills" },
+  { name: "/scratchpad", args: "", desc: "Open the interactive Scratchpad pane" },
   { name: "/files", args: "", desc: "Toggle the file pane" },
   { name: "/schedule", args: "", desc: "Manage scheduled local tasks" },
   { name: "/git", args: "[status|diff|log|branch]", desc: "Inspect Git status, diff, or log" },
@@ -5037,6 +5190,7 @@ const SLASH_ALIASES = {
   "/plan": "/mode",
   "/history": "/sessions",
   "/cron": "/schedule",
+  "/sketch": "/scratchpad",
 };
 
 function closeSlashPopover() {
@@ -5651,6 +5805,11 @@ function runSlashCommand(cmd, arg) {
       }
       benchmark?.close();
       workspacePane.toggle();
+      return;
+
+    case "/scratchpad":
+      benchmark?.close();
+      workspacePane?.toggleScratchpad();
       return;
 
     case "/agents":

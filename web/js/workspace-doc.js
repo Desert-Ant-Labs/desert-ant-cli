@@ -26,25 +26,41 @@ export function loadCanvasAssets() {
 }
 
 const ARTIFACT_CSP =
-  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:;">`;
+  `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline' blob: data:; style-src 'unsafe-inline' data:; img-src data: blob:; font-src data:; form-action 'none'; base-uri 'none'; worker-src 'none';">`;
 
 export function buildSandboxedArtifactHtml(rawHtml, bundleJs) {
-  let html = String(rawHtml || "");
+  let html = String(rawHtml || "").replace(/^\s*<!doctype\b[^>]*>/i, "").trim();
   // If the artifact references ant-canvas, inline the local bundle so it works inside a null-origin sandbox.
   if (bundleJs) {
-    const inlineTag = `<script>${bundleJs.replace(/<\/script>/gi, "<\\/script>")}<\/script>`;
+    const inlineTag = `<script>${bundleJs.replace(/<\/script/gi, "<\\/script")}<\/script>`;
     html = html.replace(
       /<script\b[^>]*\bsrc=["'][^"']*ant-canvas(?:\.bundle|\.iife)?\.js["'][^>]*>\s*<\/script>/gi,
-      inlineTag
+      () => inlineTag
     );
   }
-  if (/<head\b[^>]*>/i.test(html)) {
-    return html.replace(/<head\b[^>]*>/i, (m) => `${m}\n${ARTIFACT_CSP}`);
+  // Always emit our fixed strict-CSP prologue FIRST before any untrusted bytes so
+  // comment/raw-text `<head>` patterns cannot disable CSP.
+  let headExtras = "";
+  let bodyHtml = html;
+  if (/<(?:html|head|body)\b/i.test(html)) {
+    const headMatch = html.match(/<head\b[^>]*>([\s\S]*?)<\/head\s*>/i);
+    if (headMatch) {
+      const headBody = headMatch[1].replace(/<!--[\s\S]*?-->/g, "");
+      // Preserve styles, titles, and inline scripts (without src=) while keeping our fixed CSP first.
+      const safeTags = headBody.match(/<(?:style|title)\b[^>]*>[\s\S]*?<\/(?:style|title)\s*>|<script\b(?![^>]*\bsrc\s*=)[^>]*>[\s\S]*?<\/script\s*>/gi);
+      if (safeTags) headExtras = safeTags.join("\n");
+    }
+    const bodyMatch = html.match(/<body\b[^>]*>([\s\S]*?)<\/body\s*>/i);
+    if (bodyMatch) {
+      bodyHtml = bodyMatch[1].trim();
+    } else {
+      bodyHtml = html
+        .replace(/<head\b[^>]*>[\s\S]*?<\/head\s*>/gi, "")
+        .replace(/<\/?(?:html|head|body)\b[^>]*>/gi, "")
+        .trim();
+    }
   }
-  if (/<html\b[^>]*>/i.test(html)) {
-    return html.replace(/<html\b[^>]*>/i, (m) => `${m}<head>${ARTIFACT_CSP}</head>`);
-  }
-  return `<!doctype html><html><head><meta charset="utf-8">${ARTIFACT_CSP}</head><body>${html}</body></html>`;
+  return `<!doctype html><html><head><meta charset="utf-8">${ARTIFACT_CSP}${headExtras}</head><body>${bodyHtml}</body></html>`;
 }
 
 export function splitLines(text) {

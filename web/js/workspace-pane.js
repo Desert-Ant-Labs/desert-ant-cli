@@ -27,6 +27,7 @@ import {
 } from "./workspace-doc.js";
 import { renderFilesBrowserView as renderFilesBrowser } from "./workspace-browser.js";
 import { createFilePicker, buildOutlinePopoverHTML, bindOutlinePopovers } from "./workspace-pickers.js";
+import { createScratchpadController } from "./scratchpad-pane.js";
 
 export { parseFrontMatter, computeFullLineOps, segmentMarkdownBlocks };
 
@@ -47,7 +48,15 @@ const CHEVRON_DOWN_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill=
 const ATTACH_ICON = `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5l-8.5 8.5a5 5 0 0 1-7.07-7.07l9.2-9.2a3.3 3.3 0 1 1 4.67 4.67l-9.2 9.2a1.65 1.65 0 0 1-2.34-2.34L16 7"/></svg>`;
 const PLUS_ICON = `<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>`;
 
-export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachFile, isFileAttached } = {}) {
+export function createWorkspacePane({
+  onFilesChanged,
+  onToggleProtect,
+  onAttachFile,
+  isFileAttached,
+  onScratchpadCountChange,
+  onAskScratchpadFix,
+  showToast,
+} = {}) {
   const paneEl = document.getElementById("workspace-pane");
   const resizeEl = document.getElementById("ws-pane-resize");
   const closeBtn = document.getElementById("ws-pane-close");
@@ -99,10 +108,10 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     open: false,
     files: [],
     filesLoaded: false,
-    workspaceMeta: { writable: false, hasAgentsFile: false, agentsPath: null, agentsWords: 0 },
+    workspaceMeta: { active: false, writable: false, hasAgentsFile: false, agentsPath: null, agentsWords: 0 },
     recent: new Map(), // path -> docState
     activePath: null,
-    mode: "preview", // "diff" | "preview" | "file" | "edit" | "history" | "agents-setup" | "files"
+    mode: "preview", // "diff" | "preview" | "file" | "edit" | "history" | "agents-setup" | "files" | "scratchpad"
     showDiffHighlights: true,
     fileFilter: "",
     expandedFolds: new Set(),
@@ -164,11 +173,45 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
         : "Always ask before editing this file, even in Auto-edit mode";
   }
 
+  const scratchpad = createScratchpadController({
+    onRequestRender: () => {
+      if (internal.open && internal.mode === "scratchpad") render();
+    },
+    onCountChange: (count, activeId) => {
+      if (onScratchpadCountChange) onScratchpadCountChange(count, activeId);
+    },
+    onWorkspaceSaved: async () => {
+      if (onFilesChanged) await onFilesChanged();
+    },
+    onAskFix: (sketch, err) => {
+      if (onAskScratchpadFix) onAskScratchpadFix(sketch, err);
+    },
+    onClose: () => setOpen(false),
+    onOpenFiles: () => {
+      if (internal.editorDirty && !window.confirm("Discard unsaved edits?")) return;
+      internal.editorDirty = false;
+      internal.mode = "files";
+      render();
+    },
+    isWorkspaceActive: () => Boolean(internal.workspaceMeta.active),
+    isWorkspaceWritable: () => Boolean(internal.workspaceMeta.active && internal.workspaceMeta.writable),
+    showToast,
+  });
+
+  function syncToolbarPressed() {
+    const filesBtn = document.getElementById("files-pane-btn");
+    if (filesBtn) filesBtn.setAttribute("aria-pressed", String(internal.open && internal.mode !== "scratchpad"));
+    const spBtn = document.getElementById("scratchpad-btn");
+    if (spBtn) spBtn.setAttribute("aria-pressed", String(internal.open && internal.mode === "scratchpad"));
+  }
+
   function setOpen(flag) {
     internal.open = Boolean(flag);
     if (!internal.open) {
       filePicker.close();
       outlinePopovers.closeAll();
+      scratchpad.closeMenus({ includeSaveBar: true });
+      scratchpad.cancelPendingCaptures();
     }
     if (!paneEl) return;
     paneEl.hidden = !internal.open;
@@ -178,8 +221,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     } else if (!internal.open) {
       document.body.style.removeProperty("--ws-pane-width");
     }
-    const headerBtn = document.getElementById("files-pane-btn");
-    if (headerBtn) headerBtn.setAttribute("aria-pressed", String(internal.open));
+    syncToolbarPressed();
   }
 
   function setWorkspaceFiles(files) {
@@ -205,7 +247,10 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   }
 
   function setWorkspaceMeta(meta) {
+    const prevActive = internal.workspaceMeta.active;
+    const prevWritable = internal.workspaceMeta.writable;
     internal.workspaceMeta = {
+      active: meta?.active !== undefined ? Boolean(meta.active) : internal.workspaceMeta.active,
       writable: Boolean(meta?.writable),
       hasAgentsFile: Boolean(meta?.hasAgentsFile),
       agentsPath: meta?.agentsPath || null,
@@ -218,6 +263,12 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     renderAgentsButton();
     if (internal.mode === "files") {
       renderFilesBrowserView();
+    } else if (
+      internal.mode === "scratchpad" &&
+      internal.open &&
+      (prevActive !== internal.workspaceMeta.active || prevWritable !== internal.workspaceMeta.writable)
+    ) {
+      render();
     }
   }
 
@@ -235,6 +286,8 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     internal.lastClickedSourceLine = null;
     internal.editorDraft = "";
     internal.editorDirty = false;
+    if (internal.mode === "scratchpad") internal.mode = "preview";
+    scratchpad.clearTransientState();
     setOpen(false);
   }
 
@@ -1181,7 +1234,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
             `<button class="ws-doc-action" type="button" data-ws-html-download title="Download standalone HTML"><span>Download</span></button>` +
           `</div>` +
         `</div>` +
-        `<iframe class="ws-html-iframe" sandbox="allow-scripts allow-downloads allow-modals" referrerpolicy="no-referrer" title="${escapeHTML(fileName)}"></iframe>` +
+        `<iframe class="ws-html-iframe" sandbox="allow-scripts" referrerpolicy="no-referrer" title="${escapeHTML(fileName)}"></iframe>` +
       `</div>`;
     const frame = bodyEl.querySelector(".ws-html-iframe");
     loadCanvasAssets().then(({ bundleJs }) => {
@@ -1365,6 +1418,36 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
   }
 
   function render() {
+    const isScratchpad = internal.mode === "scratchpad";
+    if (paneEl) {
+      paneEl.classList.toggle("is-scratchpad", isScratchpad);
+      paneEl.setAttribute("aria-label", isScratchpad ? "Scratchpad" : "File and diff viewer");
+    }
+    syncToolbarPressed();
+
+    if (isScratchpad) {
+      filePicker.close();
+      outlinePopovers.closeAll();
+      if (browseFilesBtn) browseFilesBtn.hidden = !internal.workspaceMeta.active;
+      if (folderManageBtn) folderManageBtn.hidden = true;
+      if (filePickerEl) filePickerEl.hidden = true;
+      if (staticTitleEl) {
+        staticTitleEl.textContent = "Scratchpad";
+        staticTitleEl.hidden = false;
+      }
+      if (attachFileBtn) attachFileBtn.hidden = true;
+      if (protectBtn) protectBtn.hidden = true;
+      if (agentsBtn) agentsBtn.hidden = true;
+      if (headBarEl) headBarEl.hidden = true;
+      if (tabsEl) tabsEl.hidden = true;
+      if (bannerEl) bannerEl.hidden = true;
+      if (subbarEl) subbarEl.hidden = true;
+      if (hunkNavEl) hunkNavEl.hidden = true;
+      if (statsEl) statsEl.hidden = true;
+      scratchpad.renderInto(bodyEl);
+      return;
+    }
+
     const doc = internal.activePath ? internal.recent.get(internal.activePath) : null;
     renderFileSelector();
     renderAttachButton();
@@ -1418,6 +1501,7 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
       if (!showPicker) filePicker.close();
     }
     if (staticTitleEl) {
+      staticTitleEl.textContent = "AGENTS.md";
       staticTitleEl.hidden = internal.mode !== "agents-setup";
     }
 
@@ -1826,8 +1910,62 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     });
   }
 
+  function openScratchpad(recordOrId = null, { autoFromTool = false } = {}) {
+    if (recordOrId && typeof recordOrId === "object") {
+      scratchpad.upsert(recordOrId);
+    }
+    if (internal.editorDirty && internal.mode === "edit") {
+      if (autoFromTool) {
+        showToast?.("Sketch ready in Scratchpad (unsaved file edits preserved)");
+        return;
+      }
+      if (!window.confirm("Discard unsaved edits?")) return;
+      internal.editorDirty = false;
+    }
+    if (typeof recordOrId === "string" && recordOrId.trim()) {
+      const id = recordOrId.trim();
+      if (!scratchpad.hasId(id)) {
+        scratchpad.loadRecord(id).then((res) => {
+          if (res?.notFound) {
+            showToast?.("Sketch was deleted");
+            return;
+          }
+          if (res) {
+            scratchpad.setActiveId(id);
+            internal.mode = "scratchpad";
+            setOpen(true);
+            render();
+          }
+        });
+        return;
+      }
+      if (internal.open && internal.mode === "scratchpad" && scratchpad.getActiveId() === id) {
+        return;
+      }
+      scratchpad.setActiveId(id);
+    }
+    internal.mode = "scratchpad";
+    setOpen(true);
+    render();
+  }
+
+  function toggleScratchpad() {
+    if (internal.open && internal.mode === "scratchpad") {
+      setOpen(false);
+    } else {
+      openScratchpad();
+    }
+  }
+
   return {
     isOpen: () => internal.open,
+    isScratchpadOpen: () => internal.open && internal.mode === "scratchpad",
+    getScratchpadCount: () => scratchpad.count(),
+    openScratchpad,
+    toggleScratchpad,
+    refreshScratchpad: () => scratchpad.refreshList(),
+    syncScratchpadTheme: () => scratchpad.syncTheme(),
+    closeScratchpadMenus: () => scratchpad.closeMenus({ returnFocus: true }),
     setOpen,
     openBrowser: () => {
       setOpen(true);
@@ -1839,11 +1977,11 @@ export function createWorkspacePane({ onFilesChanged, onToggleProtect, onAttachF
     },
     close: () => setOpen(false),
     toggle: () => {
-      if (internal.open) setOpen(false);
+      if (internal.open && internal.mode !== "scratchpad") setOpen(false);
       else {
         setOpen(true);
-        if (!internal.activePath) {
-          internal.mode = "files";
+        if (!internal.activePath || internal.mode === "scratchpad") {
+          internal.mode = internal.activePath ? (supportsPreview(internal.recent.get(internal.activePath)) ? "preview" : "file") : "files";
         }
         render();
       }

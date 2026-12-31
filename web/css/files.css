@@ -40,6 +40,10 @@ body.chat-shell.is-resizing-ws-pane .workspace-pane {
   user-select: none;
 }
 
+body.chat-shell.is-resizing-ws-pane iframe {
+  pointer-events: none;
+}
+
 .chat-files-btn {
   display: inline-flex;
   align-items: center;
@@ -2048,4 +2052,557 @@ html[data-theme="dark"] .ws-picker-popover {
 .ws-code-row.is-changed {
   border-left-color: var(--chat-ok);
   background: var(--diff-added-line);
+}
+
+/* ============================================================================
+ * Scratchpad Side Pane & Inline Thread Sketch Card
+ * ============================================================================ */
+
+.chat-canvas-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 0 10px;
+}
+
+.chat-canvas-btn[hidden] {
+  display: none;
+}
+
+.chat-canvas-btn[aria-pressed="true"] {
+  background: var(--chat-fill-hover) !important;
+  color: var(--chat-ink) !important;
+}
+
+.sp-btn-count {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--chat-fill-hover);
+  color: var(--chat-ink-secondary);
+  font-family: var(--chat-font-mono);
+  font-size: 0.65rem;
+  font-weight: 600;
+  line-height: 1;
+}
+
+.workspace-pane.is-scratchpad .ws-pane-head {
+  display: none;
+}
+
+.workspace-pane.is-scratchpad .ws-pane-body {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  padding: 0;
+}
+
+.sp-shell {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+  background: var(--chat-pane-bg);
+}
+
+.sp-shell .ws-file-ln {
+  cursor: default;
+}
+
+.sp-shell .ws-file-ln:hover {
+  color: var(--chat-ink-faint);
+}
+
+.sp-bar {
+  position: relative;
+  z-index: 20;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 44px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--chat-border);
+  background: var(--chat-pane-head-bg);
+  flex: none;
+}
+
+.sp-bar-left,
+.sp-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sp-bar-left {
+  flex: 1 1 auto;
+}
+
+.sp-bar-right {
+  flex: 0 0 auto;
+}
+
+.sp-menu-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.sp-title-wrap {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(100% - 56px);
+}
+
+@container (max-width: 460px) {
+  .sp-copy-label {
+    display: none;
+  }
+  .sp-copy-btn {
+    padding: 0 7px !important;
+  }
+}
+
+.sp-save-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 7px 14px;
+  border-bottom: 1px solid var(--chat-border);
+  background: var(--chat-sunken);
+  flex: none;
+}
+
+.sp-save-bar[hidden] {
+  display: none;
+}
+
+.sp-save-label {
+  font-family: var(--chat-font-ui);
+  font-size: 0.74rem;
+  font-weight: 500;
+  color: var(--chat-ink-secondary);
+  white-space: nowrap;
+}
+
+.sp-save-input {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px !important;
+  padding: 0 9px !important;
+  font-family: var(--chat-font-mono) !important;
+  font-size: 0.76rem !important;
+}
+
+.sp-save-submit,
+.sp-save-cancel {
+  height: 28px !important;
+  padding: 0 10px !important;
+  font-size: 0.75rem !important;
+  flex: none;
+}
+
+.sp-title-btn,
+.sp-title-static {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+  height: 28px;
+  padding: 0 6px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--chat-ink);
+  font-family: var(--chat-font-ui);
+  font-size: 0.83rem;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+}
+
+.sp-title-btn {
+  cursor: pointer;
+  transition: background-color 120ms ease;
+}
+
+.sp-title-btn:hover {
+  background: var(--chat-fill);
+}
+
+.sp-spark-icon {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  color: #2a626b;
+}
+
+html[data-theme="dark"] .sp-spark-icon {
+  color: #4ea8b5;
+}
+
+.sp-title-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-version-btn,
+.sp-version-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--chat-border-strong);
+  border-radius: 999px;
+  background: var(--chat-fill);
+  color: var(--chat-ink-secondary);
+  font-family: var(--chat-font-mono);
+  font-size: 0.69rem;
+  font-weight: 600;
+  flex: none;
+}
+
+.sp-version-btn {
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+
+.sp-version-btn:hover {
+  background: var(--chat-fill-hover);
+  color: var(--chat-ink);
+}
+
+.sp-icon-action {
+  padding: 0 7px !important;
+}
+
+.sp-subbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  height: 34px;
+  padding: 0 14px;
+  border-bottom: 1px solid var(--chat-border);
+  background: var(--chat-pane-head-bg);
+  flex: none;
+}
+
+.sp-tabs {
+  display: inline-flex;
+  align-items: stretch;
+  gap: 16px;
+  height: 100%;
+}
+
+.sp-kind-pill {
+  font-family: var(--chat-font-mono);
+  font-size: 0.66rem;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--chat-ink-muted);
+  text-transform: uppercase;
+}
+
+.sp-kind-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 999px;
+  flex: none;
+  background: #2a626b;
+}
+
+.sp-kind-dot.is-svg {
+  background: #b85c38;
+}
+
+.sp-kind-dot.is-canvas {
+  background: #b5893e;
+}
+
+html[data-theme="dark"] .sp-kind-dot {
+  background: #4ea8b5;
+}
+
+html[data-theme="dark"] .sp-kind-dot.is-svg {
+  background: #e07a52;
+}
+
+html[data-theme="dark"] .sp-kind-dot.is-canvas {
+  background: #d99d4a;
+}
+
+.sp-pop-menu {
+  top: calc(100% + 6px);
+  left: 0;
+  min-width: 210px;
+  max-width: min(300px, calc(100vw - 36px));
+  max-height: 300px;
+}
+
+.sp-more-menu {
+  left: auto;
+  right: 0;
+  min-width: 196px;
+}
+
+.sp-ver-menu {
+  left: auto;
+  right: 0;
+  min-width: 216px;
+}
+
+.sp-title-btn:focus-visible,
+.sp-version-btn:focus-visible,
+.sp-shell .ws-mode-btn:focus-visible,
+.sp-pop-menu .ws-picker-item:focus-visible,
+.sp-thread-card:focus-visible {
+  outline: 2px solid color-mix(in srgb, var(--chat-info) 65%, transparent);
+  outline-offset: -2px;
+}
+
+.sp-menu-sep {
+  height: 1px;
+  margin: 4px 8px;
+  background: var(--chat-border);
+}
+
+.sp-pop-menu .ws-picker-item.is-danger .ws-picker-item-name {
+  color: var(--chat-err);
+}
+
+.sp-pop-menu .ws-picker-item:disabled {
+  opacity: 0.72;
+  cursor: default;
+}
+
+.sp-err-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 14px;
+  border-bottom: 1px solid color-mix(in srgb, var(--chat-err) 28%, transparent);
+  background: color-mix(in srgb, var(--chat-err) 9%, var(--chat-pane-bg));
+  color: var(--chat-err);
+  font-family: var(--chat-font-ui);
+  font-size: 0.77rem;
+  flex: none;
+}
+
+.sp-err-banner[hidden] {
+  display: none;
+}
+
+.sp-err-copy {
+  display: inline-flex;
+  align-items: flex-start;
+  gap: 7px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sp-err-copy svg {
+  flex: none;
+  margin-top: 2px;
+}
+
+.sp-err-msg {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  line-height: 1.35;
+}
+
+.sp-err-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.sp-err-fix {
+  flex: none;
+  background: var(--chat-elevated) !important;
+  border-color: color-mix(in srgb, var(--chat-err) 38%, transparent) !important;
+  color: var(--chat-err) !important;
+}
+
+.sp-err-dismiss {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 0;
+  border-radius: 7px;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  opacity: 0.75;
+}
+
+.sp-err-dismiss:hover {
+  opacity: 1;
+  background: color-mix(in srgb, var(--chat-err) 14%, transparent);
+}
+
+.sp-stage-wrap {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+.sp-preview-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: flex;
+  background: var(--chat-canvas);
+}
+
+.sp-stage-hidden {
+  visibility: hidden;
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.sp-iframe {
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  display: block;
+}
+
+.sp-scroll-stage {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  background: var(--chat-pane-bg);
+}
+
+.sp-scroll-stage[hidden] {
+  display: none;
+}
+
+.sp-code-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--chat-border);
+  background: var(--chat-sunken);
+}
+
+/* Inline clickable Sketch Card inside the chat thread */
+.sp-thread-card {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  max-width: 440px;
+  margin: 6px 0 10px;
+  padding: 10px 13px;
+  border: 1px solid var(--chat-border-strong);
+  border-radius: 13px;
+  background: var(--chat-elevated);
+  color: var(--chat-ink);
+  font-family: var(--chat-font-ui);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 1px 2px rgba(24, 21, 16, 0.04);
+  transition: border-color 140ms ease, background-color 140ms ease, transform 140ms ease, box-shadow 140ms ease;
+}
+
+.sp-thread-card:hover,
+.sp-thread-card.is-active {
+  border-color: color-mix(in srgb, #2a626b 48%, var(--chat-border-strong));
+  background: var(--chat-surface);
+  box-shadow: 0 4px 12px rgba(24, 21, 16, 0.07);
+}
+
+html[data-theme="dark"] .sp-thread-card:hover,
+html[data-theme="dark"] .sp-thread-card.is-active {
+  border-color: color-mix(in srgb, #4ea8b5 52%, var(--chat-border-strong));
+  background: #252930;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.34);
+}
+
+.sp-thread-card-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 9px;
+  background: color-mix(in srgb, #2a626b 12%, var(--chat-fill));
+  color: #2a626b;
+  flex: none;
+}
+
+html[data-theme="dark"] .sp-thread-card-icon {
+  background: color-mix(in srgb, #4ea8b5 16%, var(--chat-fill));
+  color: #4ea8b5;
+}
+
+.sp-thread-card-icon svg {
+  width: 15px;
+  height: 15px;
+}
+
+.sp-thread-card-copy {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+  flex: 1 1 auto;
+}
+
+.sp-thread-card-title {
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--chat-ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sp-thread-card-meta {
+  font-family: var(--chat-font-mono);
+  font-size: 0.69rem;
+  color: var(--chat-ink-muted);
+}
+
+.sp-thread-card-cta {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  font-size: 0.75rem;
+  font-weight: 550;
+  color: var(--chat-ink-secondary);
+  flex: none;
+}
+
+.sp-thread-card-cta svg {
+  width: 13px;
+  height: 13px;
+}
+
+.sp-thread-card:hover .sp-thread-card-cta {
+  color: var(--chat-ink);
 }

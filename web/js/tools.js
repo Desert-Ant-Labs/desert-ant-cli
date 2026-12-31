@@ -193,6 +193,14 @@ export function describeToolStep(call) {
     const file = shortPathLabel(args.path || args.output_path) || "report.html";
     return { verb: "Rendered report", target: file, activeLabel: `Rendering ${file}` };
   }
+  if (name === "scratchpad") {
+    const label = String(args.title || args.id || "sketch").trim();
+    const short = label.length > 32 ? label.slice(0, 29) + "..." : label;
+    if (args.old_string) {
+      return { verb: "Updated sketch", target: short, activeLabel: `Updating ${short}` };
+    }
+    return { verb: "Sketched", target: short, activeLabel: `Sketching ${short}` };
+  }
   if (name === "workspace_write_file") {
     const file = shortPathLabel(args.path) || "file";
     const isAppend = Boolean(args.append) || String(args.mode || "").toLowerCase() === "append";

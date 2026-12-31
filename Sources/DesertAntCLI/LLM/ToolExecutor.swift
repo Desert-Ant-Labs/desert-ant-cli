@@ -16,6 +16,7 @@ struct ToolExecutor {
     let lockStore: WorkspaceLockStore?
     let artifactStore: ContextArtifactStore?
     let workboard: WorkspaceWorkboardStore?
+    let scratchpad: ScratchpadStore?
     let allowedAttachmentPaths: Set<String>
     let commandTimeoutSeconds: Int
     let userText: String?
@@ -31,6 +32,7 @@ struct ToolExecutor {
         lockStore: WorkspaceLockStore? = nil,
         artifactStore: ContextArtifactStore? = nil,
         workboard: WorkspaceWorkboardStore? = nil,
+        scratchpad: ScratchpadStore? = nil,
         allowedAttachmentPaths: Set<String> = [],
         commandTimeoutSeconds: Int = WorkspaceRunner.defaultTimeoutSeconds,
         userText: String? = nil
@@ -45,12 +47,13 @@ struct ToolExecutor {
         self.lockStore = lockStore
         self.artifactStore = artifactStore
         self.workboard = workboard
+        self.scratchpad = scratchpad
         self.allowedAttachmentPaths = allowedAttachmentPaths
         self.commandTimeoutSeconds = max(1, min(WorkspaceRunner.maxTimeoutSeconds, commandTimeoutSeconds))
         self.userText = userText
     }
 
-    var isEmpty: Bool { !specialists && workspace == nil && !web }
+    var isEmpty: Bool { !specialists && workspace == nil && !web && scratchpad == nil }
 
     /// The tools offered to the model, in the order it sees them.
     /// Uses progressive disclosure (`run_specialist`) by default so small local models see ~7 tools
@@ -94,6 +97,9 @@ struct ToolExecutor {
         if workboard != nil {
             defs.append(WorkspaceWorkboardStore.definition())
         }
+        if scratchpad != nil {
+            defs.append(ScratchpadStore.toolDefinition())
+        }
         return defs
     }
 
@@ -109,6 +115,9 @@ struct ToolExecutor {
         }
         if workboard != nil {
             names.insert(WorkspaceWorkboardStore.toolName)
+        }
+        if scratchpad != nil {
+            names.insert(ScratchpadStore.toolName)
         }
         if specialists {
             names.insert(SpecialistDispatcher.toolName)
@@ -283,6 +292,9 @@ struct ToolExecutor {
         }
         if call.name == WorkspaceWorkboardStore.toolName, let workboard {
             return workboard.execute(call: call)
+        }
+        if call.name == ScratchpadStore.toolName, let scratchpad {
+            return scratchpad.execute(call: call)
         }
         if call.name == WebSearchTool.name {
             return await WebSearchTool.execute(call: call)

@@ -4377,6 +4377,9 @@ struct Serve: AsyncParsableCommand {
             var allDefs = compact
                 ? [SpecialistDispatcher.definition()]
                 : SpecialistToolRegistry.definitions()
+            if uiEnabled && allowWorkspaceSwitch {
+                allDefs.append(ScratchpadStore.toolDefinition())
+            }
             if let ws = workspace {
                 var wsDefs = WorkspaceScope.toolDefinitions(for: ws)
                 if ws.writable && allowWorkspaceSwitch {
@@ -4389,6 +4392,188 @@ struct Serve: AsyncParsableCommand {
             }
             let body = OpenAIFormat.encodeJSON(ToolListResponse(object: "list", data: defs))
             sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+            return
+        }
+
+        // Ephemeral Scratchpad API (interactive HTML/SVG/AntCanvas sketches, works without a workspace)
+        if (path == "/v1/scratchpad" || path.hasPrefix("/v1/scratchpad/")), uiEnabled {
+            guard allowWorkspaceSwitch else {
+                let body = OpenAIFormat.encodeError(
+                    message: "Scratchpad sketches can only be viewed or modified on the machine running `da serve` or your own Tailscale account.",
+                    type: "permission_error"
+                )
+                sendResponse(fd: fd, status: "403 Forbidden", contentType: "application/json", body: body)
+                return
+            }
+            if req.body.count > 1024 * 1024 {
+                let body = OpenAIFormat.encodeError(message: "Scratchpad request exceeds the 1MB body limit.")
+                sendResponse(fd: fd, status: "413 Payload Too Large", contentType: "application/json", body: body)
+                return
+            }
+            if req.method == "GET", path == "/v1/scratchpad" {
+                struct ListResp: Encodable {
+                    let sketches: [ScratchpadStore.Summary]
+                }
+                let body = OpenAIFormat.encodeJSON(ListResp(sketches: workspaceBox.scratchpad.list()))
+                sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+                return
+            }
+
+            if req.method == "POST", path == "/v1/scratchpad" {
+                struct ApplyResp: Encodable {
+                    let ok: Bool
+                    let result: ScratchpadStore.MutationResult
+                    let sketch: ScratchpadStore.ClientRecord
+                }
+                do {
+                    guard let jsonVal = ToolJSONValue.parsePreservingNumbers(req.body) else {
+                        throw ScratchpadStore.StoreError.invalidInput("Invalid JSON body for /v1/scratchpad.")
+                    }
+                    let (rec, res) = try workspaceBox.scratchpad.apply(arguments: jsonVal)
+                    let body = OpenAIFormat.encodeJSON(ApplyResp(ok: true, result: res, sketch: rec.clientView))
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+                    log.logEvent(route: "POST /v1/scratchpad", status: 200, detail: "\(rec.id) v\(rec.version) (\(rec.kind.rawValue))")
+                } catch {
+                    let body = OpenAIFormat.encodeError(message: error.localizedDescription)
+                    sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                }
+                return
+            }
+
+            if req.method == "POST", path == "/v1/scratchpad/restore" {
+                struct RestoreReq: Decodable {
+                    let id: String
+                    let version: Int
+                }
+                struct RestoreResp: Encodable {
+                    let ok: Bool
+                    let sketch: ScratchpadStore.ClientRecord
+                }
+                do {
+                    let payload = try JSONDecoder().decode(RestoreReq.self, from: req.body)
+                    let rec = try workspaceBox.scratchpad.restore(id: payload.id, version: payload.version)
+                    let body = OpenAIFormat.encodeJSON(RestoreResp(ok: true, sketch: rec.clientView))
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+                } catch {
+                    let body = OpenAIFormat.encodeError(message: error.localizedDescription)
+                    sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                }
+                return
+            }
+
+            if req.method == "POST", path == "/v1/scratchpad/save" {
+                struct SaveReq: Decodable {
+                    let id: String
+                    let path: String?
+                    let preset: String?
+                    let palette: String?
+                }
+                struct SaveResp: Encodable {
+                    let ok: Bool
+                    let path: String
+                    let bytes: Int
+                }
+                do {
+                    let payload = try JSONDecoder().decode(SaveReq.self, from: req.body)
+                    guard let rec = workspaceBox.scratchpad.get(id: payload.id) else {
+                        let body = OpenAIFormat.encodeError(message: "Scratchpad '\(payload.id)' not found.")
+                        sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
+                        return
+                    }
+                    let defaultExt = rec.kind == .svg ? "svg" : "html"
+                    let relPath = (payload.path?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+                        ?? "\(rec.id).\(defaultExt)"
+                    let fileText: String
+                    if relPath.lowercased().hasSuffix(".svg") && rec.kind == .svg {
+                        fileText = AntCanvasBridge.normalizeScratchpadSvg(rec.content)
+                    } else if relPath.lowercased().hasSuffix(".md") && rec.kind == .canvas {
+                        fileText = "# \(rec.title)\n\n```canvas\n\(rec.content)\n```\n"
+                    } else {
+                        let overrides = AntCanvasBridge.ThemeOverrides(preset: payload.preset, palette: payload.palette)
+                        fileText = try AntCanvasBridge.buildScratchpadHTML(
+                            kind: rec.kind.rawValue,
+                            content: rec.content,
+                            title: rec.title,
+                            overrides: overrides
+                        )
+                    }
+                    let (savedRel, savedBytes) = try workspaceBox.mutationLock.withLock {
+                        guard let activeWS = workspaceBox.current, activeWS.writable else {
+                            throw RunError("Connect a writable working folder to save a scratchpad to disk.")
+                        }
+                        let url = try activeWS.resolveForWrite(relPath)
+                        let rel = activeWS.relativePath(for: url)
+                        let newBytes = Data(fileText.utf8)
+                        guard newBytes.count <= WorkspaceScope.maxWriteBytes else {
+                            throw RunError("File exceeds the 2MB save limit.")
+                        }
+                        let fm = FileManager.default
+                        var isDir: ObjCBool = false
+                        let existed = fm.fileExists(atPath: url.path, isDirectory: &isDir)
+                        if existed && isDir.boolValue {
+                            throw RunError("'\(rel)' is a directory and cannot be overwritten.")
+                        }
+                        let beforeBytes: Data? = existed
+                            ? try WorkspaceScope.readBounded(from: url, maxBytes: WorkspaceScope.maxWriteBytes, limitLabel: "2MB save")
+                            : nil
+                        let beforeText = beforeBytes.flatMap { String(data: $0, encoding: .utf8) } ?? ""
+                        try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                        try WorkspaceScope.writeAtomically(newBytes, to: url)
+                        if beforeBytes != newBytes {
+                            let preview = existed
+                                ? WorkspaceDiff.previewEdit(before: beforeText, after: fileText)
+                                : WorkspaceDiff.previewCreate(content: fileText)
+                            _ = workspaceBox.planStore.history.recordDirect(
+                                url: url,
+                                relativePath: rel,
+                                toolName: "scratchpad_save",
+                                summary: "saved scratchpad to \(rel) (\(preview.statsLabel))",
+                                existedBefore: existed,
+                                beforeBytes: beforeBytes,
+                                afterBytes: newBytes,
+                                addedLines: preview.added,
+                                removedLines: preview.removed
+                            )
+                        }
+                        return (rel, newBytes.count)
+                    }
+                    let body = OpenAIFormat.encodeJSON(SaveResp(ok: true, path: savedRel, bytes: savedBytes))
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: body)
+                    log.logEvent(route: "POST /v1/scratchpad/save", status: 200, detail: "saved \(savedRel)")
+                } catch {
+                    let status = error.localizedDescription.contains("writable working folder") ? "403 Forbidden" : "400 Bad Request"
+                    let body = OpenAIFormat.encodeError(message: error.localizedDescription)
+                    sendResponse(fd: fd, status: status, contentType: "application/json", body: body)
+                }
+                return
+            }
+
+            if path.hasPrefix("/v1/scratchpad/") {
+                let rawId = String(path.dropFirst("/v1/scratchpad/".count))
+                    .removingPercentEncoding ?? ""
+                guard !rawId.contains("/"), let validId = ScratchpadStore.validatedLookupId(rawId) else {
+                    let body = OpenAIFormat.encodeError(message: "Invalid scratchpad id.")
+                    sendResponse(fd: fd, status: "400 Bad Request", contentType: "application/json", body: body)
+                    return
+                }
+                if req.method == "GET" {
+                    guard let rec = workspaceBox.scratchpad.get(id: validId) else {
+                        let body = OpenAIFormat.encodeError(message: "Scratchpad '\(validId)' not found.")
+                        sendResponse(fd: fd, status: "404 Not Found", contentType: "application/json", body: body)
+                        return
+                    }
+                    sendResponse(fd: fd, status: "200 OK", contentType: "application/json", body: OpenAIFormat.encodeJSON(rec.clientView))
+                    return
+                }
+                if req.method == "DELETE" {
+                    let removed = workspaceBox.scratchpad.delete(id: validId)
+                    let body = OpenAIFormat.encodeJSON(["ok": removed])
+                    sendResponse(fd: fd, status: removed ? "200 OK" : "404 Not Found", contentType: "application/json", body: body)
+                    return
+                }
+            }
+            let body = OpenAIFormat.encodeError(message: "Method not allowed for \(path).")
+            sendResponse(fd: fd, status: "405 Method Not Allowed", contentType: "application/json", body: body)
             return
         }
 

@@ -770,7 +770,7 @@ enum LLMRun {
         if req.workspace != nil && (req.allowAll || req.autoEdit) {
             systemParts.append("This is a non-interactive run with file writes enabled. Execute every requested file creation or edit directly with tools instead of printing file contents or asking for confirmation.")
         }
-        if let canvasBlock = AntCanvasBridge.promptBlock(for: prompt) {
+        if let canvasBlock = AntCanvasBridge.promptBlock(for: prompt, includeScratchpad: false) {
             systemParts.append(canvasBlock)
         }
         if req.enableWeb {

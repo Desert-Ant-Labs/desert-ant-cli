@@ -17,6 +17,7 @@ function getWorkspacePane() {
 
 export function stepIconForTool(name) {
   const n = String(name || "").toLowerCase();
+  if (n === "scratchpad") return ICONS.spark;
   if (n === "workspace_run" || n.includes("command") || n.includes("shell")) return ICONS.terminal;
   if (n.includes("edit") || n.includes("write") || n.includes("render")) return ICONS.pencil;
   if (n.includes("search") || n.includes("grep") || n.includes("find")) return ICONS.search;
@@ -96,19 +97,24 @@ export function appendToolCard(container, call) {
   const doneTitle = step.target ? `${step.verb} ${step.target}` : step.verb;
   card.dataset.doneTitle = doneTitle;
   card.innerHTML =
-    `<button class="tool-head" type="button">` +
-      `<span class="tool-state">${loaderHTML("chase", "loader--sm")}</span>` +
-      `<span class="tool-name" title="${escapeHTML(call.function.name)}">${escapeHTML(step.activeLabel)}</span>` +
-      `<span class="tool-meta"><span class="tool-time">running</span>${ICONS.chevronRight}</span>` +
-    `</button>` +
+    `<div class="tool-head-row">` +
+      `<button class="tool-head" type="button" aria-expanded="false">` +
+        `<span class="tool-state">${loaderHTML("chase", "loader--sm")}</span>` +
+        `<span class="tool-name" title="${escapeHTML(call.function.name)}">${escapeHTML(step.activeLabel)}</span>` +
+        `<span class="tool-meta"><span class="tool-time">running</span>${ICONS.chevronRight}</span>` +
+      `</button>` +
+    `</div>` +
     `<div class="tool-tail-preview" hidden></div>` +
     `<div class="tool-detail">` +
       `<div class="tool-diff-wrap" hidden><pre class="tool-pre tool-diff"></pre></div>` +
       `<div class="tool-cmd-wrap" hidden><pre class="tool-pre tool-cmd"></pre></div>` +
       `<div class="tool-output-wrap" hidden><pre class="tool-pre tool-output"></pre></div>` +
     `</div>`;
-  card.querySelector(".tool-head").addEventListener("click", () => {
-    card.dataset.open = card.dataset.open === "true" ? "false" : "true";
+  const headBtn = card.querySelector(".tool-head");
+  headBtn.addEventListener("click", () => {
+    const next = card.dataset.open !== "true";
+    card.dataset.open = String(next);
+    headBtn.setAttribute("aria-expanded", String(next));
   });
   container.appendChild(card);
   return card;
@@ -157,9 +163,22 @@ export function updateToolCard(card, result) {
     const suffix = parsed.exitCode && parsed.exitCode !== 0 ? `\n[exit ${parsed.exitCode}]` : "";
     outPre.textContent = parsed.output + suffix;
   }
-  if (result.viewPath) {
-    const meta = card.querySelector(".tool-meta");
-    if (meta && !meta.querySelector(".tool-view-btn")) {
+  if (result.scratchpadId) {
+    const headRow = card.querySelector(".tool-head-row");
+    if (headRow && !headRow.querySelector(".tool-view-btn")) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "tool-view-btn";
+      btn.textContent = result.viewLabel || "Open";
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        getWorkspacePane()?.openScratchpad(result.scratchpadId);
+      });
+      headRow.appendChild(btn);
+    }
+  } else if (result.viewPath) {
+    const headRow = card.querySelector(".tool-head-row");
+    if (headRow && !headRow.querySelector(".tool-view-btn")) {
       const btn = document.createElement("button");
       btn.type = "button";
       btn.className = "tool-view-btn";
@@ -168,10 +187,43 @@ export function updateToolCard(card, result) {
         e.stopPropagation();
         getWorkspacePane()?.focusPath(result.viewPath, result.viewMode || null);
       });
-      meta.insertBefore(btn, meta.firstChild);
+      headRow.appendChild(btn);
     }
   }
-  if (!result.ok && !result.declined) card.dataset.open = "true";
+  if (!result.ok && !result.declined) {
+    card.dataset.open = "true";
+    card.querySelector(".tool-head")?.setAttribute("aria-expanded", "true");
+  }
+}
+
+/** Appends or updates a sleek inline Sketch Card inside an assistant turn stack. */
+export function upsertSketchCard(container, beforeEl, sketch) {
+  if (!container || !sketch || !sketch.id) return null;
+  let card = container.querySelector(`.sp-thread-card[data-sp-card-id="${CSS.escape(sketch.id)}"]`);
+  if (!card) {
+    card = document.createElement("button");
+    card.type = "button";
+    card.className = "sp-thread-card";
+    card.dataset.spCardId = sketch.id;
+    card.addEventListener("click", () => {
+      getWorkspacePane()?.openScratchpad(card.dataset.spCardId);
+    });
+    if (beforeEl && beforeEl.parentNode === container) {
+      container.insertBefore(card, beforeEl);
+    } else {
+      container.appendChild(card);
+    }
+  }
+  const kindLabel = String(sketch.kind || "html").toUpperCase();
+  const ver = Number(sketch.version) > 0 ? `v${sketch.version}` : "v1";
+  card.innerHTML =
+    `<span class="sp-thread-card-icon" aria-hidden="true">${ICONS.spark}</span>` +
+    `<span class="sp-thread-card-copy">` +
+      `<span class="sp-thread-card-title">${escapeHTML(sketch.title || sketch.id)}</span>` +
+      `<span class="sp-thread-card-meta">${escapeHTML(kindLabel)} · ${escapeHTML(ver)} · Interactive Scratchpad</span>` +
+    `</span>` +
+    `<span class="sp-thread-card-cta">Open ${ICONS.chevronRight}</span>`;
+  return card;
 }
 
 export function renderDiffLinesHTML(diffText) {

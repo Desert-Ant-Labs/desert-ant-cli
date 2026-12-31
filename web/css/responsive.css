@@ -73,6 +73,10 @@
     width: 30px;
     padding: 0;
   }
+  .chat-header .chat-canvas-btn {
+    padding: 0 7px;
+    gap: 4px;
+  }
   .bench-hero {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }

@@ -184,6 +184,7 @@ final class WorkspaceBox: @unchecked Sendable {
     private var scope: WorkspaceScope?
     let planStore: WorkspacePlanStore
     let commandPlans = WorkspaceRunner.PlanStore()
+    let scratchpad = ScratchpadStore()
 
     init(_ initial: WorkspaceScope?) {
         self.scope = initial
